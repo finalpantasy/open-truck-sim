@@ -390,6 +390,14 @@ impl FrontEnd {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
             args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
+            // career hook (career_hook.rs, first-job.md 9.8): the picked truck, the new career's bank, the screens after the first delivery.
+            if let Some((truck, preset)) = crate::career_hook::desktop_truck(&self.vfs, &career.truck) {
+                args.extend(["--truck".to_string(), truck, "--truck-preset".to_string(), preset]);
+            }
+            args.extend(["--econ".to_string(), "--new-career".to_string(), "--career".to_string(), career.hq_city.clone()]);
+            if let Some(p) = self.wizard.created.as_ref().or(self.current.as_ref()) {
+                args.extend(["--career-profile".to_string(), p.dir.display().to_string()]);
+            }
         }
         self.career = Some(career);
         self.outcome = Some(Outcome::Drive(None, args));

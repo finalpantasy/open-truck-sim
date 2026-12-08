@@ -68,6 +68,8 @@ pub struct Profile {
     pub dir: PathBuf,
     pub name: String,
     pub company_name: String,
+    /// Company Branding logo: a file stem of `/material/ui/player_logo/` (`logo_0`), empty before Branding.
+    pub logo: String,
     /// `usa` or `europe`, from `map_path`.
     pub map: String,
     pub brand: String,
@@ -110,6 +112,7 @@ impl Profile {
             dir: dir.into(),
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
+            logo: unquote(get("logo")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
@@ -140,9 +143,11 @@ impl Profile {
         self.edit_profile(&[("brand", crate::text::quote_str(brand))])
     }
 
-    /// Company Branding confirmed: stores the company name and logo token.
+    /// Company Branding confirmed (`first-job.md` 9.7): stores the company name and the logo as a bare token,
+    /// the way stock writes it (`logo: logo_0`, measured); an empty logo stays `""`.
     pub fn set_company(&self, name: &str, logo: &str) -> Result<(), Error> {
-        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", crate::text::quote_str(logo))])
+        let token = if logo.is_empty() { crate::text::quote_str(logo) } else { logo.to_string() };
+        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", token)])
     }
 
     /// Replaces the values of existing `user_profile` fields and writes the file back as text.
@@ -498,6 +503,9 @@ mod tests {
         p.set_company("Acme Freight", "logo_3").unwrap();
         let back = Profile::open(&p.dir).unwrap();
         assert_eq!((back.brand.as_str(), back.company_name.as_str()), ("volvo_vnr_e", "Acme Freight"));
+        assert_eq!(back.logo, "logo_3");
+        let text = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap();
+        assert!(text.contains("logo: logo_3"), "stock writes the logo as a bare token");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

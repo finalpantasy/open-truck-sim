@@ -116,6 +116,20 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
     Ok(())
 }
 
+/// `--econ --new-career`: a new career's account (`first-job.md` 9.8): the money of the install's
+/// `/def/initial_save/normal/game.sii` (`money_account`, 1500 in stock), XP 0, skills 0, the clock at minute 600.
+pub fn start_new_career(vfs: &Vfs) -> Result<()> {
+    let defs = EconomyDefs::load(vfs);
+    let text = vfs.read("/def/initial_save/normal/game.sii").map(|b| String::from_utf8_lossy(&b).into_owned()).context("econ: /def/initial_save/normal/game.sii")?;
+    let money = wts_economy::newgame::text_field(&text, "money_account").context("econ: the initial save has no money_account")?;
+    let (econ, _) = wts_economy::newgame::new_career(money);
+    let a = Account { defs, money: econ, start_min: wts_economy::newgame::START_MINUTE };
+    println!("econ: new career: bank {} | xp {} | minute {}", a.money.bank.balance, a.money.xp, a.start_min);
+    crate::ui::status::set_balance(a.money.bank.balance);
+    *account() = Some(a);
+    Ok(())
+}
+
 /// The price of a job being set up; `None` without `--econ`.
 pub fn quote(cargo: Option<&Cargo>, units: u32, map_km: f64) -> Option<Ticket> {
     let t = account().as_ref().zip(cargo).map(|(a, c)| a.ticket(cargo_pay(c), units, map_km))?;
@@ -130,7 +144,9 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     let mut guard = account();
     let Some(a) = guard.as_mut() else { return };
     let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
+    let level_before = a.money.level(&a.defs);
     let Some(r) = a.book(t, minute) else { return };
+    crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute); // career hook: the results screen
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
     // The save's delivery_log and profit_log take this at the next stock write (save-delivery.md 2).

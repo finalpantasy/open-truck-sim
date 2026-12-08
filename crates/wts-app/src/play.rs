@@ -630,6 +630,10 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if crate::career_hook::active() {
+                    crate::career_hook::key(&event); // career hook: its screens take the keys and the typed text
+                    return;
+                }
                 // job menu hook: the list's keys (the arrows are throttle, brake and steering) do not reach the driving input
                 if !matches!(event.physical_key, PhysicalKey::Code(k) if event.state == ElementState::Pressed && job_menu::takes(k)) {
                     self.mapper.key_event(&event);
@@ -646,6 +650,7 @@ impl ApplicationHandler for App {
             }
             e => {
                 crate::intro_hook::event(&e); // intro boxes hook: the mouse on the button
+                crate::career_hook::event(&e); // career hook: the mouse on its screens
                 crate::controls::pointer_event(&e); // controls hook: the mouse on the pause menu
                 crate::hud::window_event(&e) // HUD hook (hud.rs): the mouse on the world map
             }
@@ -969,6 +974,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let launch_s = os::seconds_since_process_start();
     let mut phases = start::Phases::new();
     crate::intro_hook::want(flag(&mut args, "--intro")); // intro boxes hook (intro_hook.rs): the game intro boxes after the load
+    crate::career_hook::take(&mut args); // career hook (career_hook.rs): --career HQ [--career-profile DIR] [--career-auto]
+    let new_career = flag(&mut args, "--new-career"); // career hook: --econ starts from the initial save, not --profile
     let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
     let menu_args = job_menu::Args::take(&mut args)?;
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
@@ -1197,7 +1204,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             None => (None, false),
         },
     };
-    if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced
+    if econ_on && new_career { econ_hook::start_new_career(&vfs)?; } else if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced (career hook: a new career)
+    crate::career_hook::begin(&vfs, &jobs, &c.map, |hq| cities.iter().find(|x| x.name == hq).map(|x| x.position)); // career hook: the HQ garage lookup
     let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
     if let Some(j) = job.as_mut() {
@@ -1939,6 +1947,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
+        let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
@@ -1967,6 +1976,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if let Some(o) = hud.overlay() {
             crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)
+            let streamed = crate::career_hook::active() && f.not_drawn(cam_pos) == 0;
+            crate::career_hook::frame(&vfs, o, &mut f.renderer, presenter.extent(), streamed); // career hook (career_hook.rs)
             if crate::controls::paused() && pause_menu.is_none() {
                 pause_menu = crate::ui::menu_pause::Pause::new(&vfs, o, &mut f.renderer).ok(); // stock pause menu hook (ui/menu_pause.rs)
                 crate::controls::stock_pause(pause_menu.is_some());
@@ -2107,7 +2118,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
                 skip_frame = true;
             }
-            if j.over(time_s) && menu.is_none() {
+            if j.over(time_s) && menu.is_none() && !crate::career_hook::holding() { // career hook: the screens after the delivery
                 break;
             }
         }
@@ -2129,6 +2140,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 job_menu::Act::End => break,
                 job_menu::Act::None => {}
             }
+        }
+        if let Some(name) = crate::career_hook::shot() {
+            hud.shot(&mut f.renderer)?; // career hook: its screens on the picture
+            save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
+            skip_frame = true;
         }
         let scripted_shot = script && job.is_none() && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
         if scripted_shot || std::mem::take(&mut app.shot) {
