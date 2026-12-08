@@ -128,6 +128,25 @@ impl GameSave {
     pub fn cheat_teleport(&mut self, to: Placement) -> Result<(), Error> {
         self.move_truck(to)
     }
+
+    /// Puts the first owned trailer (`player.trailers[0]`) on the assigned truck with the Use writes
+    /// (`use_trailer.rs`). The slot is taken as `USE_APPROACH_M` behind the truck, so the truck stays
+    /// where it is; the trailer gets the 6x2 + ch_28 hitch rest pose and the joint pulls in any rest.
+    /// Returns the trailer id.
+    pub fn cheat_attach_trailer(&mut self) -> Result<String, Error> {
+        let player = self.first("player")?;
+        let first = match self.get(player, "trailers")? {
+            Value::IdArr(a) => a.first().cloned(),
+            _ => None,
+        }
+        .ok_or(Error::NoUnit("owned trailer"))?;
+        let truck = self.summary()?.truck.ok_or(Error::NoUnit("player_vehicles"))?;
+        let back = super::qrot(truck.rot, [0.0, 0.0, super::USE_APPROACH_M]);
+        let slot = Placement { pos: [truck.pos[0] + back[0], truck.pos[1] + back[1], truck.pos[2] + back[2]], rot: truck.rot };
+        let id = first.to_string();
+        self.use_trailer(&id, &super::UseTrailer { slot, hitch_m: super::HITCH_6X2_CH28_M })?;
+        Ok(id)
+    }
 }
 
 /// A truck pose standing at `pos` with its nose along `dir` (x, z). Stock's forward is -Z.
