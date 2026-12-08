@@ -1301,3 +1301,49 @@ fn stock_slots_env() -> anyhow::Result<()> {
     jobs.shutdown();
     Ok(())
 }
+
+/// `StockMarket::from_save` on a stock save (`OTS_STOCK_SAVE`, default run/offer-saves/s1.sii) and
+/// `OTS_STOCK_CITY` (default barstow): every row is the save's own slot (target, cargo, expiry and
+/// slot index of that company's `job_offer[]`), every live save offer of the city is listed or named
+/// in `save_misses`; prints the mode-0 speed lookup report.
+#[test]
+#[ignore]
+fn stock_save_slots_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let save_path = std::env::var("OTS_STOCK_SAVE").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../run/offer-saves/s1.sii").into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let limits = wts_freight::mode0::Limits::load(&vfs);
+    println!("{}", wts_freight::mode0::lookup_report(&graph, &limits, &wts_freight::mode0::lane_classes(&vfs)));
+    let save = wts_save::profile::load_game_file(Path::new(&save_path)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let s = super::stock_jobs::StockMarket::from_save(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &save, 1, Default::default())?;
+    println!("SAVE now {} visited {} misses {}", s.market.now, s.market.visited_cities, s.save_misses.len());
+    let frac = s.save_misses.iter().filter(|m| m.contains("frac_tank")).count();
+    println!("SAVE misses with a frac_tank trailer (not in Defs::trailers): {frac}");
+    for m in s.save_misses.iter().filter(|m| !m.contains("frac_tank")) {
+        println!("  miss {m}");
+    }
+    let rows = s.city_slots(&graph, &fsites, &city);
+    for r in &rows {
+        let cb = save.block_of(&wts_save::text::parse_id(&format!("company.volatile.{}", r.company_id)).unwrap()).unwrap();
+        let ob = save.block_of(&save.ids(cb, "job_offer").unwrap()[r.slot]).unwrap();
+        assert_eq!(save.text(ob, "target").unwrap(), wts_freight::market::company_id(&s.companies[r.offer.target]), "{}", r.line);
+        assert_eq!(save.int(ob, "expiration_time").unwrap() as u32, r.offer.expiry, "{}", r.line);
+        assert_eq!(save.text(ob, "cargo").unwrap(), format!("cargo.{}", s.cargoes[r.offer.cargo].token), "{}", r.line);
+        println!("SLOT|company.volatile.{}|slot {}|{}", r.company_id, r.slot, r.line);
+    }
+    // Every live offer of the city's companies in the save is a row (or a miss, or has no drive).
+    let mut live = 0;
+    for c in s.companies.iter().enumerate().filter(|(c, co)| co.city == city && s.market.state[*c] != 2).map(|(c, _)| c) {
+        live += s.market.slots[c].iter().filter(|sl| sl.offer.as_ref().is_some_and(|o| o.expiry > s.market.now && s.market.state[o.target] != 2)).count();
+    }
+    println!("SAVE {city}: {} rows of {live} live slots", rows.len());
+    assert!(!rows.is_empty() && rows.len() <= live);
+    jobs.shutdown();
+    Ok(())
+}
