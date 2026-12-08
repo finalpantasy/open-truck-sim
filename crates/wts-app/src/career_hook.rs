@@ -5,7 +5,8 @@
 //! its camera about the garage item), and at its end `player.flags` bit 5 and the Garage and Driver Managers
 //! unlock ([`flags`], [`access`] for the save writer).
 //!
-//! `--career-auto` clicks through every screen (for hidden test runs) and takes pictures into `--shots`.
+//! `--career-auto` clicks through every screen (for hidden test runs) and takes pictures into `--shots`;
+//! `--career-deliver-at S` (tests only) books the taken job as delivered after S seconds, without the yard driver.
 //!
 //! Hooks in `play.rs`: `take` (arguments), `begin` (the garage lookup), `frame` (with the HUD overlay), `key`
 //! and `event` (window events), `camera` (the cutscene camera), `shot` (pictures), `holding` (keeps a scripted
@@ -37,6 +38,8 @@ use crate::ui::menu_results::{self, Action, Results, View};
 
 static WANT: AtomicBool = AtomicBool::new(false);
 static AUTO: AtomicBool = AtomicBool::new(false);
+/// Test only (`--career-deliver-at S`): the taken job counts as delivered at this many seconds of play.
+static DELIVER_AT: Mutex<Option<f64>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<Flow>> = Mutex::new(None);
 static INPUT: Mutex<Input> = Mutex::new(Input { cursor: [0.0; 2], click: false, keys: Vec::new(), text: String::new() });
@@ -83,6 +86,9 @@ struct Flow {
     step: u32,
     /// The last intro text was pictured.
     marked: bool,
+    /// The job card while driving (the delivery clears it before the results screen opens).
+    card: Option<crate::ui::route::JobCard>,
+    card_gen: u64,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
@@ -93,6 +99,9 @@ pub fn take(args: &mut Vec<String>) {
     });
     let hq = value("--career").flatten();
     let profile = value("--career-profile").flatten().map(PathBuf::from);
+    if let Some(s) = value("--career-deliver-at").flatten().and_then(|s| s.parse().ok()) && let Ok(mut d) = DELIVER_AT.lock() {
+        *d = Some(s);
+    }
     if let Some(i) = args.iter().position(|a| a == "--career-auto") {
         args.remove(i);
         AUTO.store(true, Ordering::Relaxed);
@@ -100,7 +109,7 @@ pub fn take(args: &mut Vec<String>) {
     let Some(hq) = hq else { return };
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0 };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -109,6 +118,11 @@ pub fn take(args: &mut Vec<String>) {
 /// A screen of the flow is up: the driving keys do not reach the truck.
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Test only: `--career-deliver-at S` has passed (the screens are checked without the yard driver).
+pub fn deliver_now(time_s: f64) -> bool {
+    DELIVER_AT.lock().ok().and_then(|d| *d).is_some_and(|s| time_s >= s)
 }
 
 /// A scripted run keeps going after the delivery until the flow is done (a run that never delivers ends as before).
@@ -210,7 +224,7 @@ fn city_name(vfs: &Vfs, token: &str) -> String {
 }
 
 fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booked) -> Option<Phase> {
-    let card = crate::ui::route::job();
+    let card = f.card.clone();
     let cargo = card.as_ref().map(|c| crate::intro_hook::cargo_name(vfs, &c.cargo)).unwrap_or_default();
     let dest = card.as_ref().map(|c| city_name(vfs, &c.city)).unwrap_or_default();
     let origin = city_name(vfs, &f.hq);
@@ -307,6 +321,12 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
     }
     let Ok(mut state) = STATE.lock() else { return };
     let Some(f) = state.as_mut() else { return };
+    if matches!(f.phase, Phase::Driving) && crate::ui::route::job_generation() != f.card_gen {
+        f.card_gen = crate::ui::route::job_generation();
+        if let Some(c) = crate::ui::route::job() {
+            f.card = Some(c);
+        }
+    }
     if matches!(f.phase, Phase::Driving)
         && let Some(b) = PENDING.lock().ok().and_then(|mut p| p.take())
         && let Some(p) = open_results(vfs, o, r, f, b)

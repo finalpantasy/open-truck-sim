@@ -2122,7 +2122,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 break;
             }
         }
-        if let Some(j) = job.as_mut() { let done = j.progress().0 == wts_freight::delivery::Stage::Delivered; econ_hook::frame(j.econ.as_mut(), done, day.hours()); } // econ hook: a delivery is paid
+        if let Some(j) = job.as_mut() { let done = j.progress().0 == wts_freight::delivery::Stage::Delivered || crate::career_hook::deliver_now(time_s); econ_hook::frame(j.econ.as_mut(), done, day.hours()); } // econ hook: a delivery is paid (career hook: --career-deliver-at, tests)
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
             // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.

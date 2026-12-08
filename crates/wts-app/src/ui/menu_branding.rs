@@ -14,6 +14,8 @@ use wts_render::overlay::Overlay;
 use super::screen::{Fit, Locale, Screen, Templates};
 use super::Assets;
 
+const NAME_TEMPLATE: &str = "ots.branding.name";
+
 /// The logo folder (the only player-logo path the game uses).
 pub const LOGO_DIR: &str = "/material/ui/player_logo";
 /// `limit: 20` of the name box, in characters.
@@ -33,6 +35,21 @@ const BOX_CLOSE: i32 = 20;
 const LIST: [f32; 4] = [161.0, 1297.0, 620.0, 244.0];
 const ITEM: f32 = 186.0;
 const PITCH: f32 = 190.0;
+
+/// The normal look (`n_pml`) of an input-line template of `/ui/template/inputline.sii`, its lines joined.
+pub fn inputline_markup(vfs: &Vfs, name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(&vfs.read("/ui/template/inputline.sii").ok()?).into_owned();
+    n_pml_of(&text, name)
+}
+
+fn n_pml_of(text: &str, name: &str) -> Option<String> {
+    let start = text.find(&format!(": {name} "))?;
+    let rest = &text[start..];
+    let body = &rest[rest.find("n_pml:")? + "n_pml:".len()..];
+    let open = body.find('"')? + 1;
+    let close = body[open..].find('"')?;
+    Some(body[open..open + close].lines().map(str::trim_end).collect::<Vec<_>>().join("\n"))
+}
 
 /// The logo names (`logo_0`), in the folder's listing order, `*empty.mat` skipped.
 pub fn logos(files: &[String]) -> Vec<String> {
@@ -78,6 +95,8 @@ pub struct Branding {
     boxes: Screen,
     locale: Locale,
     pub logos: Vec<String>,
+    /// Each logo's picture: normal and selected.
+    marks: Vec<[super::Markup; 2]>,
     pub logo: Option<usize>,
     pub name: String,
     warning: Option<Refusal>,
@@ -97,15 +116,24 @@ impl Branding {
         // The list loads at once here, so the content shows and "Loading" does not.
         screen.show(LOADING, false);
         screen.show(CONTENT, true);
-        screen.add_text(vfs, &mut assets, &locale, o, r, NAME_TEXT, "txt.normal", &[""], [583.0, 865.0, 690.0, 660.0], 30);
+        // The name box (id 100, look `inp.input0`): our screen loader does not draw input lines, so the look's
+        // normal markup is drawn as a text in the box, the name in its `%s`.
+        let input = inputline_markup(vfs, "inp.input0").unwrap_or_else(|| "<align hstyle=center vstyle=center><font face=/font/normal.font><color value=@@clr_txt@@>%s</font></align>".into());
+        assets.set_template(NAME_TEMPLATE, input.replace("%s", "%0"));
+        screen.add_text(vfs, &mut assets, &locale, o, r, NAME_TEXT, NAME_TEMPLATE, &[""], [575.0, 865.0, 690.0, 660.0], 30);
+        // The logo items (`btn.profile.company`): the template draws the tile; its `<img src=%0>` is drawn here,
+        // because our markup compiler resolves image sources when it compiles.
+        let mut marks = Vec::with_capacity(logos.len());
         for (i, l) in logos.iter().enumerate() {
-            let value = format!("<img src={LOGO_DIR}/{l}.mat width=170 height=170 ka=center>");
-            screen.add_button(vfs, &mut assets, &locale, &templates, o, r, LOGO_BASE + i as i32, "btn.profile.company", &value, logo_box(i), 30);
+            screen.add_button(vfs, &mut assets, &locale, &templates, o, r, LOGO_BASE + i as i32, "btn.profile.company", "", logo_box(i), 30);
+            let normal = assets.compile(vfs, o, r, &format!("<offset hshift=29 vshift=29><img src={LOGO_DIR}/{l}.mat width=128 height=128>"));
+            let selected = assets.compile(vfs, o, r, &format!("<offset hshift=21 vshift=21><img src={LOGO_DIR}/{l}.mat width=144 height=144>"));
+            marks.push([normal, selected]);
         }
         let mut boxes = Screen::load(vfs, "/ui/message_box.sii", &mut assets, &locale, &templates, o, r)?;
         boxes.add_text(vfs, &mut assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
         boxes.add_button(vfs, &mut assets, &locale, &templates, o, r, BOX_OK, "btn.normal", "@@ok@@", [585.0, 855.0, 372.0, 342.0], 30);
-        let mut b = Branding { assets, screen, boxes, locale, logos, logo: None, name: String::new(), warning: None };
+        let mut b = Branding { assets, screen, boxes, locale, logos, marks, logo: None, name: String::new(), warning: None };
         b.sync();
         Ok(b)
     }
@@ -197,6 +225,10 @@ impl Branding {
         o.rect(0.0, 0.0, w, h, [0, 0, 0, 255]);
         let fit = Fit::new((w, h));
         self.screen.draw(o, &self.assets, fit, self.logo.map(|i| LOGO_BASE + i as i32), None);
+        for (i, m) in self.marks.iter().enumerate() {
+            let sel = usize::from(self.logo == Some(i));
+            self.assets.draw(o, &m[sel], &[], fit.rect(logo_box(i)), fit.u, 1.0);
+        }
         if self.warning.is_some() {
             o.rect(0.0, 0.0, w, h, [0, 0, 0, 120]);
             self.boxes.draw(o, &self.assets, fit, Some(BOX_OK), None);
@@ -220,6 +252,13 @@ mod tests {
         assert_eq!(confirm(None, "Acme"), Err(Refusal::NoLogo));
         assert_eq!(confirm(Some(0), "   "), Err(Refusal::NoName));
         assert_eq!(confirm(Some(0), " Acme "), Ok("Acme".to_string()));
+    }
+
+    #[test]
+    fn the_input_line_look_is_read_across_lines() {
+        let text = "ui::inputline_template : inp.other {\n n_pml: \"x\"\n}\nui::inputline_template : inp.input0 {\n\tname: \"Input\"\n\tn_pml: \"<img a>\n<ret><b>%s</b>\"\n\ts_pml: \"y\"\n}";
+        assert_eq!(n_pml_of(text, "inp.input0").as_deref(), Some("<img a>\n<ret><b>%s</b>"));
+        assert_eq!(n_pml_of(text, "inp.none"), None);
     }
 
     #[test]
