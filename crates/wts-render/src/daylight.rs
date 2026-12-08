@@ -210,10 +210,28 @@ pub fn sun_angles(hours: f32) -> (f32, f32) {
 /// read through `load_file`. It was the closest single fit to one measured
 /// 1:00 pm frame (sun and ambient within 4%); its sky is cloudy.
 pub const VARIANT: usize = 5;
-/// Measured in the stock night frame (behaviour spec): the directional light's
-/// diffuse colour is its specular colour over 4.5 once the sun is down. The
-/// file gives one colour for both.
-const NIGHT_DIFFUSE: f32 = 1.0 / 4.5;
+/// Sun elevation (degrees) under which the directional diffuse colour takes the moon-phase factor
+/// (spec render-frame.md 9.2: below -7 degrees, `0.5 (p^10 + p)`).
+const MOON_PHASE_BELOW: f32 = -7.0;
+/// Cap on the mixed fog density when the environment does not keep the raw value (spec render-frame.md 2.5).
+const FOG_DENSITY_CAP: f32 = 0.0018;
+
+/// The night diffuse factor of spec render-frame.md 9.2: `p` is the lit fraction of the moon,
+/// `0.5 (1 - cos(angle between the sun and moon directions))`; the factor is `0.5 (p^10 + p)` while
+/// the sun is under -7 degrees and 1 above. Our moon stands opposite the sun (a full moon, p = 1)
+/// until the game's moon placement is known (run/lanes/re-questions.md).
+pub fn night_diffuse_factor(sun_elevation: f32, sun: Vec3, moon: Vec3) -> f32 {
+    if sun_elevation >= MOON_PHASE_BELOW {
+        return 1.0;
+    }
+    let p = (0.5 * (1.0 - sun.normalize_or_zero().dot(moon.normalize_or_zero()))).clamp(0.0, 1.0);
+    0.5 * (p.powi(10) + p)
+}
+
+/// Geometric mix of two keyframe values (the stock fog density and height gradient, spec 2.5).
+fn mix_geo(a: f32, b: f32, w: f32) -> f32 {
+    if a > 0.0 && b > 0.0 { (a.ln() + (b.ln() - a.ln()) * w).exp() } else { a + (b - a) * w }
+}
 /// Adapted exposure multiplier for `level.powf(0.68)`: keeps 1:00 pm near 0.165.
 const ADAPT_K: f32 = 5.9;
 /// Sun elevation under which lamps are on when `def/env_data.sii` cannot be read.
@@ -246,6 +264,10 @@ pub struct Daylight {
     /// Added to the ambient light on surfaces at night, in place of street lamp pools.
     pub lamp_fill: [f32; 3],
     pub grade: Grade,
+    /// The tone curve built from the mixed `contrast` and `shoulder_length` (spec render-frame.md 2.7).
+    pub tone: crate::tone::ToneCurve,
+    /// `target_gray`, mixed by sun elevation: the stock exposure is the metered scale times this (spec 2.7).
+    pub target_gray: f32,
 }
 
 /// What the climate file says about exposure and colour after the light is worked out.
@@ -291,8 +313,9 @@ impl Daylight {
         // The light never comes from under 8 degrees: shadows there stretch without end.
         let light_dir = if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
         let specular = mix3("specular");
-        // The 4.5 comes in over the first four degrees under the horizon.
-        let sun_color = scale(mix3("diffuse"), 1.0 + (NIGHT_DIFFUSE - 1.0) * (-el / 4.0).clamp(0.0, 1.0));
+        // The file's diffuse mixed by elevation, then the moon-phase factor once the sun is under -7 degrees.
+        let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), dir(az + 180.0, -el)));
+        let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], w));
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let sky = mix3("sky_color");
@@ -322,7 +345,7 @@ impl Daylight {
             ambient,
             fog: mix3("fog_color"),
             fog_sun: mix3("fog_color2"),
-            fog_curve: [mix1("fog_offset"), mix1("fog_density"), FOG_HEIGHT_OFFSET, mix1("fog_vgradient")],
+            fog_curve: [mix1("fog_offset"), mix_geo1("fog_density").min(FOG_DENSITY_CAP), FOG_HEIGHT_OFFSET, mix_geo1("fog_vgradient")],
             exposure,
             night,
             disc: scale(mix3("sun_color"), 0.6),
@@ -335,6 +358,8 @@ impl Daylight {
                 adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
                 saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
             },
+            tone: if mix1("shoulder_length") > 0.0 { crate::tone::ToneCurve::build(mix1("contrast"), mix1("shoulder_length")) } else { crate::tone::ToneCurve::day() },
+            target_gray: gray,
         }
     }
 }

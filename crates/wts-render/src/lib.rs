@@ -40,6 +40,7 @@ pub mod ctx;
 pub mod glass_drops;
 pub mod gpu_types;
 pub mod meter;
+pub mod tone;
 pub mod occlusion;
 pub mod overlay;
 pub mod scene;
@@ -2540,6 +2541,7 @@ impl Renderer {
             ao_info: [0; 4],
             ao_cam: [[0.0; 4]; 3],
             ao_apply: ssao::AO_APPLY,
+            tone: self.tone_curve().rows(),
         }
     }
 
@@ -2580,15 +2582,22 @@ impl Renderer {
         }
     }
 
-    /// The exposure of the coming frame: the hour's own value, moved towards what the meter asks
-    /// for inside the game file's bounds by day (meter.rs). Env `WTS_EXPOSURE` overrides it.
+    /// The tone curve of the coming frame: the hour's (`tone.rs`), or the day capture's without a clock.
+    fn tone_curve(&self) -> tone::ToneCurve {
+        self.daylight.map_or_else(tone::ToneCurve::day, |d| d.tone)
+    }
+
+    /// The exposure of the coming frame. By default the stock metering (meter.rs `spec`, spec render-frame.md
+    /// 2.7): the adapted scale times the hour's `target_gray` (0.2645 at 1:00 pm, 0.18 at night).
+    /// `WTS_METER=fit` keeps our earlier fit (the hour's own value moved towards the fitted meter inside the
+    /// file's bounds), `WTS_METER=0` the hour's own value. Env `WTS_EXPOSURE` overrides all.
     fn exposure_now(&self) -> f32 {
         if let Some(e) = exposure_override() {
             return e;
         }
         if meter_spec() {
-            if let (_, Some(e)) = self.meter.spec() {
-                return e;
+            if let Some(a) = self.meter.spec_adapted() {
+                return a * self.daylight.map_or(meter::spec::SCALE, |d| d.target_gray);
             }
         }
         let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
@@ -2827,7 +2836,8 @@ impl Renderer {
             self.trim_arenas()?;
         }
         let adapt = self.grade().adapt;
-        self.meter.read(self.exposure_used, adapt);
+        let curve = self.tone_curve();
+        self.meter.read(self.exposure_used, adapt, &curve);
         if let Some(path) = std::env::var_os("WTS_SSAO_DUMP") {
             let at = std::env::var("WTS_SSAO_DUMP_FRAME").ok().and_then(|v| v.parse::<u32>().ok());
             if at.is_none_or(|n| n == self.ssao.frames()) {
@@ -3070,10 +3080,10 @@ fn saturation_from_file() -> bool {
     *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
 }
 
-/// `WTS_METER=spec`: the stock metering of the exposure spec (meter.rs `spec`) instead of our fit.
+/// The stock metering of the exposure spec (meter.rs `spec`), unless `WTS_METER` is `fit` (our earlier fit) or `0`.
 fn meter_spec() -> bool {
     static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("WTS_METER").is_ok_and(|v| v.trim() == "spec"))
+    *M.get_or_init(|| std::env::var("WTS_METER").map_or(true, |v| !matches!(v.trim(), "fit" | "0")))
 }
 
 fn meter_on() -> bool {
@@ -3099,6 +3109,8 @@ fn fixed_day(sun: Vec3) -> daylight::Daylight {
         stars: 0.0,
         lamp_fill: [0.0; 3],
         grade: daylight::Grade::default(),
+        tone: crate::tone::ToneCurve::day(),
+        target_gray: crate::meter::spec::SCALE,
     }
 }
 

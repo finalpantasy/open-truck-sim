@@ -273,6 +273,8 @@ pub struct Frame {
     pub ao_cam: [[f32; 4]; 3],
     /// `deferred_param_ao_apply_params`: power, direction strength, reflection strength, floor.
     pub ao_apply: [f32; 4],
+    /// The tone curve (`tone.rs`, spec render-frame.md 2.7): (xt, xb, xs, xe), (black, yb, ys, white), (slope, toe exponent, shoulder exponent, -).
+    pub tone: [[f32; 4]; 3],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
@@ -313,7 +315,7 @@ mod tests {
         assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 4 + 16 * 4 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5 + 16 * 3);
     }
 
     #[test]

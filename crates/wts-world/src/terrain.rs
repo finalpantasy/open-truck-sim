@@ -212,8 +212,8 @@ impl QuadWord {
 /// What one stored cell draws with: the material key and the vertex colour of its corners V0..V3.
 ///
 /// Key: A's `.mat` when no corner takes B or A = B, B's when all four do, else the generated two-layer pair
-/// `A+B` (`wts_render::scene::ground_pair`), per format-unknowns answers (b). Vertex colour: rgb = the corner's
-/// palette colour, linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
+/// `A+B` (`wts_render::scene::ground_pair`), per format-unknowns answers (b). Vertex colour: rgb = palette entry 0 (the same for all four corners),
+/// linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
 /// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
 /// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
 pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
@@ -234,7 +234,9 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
     };
     let cols = w.colors();
     let col = std::array::from_fn(|k| {
-        let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
+        // The ground builder reads palette entry 0 only: one constant tint for every corner (spec terrain-vertex-colour.md 7).
+        let _ = cols[k];
+        let c = colors.first().copied().unwrap_or(0x00ff_ffff);
         [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
     });
     (key, col)
@@ -671,8 +673,10 @@ mod tests {
         let (key, col) = cell_paint(q, true, &mats, &pal);
         assert_eq!(key, "/m/a.mat+/m/b.mat");
         assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
-        assert_eq!(col[0][..3], [128, 128, 128]);
-        assert!(col[1][0] > col[1][1] && col[1][1] == col[1][2], "{:?}", col[1]);
+        // Every corner takes palette entry 0 (here white), whatever colour index its nibble holds.
+        assert!(col.iter().all(|c| c[..3] == [128, 128, 128]), "{col:?}");
+        let (_, pink) = cell_paint(q, true, &mats, &[0x00ca_caec, 0x00ff_ffff]);
+        assert!(pink.iter().all(|c| c[..3] == pink[0][..3] && c[0] > c[1] && c[1] == c[2]), "{pink:?}");
         // Mode off: one flag gives all four corners B, so the cell is plain B.
         let (key, col) = cell_paint(0x210, false, &mats, &pal);
         assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));

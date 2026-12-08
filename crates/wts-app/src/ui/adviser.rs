@@ -115,6 +115,11 @@ pub struct Adviser {
     rest_bar: f32,
     /// The damage row: left of the percent text (5012), the gap to its bar, and where the truck's bar ends, design units.
     damage_row: [f32; 3],
+    /// HUD lane (hud_stock.rs): the three damage bars (truck, trailer, cargo) with their hit animation, the dial's
+    /// tick step and label divisor, and `clr_sel` for the bars' amber layer.
+    bars: [crate::hud_stock::DamageBar; 3],
+    dial_step: [f32; 2],
+    sel: [u8; 4],
 }
 
 /// The job card's texts for one setting of the card (`route::job_generation`).
@@ -134,7 +139,7 @@ impl CardText {
         let mut pay = String::new();
         // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
         super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
-        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: super::route::mass_text(c.mass_kg, metric), pay, dest: format!("{}, {}", super::route::cargo_name(&c.city), c.company) }
+        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: format!("{}, {}", super::route::cargo_name(&c.city), c.company) }
     }
 }
 
@@ -237,6 +242,10 @@ impl Adviser {
                             let text = if template == "txt.adviser.finances" && !text.contains("%1") {
                                 fixed = format!("{text}<offset vshift=1><align hstyle=right vstyle=center>%1</align>");
                                 fixed.as_str()
+                            } else if e.id == 7031 {
+                                // HUD lane (hud-driving.md 2.3): the job's time line is white or red; the colour goes in as %1.
+                                fixed = text.replace("@@clr_txt@@", "%1");
+                                fixed.as_str()
                             } else {
                                 text
                             };
@@ -250,7 +259,8 @@ impl Adviser {
                     }
                     "ui::text" => match e.unit.get("text") {
                         // The pump icon beside the fuel bar: the script holds its low-fuel look (red); with fuel in the tank stock shows it in the text color.
-                        Some(text) if e.id == 2406 => Kind::Text(assets.compile(vfs, o, r, &text.replace("@@clr_red@@", "@@clr_txt@@")), Vec::new()),
+                        // HUD lane (hud-driving.md 2.8): always shown, `clr_white`, `clr_red` with the warning: the colour is %0.
+                        Some(text) if e.id == 2406 => Kind::Text(assets.compile(vfs, o, r, &text.replace("@@clr_red@@", "%0")), Vec::new()),
                         Some(text) if !text.is_empty() => Kind::Text(assets.compile(vfs, o, r, &text.to_string()), Vec::new()),
                         _ => continue,
                     },
@@ -300,8 +310,12 @@ impl Adviser {
         let font_normal = assets.load_font(vfs, o, r, "/font/normal.font");
         let font_small = assets.load_font(vfs, o, r, "/font/small.font");
         // Full scale: the engine limit rounded up to the next 1000 rpm (specs/hud-driving.md 3).
-        let rpm_scale = adviser_parity::rpm_dial_scale(rpm_limit);
-        Ok(Adviser { assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+        let (step, rpm_scale, divisor) = crate::hud_stock::dial(rpm_limit); // HUD lane: dial steps (hud-driving.md 3)
+        let sel = assets.color("@@clr_sel@@").unwrap_or([250, 176, 3, 255]);
+        Ok(Adviser {
+            bars: Default::default(),
+            dial_step: [step, divisor],
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -374,33 +388,55 @@ impl Adviser {
                 let e = &graph.edges[hit.edge as usize];
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
                 if kph > 0.0 {
-                    self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
+                    // HUD lane (hud-driving.md 2.6): m/s x 3.6 x unit factor, half up.
+                    self.limit = crate::hud_stock::display_speed(kph / 3.6, crate::hud_stock::unit_factor(self.metric));
                 }
             }
         }
 
         // The texts this frame, formatted on the stack.
         let (mut speed, mut limit, mut clock, mut gear): (TextBuf<8>, TextBuf<8>, TextBuf<24>, TextBuf<8>) = (TextBuf::new(), TextBuf::new(), TextBuf::new(), TextBuf::new());
-        let (factor, unit) = if self.metric { (3.6, "km/h") } else { (2.236_936, "mph") };
-        let _ = write!(speed, "{:.0}", (f64::from(s.speed) * factor).abs());
+        // HUD lane (hud_stock.rs, specs/hud-driving.md 2.5 to 2.10): speed, limit, colour, clock, gear, fuel, rest, damage.
+        use crate::hud_stock as hs;
+        let unit = if self.metric { "km/h" } else { "mph" };
+        let factor = hs::unit_factor(self.metric);
+        let shown_speed = hs::display_speed(s.speed, factor);
+        let _ = write!(speed, "{shown_speed}");
         let _ = write!(limit, "{}", self.limit);
-        adviser_parity::format_clock(&mut clock, day, hours, self.metric);
-        // The zone abbreviation of the state under the truck (specs/hud-driving.md 2.5); stock shows it with `g_time_zones` on.
-        if let Some(zone) = self.zones.get(&self.country) {
-            let _ = write!(clock, " {zone}");
-        }
-        match s.gear {
-            g if g < 0 => drop(gear.write_str("R")),
-            0 => drop(gear.write_str("N")),
-            g => drop(write!(gear, "D{g}")),
-        }
+        let mut speed_hex: TextBuf<8> = TextBuf::new();
+        hs::write_abgr(&mut speed_hex, hs::speed_colour(shown_speed, (self.limit > 0).then_some(self.limit), hs::SPEED_WARNING, factor));
+        let now_min = (u64::from(day) * 1440 + ((hours.rem_euclid(24.0) * 60.0 + 1e-4) as u64).min(1439)) % 10_080;
+        let zone = self.zones.get(&self.country).map(String::as_str);
+        // The zone offset is not loaded: with `g_time_zones` 0 (fresh profile) it is not used.
+        hs::write_clock(&mut clock, hs::local_minutes(now_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
+        let (reverse, crawl_f, crawl_r) = hs::feed::gearbox_now();
+        hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::AUTO_PREFIX);
+        let (fuel_v, fuel_warn) = hs::feed::fuel_now().unwrap_or((1.0, false));
+        let mut fuel_text: TextBuf<16> = TextBuf::new();
+        let _ = write!(fuel_text, "{fuel_v}");
+        let fuel_color = if fuel_warn { "@@clr_red@@" } else { "@@clr_white@@" };
         let parking = s.flags & 2 != 0 || self.lamp_test;
-        // Status (ui/status.rs): the balance, and the time to the mandatory break on the advisor's clock.
+        // Status (ui/status.rs): the balance, and the time to the mandatory break on the advisor's clock; the rules
+        // hook's fatigue and break minutes replace it once it runs.
         self.rest.tick(day, hours);
         let (mut money, mut rest_left): (TextBuf<24>, TextBuf<12>) = (TextBuf::new(), TextBuf::new());
         super::status::money(&mut money, self.metric);
-        self.rest.text(&mut rest_left);
-        let rest_color = if self.rest.spent() { "@@clr_red@@" } else { "@@clr_white@@" };
+        let (fatigue_fill, fatigue_red, break_red) = match hs::feed::fatigue_now() {
+            Some((x, y)) => {
+                let (fill, red) = hs::fatigue(x);
+                (fill, red, hs::write_break(&mut rest_left, i64::from(y)))
+            }
+            None => (self.rest.fraction(), self.rest.spent(), hs::write_break(&mut rest_left, self.rest.left_min().round() as i64)),
+        };
+        let red = "@@clr_red@@";
+        let (fatigue_color, break_icon, break_text) = (if fatigue_red { red } else { "@@clr_white@@" }, if break_red { red } else { "@@clr_white@@" }, if break_red { red } else { "@@clr_txt@@" });
+        // Damage: truck, trailer, cargo as truncated percents, with the bars' hit animation.
+        let damage = hs::feed::damage_now().unwrap_or([0.0; 3]);
+        let mut percents: [TextBuf<8>; 3] = [TextBuf::new(), TextBuf::new(), TextBuf::new()];
+        for i in 0..3 {
+            self.bars[i].frame(hs::damage_percent(damage[i]), dt as f32);
+            let _ = write!(percents[i], "{}%", self.bars[i].value);
+        }
 
         // Freight hook (ui/route.rs): with a job's route up, the destination row shows and the map makes room for it.
         let mut route_row: TextBuf<64> = TextBuf::new();
@@ -413,22 +449,21 @@ impl Adviser {
         let mut week: TextBuf<32> = TextBuf::new();
         super::status::week(&mut week, self.metric);
         let mut strip: TextBuf<96> = TextBuf::new();
-        if let Some((left_h, dist, unit)) = eta {
-            let mut at: TextBuf<24> = TextBuf::new();
-            let total = f64::from(day) * 24.0 + f64::from(hours) + left_h;
-            adviser_parity::format_clock(&mut at, (total / 24.0) as u32, (total % 24.0) as f32, self.metric);
-            let _ = strip.write_str(at.as_str());
-            if let Some(z) = self.zones.get(&self.country) {
-                let _ = write!(strip, " {z}");
-            }
-            let _ = strip.write_str(": ");
-            super::route::write_duration(&mut strip, left_h);
-            let _ = write!(strip, ": {dist:.0} {unit}");
+        // HUD lane (hud-driving.md 2.4): "<arrival clock>; <time left>; <distance>", minutes and distance half up.
+        if let Some((left_h, dist, unit)) = eta.filter(|_| hs::strip_shown(true, hs::GPS_NAVIGATION, hs::ETA_MODE)) {
+            let left_min = hs::round_minutes(left_h * 3600.0);
+            hs::write_clock(&mut strip, hs::local_minutes(now_min + left_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
+            let _ = strip.write_str(hs::STRIP_SEPARATOR);
+            hs::write_minutes(&mut strip, left_min);
+            let _ = write!(strip, "{}{} {unit}", hs::STRIP_SEPARATOR, (dist.max(0.0) + 0.5).floor() as u64);
         }
         let (c_name, c_mass, c_pay, c_dest) = (&self.card.name, &self.card.mass, &self.card.pay, &self.card.dest);
+        // The card's time line is the job's own signed minutes to the deadline (2.3), not the route's ETA: none until the
+        // job lane hands it in.
         let mut c_time: TextBuf<24> = TextBuf::new();
-        if let Some(e) = eta.filter(|_| job_on) {
-            super::route::write_duration(&mut c_time, e.0);
+        let mut c_color: TextBuf<8> = TextBuf::new();
+        if let Some(m) = hs::feed::job_minutes_now().filter(|_| job_on) {
+            hs::write_abgr(&mut c_color, hs::write_job_time(&mut c_time, i64::from(m)));
         }
         if let Some((open, center, scale)) = super::route::take_map() {
             self.world.show(open, center, scale);
@@ -454,7 +489,7 @@ impl Adviser {
                     rect[2] = self.damage_row[2] * u + shift - rect[0];
                 }
                 // The fatigue bar's white part is as long as the time left.
-                1104 => rect[2] = self.rest_bar * u * self.rest.fraction(),
+                1104 => rect[2] = self.rest_bar * u * fatigue_fill,
                 _ => {}
             }
             if item.widget == Widget::Lamps {
@@ -478,19 +513,20 @@ impl Adviser {
                     self.map.mini(o, rect, s.position, forward, self.zoom_step, u, self.arrow.as_ref());
                 }
                 Kind::Text(markup, own) => {
-                    let white = "@@clr_white@@";
                     let mut args: [&str; 4] = [""; 4];
                     for (i, v) in own.iter().take(4).enumerate() {
                         args[i] = v.as_str();
                     }
                     match item.id {
-                        1301 | 2301 => args = [speed.as_str(), unit, white, ""],
+                        1301 | 2301 => args = [speed.as_str(), unit, speed_hex.as_str(), ""],
                         1302 if self.limit == 0 => continue,
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
                         4020 => args = [money.as_str(), week.as_str(), "", ""],
-                        1108 | 1107 => args[0] = rest_color,
-                        1106 => args = [rest_left.as_str(), rest_color, "", ""],
+                        1108 => args[0] = fatigue_color,
+                        1107 => args[0] = break_icon,
+                        1106 => args = [rest_left.as_str(), break_text, "", ""],
+                        5012 | 5022 | 5032 => args[0] = percents[((item.id - 5012) / 10) as usize].as_str(),
                         1401 => args[0] = "F5",
                         1200 if !has_route => continue,
                         1200 if !strip.as_str().is_empty() => args[0] = strip.as_str(),
@@ -500,9 +536,10 @@ impl Adviser {
                         7013 => args[1] = c_pay.as_str(),
                         7021 => args[0] = c_dest.as_str(),
                         7031 if c_time.as_str().is_empty() => continue,
-                        7031 => args[0] = c_time.as_str(),
+                        7031 => args = [c_time.as_str(), c_color.as_str(), "", ""],
                         2302 => args[0] = gear.as_str(),
-                        2403 => args = ["1.0", white, "", ""],
+                        2403 => args = [fuel_text.as_str(), fuel_color, "", ""],
+                        2406 => args[0] = fuel_color,
                         _ => {}
                     }
                     let markup = match (&self.job_icon, item.id) {
@@ -510,6 +547,12 @@ impl Adviser {
                         _ => markup,
                     };
                     assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
+                    // The damage bars' amber (new value) and red (shown value) layers over the grey track (2.2).
+                    if let 5014 | 5024 | 5034 = item.id {
+                        let (amber, red) = self.bars[((item.id - 5014) / 10) as usize].layers();
+                        o.rect(rect[0], rect[1], (rect[2] * amber).round(), rect[3], self.sel);
+                        o.rect(rect[0], rect[1], (rect[2] * red).round(), rect[3], super::super::hud_stock::RED);
+                    }
                 }
                 Kind::Lamp(off, on) => {
                     // The low beam from the light switch; turn signals and the high beam from `truck_lights.rs`.
@@ -532,12 +575,12 @@ impl Adviser {
                         }
                         if let Some(font) = self.font_small.map(|f| assets.font(f)) {
                             let mut text: TextBuf<4> = TextBuf::new();
-                            let _ = write!(text, "{:.0}", mark / 100.0);
+                            let _ = write!(text, "{:.0}", mark / self.dial_step[1]);
                             let px = font.scale * u;
                             let at = adviser_parity::dial_label_origin(pivot, a, radius, font.width(px, text.as_str()), font.ascent * px);
                             font.draw(o, at[0], at[1], px, self.dial_color, text.as_str());
                         }
-                        mark += 500.0;
+                        mark += self.dial_step[0];
                     }
                     needle(o, img, pivot, *reference, angle(s.rpm), u);
                 }

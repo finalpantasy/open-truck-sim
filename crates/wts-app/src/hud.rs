@@ -280,8 +280,9 @@ impl Hud {
                 None
             }
         };
-        // The bar ends at the engine's limit rounded up to 500 rpm.
-        let rpm_scale = crate::ui::adviser_parity::rpm_dial_scale(rpm_limit);
+        // The bar ends where stock's dial does (specs/hud-driving.md 3).
+        let rpm_scale = crate::hud_stock::dial(rpm_limit).1;
+        crate::hud_stock::feed::gearbox(spec.gearbox.reverse.len() as u32, 0, 0);
         Hud {
             inner: Some(Inner {
                 overlay,

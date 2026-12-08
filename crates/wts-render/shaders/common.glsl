@@ -134,6 +134,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     uvec4 ao_info;        // x: 1 when the camera passes read the SSAO texture (src/ssao.rs)
     vec4 ao_cam[3];       // camera right, up, forward in world axes
     vec4 ao_apply;        // SSAO constants: power, direction strength, reflection strength, floor
+    vec4 tone[3];         // tone curve (src/tone.rs): (xt, xb, xs, xe), (black, yb, ys, white), (slope, toe exp, shoulder exp, -)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -445,8 +446,8 @@ vec3 env_vehicle(vec3 dir, bool soft) {
 
 // Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's
 // tone curve, from our behaviour spec of its day frame. It works on the luminance of the
-// exposed colour in log2 steps (toe, straight middle of slope 1.2376, shoulder reaching
-// white at 11.52) and scales the colour by the result, so hue is kept.
+// exposed colour in log2 steps (toe, straight middle, shoulder reaching white at 11.52; built
+// per hour from the climate file in src/tone.rs) and scales the colour by the result, so hue is kept.
 // The ID view (`F.flags.y == 17`): the linear colour the sRGB target stores as exactly the bytes `b`.
 vec3 id_bytes(uvec3 b) {
     vec3 s = vec3(b) / 255.0;
@@ -459,10 +460,13 @@ vec3 tonemap(vec3 c) {
     c *= F.sun_color.w;
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     if (lum <= 1e-8) return vec3(0.0);
+    // The curve of this hour (src/tone.rs, spec render-frame.md 2.7): toe, middle line of slope 2^contrast through
+    // the 0.18 anchor, shoulder to white at 11.52; toe and shoulder slopes equal the middle's where they join.
     float x = log2(lum), y;
-    if (x < -10.404) y = pow(max(x + 17.288, 0.0), 1.704) * exp2(-2.420) - 17.288;
-    else if (x <= -1.512) y = 1.2376 * (x + 10.404) - 12.288;
-    else y = -pow(max(3.526 - x, 0.0), 4.858) * exp2(-10.973);
+    vec4 tx = F.tone[0], ty = F.tone[1], tk = F.tone[2];
+    if (x < tx.y && tk.y > 0.0) y = ty.x + (ty.y - ty.x) * pow(max(x - tx.x, 0.0) / (tx.y - tx.x), tk.y);
+    else if (x > tx.z && tk.z > 0.0) y = ty.w - (ty.w - ty.z) * pow(max(tx.w - x, 0.0) / (tx.w - tx.z), tk.z);
+    else y = min(ty.y + tk.x * (x - tx.y), ty.w);
     // `color_saturation` of the climate file (F.sky_amb.w), round the shown luminance.
     float shown = exp2(y);
     // Hue handling (behaviour spec effects/tonemap.md 3, peak W = 1): where scaling the colour to the shown luminance

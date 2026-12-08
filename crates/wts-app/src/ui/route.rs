@@ -349,20 +349,6 @@ pub fn eta() -> Option<(f64, f64, &'static str)> {
     SHOWN.lock().ok().and_then(|g| g.as_ref().map(|s| s.left))
 }
 
-/// "5 h 21 min": hours omitted below one (the game's `hours_short` and `minutes_short`).
-#[cfg(test)]
-pub fn duration_text(hours: f64) -> String {
-    let mut s = String::new();
-    write_duration(&mut s, hours);
-    s
-}
-
-/// [`duration_text`] into any writer (a `TextBuf` in the frame: no allocation).
-pub fn write_duration<W: Write>(out: &mut W, hours: f64) {
-    let minutes = (hours * 60.0).round().max(0.0) as u64;
-    let _ = if minutes >= 60 { write!(out, "{} h {} min", minutes / 60, minutes % 60) } else { write!(out, "{minutes} min") };
-}
-
 /// A cargo token as a name: `clothes` to `Clothes`, `hay_bales` to `Hay bales`. PLACEHOLDER: the game's own display
 /// names live in its locale files, which are not read yet.
 pub fn cargo_name(token: &str) -> String {
@@ -373,32 +359,12 @@ pub fn cargo_name(token: &str) -> String {
     s
 }
 
-/// The cargo's mass as the card writes it: pounds with grouping in the US, whole tonnes with metric units.
-pub fn mass_text(kg: f32, metric: bool) -> String {
-    if metric {
-        format!("{} t", (kg / 1000.0).round() as i64)
-    } else {
-        let mut s = String::new();
-        super::status::amount(&mut s, (f64::from(kg) * 2.204_622_6).round() as i64, "");
-        format!("{s} lb")
-    }
-}
-
 #[cfg(test)]
 mod card_tests {
     use super::*;
 
     #[test]
-    fn durations_follow_the_games_short_form() {
-        assert_eq!(duration_text(5.0 + 21.0 / 60.0), "5 h 21 min");
-        assert_eq!(duration_text(0.5), "30 min");
-        assert_eq!(duration_text(66.0 + 35.0 / 60.0), "66 h 35 min");
-    }
-
-    #[test]
     fn mass_and_names() {
-        assert_eq!(mass_text(19_958.0, false), "44,000 lb");
-        assert_eq!(mass_text(9_000.0, true), "9 t");
         assert_eq!(cargo_name("hay_bales"), "Hay bales");
     }
 }

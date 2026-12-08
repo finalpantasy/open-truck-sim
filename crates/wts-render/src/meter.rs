@@ -107,14 +107,14 @@ impl Meter {
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
     /// `speeds`: shares per second when the picture gets brighter and darker.
-    pub fn read(&mut self, exposure: f32, speeds: [f32; 2]) {
+    pub fn read(&mut self, exposure: f32, speeds: [f32; 2], curve: &crate::tone::ToneCurve) {
         let n = (GRID.0 * GRID.1) as usize;
         let mut sum = 0.0f32;
         for i in 0..n {
             let px = &self.buf.mapped()[i * 4..i * 4 + 3];
             let (r, g, b) = (px[0] as usize, px[1] as usize, px[2] as usize);
             let shown = 0.2126 * self.to_lin[r] + 0.7152 * self.to_lin[g] + 0.0722 * self.to_lin[b];
-            sum += (untone(shown) / exposure.max(1e-6)).max(1e-5).ln();
+            sum += (untone(shown, curve) / exposure.max(1e-6)).max(1e-5).ln();
         }
         let seen = sum / n as f32;
         self.ln_seen = seen;
@@ -125,7 +125,7 @@ impl Meter {
         self.spec_target = spec::target((0..n).map(|i| {
             let px = &mapped[i * 4..i * 4 + 3];
             let shown = 0.2126 * to_lin[px[0] as usize] + 0.7152 * to_lin[px[1] as usize] + 0.0722 * to_lin[px[2] as usize];
-            untone(shown) / exposure.max(1e-6)
+            untone(shown, curve) / exposure.max(1e-6)
         }));
         self.spec_adapted = Some(match self.spec_adapted {
             Some(a) if !self.snap => {
@@ -148,6 +148,11 @@ impl Meter {
         self.ln_seen.exp()
     }
 
+    /// Stock metering: the adapted scale (before `target_gray`); `None` before the first reading.
+    pub fn spec_adapted(&self) -> Option<f32> {
+        self.spec_adapted
+    }
+
     /// Stock metering (module `spec`): last target scale, and the exposure it gives (adapted * SCALE).
     pub fn spec(&self) -> (f32, Option<f32>) {
         (self.spec_target, self.spec_adapted.map(|a| a * spec::SCALE))
@@ -161,19 +166,11 @@ impl Meter {
 
 /// The tone curve of `common.glsl` (`tonemap`) undone: shown luminance (display-linear) to
 /// exposed scene luminance. White comes back as the curve's white point.
-pub fn untone(shown: f32) -> f32 {
+pub fn untone(shown: f32, curve: &crate::tone::ToneCurve) -> f32 {
     if shown <= 1e-7 {
         return 0.0;
     }
-    let y = shown.min(1.0).log2();
-    let x = if y < -12.288 {
-        ((y + 17.288).max(0.0) / (-2.420f32).exp2()).powf(1.0 / 1.704) - 17.288
-    } else if y <= -1.2835 {
-        (y + 12.288) / 1.2376 - 10.404
-    } else {
-        3.526 - (-y * 10.973f32.exp2()).max(0.0).powf(1.0 / 4.858)
-    };
-    x.exp2()
+    curve.x(shown.min(1.0).log2()).exp2()
 }
 
 #[cfg(test)]
@@ -196,7 +193,7 @@ mod tests {
     #[test]
     fn untone_undoes_the_tone_curve() {
         for lum in [0.0005f32, 0.004, 0.03, 0.18, 0.35, 0.8, 2.0, 6.0] {
-            let back = untone(tone(lum));
+            let back = untone(tone(lum), &crate::tone::ToneCurve::day());
             assert!((back / lum - 1.0).abs() < 0.02, "{lum} came back as {back}");
         }
     }

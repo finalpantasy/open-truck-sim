@@ -2,24 +2,12 @@
 //! (`docs/ui.md`, matching `/ui/adviser_gps.sii` and `/ui/adviser_tachometer.sii`
 //! against stock screenshots under `A:/dev/wts-parity/`).
 
-use std::fmt::Write;
-
-use wts_render::overlay::TextBuf;
-
 use super::Script;
 
 /// Base opacity for `FF1E1E1E` UI panels, measured on stock ATS crops (`stock-gps.png`:
 /// road `[134, 129, 123]` -> panel `[68, 65, 61]`, `a ~ 0.635..0.667`; `stock-2200-gps.png`:
 /// `[66, 57, 36]` -> `[43, 39, 32]`, `a ~ 0.639..0.667`; mean `0.651` -> `166 / 255`).
 pub const MEASURED_PANEL_ALPHA: u8 = 166;
-
-/// Full scale of the dial: the engine rpm limit rounded up to the next 1000 (specs/hud-driving.md 3): 1900 and 2000 give
-/// 0 to 20 (labels in hundreds, ticks every 500), 2080, 2100 and 2200 give 0 to 30. Replaces an earlier fit to one
-/// stock picture that rounded to 500.
-pub fn rpm_dial_scale(rpm_limit: f32) -> f32 {
-    let clamped = rpm_limit.max(500.0);
-    ((clamped - 1e-3) / 1000.0).ceil() * 1000.0
-}
 
 /// Dial tick gauge geometry parsed from `id: 2110` in `/ui/adviser_tachometer.sii`.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,53 +105,9 @@ impl AdvisorClock {
     }
 }
 
-/// Formats Route Advisor day + time (`"Mon 1:00 pm"` in ATS, `"Mon 13:00"` in ETS2).
-pub fn format_clock(out: &mut TextBuf<24>, day: u32, hours: f32, metric: bool) {
-    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let minutes = (hours.rem_euclid(24.0) * 60.0 + 1e-4) as u32 % 1440;
-    let (h, m) = (minutes / 60, minutes % 60);
-    let d_name = DAYS[(day % 7) as usize];
-    if metric {
-        let _ = write!(out, "{d_name} {h:02}:{m:02}");
-    } else {
-        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-        let ampm = if h < 12 { "am" } else { "pm" };
-        let _ = write!(out, "{d_name} {h12}:{m:02} {ampm}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rpm_scale_rounds_up_to_1000() {
-        assert_eq!(rpm_dial_scale(2000.0), 2000.0);
-        assert_eq!(rpm_dial_scale(2100.0), 3000.0);
-        assert_eq!(rpm_dial_scale(2080.0), 3000.0);
-        assert_eq!(rpm_dial_scale(2200.0), 3000.0);
-        assert_eq!(rpm_dial_scale(1800.0), 2000.0);
-        assert_eq!(rpm_dial_scale(300.0), 1000.0);
-    }
-
-    #[test]
-    fn clock_formats_ats_12h_and_ets2_24h() {
-        let mut b = TextBuf::new();
-        format_clock(&mut b, 0, 13.0, false);
-        assert_eq!(b.as_str(), "Mon 1:00 pm");
-        b.clear();
-        format_clock(&mut b, 0, 12.999999, false);
-        assert_eq!(b.as_str(), "Mon 1:00 pm");
-        b.clear();
-        format_clock(&mut b, 1, 0.0, false);
-        assert_eq!(b.as_str(), "Tue 12:00 am");
-        b.clear();
-        format_clock(&mut b, 1, 13.0, true);
-        assert_eq!(b.as_str(), "Tue 13:00");
-        b.clear();
-        format_clock(&mut b, 6, 23.5, true);
-        assert_eq!(b.as_str(), "Sun 23:30");
-    }
 
     #[test]
     fn clock_advances_at_game_scale_when_world_clock_is_fixed_and_rolls_day() {

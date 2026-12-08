@@ -13,6 +13,7 @@
 //! stock frame of a rested driver reads "14 h", one of a spent driver a red "0 min", and the
 //! script's own sample is "58 min".
 
+#[cfg(test)]
 use std::fmt::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -116,6 +117,7 @@ impl Rest {
         self.left_min() < 0.5
     }
 
+    #[cfg(test)] // the advisor writes it through hud_stock::write_break now
     /// The time left as the advisor writes it: whole hours from an hour up, minutes under it.
     pub fn text(&self, out: &mut TextBuf<12>) {
         let left = self.left_min();
