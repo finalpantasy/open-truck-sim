@@ -28,6 +28,8 @@ pub const MOVER_SETS: usize = 2;
 
 pub(crate) struct Set {
     chunk: Option<ChunkId>,
+    /// A chunk that will replace `chunk` once it is on the GPU ([`Renderer::replace_movers_in`]).
+    pending: Option<ChunkId>,
     buf: Option<Buf>,
     /// Position relative to the origin, largest scale, basis columns.
     locals: Vec<(Vec3, f32, Mat3)>,
@@ -36,7 +38,7 @@ pub(crate) struct Set {
 
 impl Default for Set {
     fn default() -> Self {
-        Set { chunk: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO }
+        Set { chunk: None, pending: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO }
     }
 }
 
@@ -69,11 +71,52 @@ impl Renderer {
         Ok(id)
     }
 
+    /// Queues `chunk` to replace the set's chunk without a gap: the old one keeps drawing until the new one is on the
+    /// GPU and [`Self::swap_movers_in`] is called. Build its instances with a zero basis so it draws nothing before
+    /// the swap. With no chunk in the set it is added at once. A replacement still queued is dropped.
+    pub fn replace_movers_in(&mut self, set: usize, chunk: SharedChunk) -> Result<()> {
+        if self.movers.sets[set].chunk.is_none() {
+            return self.add_movers_in(set, chunk).map(|_| ());
+        }
+        let n = chunk.flat.instances.len();
+        if n > MAX_MOVER_INSTANCES {
+            bail!("the moving set has at most {MAX_MOVER_INSTANCES} instances, got {n}");
+        }
+        if let Some(old) = self.movers.sets[set].pending.take() {
+            self.remove_chunk(old);
+        }
+        let id = self.add_chunk_shared(SectorId::new(0, 0), chunk)?;
+        self.movers.sets[set].pending = Some(id);
+        Ok(())
+    }
+
+    /// When the queued replacement is ready: removes the old chunk, makes the new one the set's (all its instances
+    /// hidden) and returns true. From then on instance indices refer to the new chunk. No allocation past the first
+    /// set (the instance list keeps its capacity).
+    pub fn swap_movers_in(&mut self, set: usize) -> bool {
+        let Some(id) = self.movers.sets[set].pending else { return false };
+        if !self.chunk_ready(id) {
+            return false;
+        }
+        let n = self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).map_or(0, |c| c.ranges[A_INST].1 as usize);
+        if let Some(old) = self.movers.sets[set].chunk.replace(id) {
+            self.remove_chunk(old);
+        }
+        let s = &mut self.movers.sets[set];
+        s.pending = None;
+        s.locals.clear();
+        s.locals.resize(n, (Vec3::ZERO, 0.0, Mat3::ZERO));
+        true
+    }
+
     pub fn remove_movers(&mut self) {
         self.remove_movers_in(0);
     }
 
     pub fn remove_movers_in(&mut self, set: usize) {
+        if let Some(id) = self.movers.sets[set].pending.take() {
+            self.remove_chunk(id);
+        }
         if let Some(id) = self.movers.sets[set].chunk.take() {
             self.remove_chunk(id);
         }

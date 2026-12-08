@@ -210,6 +210,21 @@ pub(crate) fn inherited_list<'a>(defs: &'a WorldDefs, profile: &str, key: &'a st
     Vec::new()
 }
 
+/// Hue of the red, orange and green lenses: `color[0..3]` of `def/traffic_light_lamp_colors.sii` (linear RGB, spec
+/// `world-content-2.md` 3.1), each scaled so its largest channel is 1. The file's values are absolute HDR intensities
+/// (red 16, orange 35.8, green 12); how stock maps them to the picture is not in the spec, so only the hue is taken and
+/// the brightness stays the renderer's lamp level. None when the file is missing or short.
+pub fn lamp_colors(vfs: &Vfs) -> Option<[[f32; 3]; 3]> {
+    let units = wts_formats::defs::units(vfs, "def/traffic_light_lamp_colors.sii");
+    let u = units.iter().find(|u| u.all("color").next().is_some())?;
+    let c: Vec<Vec<f32>> = u.all("color").map(floats).filter(|v| v.len() == 3).collect();
+    let hue = |v: &[f32]| {
+        let m = v.iter().copied().fold(0.0f32, f32::max);
+        (m > 0.0).then(|| [v[0] / m, v[1] / m, v[2] / m])
+    };
+    Some([hue(c.first()?)?, hue(c.get(1)?)?, hue(c.get(2)?)?])
+}
+
 pub(crate) fn floats(text: &str) -> Vec<f32> {
     text.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }

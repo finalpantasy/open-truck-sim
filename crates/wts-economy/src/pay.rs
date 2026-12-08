@@ -104,7 +104,9 @@ pub fn pay(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills) -> Pay
     let km = job.distance_km as f32;
     let base = trunc(job.units as f32 * f * job.cargo.unit_reward_per_km * km * c);
     let p1 = base as f32;
-    let level_part = trunc(p1 * (level as f32 * d.reward_bonus_level).min(1.0));
+    // No level bonus: stock's results screen has no such money row (first-job.md 11, check 11-2 measured it).
+    let _ = level;
+    let level_part = 0;
     let j = long_distance_step(d, job.distance_km, skills.long_distance);
     let long_distance = if j > 0 { trunc(p1 * by_rank(&d.long_distance.revenue, j)) } else { 0 };
     let valuable = if job.cargo.valuable && skills.valuable > 0 { trunc(p1 * by_rank(&d.valuable.revenue, skills.valuable)) } else { 0 };
@@ -131,8 +133,8 @@ mod tests {
     #[test]
     fn spec_example_quick_cement() {
         let p = pay(&defs(), &cement(16, 500), 3, &Skills::default());
-        assert_eq!((p.fixed, p.base, p.level), (350, 3752, 112));
-        assert_eq!(p.total(), 4214);
+        assert_eq!((p.fixed, p.base, p.level), (350, 3752, 0));
+        assert_eq!(p.total(), 4102);
     }
 
     #[test]
@@ -159,9 +161,10 @@ mod tests {
     }
 
     #[test]
-    fn level_bonus_caps_at_100_percent() {
+    fn the_level_adds_no_money() {
         let p = pay(&defs(), &cement(10, 100), 150, &Skills::default());
-        assert_eq!(p.level, p.base);
+        assert_eq!(p.level, 0);
+        assert_eq!(p.total(), pay(&defs(), &cement(10, 100), 0, &Skills::default()).total());
     }
 
     #[test]

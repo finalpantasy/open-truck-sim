@@ -149,15 +149,15 @@ mod tests {
         }
     }
 
-    /// Spec 2.2 example: total 4214, 2.5 % damage, deduction 434.
+    /// Spec 2.2 rule on the 1.4 job without the level bonus: total 4102, 2.5 % damage, deduction 423.
     #[test]
     fn spec_damage_example() {
         let mut r = job();
         r.cargo_damage_pct = 2.5;
         let out = deliver(&defs(), &r, 3, &Skills::default());
-        assert_eq!(out.parts.total(), 4214);
-        assert_eq!(out.damage_deduction, 434);
-        assert_eq!(out.payout, 4214 - 434);
+        assert_eq!(out.parts.total(), 4102);
+        assert_eq!(out.damage_deduction, 423);
+        assert_eq!(out.payout, 4102 - 423);
         assert_eq!(out.reward, 1);
     }
 
@@ -190,7 +190,7 @@ mod tests {
         let d = defs();
         let mut r = job();
         r.minutes_late = 1440.0;
-        assert_eq!(deliver(&d, &r, 3, &Skills::default()).late_deduction, 2107);
+        assert_eq!(deliver(&d, &r, 3, &Skills::default()).late_deduction, 2051);
         r.minutes_late = 9999.0;
         assert_eq!(deliver(&d, &r, 3, &Skills::default()).payout, 0);
     }

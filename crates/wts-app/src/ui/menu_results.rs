@@ -85,9 +85,6 @@ pub fn rows(v: &View) -> Vec<Row> {
     let sub = |key: &str, n: u32| format!("{key} {n}");
     let s = &v.delivered;
     let mut out = vec![Row { label: "base_reward", sub: String::new(), money: p.fixed + p.base, xp: x.base }];
-    if p.level > 0 {
-        out.push(Row { label: "level_bonus", sub: sub("@@level@@", v.level), money: p.level, xp: 0 });
-    }
     if x.adr > 0 {
         out.push(Row { label: "adr_bonus", sub: sub("@@adr_class@@", s.job.cargo.adr_class), money: 0, xp: x.adr });
     }
@@ -156,10 +153,20 @@ pub fn time_text(hours: &str, minutes: &str, total_min: u32) -> String {
 pub enum Next {
     Desktop,
     Skills,
+    /// The first delivery: Company Branding, then the HQ intro and the garage menu (first-job.md round 8).
+    Branding,
 }
 
-pub fn next_screen(level_before: u32, level_after: u32) -> Next {
-    if level_after > level_before { Next::Skills } else { Next::Desktop }
+/// `start` is the start router's answer for the profile as Continue leaves it (flags bit 3 set).
+pub fn next_screen(level_before: u32, level_after: u32, start: wts_economy::newgame::Start) -> Next {
+    use wts_economy::newgame::Start;
+    if level_after > level_before {
+        Next::Skills
+    } else if start == Start::CompanyBranding {
+        Next::Branding
+    } else {
+        Next::Desktop
+    }
 }
 
 /// The press the screen reports.
@@ -358,6 +365,72 @@ mod tests {
         assert_eq!(t.iter().map(|r| r.money).sum::<i64>(), r.payout);
     }
 
+    /// first-job.md 4.2 worked example: the Bakersfield first job (stones, 7 units, 0.75 per km, 41 km planned,
+    /// 47.3 km driven), parked by hand on the medium spot: Base reward $494 / 48 XP, maneuvering 40 XP,
+    /// Total $494 / 88 XP. The numbers are the spec's own inputs; the defs are ours with the same values.
+    fn worked_defs() -> EconomyDefs {
+        EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, exp_park_bonus: [15.0, 40.0, 90.0], ..defs() }
+    }
+
+    fn bakersfield() -> Delivered {
+        Delivered {
+            job: JobInputs { kind: JobKind::Quick, units: 7, distance_km: 41, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.75, ..Default::default() } },
+            distance_xp_km: 47.3,
+            minutes_late: 0.0,
+            cargo_damage_pct: 0.0,
+            parked: Some(Parked::Medium),
+            double_trailer: false,
+            parked_at_load: false,
+        }
+    }
+
+    /// first-job.md round 8 (check 11-2, measured in the game): a first job with parking skipped. Base reward
+    /// 1,093 yd +$647 +1 XP; damage penalty 2.7 % -$83 -13 XP; Total $564 and 0 XP (gained XP clamps at 0).
+    /// 647 = 350 + 297: the pay of a 1,093 yd (1 km driven) job with our own defs reaching it.
+    #[test]
+    fn measured_first_job_shows_base_and_damage_rows_and_no_level_row() {
+        let d = EconomyDefs { fixed_revenue: 350.0, revenue_coef_per_km: 1.0, ..defs() };
+        let mut de = first_job();
+        de.job.units = 1;
+        de.job.distance_km = 297;
+        de.job.cargo.unit_reward_per_km = 1.0;
+        de.distance_xp_km = 1.0;
+        de.cargo_damage_pct = 2.7;
+        let r = deliver(&d, &de, 3, &Skills::default());
+        let t = rows(&view(&d, &de, &r));
+        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "damage_penalty"]);
+        assert_eq!((t[0].money, t[0].xp), (647, 1));
+        assert_eq!((t[1].money, t[1].xp), (-83, -13));
+        assert_eq!((r.payout, r.xp.gained()), (564, 0));
+    }
+
+    #[test]
+    fn bakersfield_hand_parked_is_494_dollars_and_88_xp() {
+        let d = worked_defs();
+        let de = bakersfield();
+        let r = deliver(&d, &de, 0, &Skills::default());
+        let t = rows(&view(&d, &de, &r));
+        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "park_bonus"]);
+        assert_eq!((t[0].money, t[0].xp), (494, 48));
+        assert_eq!((t[1].money, t[1].xp), (0, 40));
+        assert_eq!((r.payout, r.xp.gained()), (494, 88));
+    }
+
+    /// The same job with 1.2 % damage and 30 game minutes late: damage $30 / 10 XP, late $5 / 0 XP, Total $459 / 78 XP.
+    #[test]
+    fn bakersfield_damaged_and_late_is_459_dollars_and_78_xp() {
+        let d = worked_defs();
+        let mut de = bakersfield();
+        de.cargo_damage_pct = 1.2;
+        de.minutes_late = 30.0;
+        let r = deliver(&d, &de, 0, &Skills::default());
+        let t = rows(&view(&d, &de, &r));
+        let (dmg, late) = (t.iter().find(|r| r.label == "damage_penalty").unwrap(), t.iter().find(|r| r.label == "late_penalty").unwrap());
+        assert_eq!((dmg.money, dmg.xp), (-30, -10));
+        assert_eq!((late.money, late.xp), (-5, 0));
+        assert_eq!((r.payout, r.xp.gained()), (459, 78));
+    }
+
     #[test]
     fn the_bar_counts_xp_into_the_level() {
         assert_eq!(bar_fraction(&[200, 500], 0, 88), (0.44, 88, 200));
@@ -366,8 +439,16 @@ mod tests {
 
     #[test]
     fn continue_goes_to_the_skills_screen_only_on_a_level_up() {
-        assert_eq!(next_screen(0, 0), Next::Desktop);
-        assert_eq!(next_screen(0, 1), Next::Skills);
+        use wts_economy::newgame::Start;
+        assert_eq!(next_screen(0, 0, Start::Enter), Next::Desktop);
+        assert_eq!(next_screen(0, 1, Start::Enter), Next::Skills);
+    }
+
+    /// The first delivery: Continue goes to Company Branding while the branding is not done.
+    #[test]
+    fn the_first_delivery_continues_to_company_branding() {
+        use wts_economy::newgame::Start;
+        assert_eq!(next_screen(0, 0, Start::CompanyBranding), Next::Branding);
     }
 
     #[test]

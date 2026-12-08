@@ -57,7 +57,13 @@ const ORIGIN_GRID: f64 = 256.0;
 const PLAYER_HALF_WIDTH: f32 = 1.3;
 /// The trailer's nose ahead of the tractor's last axle, meters.
 const TRAILER_NOSE: f32 = 2.2;
+/// Fallback lens colours when the install has no `def/traffic_light_lamp_colors.sii` (ours; see [`lens_colors`]).
 pub(super) const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
+
+/// Red, orange and green lens colours: the hue of the stock lamp colour file, else [`LENS_COLORS`].
+pub(super) fn lens_colors(vfs: &Vfs) -> [[f32; 3]; 3] {
+    wts_traffic::signals::lamp_colors(vfs).unwrap_or(LENS_COLORS)
+}
 
 /// One model instance of a pool slot's vehicle.
 struct PartInst {
@@ -307,7 +313,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
 
     // ---- the lamp materials and the lens pool
     let lamp_material = materials.len() as u32;
-    for (k, color) in LENS_COLORS.iter().enumerate() {
+    for (k, color) in lens_colors(vfs).iter().enumerate() {
         materials.push(SharedMaterial { key: path_hash(&format!("/play/traffic/lamp {k}")), flags: MAT_LAMP, tint: *color, texture: None, hidden: false, shading: Default::default() });
         texture_of.push(None);
     }

@@ -16,7 +16,7 @@ use wts_render::gpu_types::MAT_LAMP;
 use wts_render::{Renderer, SharedChunk, SharedMaterial, SharedMesh};
 use wts_traffic::signals::{Lamp, SignalSet};
 
-use super::traffic::{LENS_COLORS, disc};
+use super::traffic::{disc, lens_colors};
 
 /// Wall seconds from the teleport command to the screenshot. PLACEHOLDER: spec 3.3 gives 18 to 25 s and the spec 11
 /// measurement run took its stills at +20 s; `wts-baseline shots` waits for the truck to stand still (not measured)
@@ -76,7 +76,7 @@ pub(crate) fn add(world: &crate::World, r: &mut Renderer, map: &str, at: DVec3) 
         return Ok(0);
     }
     let meshes = vec![SharedMesh { key: path_hash("/parity/signals/lens disc"), data: Arc::new(disc()) }];
-    let materials: Vec<SharedMaterial> = LENS_COLORS
+    let materials: Vec<SharedMaterial> = lens_colors(&world.vfs)
         .iter()
         .enumerate()
         .map(|(k, color)| SharedMaterial { key: path_hash(&format!("/parity/signals/lamp {k}")), flags: MAT_LAMP, tint: *color, texture: None, hidden: false, shading: Default::default() })

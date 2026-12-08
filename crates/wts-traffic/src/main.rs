@@ -166,6 +166,10 @@ fn main() -> Result<()> {
             };
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
+            let mix = (!flag(&mut args, "--no-mix")).then(|| std::sync::Arc::new(wts_traffic::mix::Mix::load(&vfs)));
+            if let Some(m) = &mix {
+                sim.set_mix(m.clone());
+            }
             if !flag(&mut args, "--no-density") {
                 sim.set_density(wts_traffic::density::Density::load(&vfs));
             }
@@ -248,7 +252,7 @@ fn main() -> Result<()> {
             let (mut worst, mut sum) = (0u128, 0u128);
             let mut moving = 0u64;
             // Vehicle-steps within 150 m and 300 m of the player: how full the road near it looks.
-            let (mut near150, mut near300) = (0u64, 0u64);
+            let (mut near150, mut near300, mut live) = (0u64, 0u64, 0u64);
             for step in 0..steps {
                 let t0 = Instant::now();
                 sim.step(STEP as f32, &player, &mut poses);
@@ -256,6 +260,7 @@ fn main() -> Result<()> {
                 sum += ns;
                 worst = worst.max(ns);
                 moving += poses.iter().filter(|p| p.alive && p.speed > 1.0).count() as u64;
+                live += poses.iter().filter(|p| p.alive).count() as u64;
                 for p in poses.iter().filter(|p| p.alive) {
                     let d = (p.position[0] - player.position[0]).hypot(p.position[2] - player.position[2]);
                     near150 += u64::from(d < 150.0);
@@ -299,8 +304,15 @@ fn main() -> Result<()> {
             }
             let s = sim.stats;
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
-            println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates);
-            println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64);
+            println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
+            println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
+            let by_type: Vec<String> = sim.type_spawns.iter().filter(|t| t.1 > 0).map(|t| format!("{} {}", t.0, t.1)).collect();
+            println!("spawns by type: {}", by_type.join(", "));
+            if let Some(m) = &mix {
+                let mut seen: Vec<(u32, &str)> = sim.vehicle_spawns.iter().enumerate().filter(|v| *v.1 > 0).map(|(i, &c)| (c, m.vehicles[i].unit.as_str())).collect();
+                seen.sort_by(|a, b| b.0.cmp(&a.0));
+                println!("vehicles ({} different): {}", seen.len(), seen.iter().take(12).map(|v| format!("{} {}", v.1, v.0)).collect::<Vec<_>>().join(", "));
+            }
             println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
         }
         "lane" => {

@@ -23,7 +23,11 @@ pub const LANES_DEFAULT: [f32; 3] = [0.65, 0.30, 0.05];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
     pub name: String,
+    /// Truck speed class (truck*, bus, fire, medical).
     pub truck: bool,
+    /// The vehicle type (`truck_light`) and the tag string after it (`tourist`, `urban !large_city`).
+    pub vtype: String,
+    pub tags: String,
     /// (hour, f, n), sorted by hour.
     pub table: Vec<[f32; 3]>,
     pub lanes: [f32; 3],
@@ -102,12 +106,15 @@ impl Density {
             if u.get("context").is_some_and(|c| c.trim() == "true") {
                 continue;
             }
-            let Some(kind) = u.all("str_params").next().map(|s| s.trim().trim_matches('"').split_whitespace().next().unwrap_or("").to_string()) else { continue };
-            let truck = match kind.as_str() {
-                "car" => false,
-                "truck" => true,
-                _ => continue,
-            };
+            // The first str_param that is not a `key: value` line names the type and its tags (train-spawning.md 5).
+            let Some(line) = u.all("str_params").map(|s| s.split('#').next().unwrap_or("").trim().trim_matches('"').to_string()).find(|s| !s.contains(':')) else { continue };
+            let (kind, tags) = line.split_once(' ').map_or((line.clone(), String::new()), |(a, b)| (a.to_string(), b.trim().to_string()));
+            // Road vehicles only: trams and trains spawn in trains.rs.
+            if kind.starts_with("tram") || kind.starts_with("train") || tags.split_whitespace().any(|t| t == "context") {
+                continue;
+            }
+            // Speed class (3.6 table): car for these, truck (truck*, bus, fire, medical) for the rest.
+            let truck = !matches!(kind.as_str(), "car" | "car_custom" | "truck_light" | "police" | "escort_front" | "escort_back");
             let nums: Vec<f32> = u.all("num_params").filter_map(|s| s.split('#').next().and_then(|x| x.trim().parse().ok())).collect();
             let mut table: Vec<[f32; 3]> = nums.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             table.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -115,7 +122,7 @@ impl Density {
                 let v: Vec<f32> = l.split('#').next()?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                 (v.len() == 3).then(|| [v[0], v[1], v[2]])
             });
-            let rule = Rule { name: u.name.clone(), truck, table, lanes: lanes.unwrap_or(LANES_DEFAULT) };
+            let rule = Rule { name: u.name.clone(), truck, vtype: kind, tags, table, lanes: lanes.unwrap_or(LANES_DEFAULT) };
             if rule.active() {
                 index.insert(u.name.clone(), rules.len() as u16);
                 rules.push(rule);
@@ -180,7 +187,7 @@ mod tests {
     fn rule(table: &[[f32; 3]]) -> Rule {
         let mut table = table.to_vec();
         table.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        Rule { name: String::new(), truck: false, table, lanes: LANES_DEFAULT }
+        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table, lanes: LANES_DEFAULT }
     }
 
     #[test]

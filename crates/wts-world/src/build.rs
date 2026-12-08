@@ -1047,6 +1047,9 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
         }
         let b = out.batches.entry(name.clone()).or_default();
         let base = b.pos.len() as u32;
+        b.col.resize(b.pos.len(), [128; 4]);
+        // The same noise grey as the other ground builders (spec terrain-vertex-colour.md 2), read at each vertex.
+        b.col.extend(mesh.pos.iter().map(|v| terrain::with_grey([128; 4], out.anchor.x + f64::from(v[0]), out.anchor.z + f64::from(v[2]))));
         b.pos.extend_from_slice(&mesh.pos);
         b.nrm.extend_from_slice(&mesh.nrm);
         b.uv.extend_from_slice(&mesh.uv);

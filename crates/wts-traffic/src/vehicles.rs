@@ -38,6 +38,8 @@ pub struct VehicleDef {
     pub safe_distance: f32,
     /// It lists `trailer_chains[]`: it spawns pulling trailers.
     pub trailer: bool,
+    /// `displacement_limit`, m; -1 when the file leaves it out (spec 18.14.2).
+    pub displacement_limit: f32,
 }
 
 /// A mover field the file sets: unset is <= 0, or negative where 0 is a value (`safe_distance`).
@@ -56,7 +58,7 @@ pub fn load(vfs: &Vfs, storage: &str, truck: bool) -> Vec<VehicleDef> {
     let d = if truck { TypeDefaults::TRUCK } else { TypeDefaults::OTHER };
     let mut out = Vec::new();
     for v in all.iter().filter(|u| u.kind == "traffic_vehicle") {
-        let mut def = VehicleDef { name: v.short_name().to_string(), truck, chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), max_speed_kph: num(v.get("max_speed"), false).unwrap_or(d.max_speed * 3.6), mass: num(v.get("vehicle_mass"), false).unwrap_or(d.mass), engine_power: num(v.get("engine_power"), false).unwrap_or(d.engine_power), deceleration_limit: num(v.get("deceleration_limit"), false).unwrap_or(d.deceleration_limit), safe_distance: num(v.get("safe_distance"), true).unwrap_or(d.safe_distance), trailer: v.all("trailer_chains").next().is_some() };
+        let mut def = VehicleDef { name: v.short_name().to_string(), truck, chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), max_speed_kph: num(v.get("max_speed"), false).unwrap_or(d.max_speed * 3.6), mass: num(v.get("vehicle_mass"), false).unwrap_or(d.mass), engine_power: num(v.get("engine_power"), false).unwrap_or(d.engine_power), deceleration_limit: num(v.get("deceleration_limit"), false).unwrap_or(d.deceleration_limit), safe_distance: num(v.get("safe_distance"), true).unwrap_or(d.safe_distance), trailer: v.all("trailer_chains").next().is_some(), displacement_limit: v.get("displacement_limit").and_then(|x| x.split('#').next()?.trim().parse().ok()).unwrap_or(-1.0) };
         for c in v.all("color") {
             let f: Vec<f32> = c.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect();
             if f.len() == 3 {

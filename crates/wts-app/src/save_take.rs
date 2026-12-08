@@ -172,7 +172,7 @@ fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32,
 /// Pass the result to [`GameSave::load_own_trailer`].
 pub fn pickup_loads(vfs: &Vfs, g: &GameSave, cargo: &str, units: u32, cargo_model_index: u32) -> Result<Vec<(f32, Option<TextUnit>)>> {
     let members = g.driven_trailer_parts()?;
-    let Some(def) = members.first().and_then(|m| field(&m[0], "trailer_definition")).filter(|d| *d != "null").map(str::to_string) else {
+    let Some(def) = members.first().and_then(|m| field(&m[0], "trailer_definition")).filter(|d| *d != "null").map(|s| s.to_string()) else {
         return Ok(vec![(0.0, None); members.len()]);
     };
     let cdef = cargo_def(vfs, cargo).with_context(|| format!("no def for {cargo}"))?;
