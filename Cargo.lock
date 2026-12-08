@@ -13557,6 +13557,7 @@ name = "wts-freight"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "wts-formats",
  "wts-jobs",
  "wts-nav",

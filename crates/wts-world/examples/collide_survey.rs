@@ -102,6 +102,7 @@ fn main() -> Result<()> {
                     Form::Box { .. } => "box",
                     Form::Sphere { .. } => "sphere",
                     Form::Cylinder { .. } => "cylinder",
+                    Form::Capsule { .. } => "capsule",
                     Form::Convex { .. } => "convex",
                 };
                 *kinds.entry(kind).or_default() += 1;
@@ -114,6 +115,7 @@ fn main() -> Result<()> {
                         Form::Box { size } => format!("size {size:?} local axes x {:.2?} y {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array()),
                         Form::Sphere { radius } => format!("radius {radius}"),
                         Form::Cylinder { radius, depth } => format!("radius {radius} depth {depth} own x {:.2?} y {:.2?} z {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array(), (q * Vec3::Z).to_array()),
+                        Form::Capsule { radius, depth } => format!("radius {radius} depth {depth} capsule"),
                         Form::Convex { piece } => {
                             let pc = &c.pieces[*piece];
                             let (mut rl, mut rh, mut tl, mut th) = (Vec3::MAX, Vec3::MIN, Vec3::MAX, Vec3::MIN);

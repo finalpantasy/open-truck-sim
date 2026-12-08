@@ -17,6 +17,7 @@ use std::time::Instant;
 
 pub use tracy_client;
 
+pub mod cost;
 pub mod load;
 pub mod threads;
 

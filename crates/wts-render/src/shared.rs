@@ -87,6 +87,29 @@ pub struct SharedTexture {
     pub tex: Arc<CookedTexture>,
 }
 
+/// Where the renderer reads a streamed texture's pixels again after it dropped its CPU copy
+/// (cooked textures in the store). Loads run on the source's own thread.
+pub trait TextureSource: Send + Sync {
+    /// True when `key` can be loaded again, so its pixels may be dropped after upload.
+    fn has(&self, key: u64) -> bool;
+    /// Asks for `key`. Must not block or allocate. False when the queue is full (asked again later).
+    fn request(&self, key: u64) -> bool;
+    /// Moves finished loads into `out` without growing it past [`TEX_READY_CAP`].
+    fn take_ready(&self, out: &mut Vec<(u64, Arc<CookedTexture>)>);
+}
+
+/// Most finished texture loads handed over at once.
+pub const TEX_READY_CAP: usize = 256;
+
+/// `t` without its pixels: the same size, format and mip count, every mip empty.
+pub(crate) fn shell_of(t: &CookedTexture) -> Arc<CookedTexture> {
+    Arc::new(CookedTexture { width: t.width, height: t.height, format: t.format, srgb: t.srgb, repeat: t.repeat, mips: vec![Vec::new(); t.mips.len()] })
+}
+
+fn has_pixels(t: &CookedTexture) -> bool {
+    t.mips.first().is_some_and(|m| !m.is_empty())
+}
+
 #[derive(Clone)]
 pub struct SharedMaterial {
     pub key: u64,
@@ -415,6 +438,9 @@ pub struct TextureStats {
     pub restreams: u64,
     /// Replacements being uploaded now.
     pub pending: u32,
+    /// Bytes of pixels the CPU still holds for these textures: the ones the texture source cannot
+    /// load again, and uploads under way. Each uploaded texture used to keep its whole mip chain here.
+    pub cpu_bytes: u64,
 }
 
 pub(crate) struct MeshEntry {
@@ -619,6 +645,33 @@ impl Renderer {
         self.incoming.is_empty() && self.outgoing.is_empty() && self.queue.is_empty() && self.tex_swaps.is_empty() && !self.tex.iter().flatten().any(|e| e.pending.is_some())
     }
 
+    /// Lets the renderer drop the CPU pixels of streamed textures `source` can load again, and
+    /// read them back from it when a texture changes its mips. Set before the first chunk.
+    pub fn set_texture_source(&mut self, source: Arc<dyn TextureSource>) {
+        self.tex_source = Some(source);
+    }
+
+    /// Finished loads from the texture source start the mip change they were asked for.
+    fn take_reloads(&mut self) {
+        let Some(src) = self.tex_source.clone() else { return };
+        src.take_ready(&mut self.tex_ready);
+        while let Some((key, t)) = self.tex_ready.pop() {
+            let slot = self.tex_ids.get(&key).copied();
+            let want = slot.and_then(|s| self.tex[s as usize].as_mut()).and_then(|e| {
+                let fits = e.tex.width == t.width && e.tex.height == t.height && e.tex.mips.len() == t.mips.len() && has_pixels(&t);
+                e.want.take().filter(|_| fits && e.pending.is_none())
+            });
+            match (slot, want) {
+                (Some(slot), Some(base)) => {
+                    if let Err(e) = self.restream_as(slot, base, t) {
+                        eprintln!("wts-render: texture not restreamed: {e:#}");
+                    }
+                }
+                _ => self.trash(Garbage::Texture(t)),
+            }
+        }
+    }
+
     /// Where the camera will be, before the first frame: new textures pick their mips from it.
     pub fn set_camera_hint(&mut self, position: [f64; 3]) {
         self.cam_pos = glam::DVec3::from_array(position);
@@ -635,6 +688,7 @@ impl Renderer {
             s.resident_bytes += e.bytes;
             s.full_bytes += e.full;
             s.pending += u32::from(e.pending.is_some());
+            s.cpu_bytes += e.tex.mips.iter().map(|m| m.len() as u64).sum::<u64>();
         }
         s
     }
@@ -927,6 +981,7 @@ impl Renderer {
     /// Picks each streamed texture's first mip from the distance of the
     /// nearest sector using it and the budget, and starts a few changes.
     pub(crate) fn stream_textures(&mut self) {
+        self.take_reloads();
         if self.mat_ids.is_empty() {
             return;
         }
@@ -972,7 +1027,7 @@ impl Renderer {
         for i in 0..n {
             let slot = (first + i) % n;
             let Some(e) = self.tex[slot].as_ref() else { continue };
-            if e.pinned || e.pending.is_some() || !e.dist.is_finite() {
+            if e.pinned || e.pending.is_some() || e.want.is_some() || !e.dist.is_finite() {
                 continue;
             }
             let want = mip_level(e.dist, bias).min(e.max_base);
@@ -1015,13 +1070,25 @@ impl Renderer {
         }
         let e = self.tex[slot as usize].as_mut().unwrap();
         let old = std::mem::replace(&mut e.tex, t.clone());
+        // A live picture: the source's copy is not it, so this one stays.
+        e.shell = None;
         self.trash(Garbage::Texture(old));
         true
     }
 
     /// Starts the upload of a replacement image holding mips `base..`.
     fn restream(&mut self, slot: u32, base: u32) -> Result<()> {
-        let tex = self.tex[slot as usize].as_ref().unwrap().tex.clone();
+        let e = self.tex[slot as usize].as_mut().unwrap();
+        if !has_pixels(&e.tex) {
+            // Pixels dropped after upload: ask the source; `take_reloads` starts the change.
+            if let Some(src) = &self.tex_source
+                && src.request(e.key)
+            {
+                e.want = Some(base);
+            }
+            return Ok(());
+        }
+        let tex = e.tex.clone();
         self.restream_as(slot, base, tex)
     }
 

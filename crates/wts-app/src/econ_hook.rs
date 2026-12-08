@@ -101,14 +101,25 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
     for n in &defs.notes {
         eprintln!("econ: note: {n}");
     }
+    // A profile with no save yet is a new career: the install's initial save gives the money.
+    let new = stock.is_some_and(|(dir, slot)| !dir.join("save").join(slot).join("game.sii").is_file());
     let save = stock
+        .filter(|_| !new)
         .map(|(dir, slot)| {
             let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
             let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
             EconomyState::read(&game).with_context(|| format!("econ: {}/save/{slot}", dir.display()))
         })
         .transpose()?;
-    let a = Account::new(defs, save.as_ref());
+    let mut a = Account::new(defs, save.as_ref());
+    if new {
+        let text = |p: &str| vfs.read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).with_context(|| format!("new career: {p}"));
+        let (money, locked) = wts_save::first::initial_values(&text("def/initial_save/normal/game.sii")?, &text("def/initial_save/normal/locked_screens.sui")?);
+        let money = money.context("new career: no money_account in the initial save")?;
+        (a.money, _) = wts_economy::newgame::new_career(money);
+        a.start_min = wts_economy::newgame::START_MINUTE;
+        crate::save::set_initial(money, locked);
+    }
     let m = &a.money;
     println!("econ: bank {} | xp {} level {} | skills {:?}", m.bank.balance, m.xp, m.level(&a.defs), m.skills);
     crate::ui::status::set_balance(m.bank.balance);

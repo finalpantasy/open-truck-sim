@@ -518,3 +518,28 @@ and they depend on content (mirrors, shadows, traffic) that is arriving on other
 
 Not checked: other PCs and core counts (8 or fewer cores would show different job-system
 numbers); ETS2 maps; Tracy captures (the zones exist, the tables here come from the recorder).
+
+## Cost report (A/B that holds under load)
+
+`ots play ... --cost-report [PATH]` prints one TSV (also written to PATH): per system, calls per
+frame, mean / p50 / p99 own thread CPU time per call (QueryThreadCycleTime, children taken out,
+percentiles from 3%-wide buckets), CPU per frame, and share of the main thread's CPU per frame.
+Zones are the same `zone!`/`span!`/job zones as `--thread-report`; scope `main` is the frame
+thread, `other` sums the worker threads by zone name. Off: one relaxed atomic load per zone, as
+before. On: two cycle reads and a bucket increment per zone, buffers made at start, none in a
+frame. Code: `crates/wts-trace/src/cost.rs` (hook `crates/wts-app/src/cost_hook.rs`). Not wired into
+the headless sim.
+
+Compare: `ots cost-diff A.tsv B.tsv [--pct 10] [--floor-pp 0.3]` compares **share**, flags main
+systems that moved over `--pct` percent and `--floor-pp` points of the frame, and prints the
+noise of the pair (median and largest share move of systems over 2% of the frame).
+
+Noise, five runs of one build (Barstow route-follow, `--seconds 90 --vsync --size 960x540`,
+other jobs sharing the machine): wall frame time 7.3 to 9.8 ms (35% spread); main-thread CPU per
+frame 986 to 1283 us (30%), and all zones moved together (a slow run costs every zone 25% more).
+The share of the frame does not: `render: record commands` 34.7 to 35.7%, `present` 18.7 to
+21.0%; over every pair the median share move of systems over 2% of the frame was 4 to 8%, the
+largest 12 to 19% (texture streaming, which follows the world). So compare shares, take
+differences under about 10% as noise, and repeat a pair when it matters. A change that slows
+every system equally shows only in the `(main thread)` row, which is machine speed too: check it
+with two runs of each build.

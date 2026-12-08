@@ -24,12 +24,15 @@ use wts_render::overlay::TextBuf;
 static BALANCE: AtomicI64 = AtomicI64::new(0);
 /// What jobs paid since the run began: the money row's "/ 7d" figure. PLACEHOLDER (specs/hud-driving.md 2.1): the game sums a per-day profit log over seven days; ours keeps no log.
 static EARNED: AtomicI64 = AtomicI64::new(0);
+/// Whether any job has paid this run: with none the "/ 7d" figure reads "N / A" (no profit log yet).
+static HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Status hook (freight.rs): a delivered job's pay goes onto the balance. Any thread.
 pub fn earned(pay: f64) {
     if pay.is_finite() {
         BALANCE.fetch_add(pay.round() as i64, Ordering::Relaxed);
         EARNED.fetch_add(pay.round() as i64, Ordering::Relaxed);
+        HISTORY.store(true, Ordering::Relaxed);
     }
 }
 
@@ -185,8 +188,14 @@ mod tests {
     }
 }
 
-/// The money row's right string as the stock picture shows it: "/ 7d: $2,841".
+/// The money row's right string after the profit icon (the icon is in the row's template, `adviser.rs`): "/ 7d: $2,841",
+/// or "/ 7d: N / A" (`compman_na`) with no profit history yet (coordinator 2026-12-08; the RE question is in
+/// run/lanes/re-questions.md).
 pub fn week<W: std::fmt::Write>(out: &mut W, metric: bool) {
     let _ = out.write_str("/ 7d: ");
+    if !HISTORY.load(Ordering::Relaxed) {
+        let _ = out.write_str("N / A");
+        return;
+    }
     amount(out, EARNED.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }

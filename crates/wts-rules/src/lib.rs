@@ -17,6 +17,7 @@ pub mod fatigue;
 pub mod fines;
 pub mod fuel;
 pub mod input;
+pub mod insurance;
 pub mod service;
 pub mod stations;
 
@@ -36,6 +37,7 @@ pub struct Rules {
     pub damage: DamageState,
     pub offences: Offences,
     pub fatigue: Fatigue,
+    pub insurance: insurance::Coinsurance,
     /// Metres driven, for wear per km.
     odometer_m: f64,
 }
@@ -55,7 +57,7 @@ pub struct RulesView {
 impl Rules {
     pub fn new(defs: RulesDefs, fuel: FuelDefs, fuel_fraction: f32) -> Self {
         let fatigue = Fatigue::new(&defs);
-        Rules { fuel: Fuel::new(fuel, fuel_fraction), damage: DamageState::default(), offences: Offences::default(), fatigue, odometer_m: 0.0, defs }
+        Rules { fuel: Fuel::new(fuel, fuel_fraction), damage: DamageState::default(), offences: Offences::default(), fatigue, insurance: Default::default(), odometer_m: 0.0, defs }
     }
 
     /// One frame. `events` is appended to (the caller clears it), so no allocation once it has grown.
@@ -66,6 +68,7 @@ impl Rules {
         self.odometer_m += f64::from(i.speed_mps.abs() * i.dt);
         self.fuel.step(i, events);
         self.damage.step(&self.defs, i, events);
+        self.insurance.accident_severity += std::mem::take(&mut self.damage.new_severity);
         self.fatigue.step(i, events);
         self.offences.break_overdue = self.fatigue.break_due;
         self.offences.step(&self.defs, i, events);

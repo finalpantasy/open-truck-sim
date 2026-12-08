@@ -543,3 +543,13 @@ impl Inner {
         }
     }
 }
+
+/// Play hook (play.rs): `OTS_HUD_SHOT_AT=<seconds>` takes one picture at that run time, for HUD stills of a loaded save
+/// with the truck left standing (no `--script`). Read once; true on the first frame at or past the time.
+pub fn shot_due(time_s: f64) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    let Some(at) = *AT.get_or_init(|| std::env::var("OTS_HUD_SHOT_AT").ok().and_then(|v| v.trim().parse().ok())) else { return false };
+    time_s >= at && TAKEN.swap(1, Relaxed) == 0
+}

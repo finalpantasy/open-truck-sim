@@ -73,10 +73,11 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 horizon;       // rgb fog colour towards the sun; w halvings per metre
     vec4 zenith;        // x fog height offset (m), y halvings of fog density per metre up
     vec4 params;        // x projection scale (px per unit at 1 m), y LOD pixel error, z draw count, w max draws
-    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow cascades in use,
-                        // w: bit k set = cascade k is redrawn this frame
-    mat4 shadow_vp[4];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun)
-    vec4 shadow_info[4]; // x: 1 / cascade radius, y: texel size in metres
+    uvec4 flags;        // x: 1 = mesh-shader commands, y: debug view, z: shadow buckets in use (0 or 4),
+                        // w: bit k set = bucket k is redrawn this frame; bit 4: bucket 3 draws the far view
+    mat4 shadow_vp[5];  // camera-relative to shadow clip (xy -1..1, z reverse: 1 nearest the sun);
+                        // 0..3 the cascades, 4 the far view, each as it was last drawn
+    vec4 shadow_info[5]; // x: 1 / radius, y: texel size in metres; [4].z cascades in use, [4].w far view drawn
     vec4 sun_color;     // rgb sun radiance; w exposure
     vec4 sky_amb;       // rgb flat ambient light
     vec4 lamps;         // the moving object's lamps, 0..1: x parking lights, y low beam, z brake, w reverse
@@ -198,12 +199,18 @@ bool sphere_visible(vec3 c, float r) {
 const uint SHADOW_BUCKET = 3u;
 const uint CASCADES = 4u;
 const float SHADOW_RES = 2048.0;
+const uint FAR_VIEW = 4u;
+const float FAR_RES = 4096.0;
+
+// The shadow view a bucket draws this frame: its cascade, or the far view for the last bucket.
+uint shadow_view(uint k) { return k == CASCADES - 1u && (F.flags.w & 16u) != 0u ? FAR_VIEW : k; }
 
 bool shadow_visible(uint k, vec3 c, float r) {
-    float s = r * F.shadow_info[k].x;
+    uint v = shadow_view(k);
+    float s = r * F.shadow_info[v].x;
     // Under about six texels across: its shadow would be a smudge, not worth a draw.
-    if (s * SHADOW_RES < 6.0) return false;
-    vec4 p = F.shadow_vp[k] * vec4(c, 1.0);
+    if (s * (v == FAR_VIEW ? FAR_RES : SHADOW_RES) < 6.0) return false;
+    vec4 p = F.shadow_vp[v] * vec4(c, 1.0);
     return all(lessThanEqual(abs(p.xy), vec2(1.0 + s)));
 }
 
@@ -261,7 +268,7 @@ vec4 view_clip(vec3 rel) {
     if (is_cube_view()) return F.cube_vp[cube_face_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket >= MIRROR_BUCKET) return F.mirror_vp[mirror_of(pc.bucket)] * vec4(rel, 1.0);
     if (pc.bucket < SHADOW_BUCKET) return F.view_proj * vec4(rel, 1.0);
-    return F.shadow_vp[pc.bucket - SHADOW_BUCKET] * vec4(rel, 1.0);
+    return F.shadow_vp[shadow_view(pc.bucket - SHADOW_BUCKET)] * vec4(rel, 1.0);
 }
 
 // Clip position of a vertex of material `mat`. Decals lie in the plane of the surface under them,

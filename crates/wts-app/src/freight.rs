@@ -283,6 +283,8 @@ pub(super) struct Job {
     dest_name: String,
     dest_city: String,
     dest_company: String,
+    /// Save hook: the job in stock's terms and its trailer definition.
+    stock: (wts_save::first::FirstJob, String),
     pay: f64,
     /// Econ hook: the price to book when delivered; `None` without `--econ`.
     pub econ: Option<super::econ_hook::Ticket>,
@@ -993,6 +995,17 @@ impl Job {
             dest_name: company_name(&l.defs, dest).to_string(),
             dest_city: dest.city.clone(),
             dest_company: dest.company.clone(),
+            stock: (
+                wts_save::first::FirstJob {
+                    cargo: o.cargo.clone(),
+                    source: (source.company.clone(), source.city.clone()),
+                    target: (dest.company.clone(), dest.city.clone()),
+                    cargo_kg: o.cargo_kg,
+                    planned_km: o.map_km as u32,
+                    target_at: aim.map_or(dest.position, |s| s.position),
+                },
+                l.defs.trailers[o.trailer].name.clone(),
+            ),
             pay: o.pay,
             econ,
             planned_m: o.road_m,
@@ -1102,6 +1115,7 @@ impl Job {
                 offer: self.offer,
                 stage: stage.into(),
                 driven_m: self.driven_m,
+                stock: Some(self.stock.clone()),
             },
             crate::save::DestinationSave {
                 name: self.dest_name.clone(),

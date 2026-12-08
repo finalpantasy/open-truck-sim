@@ -1,7 +1,7 @@
 //! Where offences get their input in the world (spec `enforcement.md`): speed cameras, police
 //! detection and weigh stations. Pure functions and one small state; the game feeds the positions.
 //!
-//! Not specified: the second red-light offset, the per-frame truck speed limit's writer, and
+//! Not specified: the per-frame truck speed limit's writer, and
 //! the two fine gates at the weigh scale (a setting and a game-mode state, unnamed).
 
 use crate::fines::OffenceKind;
@@ -60,7 +60,7 @@ pub fn police_near(was_near: bool, distance_m: f32, height_diff_m: f32, rel_spee
 }
 
 /// A traffic gate with a semaphore, as the frame's path scan sees it: `d` is the signed distance along
-/// the path to its stop point (above 0 is ahead).
+/// the path from the tractor's front bumper to the start of the signalled curve (above 0 is ahead).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gate {
     pub light: u64,
@@ -69,6 +69,49 @@ pub struct Gate {
 }
 
 const RED: u32 = 2;
+
+/// The stop line the fine uses lies this far past the start of the signalled curve (measured on the real game,
+/// enforcement.md 8.12 of 2026-12-08: the same place at 2.2 to 6.4 m/s, with or without a trailer).
+pub const STOP_LINE_PAST_CURVE_M: f32 = 1.4;
+
+/// `g_hud_speed_limit` (enforcement.md 9.18.2): 0 hides the limit, 1 uses the truck's own speed class
+/// (default), 2 the car class. The class picker is the caller's; this only changes what is taken from the lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudLimit {
+    Hide,
+    Automatic,
+    Generic,
+}
+
+/// `escort_max_speed` 88 km/h of `def/oversize_data.sii` in m/s (enforcement.md 9.19.1); the cap while a special
+/// transport route token is active.
+pub const ESCORT_MAX_SPEED_MPS: f32 = 88.0 / 3.6;
+
+/// The limit L the speeding fine reads (rules.md 3.2, enforcement.md 9.18.3, 9.19.1, 9.19.2). `lane_limit` is the
+/// sign rule or country limit already looked up for the class: -1 on a lane without a limit (bit 21), 0 or less
+/// for none. `max_limit` is the country table's `max_limit` for the class (0 or less for none). With the option
+/// at Hide the lane is not read, so L is 0 (or -1 on a no-limit lane) and police speeding fines stop. With a
+/// special transport route active, L = 0 becomes the cap and L > 0 becomes min(L, cap).
+pub fn enforced_limit(lane_limit: f32, max_limit: f32, hud: HudLimit, special_transport: bool) -> f32 {
+    let mut l = match hud {
+        HudLimit::Hide => if lane_limit == -1.0 { -1.0 } else { 0.0 },
+        _ if lane_limit == -1.0 => -1.0,
+        _ => {
+            let s = if lane_limit <= 0.0 || lane_limit >= f32::MAX { f32::MAX } else { lane_limit };
+            let m = if max_limit <= 0.0 || max_limit >= f32::MAX { f32::MAX } else { max_limit };
+            let s = s.min(m);
+            if s == f32::MAX { 0.0 } else { s }
+        }
+    };
+    if special_transport {
+        if l == 0.0 {
+            l = ESCORT_MAX_SPEED_MPS;
+        } else if l > 0.0 {
+            l = l.min(ESCORT_MAX_SPEED_MPS);
+        }
+    }
+    l
+}
 
 /// Pending red-light entries (spec 2.4, offence 5). `red_light_detection_range` is not used.
 #[derive(Clone, Debug)]
@@ -84,22 +127,25 @@ impl Default for RedLights {
 
 impl RedLights {
     /// One frame. An entry is added for a red gate ahead while the truck moves, keeps its latest `d`,
-    /// and goes when its light is gone or no longer red. Offence 5 fires, and the list empties, when
-    /// `1 - (p1 - p0)` exceeds an entry's `d` (`p0` the front reference offset, `p1` the second one).
-    pub fn frame(&mut self, gates: &[Gate], speed_mps: f32, p0: f32, p1: f32) -> bool {
+    /// and goes when its light is gone or no longer red. Offence 5 fires, and the list empties, when the
+    /// tractor's rear is less than 1 m short of the stop line ([`STOP_LINE_PAST_CURVE_M`]): the line's distance
+    /// from the front bumper is below `1.0 - lz`, `lz` the tractor's own length (P1 - P0 of its collision box z
+    /// extents, rules.md 2.4.1). A trailer changes nothing.
+    pub fn frame(&mut self, gates: &[Gate], speed_mps: f32, lz: f32) -> bool {
+        let line = |g: &Gate| g.d + STOP_LINE_PAST_CURVE_M;
         self.pending.retain_mut(|(light, d)| match gates.iter().find(|g| g.light == *light) {
             Some(g) if g.state == RED => {
-                *d = g.d;
+                *d = line(g);
                 true
             }
             _ => false,
         });
         for g in gates {
-            if g.state == RED && speed_mps > 0.0 && g.d > 0.0 && !self.pending.iter().any(|(l, _)| *l == g.light) {
-                self.pending.push((g.light, g.d));
+            if g.state == RED && speed_mps > 0.0 && line(g) > 0.0 && !self.pending.iter().any(|(l, _)| *l == g.light) {
+                self.pending.push((g.light, line(g)));
             }
         }
-        let fire = self.pending.iter().any(|(_, d)| 1.0 - (p1 - p0) > *d);
+        let fire = self.pending.iter().any(|(_, d)| *d < 1.0 - lz);
         if fire {
             self.pending.clear();
         }
@@ -318,17 +364,55 @@ mod tests {
     }
 
     #[test]
-    fn a_red_light_fires_once_the_stop_line_passes_the_margin() {
+    fn the_enforced_limit_follows_the_option_the_country_cap_and_special_transport() {
+        let mph = |m: f32| m * 0.44704;
+        // California freeway: a truck rule of 65 is cut to the country max of 55. The car class has no max: 70.
+        assert!((enforced_limit(mph(65.0), mph(55.0), HudLimit::Automatic, false) - mph(55.0)).abs() < 1e-4);
+        assert!((enforced_limit(mph(70.0), 0.0, HudLimit::Generic, false) - mph(70.0)).abs() < 1e-4);
+        // Hidden: the lane is not read, so no police speeding fine; a no-limit lane stays -1.
+        assert_eq!(enforced_limit(mph(55.0), mph(55.0), HudLimit::Hide, false), 0.0);
+        assert_eq!(enforced_limit(-1.0, 0.0, HudLimit::Automatic, false), -1.0);
+        // No limit anywhere is 0. Special transport: 0 becomes the cap and a higher limit is cut to it.
+        assert_eq!(enforced_limit(0.0, 0.0, HudLimit::Automatic, false), 0.0);
+        assert!((enforced_limit(0.0, 0.0, HudLimit::Automatic, true) - 24.444).abs() < 1e-3);
+        assert!((enforced_limit(mph(70.0), 0.0, HudLimit::Automatic, true) - ESCORT_MAX_SPEED_MPS).abs() < 1e-4);
+        assert_eq!(enforced_limit(10.0, 0.0, HudLimit::Automatic, true), 10.0);
+        // The fine starts above max(1.1 cap, cap + 5 mph) = 60.15 mph.
+        assert!((crate::fines::speeding_threshold(ESCORT_MAX_SPEED_MPS) / 0.44704 - 60.15).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_red_light_fires_where_the_real_game_fines() {
+        // The measured truck: T680 long, front bumper 4.186 m ahead of the telemetry reference, Lz 8.545 m.
+        // The gate's `d` for a reference `past` the start of the signalled curve:
+        const FRONT: f32 = 4.186;
+        const LZ: f32 = 8.545;
+        let gate = |state, past: f32| [Gate { light: 7, state, d: -(past + FRONT) }];
+        // Drives the reference from 20 m before the curve start and returns where the fine came.
+        let drive = |speed: f32| {
+            let mut r = RedLights::default();
+            (0..3000).map(|k| -20.0 + k as f32 * 0.01).find(|past| r.frame(&gate(RED, *past), speed, LZ))
+        };
+        for speed in [2.2, 5.6, 6.4] {
+            let at = drive(speed).expect("fined");
+            assert!((at - 4.75).abs() < 0.03, "fined {at} m past the curve start at {speed} m/s");
+        }
+        // No trailer input: the same tractor fines at the same place with or without one.
+        assert_eq!(drive(5.6), drive(5.6));
+        // Stopped with the front 1.26 m over the curve start (reference 2.93 m before it): no fine; creeping on fines.
         let mut r = RedLights::default();
-        let gate = |state, d| [Gate { light: 7, state, d }];
-        assert!(!r.frame(&gate(RED, 20.0), 10.0, 0.0, 0.0));
-        assert!(!r.frame(&gate(RED, 1.5), 10.0, 0.0, 0.0));
-        assert!(r.frame(&gate(RED, -0.5), 10.0, 0.0, 0.0));
-        assert!(!r.frame(&gate(RED, -1.5), 10.0, 0.0, 0.0));
+        assert!(!r.frame(&gate(RED, -20.0), 3.0, LZ));
+        for _ in 0..100 {
+            assert!(!r.frame(&gate(RED, -2.93), 0.0, LZ));
+        }
+        assert!(!r.frame(&gate(RED, 4.70), 1.0, LZ));
+        assert!(r.frame(&gate(RED, 4.80), 1.0, LZ));
         // Turning green drops the entry; a standing truck adds none.
-        r.frame(&gate(RED, 5.0), 10.0, 0.0, 0.0);
-        assert!(!r.frame(&gate(1, 0.5), 10.0, 0.0, 0.0));
-        assert!(!r.frame(&gate(RED, 0.5), 0.0, 0.0, 0.0));
+        let mut r = RedLights::default();
+        r.frame(&gate(RED, -9.0), 10.0, LZ);
+        assert!(!r.frame(&gate(1, 4.80), 10.0, LZ));
+        assert!(!r.frame(&gate(RED, -9.0), 0.0, LZ));
+        assert!(!r.frame(&gate(RED, 4.80), 10.0, LZ), "added after the line was passed");
     }
 
     #[test]

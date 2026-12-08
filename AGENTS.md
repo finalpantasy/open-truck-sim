@@ -12,6 +12,11 @@ name scan). A rule that a check can enforce goes into crates/wts-lint, not into 
 Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, usually Rust; Python is
 allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
+## Reverse engineering first (owner 2026-12-08)
+Read `docs/reverse-engineering.md` before any RE or implementation work. No code for a system until its
+spec says `Status: COMPLETE`: one full read with a coverage table, every number tagged code/data/measured,
+worked examples checked against the running game. Gaps go back to the reader; never tune to match.
+
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
   or byte patterns from the game executables.

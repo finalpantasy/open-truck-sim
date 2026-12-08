@@ -164,6 +164,11 @@ fn main() -> Result<()> {
             } else {
                 (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind::sized(1.5, 7.0, 1.25, true) } else { Kind::sized(2.4, 2.4, car_hw, false) }).collect()
             };
+            // --slots N: a smaller pool (the global limit is min(50, pool)); 32 was the pool before 4396c032.
+            let mut kinds = kinds;
+            if let Some(s) = take(&mut args, "--slots") {
+                kinds.truncate(s.parse()?);
+            }
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
             let mix = (!flag(&mut args, "--no-mix")).then(|| std::sync::Arc::new(wts_traffic::mix::Mix::load(&vfs)));
@@ -306,6 +311,9 @@ fn main() -> Result<()> {
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
             println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
+            for line in sim.rule_report() {
+                println!("rule {line}");
+            }
             let by_type: Vec<String> = sim.type_spawns.iter().filter(|t| t.1 > 0).map(|t| format!("{} {}", t.0, t.1)).collect();
             println!("spawns by type: {}", by_type.join(", "));
             if let Some(m) = &mix {

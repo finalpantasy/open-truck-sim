@@ -23,9 +23,62 @@ pub const TIME_ZONES: u8 = 0;
 pub const ETA_MODE: u8 = 1;
 /// `g_gps_navigation` ("Show navigation line"): 3.
 pub const GPS_NAVIGATION: u8 = 3;
-/// 2.9: whether the tachometer's gear names write "A<n>" for forward gears. OPEN in the spec (which stock transmission
-/// class writes the prefix); the tachometer passes the automatic flag as true, so the prefix is written. re-questions.md.
-pub const AUTO_PREFIX: bool = true;
+/// 2.9 and A.4: the tachometer's gear names write "A<n>" exactly when `g_trans` is 0 (Simple Automatic) or 3 (Real
+/// Automatic), the two modes that use the automatic gearbox; 1 (Sequential) and 2 (H-Shifter) write plain numbers.
+pub fn auto_prefix(g_trans: u32) -> bool {
+    matches!(g_trans.min(3), 0 | 3)
+}
+
+/// A.3: the sideways offset from a lane's centre line up to which the truck still matches it, m.
+pub const LANE_SIDE_M: f32 = 2.7;
+/// A.3: how long a matched lane is kept after the match tests start failing, s.
+pub const LANE_HOLD_S: f32 = 3.0;
+
+/// The limit sign (2.6 with A.1 to A.3): the per-frame limit L from the lane match, and the widget's cached number.
+#[derive(Debug, Clone, Copy)]
+pub struct LimitSign {
+    /// The last matched lane's L, m/s (-1 for a lane with no speed class).
+    lane: f32,
+    /// Seconds since the last frame with a lane match.
+    unmatched_s: f32,
+    /// The widget's cache: -1 when built (A.2 start value), else the last number sent.
+    cache: i64,
+}
+
+impl Default for LimitSign {
+    fn default() -> Self {
+        LimitSign { lane: 0.0, unmatched_s: f32::INFINITY, cache: -1 }
+    }
+}
+
+impl LimitSign {
+    /// A.3: this frame's L. `matched` is the lane's limit when the truck matches a lane (m/s, -1 for no speed class);
+    /// a lane kept through the 3 s hold still counts; past it L is 0 (no lane).
+    pub fn limit(&mut self, matched: Option<f32>, dt: f32) -> f32 {
+        match matched {
+            Some(l) => {
+                self.lane = l;
+                self.unmatched_s = 0.0;
+            }
+            None => self.unmatched_s += dt,
+        }
+        if self.unmatched_s < LANE_HOLD_S { self.lane } else { 0.0 }
+    }
+
+    /// A.2 steps 2 to 4: hand in L (m/s) once a frame.
+    pub fn update(&mut self, l_mps: f32, factor: f32) {
+        let n = i64::from(display_speed(l_mps, factor));
+        if l_mps < 0.0 || n == self.cache {
+            return;
+        }
+        self.cache = n;
+    }
+
+    /// The number on the sign, or None while it is hidden (cache 0 or -1). The speeding colour blends only while shown.
+    pub fn shown(&self) -> Option<u32> {
+        (self.cache > 0).then_some(self.cache as u32)
+    }
+}
 
 /// The display unit factor of 2.6: 1 for km/h, the mph factor for mph.
 pub fn unit_factor(metric: bool) -> f32 {
@@ -318,6 +371,17 @@ pub mod feed {
         (g & 255, g >> 8 & 255, g >> 16 & 255)
     }
 
+    /// `g_trans` (A.4): 0 simple automatic, 1 sequential, 2 H-shifter, 3 real automatic. `ots play` always drives the
+    /// automatic gearbox, so 3 until a manual mode hands its value in.
+    static TRANS: AtomicU32 = AtomicU32::new(3);
+    #[allow(dead_code)]
+    pub fn transmission(g_trans: u32) {
+        TRANS.store(g_trans.min(3), Relaxed);
+    }
+    pub fn transmission_now() -> u32 {
+        TRANS.load(Relaxed)
+    }
+
     fn get(a: &AtomicU32) -> Option<f32> {
         Some(f32::from_bits(a.load(Relaxed))).filter(|v| !v.is_nan())
     }
@@ -523,5 +587,65 @@ mod tests {
         d.frame(30, 0.25);
         assert_eq!(d.red, 30);
         assert_eq!(d.layers(), (0.3, 0.3));
+    }
+}
+
+#[cfg(test)]
+mod limit_and_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_only_for_the_automatic_modes() {
+        assert!(auto_prefix(0) && auto_prefix(3));
+        assert!(!auto_prefix(1) && !auto_prefix(2));
+        assert!(auto_prefix(7)); // clamped to 3, as stock clamps g_trans
+    }
+
+    #[test]
+    fn sign_hidden_after_load_until_a_lane_matches() {
+        let (mut s, f) = (LimitSign::default(), MPH);
+        // Loaded off any lane (Barstow slot 4): no match, L = 0, the sign stays hidden.
+        for _ in 0..10 {
+            let l = s.limit(None, 0.1);
+            s.update(l, f);
+        }
+        assert_eq!(s.shown(), None);
+        // A 55 mph lane matches: the sign shows 55.
+        let l = s.limit(Some(24.5872), 0.016);
+        s.update(l, f);
+        assert_eq!(s.shown(), Some(55));
+    }
+
+    #[test]
+    fn hold_then_hide_and_minus_one_keeps_the_number() {
+        let (mut s, f) = (LimitSign::default(), MPH);
+        let l = s.limit(Some(24.5872), 0.016);
+        s.update(l, f);
+        // Lost for under 3 s: the lane is kept.
+        let l = s.limit(None, 2.9);
+        s.update(l, f);
+        assert_eq!(s.shown(), Some(55));
+        // Past the hold: L = 0 hides the sign.
+        let l = s.limit(None, 0.2);
+        s.update(l, f);
+        assert_eq!(s.shown(), None);
+        // A lane with no speed class (-1) does not bring a number back; a 55 lane then a -1 lane keeps 55.
+        let l = s.limit(Some(-1.0), 0.016);
+        s.update(l, f);
+        assert_eq!(s.shown(), None);
+        let l = s.limit(Some(24.5872), 0.016);
+        s.update(l, f);
+        let l = s.limit(Some(-1.0), 0.016);
+        s.update(l, f);
+        assert_eq!(s.shown(), Some(55));
+    }
+
+    #[test]
+    fn limit_under_half_a_unit_hides() {
+        let mut s = LimitSign::default();
+        s.update(10.0, 1.0);
+        assert_eq!(s.shown(), Some(36));
+        s.update(0.1, 1.0); // 0.36 km/h rounds to 0
+        assert_eq!(s.shown(), None);
     }
 }

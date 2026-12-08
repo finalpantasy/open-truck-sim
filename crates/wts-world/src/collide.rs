@@ -550,7 +550,9 @@ fn real_shape(c: &Collision, variant: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
                     tris.push([base + f[0], base + f[2], base + f[3]]);
                 }
             }
-            Form::Cylinder { radius, depth } => {
+            Form::Cylinder { .. } | Form::Capsule { .. } => {
+                // A capsule is taken as the cylinder that holds it (its end caps added to the depth).
+                let (radius, depth) = match s.form { Form::Cylinder { radius, depth } => (radius, depth), Form::Capsule { radius, depth } => (radius, depth + 2.0 * radius), _ => unreachable!() };
                 // The axis is the shape's own Z (measured, see the reader's doc).
                 const N: u32 = 10;
                 for k in 0..N {

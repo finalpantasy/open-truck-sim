@@ -999,7 +999,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
     let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
-    if thread_report {
+    let cost = crate::cost_hook::CostHook::parse(&mut args); // cost report hook (cost_hook.rs): --cost-report [PATH]
+    if thread_report || cost.on {
         wts_trace::threads::begin();
     }
     let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
@@ -1221,7 +1222,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
         match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
             Ok(Some(mut j)) => {
-                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0 });
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0, stock: None });
                 job = Some(j);
             }
             Ok(None) => {}
@@ -1330,6 +1331,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (None, None) => bail!("no renderer"),
     };
     weather.init_gpu(&vfs, &mut renderer);
+    renderer.set_texture_source(crate::tex_reload::StoreTextures::start(ground.store.clone())); // tex_reload hook: no CPU copy of uploaded textures
 
     phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
@@ -1380,6 +1382,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
     let mut rules_hook = rules_on.then(|| rules_hook::Hook::new(&vfs, &spec)); // rules hook
+    if let (Some(h), Some((dir, slot))) = (rules_hook.as_mut(), save_hook.stock.as_ref()) { h.load_save(dir, slot); } // rules hook
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
             day.set_clock(s.clock.hours, s.clock.rate);
@@ -1623,8 +1626,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut last = init_state;
     let mut last_drawn = spawn;
     let mut gpu_ms_shown = 0.0f64;
-    if thread_report {
-        print!("start-up, {}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("start-up, {}", r.table(5));
+        }
         wts_trace::threads::begin();
     }
     crate::spikes::start();
@@ -2096,6 +2102,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if route_follow {
                 println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  streamer counts {:.0} MiB  sectors needed {} held {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), mib(f.streamer.used_bytes()), f.need.len(), held_now, autopilot.at + 1, autopilot.route.len());
             }
+            #[cfg(feature = "mem-sites")]
+            crate::mem_sites::tick(time_s); // mem-sites hook 1 of 2
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
             skip_frame = true;
@@ -2147,7 +2155,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             skip_frame = true;
         }
         let scripted_shot = script && job.is_none() && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
-        if scripted_shot || std::mem::take(&mut app.shot) {
+        if scripted_shot || std::mem::take(&mut app.shot) || crate::hud::shot_due(time_s) { // HUD hook: OTS_HUD_SHOT_AT
             let name = if script { ["chase.png", "interior.png", "chase-brake.png", "uncoupled.png"][shots_taken.min(3) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
             hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
@@ -2160,8 +2168,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
         save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
-    if thread_report {
-        print!("{}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("{}", r.table(5));
+        }
+        if cost.on {
+            cost.finish(&r);
+        }
     }
     sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
@@ -2212,6 +2226,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if vram_report {
         print!("{}", f.renderer.vram_report());
     }
+    #[cfg(feature = "mem-sites")]
+    crate::mem_sites::report("end", 30); // mem-sites hook 2 of 2
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute ({held_minute} sectors held), {ram_now:.0} MiB at the end ({held_now} held), highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
@@ -2267,6 +2283,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
+            }
+            // Uploaded world textures keep no CPU pixels (tex_reload.rs); they were 3.9 GB of heap on this drive.
+            let cpu_tex = f.renderer.texture_stats().cpu_bytes;
+            println!("texture pixels held on the CPU at the end: {:.0} MiB", mib(cpu_tex));
+            if cpu_tex > 512 << 20 {
+                failures.push(format!("the CPU holds {:.0} MiB of texture pixels (bound 512 MiB): uploaded textures keep their copy again", mib(cpu_tex)));
             }
         }
         if late_frames + late_stalled > 0 {

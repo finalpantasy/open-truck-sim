@@ -5,6 +5,7 @@
 //! nothing, is not modeled). Damage effects on driving are not specified.
 
 use crate::defs::RulesDefs;
+use crate::insurance::Coinsurance;
 use crate::events::RulesEvent;
 use crate::input::{Contact, RulesInput};
 
@@ -34,6 +35,8 @@ pub struct DamageState {
     pub trailer: [f32; 3],
     pub trailer_unfixable: [f32; 3],
     pub cargo: f32,
+    /// Raw damage of truck-body hits not yet handed to the insurance (damage-effects.md 9.3).
+    pub new_severity: f32,
     /// Integrity odometer, game km.
     pub odometer_km: f64,
     cooldown_s: f32,
@@ -46,11 +49,20 @@ fn add(v: &mut f32, x: f32) {
 }
 
 impl DamageState {
+    /// The truck's core value (damage-effects.md 1.2): the worst of cabin, chassis, engine and transmission,
+    /// damage plus unfixable. Wheels are not in it. The HUD bar shows it.
     pub fn truck_total(&self) -> f32 {
-        (0..5).map(|n| self.truck[n] + self.truck_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        [CABIN, CHASSIS, ENGINE, TRANSMISSION].iter().map(|&n| (self.truck[n] + self.truck_unfixable[n]).min(1.0)).fold(0.0, f32::max)
     }
+    /// The trailer's core value (9.1): the worse of body and chassis.
     pub fn trailer_total(&self) -> f32 {
-        (0..3).map(|n| self.trailer[n] + self.trailer_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        [T_BODY, T_CHASSIS].iter().map(|&n| (self.trailer[n] + self.trailer_unfixable[n]).min(1.0)).fold(0.0, f32::max)
+    }
+    /// Quick travel with a trailer (9.1, measured check 16): refused when its core is above 0.2 or its wheels
+    /// (or core) above 0.6; otherwise the trailer comes along coupled at the truck-only price.
+    pub fn trailer_may_quick_travel(&self) -> bool {
+        let wheels = (self.trailer[T_WHEELS] + self.trailer_unfixable[T_WHEELS]).min(1.0);
+        self.trailer_total() <= 0.2 && wheels.max(self.trailer_total()) <= 0.6
     }
 
     /// Every increment grows with the odometer (spec 3.1).
@@ -128,6 +140,7 @@ impl DamageState {
             if truck <= 0.0 {
                 return;
             }
+            self.new_severity += truck;
             self.spread_truck(d, truck);
             trailer = if i.trailer_attached { truck * share } else { 0.0 };
             if i.trailer_attached {
@@ -183,13 +196,31 @@ impl DamageState {
         (0..4).map(|n| part(n, prices[n])).sum::<i64>() + wheel_prices.iter().map(|p| part(WHEELS, *p)).sum::<i64>()
     }
 
-    /// Repairs the truck: damage goes, unfixable wear stays. Pushes the money event.
-    pub fn repair(&mut self, prices: [f32; 4], wheel_prices: &[f32], events: &mut Vec<RulesEvent>) {
-        let amount = self.repair_cost(prices, wheel_prices);
+    /// Confirms a repair of the truck rows and, when `trailer_cost` is above 0, the trailer rows: damage goes,
+    /// unfixable wear stays, and the insurance applies once to the sum. No balance check and no autosave.
+    pub fn repair(&mut self, prices: [f32; 4], wheel_prices: &[f32], trailer_cost: i64, insurance: &Coinsurance, events: &mut Vec<RulesEvent>) {
+        let amount = insurance.pays(self.repair_cost(prices, wheel_prices) + trailer_cost);
         self.truck = [0.0; 5];
+        if trailer_cost > 0 {
+            self.trailer = [0.0; 3];
+        }
         if amount > 0 {
             events.push(RulesEvent::Money { reason: crate::MoneyReason::Repair, amount });
         }
+    }
+
+    /// Total restoration of the truck (not the trailers): refused, changing nothing, when `balance` is below the
+    /// price; otherwise all damage and unfixable wear and the integrity odometer go to 0. Not insured.
+    pub fn restore_truck(&mut self, accessory_prices: &[f32], balance: i64, events: &mut Vec<RulesEvent>) -> bool {
+        let price = crate::insurance::restoration_price(accessory_prices);
+        if balance < price {
+            return false;
+        }
+        self.truck = [0.0; 5];
+        self.truck_unfixable = [0.0; 5];
+        self.odometer_km = 0.0;
+        events.push(RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: price });
+        true
     }
 }
 
@@ -236,6 +267,41 @@ mod tests {
         near(size(&Contact { light_object: true, ..side(10.0) }), 0.42 * 0.08);
         near(size(&Contact { normal_up: -1.0, ..side(10.0) }), 11.0 * 100.0 * 0.0007);
         near(size(&Contact { normal_up: 1.0, ..side(10.0) }), 100.0 * 0.0007);
+    }
+
+    #[test]
+    fn only_truck_body_hits_count_for_insurance_severity() {
+        let d = spec_defs();
+        let mut s = DamageState::default();
+        s.step(&d, &RulesInput { dt: 0.1, trailer_attached: true, contact: Some(Contact { on_trailer: true, ..side(10.0) }), ..Default::default() }, &mut Vec::new());
+        assert_eq!(s.new_severity, 0.0);
+        s.step(&d, &RulesInput { dt: 0.1, contact: Some(side(10.0)), ..Default::default() }, &mut Vec::new());
+        near(s.new_severity, DamageState::contact_size(&d, d.damage.truck_damage_coef, &side(10.0)));
+    }
+
+    #[test]
+    fn total_restoration_is_refused_short_of_money_and_a_repair_is_not() {
+        // Check 15: restoration refuses and changes nothing; a plain repair has no balance test.
+        let mut s = DamageState { truck: [0.2; 5], truck_unfixable: [0.1; 5], odometer_km: 20000.0, ..Default::default() };
+        let before = s;
+        let mut ev = Vec::new();
+        let price = crate::insurance::restoration_price(&[100_000.0, 50_000.0]);
+        assert_eq!(price, 167_000);
+        assert!(!s.restore_truck(&[100_000.0, 50_000.0], price - 1, &mut ev));
+        assert_eq!((s, ev.len()), (before, 0));
+        s.repair([10_000.0; 4], &[], 0, &Coinsurance::default(), &mut ev);
+        assert_eq!(ev, vec![RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: 1000 }]);
+        assert!(s.restore_truck(&[100_000.0, 50_000.0], price, &mut ev));
+        assert_eq!((s.truck_unfixable, s.odometer_km), ([0.0; 5], 0.0));
+    }
+
+    #[test]
+    fn a_damaged_trailer_cannot_quick_travel() {
+        let t = |chassis, body, wheels| DamageState { trailer: [body, chassis, wheels], ..Default::default() }.trailer_may_quick_travel();
+        assert!(!t(0.21, 0.0, 0.0));
+        assert!(!t(0.0, 0.21, 0.0));
+        assert!(t(0.19, 0.0, 0.59));
+        assert!(!t(0.19, 0.0, 0.61));
     }
 
     #[test]
@@ -286,7 +352,7 @@ mod tests {
     fn repair_charges_parts_over_one_percent_and_keeps_unfixable() {
         let mut s = DamageState { truck: [0.5, 0.005, 0.0, 0.0, 0.1], truck_unfixable: [0.0, 0.0, 0.0, 0.0, 0.05], ..Default::default() };
         let mut ev = Vec::new();
-        s.repair([1000.0, 2000.0, 3000.0, 4000.0], &[100.0, 100.0], &mut ev);
+        s.repair([1000.0, 2000.0, 3000.0, 4000.0], &[100.0, 100.0], 0, &Coinsurance::default(), &mut ev);
         assert_eq!(ev, vec![RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: 520 }]);
         assert_eq!(s.truck, [0.0; 5]);
         assert_eq!(s.truck_unfixable[WHEELS], 0.05);

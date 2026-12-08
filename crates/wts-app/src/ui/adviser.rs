@@ -25,7 +25,7 @@ use wts_nav::Graph;
 use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf};
 
-use super::adviser_parity::{self, AdvisorClock, DialTickSpec, MEASURED_PANEL_ALPHA};
+use super::adviser_parity::{self, AdvisorClock, DialTickSpec};
 use super::map::{MINI_START, MINI_STEPS, MapData, MapStyle, WorldMap};
 use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Img, Markup, Script, script_number};
 
@@ -97,7 +97,9 @@ pub struct Adviser {
     /// `OTS_HUD=all`: the parking brake lamp is drawn whatever the brake does (pictures).
     pub lamp_test: bool,
     /// The speed limit shown, and seconds since the lane under the truck was looked up.
-    limit: u32,
+    limit: crate::hud_stock::LimitSign,
+    /// The per-frame limit L, m/s, from the last lane lookup (hud-driving.md A.1).
+    lane_limit: f32,
     limit_age: f64,
     /// Country id to the zone abbreviation of the state's `time_zone_name`, and the country the truck is in.
     zones: HashMap<u8, String>,
@@ -107,6 +109,8 @@ pub struct Adviser {
     job_icon: Option<(String, Markup)>,
     /// The job card's texts, made when the card changes, not every frame (no heap allocation inside a frame).
     card: CardText,
+    /// City token -> "San Diego (CA)" for the card's destination line (`city_places`).
+    places: std::collections::HashMap<String, String>,
     /// The time to the mandatory break (ui/status.rs).
     rest: super::status::Rest,
     /// Roads the truck has driven (ui/driven.rs).
@@ -134,20 +138,17 @@ struct CardText {
 }
 
 impl CardText {
-    fn of(generation: u64, card: Option<&super::route::JobCard>, metric: bool) -> CardText {
+    fn of(generation: u64, card: Option<&super::route::JobCard>, metric: bool, places: &std::collections::HashMap<String, String>) -> CardText {
         let Some(c) = card else { return CardText { generation, ..CardText::default() } };
         let mut pay = String::new();
         // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
         super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
-        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: format!("{}, {}", super::route::cargo_name(&c.city), c.company) }
+        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
     }
 }
 
 /// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
 const FIXED_HOUR: f32 = 13.0;
-
-/// How opaque `FF1E1E1E` panels are, 0 to 255: measured on stock screenshots.
-const PANEL_ALPHA: u8 = MEASURED_PANEL_ALPHA;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
@@ -223,9 +224,9 @@ impl Adviser {
                             let Some(text) = assets.template(template).map(|t| t.replace("%0", &format!("{own}%0"))) else { continue };
                             Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if template == "txt.window.bcg_rect4" {
-                            // Opaque script panels take `PANEL_ALPHA`; translucent boxes (e.g. `9A595959` speed box) keep their alpha.
+                            // HUD lane (hud-driving.md 2): a panel takes the colour of its file, alpha included (`FF1E1E1E` is opaque, `9A595959` the translucent speed box).
                             let rgba = assets.color(&value[0]).unwrap_or([30, 30, 30, 255]);
-                            Kind::Panel(adviser_parity::panel_color(rgba, PANEL_ALPHA))
+                            Kind::Panel(rgba)
                         } else if template == "txt.adviser.damagebar" {
                             // The bar's first layer is its gray base; the two after it are the fills, as wide as the damage (none yet: nothing wears).
                             let Some(base) = assets.template(template).and_then(|t| t.split("<ret>").next()).map(str::to_string) else { continue };
@@ -239,8 +240,11 @@ impl Adviser {
                             let text = text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
                             // The game file breaks the string over two lines and our parser keeps the first: the right-hand string (%1, one pixel lower) is the second.
                             let fixed;
-                            let text = if template == "txt.adviser.finances" && !text.contains("%1") {
-                                fixed = format!("{text}<offset vshift=1><align hstyle=right vstyle=center>%1</align>");
+                            let text = if template == "txt.adviser.finances" {
+                                // HUD lane: the profit icon before "/ 7d" (localization `adv_last_7_days`: "displayed using a profit
+                                // icon"); 16 x 16 in `clr_txt` like the row's bank icon (its markup is an open RE question).
+                                const PROFIT: &str = "<img src=/material/ui/adviser/profit.mat color=@@clr_txt@@ width=16 height=16>%1";
+                                fixed = if text.contains("%1") { text.replace("%1", PROFIT) } else { format!("{text}<offset vshift=1><align hstyle=right vstyle=center>{PROFIT}</align>") };
                                 fixed.as_str()
                             } else if e.id == 7031 {
                                 // HUD lane (hud-driving.md 2.3): the job's time line is white or red; the colour goes in as %1.
@@ -315,7 +319,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), lane_limit: 0.0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -327,7 +331,7 @@ impl Adviser {
             return;
         }
         let card = super::route::job();
-        self.card = CardText::of(generation, card.as_ref(), self.metric);
+        self.card = CardText::of(generation, card.as_ref(), self.metric, &self.places);
         let Some(card) = card else { return };
         if self.job_icon.as_ref().is_some_and(|(token, _)| *token == card.cargo) {
             return;
@@ -377,22 +381,25 @@ impl Adviser {
         crate::hud::clock_shown(hours); // the dash clock reads this one
         self.limit_age += dt;
         if self.limit_age > 0.25 {
-            self.limit_age = 0.0;
-            // Junction curves carry no limit: the last road's stays up, as in the game.
+            let looked = std::mem::take(&mut self.limit_age) as f32;
             // The state under the truck: any road within 400 m (a yard is off the lanes), for the clock's zone.
             if let Some(c) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 400.0).map(|hit| graph.edges[hit.edge as usize].country).filter(|&c| c != 0) {
                 self.country = c;
             }
-            if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
+            let hit = graph.nearest(s.position, 1.0);
+            if let Some(hit) = hit.filter(|hit| hit.distance < 12.0) {
                 self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
+            }
+            // HUD lane (hud-driving.md A.1 to A.3): L comes from the lane match (sideways offset up to 2.7 m, kept 3 s),
+            // 0 with no lane. A lane with no limit in our data counts as "no speed class" (-1: the last number stays).
+            let matched = hit.filter(|hit| hit.distance <= crate::hud_stock::LANE_SIDE_M).map(|hit| {
                 let e = &graph.edges[hit.edge as usize];
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
-                if kph > 0.0 {
-                    // HUD lane (hud-driving.md 2.6): m/s x 3.6 x unit factor, half up.
-                    self.limit = crate::hud_stock::display_speed(kph / 3.6, crate::hud_stock::unit_factor(self.metric));
-                }
-            }
+                if kph > 0.0 { kph / 3.6 } else { -1.0 }
+            });
+            self.lane_limit = self.limit.limit(matched, looked);
         }
+        self.limit.update(self.lane_limit, crate::hud_stock::unit_factor(self.metric));
 
         // The texts this frame, formatted on the stack.
         let (mut speed, mut limit, mut clock, mut gear): (TextBuf<8>, TextBuf<8>, TextBuf<24>, TextBuf<8>) = (TextBuf::new(), TextBuf::new(), TextBuf::new(), TextBuf::new());
@@ -402,15 +409,15 @@ impl Adviser {
         let factor = hs::unit_factor(self.metric);
         let shown_speed = hs::display_speed(s.speed, factor);
         let _ = write!(speed, "{shown_speed}");
-        let _ = write!(limit, "{}", self.limit);
+        let _ = write!(limit, "{}", self.limit.shown().unwrap_or(0));
         let mut speed_hex: TextBuf<8> = TextBuf::new();
-        hs::write_abgr(&mut speed_hex, hs::speed_colour(shown_speed, (self.limit > 0).then_some(self.limit), hs::SPEED_WARNING, factor));
+        hs::write_abgr(&mut speed_hex, hs::speed_colour(shown_speed, self.limit.shown(), hs::SPEED_WARNING, factor));
         let now_min = (u64::from(day) * 1440 + ((hours.rem_euclid(24.0) * 60.0 + 1e-4) as u64).min(1439)) % 10_080;
         let zone = self.zones.get(&self.country).map(String::as_str);
         // The zone offset is not loaded: with `g_time_zones` 0 (fresh profile) it is not used.
         hs::write_clock(&mut clock, hs::local_minutes(now_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
         let (reverse, crawl_f, crawl_r) = hs::feed::gearbox_now();
-        hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::AUTO_PREFIX);
+        hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::auto_prefix(hs::feed::transmission_now()));
         let (fuel_v, fuel_warn) = hs::feed::fuel_now().unwrap_or((1.0, false));
         let mut fuel_text: TextBuf<16> = TextBuf::new();
         let _ = write!(fuel_text, "{fuel_v}");
@@ -519,7 +526,7 @@ impl Adviser {
                     }
                     match item.id {
                         1301 | 2301 => args = [speed.as_str(), unit, speed_hex.as_str(), ""],
-                        1302 if self.limit == 0 => continue,
+                        1302 if self.limit.shown().is_none() => continue,
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
                         4020 => args = [money.as_str(), week.as_str(), "", ""],
@@ -546,7 +553,7 @@ impl Adviser {
                         (Some((_, icon)), 7010) => icon,
                         _ => markup,
                     };
-                    assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
+                    assets.draw(o, markup, &args, rect, u, 1.0);
                     // The damage bars' amber (new value) and red (shown value) layers over the grey track (2.2).
                     if let 5014 | 5024 | 5034 = item.id {
                         let (amber, red) = self.bars[((item.id - 5014) / 10) as usize].layers();
@@ -632,11 +639,46 @@ mod card_text_tests {
     /// The card's pay carries the euro sign in metric (ETS2), not the six characters "{20ac}".
     #[test]
     fn card_pay_uses_the_currency_sign() {
+        let places = std::collections::HashMap::new();
         let card = JobCard { cargo: "hay_bales".into(), mass_kg: 9_000.0, pay: 12_340.4, city: "berlin".into(), company: "Posped".into() };
-        let t = CardText::of(3, Some(&card), true);
+        let t = CardText::of(3, Some(&card), true, &places);
         assert_eq!(t.pay, "\u{20ac}12,340");
         assert!(t.on && t.generation == 3);
-        assert_eq!(CardText::of(3, Some(&card), false).pay, "$12,340");
-        assert!(!CardText::of(4, None, true).on);
+        assert_eq!(CardText::of(3, Some(&card), false, &places).pay, "$12,340");
+        assert!(!CardText::of(4, None, true, &places).on);
+    }
+}
+
+/// City token -> the destination line's place, "San Diego (CA)": `city_name` of the city's def and `country_code` of
+/// its state's def (`/def/country.sii`). Destination format "<city> (<code>) <company>" set by the coordinator
+/// 2026-12-08 from the stock still; the RE question is in run/lanes/re-questions.md. Read once at start-up.
+fn city_places(vfs: &wts_formats::vfs::Vfs) -> std::collections::HashMap<String, String> {
+    let codes: std::collections::HashMap<String, String> = wts_formats::defs::units(vfs, "/def/country.sii")
+        .iter()
+        .filter_map(|u| Some((u.name.rsplit('.').next().unwrap_or("").to_string(), u.get("country_code")?.trim().trim_matches('"').to_string())))
+        .collect();
+    wts_formats::defs::definitions(vfs, "/def", "city")
+        .into_iter()
+        .filter_map(|(token, u)| {
+            let name = u.get("city_name")?.trim().trim_matches('"').to_string();
+            let code = u.get("country").and_then(|c| codes.get(c.trim())).filter(|c| !c.is_empty());
+            Some((token, match code { Some(c) => format!("{name} ({c})"), None => name }))
+        })
+        .collect()
+}
+
+/// The card's destination line: the place from [`city_places`] (the token tidied when the city has no def), then the company.
+fn dest_line(places: &std::collections::HashMap<String, String>, city: &str, company: &str) -> String {
+    let place = places.get(city).cloned().unwrap_or_else(|| super::route::cargo_name(city));
+    if company.is_empty() { place } else { format!("{place} {company}") }
+}
+
+#[cfg(test)]
+mod dest_tests {
+    #[test]
+    fn destination_is_city_code_then_company() {
+        let places = std::collections::HashMap::from([("san_diego".to_string(), "San Diego (CA)".to_string())]);
+        assert_eq!(super::dest_line(&places, "san_diego", "GPW"), "San Diego (CA) GPW");
+        assert_eq!(super::dest_line(&places, "san_diego", ""), "San Diego (CA)");
     }
 }

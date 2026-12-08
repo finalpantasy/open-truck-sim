@@ -12,6 +12,7 @@ path = "src/main.rs"
 [features]
 alloc-guard = ["dep:backtrace"]
 dhat-heap = ["dep:dhat"]
+mem-sites = ["dep:backtrace"]
 telemetry = ["dep:rerun"]
 
 [dependencies]

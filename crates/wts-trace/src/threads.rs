@@ -23,6 +23,37 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 
 const MAX_ZONES: usize = 256;
 const MAX_DEPTH: usize = 32;
+/// Zones with a CPU-time histogram when the cost report is on (`cost.rs`), and its buckets.
+pub(crate) const HIST_ZONES: usize = 128;
+pub(crate) const HIST_BUCKETS: usize = 1056;
+static COST: AtomicBool = AtomicBool::new(false);
+
+/// Makes the next [`begin`] also keep a CPU-time histogram per zone (`cost.rs`).
+pub(crate) fn set_cost(on: bool) {
+    COST.store(on, Ordering::Relaxed);
+}
+
+/// Bucket of a cycle count: 32 steps per doubling, so a bucket is at most 3% wide.
+#[inline]
+pub(crate) fn bucket(c: u64) -> usize {
+    if c < 32 {
+        return c as usize;
+    }
+    let e = 63 - c.leading_zeros() as usize;
+    if e >= 41 {
+        return HIST_BUCKETS - 1;
+    }
+    (e - 4) * 32 + ((c >> (e - 5)) & 31) as usize
+}
+
+/// Lower edge of a bucket, in cycles.
+pub(crate) fn bucket_low(i: usize) -> u64 {
+    if i < 32 {
+        return i as u64;
+    }
+    let (e, m) = (i / 32 + 4, (i % 32) as u64);
+    (32 + m) << (e - 5)
+}
 
 #[derive(Clone, Copy, Default)]
 struct Zone {
@@ -49,6 +80,8 @@ struct Table {
     zones: Vec<Zone>,
     stack: [Open; MAX_DEPTH],
     depth: usize,
+    /// HIST_ZONES x HIST_BUCKETS counts of own CPU cycles per call; empty unless the cost report is on.
+    hist: Vec<u32>,
 }
 
 impl Table {
@@ -90,6 +123,9 @@ impl Table {
         z.cycles += cycles.saturating_sub(o.child_cycles);
         z.calls += 1;
         z.worst_ns = z.worst_ns.max(wall);
+        if !self.hist.is_empty() && o.zone < HIST_ZONES {
+            self.hist[o.zone * HIST_BUCKETS + bucket(cycles.saturating_sub(o.child_cycles))] += 1;
+        }
         if self.depth > 0 {
             let p = &mut self.stack[self.depth - 1];
             p.child_wall += wall;
@@ -109,7 +145,7 @@ fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> Option<R> {
         .try_with(|t| {
             let mut t = t.borrow_mut();
             let table = t.get_or_insert_with(|| {
-                let table = Arc::new(Mutex::new(Table { thread_id: os::thread_id(), zones: Vec::with_capacity(MAX_ZONES), stack: [Open::default(); MAX_DEPTH], depth: 0 }));
+                let table = Arc::new(Mutex::new(Table { thread_id: os::thread_id(), zones: Vec::with_capacity(MAX_ZONES), stack: [Open::default(); MAX_DEPTH], depth: 0, hist: if COST.load(Ordering::Relaxed) { vec![0; HIST_ZONES * HIST_BUCKETS] } else { Vec::new() } }));
                 TABLES.lock().unwrap_or_else(|e| e.into_inner()).push(table.clone());
                 table
             });
@@ -220,6 +256,10 @@ pub fn begin() {
         for z in &mut t.zones {
             (z.wall_ns, z.cycles, z.calls, z.worst_ns) = (0, 0, 0, 0);
         }
+        if COST.load(Ordering::Relaxed) && t.hist.is_empty() {
+            t.hist = vec![0; HIST_ZONES * HIST_BUCKETS];
+        }
+        t.hist.fill(0);
     }
     FRAMES.store(0, Ordering::Relaxed);
     *START.lock().unwrap_or_else(|e| e.into_inner()) = Some(Start { wall: Instant::now(), tsc: os::tsc(), threads: os::thread_times(), main_thread: os::thread_id() });
@@ -239,6 +279,16 @@ pub struct ThreadRow {
     pub zones: Vec<(&'static str, f64, f64, f64, f64)>,
 }
 
+/// One zone on one thread: totals and the histogram of own CPU cycles per call.
+#[derive(Debug, Clone)]
+pub struct ZoneHist {
+    pub name: &'static str,
+    pub thread_id: u32,
+    pub calls: u64,
+    pub cycles: u64,
+    pub buckets: Vec<u32>,
+}
+
 /// The measured window.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
@@ -248,6 +298,12 @@ pub struct Report {
     pub main_thread: u32,
     /// By CPU time, largest first.
     pub threads: Vec<ThreadRow>,
+    /// The machine cycle counter rate the cycle counts convert with.
+    pub cycles_per_s: f64,
+    /// The main thread's mean core clock over the window in GHz (its cycle count over its CPU time).
+    pub main_ghz: f64,
+    /// Per zone and thread, with a histogram of own CPU cycles per call; empty unless the cost report was on.
+    pub hists: Vec<ZoneHist>,
 }
 
 impl Report {
@@ -340,6 +396,7 @@ pub fn report() -> Report {
     let cycles_per_s = os::tsc().wrapping_sub(start.tsc) as f64 / wall_s;
     let frames = FRAMES.load(Ordering::Relaxed);
     let per_frame = 1.0 / frames.max(1) as f64;
+    let main_ghz = os::thread_times().into_iter().find(|t| t.id == start.main_thread).zip(start.threads.iter().find(|t| t.id == start.main_thread)).map_or(0.0, |(n, b)| (n.cycles.saturating_sub(b.cycles)) as f64 / (n.kernel_s + n.user_s - b.kernel_s - b.user_s).max(1e-9) / 1e9);
     let tables = TABLES.lock().unwrap_or_else(|e| e.into_inner());
     let mut threads: Vec<ThreadRow> = os::thread_times()
         .into_iter()
@@ -363,7 +420,17 @@ pub fn report() -> Report {
         })
         .collect();
     threads.sort_by(|a, b| b.cpu_s.total_cmp(&a.cpu_s));
-    Report { wall_s, frames, cores: std::thread::available_parallelism().map_or(1, |n| n.get()), main_thread: start.main_thread, threads }
+    let mut hists = Vec::new();
+    for t in tables.iter() {
+        let t = t.lock().unwrap_or_else(|e| e.into_inner());
+        if t.hist.is_empty() {
+            continue;
+        }
+        for (i, z) in t.zones.iter().enumerate().take(HIST_ZONES).filter(|(_, z)| z.calls > 0) {
+            hists.push(ZoneHist { name: z.name, thread_id: t.thread_id, calls: z.calls, cycles: z.cycles, buckets: t.hist[i * HIST_BUCKETS..(i + 1) * HIST_BUCKETS].to_vec() });
+        }
+    }
+    Report { wall_s, frames, cores: std::thread::available_parallelism().map_or(1, |n| n.get()), main_thread: start.main_thread, threads, cycles_per_s, main_ghz, hists }
 }
 
 #[cfg(windows)]
@@ -497,11 +564,13 @@ mod os {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    pub(crate) static LOCK: Mutex<()> = Mutex::new(()); // the tests share the global window
 
     #[test]
     fn zones_split_own_time_and_threads_are_seen() {
+        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         begin();
         let worker = std::thread::Builder::new()
             .name("report-test".into())

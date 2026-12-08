@@ -281,7 +281,10 @@ impl Screen {
     /// Adds a text the script does not have, drawn with the text template `template`; `args` are its `|` values.
     #[allow(clippy::too_many_arguments)]
     pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
-        let Some(t) = assets.template(template).map(str::to_string) else { return };
+        let Some(t) = assets.template(template).map(str::to_string) else {
+            eprintln!("ots ui: no text template {template}: item {id} is not drawn");
+            return;
+        };
         let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
         let t = locale.expand(&t);
         let markup = assets.compile(vfs, o, r, &t);

@@ -100,7 +100,7 @@ uvec2 decide(uint i) {
         // Coarsest LOD whose error stays under a shadow texel, and never finer than the camera's.
         uint sl = lod;
         for (uint l = lod + 1u; l < lods; ++l) {
-            if (d.lod_error[l] * I.hi.w < F.shadow_info[k].y) sl = l;
+            if (d.lod_error[l] * I.hi.w < F.shadow_info[shadow_view(k)].y) sl = l;
         }
         v.y |= (1u | (sl << 1u)) << (4u * k);
         count(COL_SHADOW + k);

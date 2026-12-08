@@ -67,6 +67,8 @@ struct Input {
     right: bool,
     /// The cursor at the last frame, for the map drag.
     last: [f32; 2],
+    /// F12: save a picture of the frame (`OTS_SHOT_DIR`, else the current folder).
+    shot: bool,
 }
 
 /// Which screen is up.
@@ -120,7 +122,8 @@ impl FrontEnd {
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
+        // The career saved last; with no saves, the first by name.
+        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().rev().max_by_key(|p| p.saves().first().map_or(0, |s| s.file_time)));
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
@@ -211,11 +214,18 @@ impl FrontEnd {
         self.selected = None;
     }
 
+    /// The flags a loaded career plays with.
+    fn career_args(&self) -> Vec<String> {
+        let mut a = self.settings.play_args();
+        a.push("--econ".to_string());
+        a
+    }
+
     /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
     fn drive(&mut self) {
         match &self.current {
             Some(p) => match p.saves().first() {
-                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.settings.play_args())),
+                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
                 None if !p.input_configured() => {
                     // The first career start: the Input Wizard comes before the loading steps.
                     self.controls.begin();
@@ -354,7 +364,7 @@ impl FrontEnd {
             menu_load::Event::Back => self.go(Page::Main),
             menu_load::Event::Load(slot) => {
                 if let Some(p) = &self.current {
-                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.settings.play_args()));
+                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.career_args()));
                 }
             }
             menu_load::Event::None => {}
@@ -380,12 +390,18 @@ impl FrontEnd {
 
     fn finish(&mut self) {
         let career = self.wizard.choices.clone();
-        // The first save is the economy lane's: the choices are only logged here.
-        self.log.push(career.save());
+        self.log.push(format!("new career: {career:?}"));
         // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
         // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
         // minute 600 (10:00, the career start, 2.3).
         let mut args = self.settings.play_args();
+        // The profile has no save yet, so play writes the career's first one (save.rs).
+        if let Some(p) = &self.wizard.created {
+            args.extend(["--profile".to_string(), p.dir.display().to_string(), "--econ".to_string()]);
+        }
+        if !career.truck.is_empty() {
+            args.extend(["--truck".to_string(), career.truck.replacen('_', ".", 1)]);
+        }
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
@@ -576,6 +592,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::F12) {
+                    self.input.shot = true;
+                    return;
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     self.input.keys.push(k);
                 }
@@ -612,8 +632,13 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
-    let profiles = take(&mut args, "--profiles").map(PathBuf::from);
+    let profiles = take(&mut args, "--profiles").map(PathBuf::from).or_else(default_profiles);
+    if let Some(p) = &profiles {
+        let _ = std::fs::create_dir_all(p);
+    }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
+    // Careers are kept in our own folder when none is named, never in the stock game's.
+    let profiles = profiles.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("profiles")));
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
@@ -691,6 +716,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         println!("ots menu: wrote {path}");
         return Ok(fe.outcome.unwrap_or(Outcome::Quit));
     }
+    if fe.current.is_none() && fe.profiles.is_some() {
+        // Stock with no profile opens the profile creation at once (first run: Escape asks to quit).
+        fe.new_career();
+    }
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut app = App { window: None, size, visible: !hidden, input: Input::default() };
     for _ in 0..200 {
@@ -717,6 +746,16 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         }
         if let Some(out) = fe.outcome.take() {
             break out;
+        }
+        if std::mem::take(&mut app.input.shot) {
+            clear_frame(&mut r)?;
+            o.draw_on_frame(&mut r)?;
+            let rgba = r.read_rgba()?;
+            let dir = std::env::var_os("OTS_SHOT_DIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
+            let _ = std::fs::create_dir_all(&dir);
+            let name = format!("menu-{}.png", started.elapsed().as_millis());
+            crate::shot::write_png(&dir.join(&name), size.0, size.1, &rgba)?;
+            println!("ots menu: wrote {name}");
         }
         clear_frame(&mut r)?;
         if app.input.resized || !presenter.present_with(&r, Some(&mut o))? {
@@ -775,4 +814,10 @@ pub fn inventory(c: &Common, out: Option<String>) -> Result<()> {
         None => print!("{text}"),
     }
     Ok(())
+}
+
+/// Our own profiles folder when `--profiles` is not given: `%LOCALAPPDATA%\OpenTruckSim\home\profiles`, never the
+/// player's Documents folder (the stock game's profiles are not touched).
+fn default_profiles() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("home").join("profiles"))
 }

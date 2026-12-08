@@ -3,32 +3,47 @@
 vec4 tex(uint id, vec2 uv) { return texture(sampler2D(textures[nonuniformEXT(id)], samp), uv); }
 vec4 tex_or_white(uint id, vec2 uv) { return id != 0xFFFFFFFFu ? tex(id, uv) : vec4(1.0); }
 
-// Fraction of sunlight reaching the point: first cascade that holds it, 3x3 PCF
-// on hardware-filtered comparisons. The lookup is moved along the normal by a
-// texel or so, which removes acne without a large depth bias.
+// Fraction of sunlight reaching the point. The atlas holds the four 2048 cascades as a 2x2 block in
+// its left half and the 4096 far view (100-2000 m) in its right half (src/lib.rs, render-frame
+// spec section 3). One comparison tap, or four bilinear taps three quarters of a texel out.
+float shadow_tap(uint v, vec4 q, bool soft) {
+    vec2 uv = v == FAR_VIEW ? vec2(0.5 + (q.x * 0.5 + 0.5) * 0.5, q.y * 0.5 + 0.5)
+                            : (q.xy * 0.5 + 0.5 + vec2(float(v & 1u), float(v >> 1u))) * vec2(0.25, 0.5);
+    float z = q.z + 0.00002;
+    if (!soft) return texture(shadow_map, vec3(uv, z));
+    // One atlas texel is 1/8192 across and 1/4096 down for both map sizes.
+    vec2 o = vec2(0.75 / 8192.0, 0.75 / 4096.0);
+    return 0.25 * (texture(shadow_map, vec3(uv + o, z)) + texture(shadow_map, vec3(uv - o, z))
+                 + texture(shadow_map, vec3(uv + vec2(o.x, -o.y), z)) + texture(shadow_map, vec3(uv + vec2(-o.x, o.y), z)));
+}
+
+// The far view. Receiver offset from the spec: along the normal by 0.51 (1 - (N.L)^2) and 1.02 m
+// towards the camera. Fades out at its edge.
+float far_shadow(vec3 rel, vec3 n, bool soft) {
+    if (F.shadow_info[FAR_VIEW].w < 0.5) return 1.0;
+    float nl = dot(n, F.sun.xyz);
+    vec3 p = rel + n * (0.51 * (1.0 - nl * nl)) - normalize(rel) * 1.02;
+    vec4 q = F.shadow_vp[FAR_VIEW] * vec4(p, 1.0);
+    float e = max(abs(q.x), abs(q.y));
+    if (e > 0.985) return 1.0;
+    return mix(shadow_tap(FAR_VIEW, q, soft), 1.0, smoothstep(0.8, 0.985, e));
+}
+
+// The first cascade that holds the point (its lookup moved along the normal by a texel and a half,
+// which removes acne without a large depth bias); the last cascade fades into the far view at its
+// edge, and points past every cascade read the far view.
 float sun_shadow(vec3 rel, vec3 n, bool soft) {
-    for (uint k = 0u; k < F.flags.z; ++k) {
+    uint near = uint(F.shadow_info[FAR_VIEW].z);
+    for (uint k = 0u; k < near; ++k) {
         float texel = F.shadow_info[k].y;
         vec4 q = F.shadow_vp[k] * vec4(rel + n * texel * 1.5, 1.0);
-        if (any(greaterThan(abs(q.xy), vec2(0.985)))) continue;
-        vec2 uv = (q.xy * 0.5 + 0.5 + vec2(float(k & 1u), float(k >> 1u))) * 0.5;
-        float ts = 0.5 / SHADOW_RES;
-        float s = 0.0;
-        if (soft) {
-            // Four bilinear comparison taps three quarters of a texel out: close to
-            // the 3x3 kernel's softness at under half its cost.
-            vec2 o = vec2(0.75, -0.75) * ts;
-            s = texture(shadow_map, vec3(uv + o.xx, q.z + 0.00002)) + texture(shadow_map, vec3(uv + o.xy, q.z + 0.00002))
-              + texture(shadow_map, vec3(uv + o.yx, q.z + 0.00002)) + texture(shadow_map, vec3(uv + o.yy, q.z + 0.00002));
-            s *= 0.25;
-        } else {
-            s = texture(shadow_map, vec3(uv, q.z + 0.00002));
-        }
-        // The last cascade in use fades out towards its edge, so shadows do not end on a line.
-        if (k + 1u == F.flags.z) s = mix(s, 1.0, smoothstep(0.8, 0.985, max(abs(q.x), abs(q.y))));
+        float e = max(abs(q.x), abs(q.y));
+        if (e > 0.985) continue;
+        float s = shadow_tap(k, q, soft);
+        if (k + 1u == near && e > 0.8) s = mix(s, far_shadow(rel, n, soft), smoothstep(0.8, 0.985, e));
         return s;
     }
-    return 1.0;
+    return far_shadow(rel, n, soft);
 }
 
 // The `mult` blend flavor (docs/materials.md section 5, from SCS Blender Tools flavors/blend_mult.py):

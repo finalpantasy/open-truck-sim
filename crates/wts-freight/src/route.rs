@@ -187,10 +187,15 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
 }
 
 /// The shortest route from `from` to `to`. Runs on a worker.
+///
+/// A start on a hidden or secret lane (a truck standing in a yard, whose own roads are hidden from the map)
+/// searches like the offers do, through hidden items too: the planner's refusal (world-content-2.md 22.1) would
+/// leave the truck no way out, and the offer it was made from was priced the same way.
 pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
     let t = std::time::Instant::now();
     let mut path = Vec::new();
-    let info = graph.route(from, to, scratch, &mut path)?;
+    let in_yard = graph.edges.get(from.edge as usize).is_some_and(|e| e.flags & eflag::HIDDEN != 0);
+    let info = if in_yard { graph.route(from, to, &mut RouteScratch::allowing_hidden(), &mut path)? } else { graph.route(from, to, scratch, &mut path)? };
     let line = line(graph, &path, &from, &to);
     Some(Route { path, line, length: info.length, from, to, expanded: info.expanded, search_ms: t.elapsed().as_secs_f64() * 1e3 })
 }
@@ -256,6 +261,29 @@ mod tests {
     fn bent() -> Line {
         // 100 m east, then 50 m south.
         Line { pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]], along: vec![0.0, 100.0, 150.0] }
+    }
+
+    /// Three lanes in a row, the first two of a yard's hidden roads: the offer (hidden allowed) finds the way
+    /// out, and so must the job's search from the same start (job 45 seed 34 of Barstow found none).
+    #[test]
+    fn a_start_inside_a_hidden_yard_still_routes_out() {
+        use bytemuck::Zeroable;
+        use wts_nav::{Edge, SectorInfo};
+        let lane = |i: u32, flags: u16| Edge { first_point: 2 * i, succ_start: i, succ_count: u8::from(i < 2), length: 50.0, point_count: 2, flags, ..Edge::zeroed() };
+        let points = (0..6).map(|i| [(i / 2 * 50 + i % 2 * 50) as f32, 0.0, 0.0]).collect();
+        let graph = Graph {
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }],
+            points,
+            edges: vec![lane(0, eflag::HIDDEN), lane(1, eflag::HIDDEN), lane(2, 0)],
+            succ: vec![1, 2],
+            ..Graph::default()
+        };
+        let hit = |edge, s| Hit { edge, s, distance: 0.0, position: [0.0; 3] };
+        let offer = graph.route(hit(0, 10.0), hit(2, 30.0), &mut RouteScratch::allowing_hidden(), &mut Vec::new()).expect("offer route");
+        let drive = search(&graph, hit(0, 10.0), hit(2, 30.0), &mut RouteScratch::default()).expect("a route out of the yard");
+        assert!((drive.length - offer.length).abs() < 1e-6 && drive.path == [0, 1, 2]);
+        // From a visible lane the planner still refuses hidden items.
+        assert!(search(&graph, hit(2, 0.0), hit(0, 40.0), &mut RouteScratch::default()).is_none());
     }
 
     #[test]
