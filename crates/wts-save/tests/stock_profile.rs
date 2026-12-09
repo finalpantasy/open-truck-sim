@@ -264,6 +264,10 @@ fn save_corpus_round_trips() {
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
+                // The game's own backup copies of a profile folder (`profiles(<version>).bak`) repeat its saves.
+                if p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".bak")) {
+                    continue;
+                }
                 walk(&p, out);
             } else if p.file_name().is_some_and(|n| n == "game.sii") {
                 out.push(p);
@@ -274,19 +278,17 @@ fn save_corpus_round_trips() {
     for r in roots.split(';').filter(|r| !r.is_empty()) {
         walk(std::path::Path::new(r), &mut files);
     }
-    let (mut bad, mut unreadable, mut load_ms, mut write_ms) = (vec![], vec![], 0.0, 0.0);
-    for p in &files {
+    // One save per call: (unreadable, bad, load ms, write+read ms). Saves run on up to 4 threads.
+    let check = |p: &std::path::PathBuf| -> (Option<String>, Option<String>, f64, f64) {
+        let (mut bad, mut load_ms, mut write_ms) = (None, 0.0, 0.0);
         let t = std::time::Instant::now();
         let g = match wts_save::profile::load_game_file(p) {
             Ok(g) => g,
-            Err(e) => {
-                unreadable.push(format!("{}: {e}", p.display()));
-                continue;
-            }
+            Err(e) => return (Some(format!("{}: {e}", p.display())), None, 0.0, 0.0),
         };
         load_ms += t.elapsed().as_secs_f64() * 1e3;
         if let Err(e) = g.summary() {
-            bad.push(format!("{}: summary: {e}", p.display()));
+            bad = Some(format!("{}: summary: {e}", p.display()));
         }
         let t = std::time::Instant::now();
         let back = if g.is_text() {
@@ -307,10 +309,24 @@ fn save_corpus_round_trips() {
                     }
                     (a, b) => format!("{:?} vs {:?}", a.map(|_| ()), b.map(|_| ())),
                 });
-                bad.push(format!("{}: text {} reads back different at block {first:?}: {}", p.display(), g.is_text(), what.unwrap_or_default()))
+                bad = Some(format!("{}: text {} reads back different at block {first:?}: {}", p.display(), g.is_text(), what.unwrap_or_default()))
             }
-            Err(e) => bad.push(format!("{}: read back: {e}", p.display())),
+            Err(e) => bad = Some(format!("{}: read back: {e}", p.display())),
         }
+        (None, bad, load_ms, write_ms)
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+    let chunk = files.len().div_ceil(threads).max(1);
+    let results: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = files.chunks(chunk).map(|c| s.spawn(move || c.iter().map(check).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let (mut bad, mut unreadable, mut load_ms, mut write_ms) = (vec![], vec![], 0.0, 0.0);
+    for (u, b, l, w) in results {
+        unreadable.extend(u);
+        bad.extend(b);
+        load_ms += l;
+        write_ms += w;
     }
     println!("{} saves, load {load_ms:.0} ms, write+read {write_ms:.0} ms", files.len());
     // Files the reader refuses (a damaged container, SII defs that are not saves) are listed, not failed.
