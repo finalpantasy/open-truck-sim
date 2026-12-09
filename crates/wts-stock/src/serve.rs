@@ -29,6 +29,8 @@
 //! mark                     later `loglines` start here
 //! screenshot | state | save LABEL | rw GAME-ARGS...   (any `rw-run game` command)
 //! ```
+//! Console commands that run for minutes (`check_company` and the like) freeze the game; the hang
+//! check then restarts it before the next script. A failed start sends the script back to the queue.
 //! Debug switches: `A:/dev/wts-re/tools/debug-switches.tsv` when it exists (a switch marked costly
 //! stays off), plus `<serve root>/switches.tsv`, plus the two known GPS switches. Each one goes into
 //! config.cfg at launch and is re-sent on the console before every script (some are one-shot).
@@ -490,6 +492,13 @@ impl Server {
             for pid in [game, serve] {
                 let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
             }
+            // A killed game holds its files for a few seconds; the next import needs them free.
+            for _ in 0..30 {
+                if !pid_alive(game) && !pid_alive(serve) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
             let _ = std::fs::remove_file(self.home.join("rw-game.json"));
             self.note(&format!("killed game pid {game} and rw-run serve pid {serve}"));
         }
@@ -507,10 +516,20 @@ impl Server {
         let t0 = Instant::now();
         // Every start is a fresh import of the current save: Continue then has exactly one save to
         // load (restarts on a used home sat at the menu for minutes, 12-08).
+        // Files of a game that just died can stay locked for a while (os error 32, 12-08): retry.
+        let mut r = Ok(());
         if let Some((from, slot)) = self.save.clone() {
-            crate::cmd_import(&Args::parse(&["import".to_string(), from, "--slot".into(), slot, "--home".into(), self.home.display().to_string()]))?;
+            for attempt in 0..6 {
+                r = crate::cmd_import(&Args::parse(&["import".to_string(), from.clone(), "--slot".into(), slot.clone(), "--home".into(), self.home.display().to_string()])).map(drop);
+                if r.is_ok() {
+                    break;
+                }
+                if attempt < 5 {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
         }
-        let r = self.game.up();
+        let r = r.and_then(|()| self.game.up());
         if r.is_err() {
             if let Ok(v) = self.game.call(&["screenshot"]) {
                 self.note(&format!("start failed; picture {}", v.get("path").and_then(Value::as_str).unwrap_or("?")));
@@ -769,6 +788,7 @@ pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
         log,
         save,
     };
+    let mut start_fails: BTreeMap<String, u32> = BTreeMap::new();
     sv.note(&format!("serve pid {} home {} life {} s", std::process::id(), sv.home.display(), sv.life_s));
     if !a.flag("--lazy") {
         sv.write_status();
@@ -803,6 +823,15 @@ pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
         let mut result = match parse_script(&text) {
             Err(e) => json!({ "ok": false, "error": format!("script: {e:#}") }),
             Ok(script) => match sv.ensure(script.cap) {
+                // A failed start is not the script's fault: back to the queue (three tries), after a pause,
+                // so one bad restart does not fail every script behind it (12-08).
+                Err(e) if *start_fails.entry(next.clone()).and_modify(|n| *n += 1).or_insert(1) < 3 => {
+                    sv.note(&format!("{id}: game start failed ({e:#}); back to the queue"));
+                    let _ = std::fs::rename(&running, root.join("queue").join(&next));
+                    sv.current = None;
+                    std::thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
                 Err(e) => json!({ "ok": false, "error": format!("game start: {e:#}") }),
                 Ok(()) => run_script(&mut sv, &id, &script, &out_dir),
             },
