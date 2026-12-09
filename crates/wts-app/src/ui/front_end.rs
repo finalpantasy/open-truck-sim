@@ -232,6 +232,7 @@ impl FrontEnd {
         self.main.screen.set_card_pitch(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1032, "btn.reminder.widget.launcher", notice, NOTICE_PITCH);
         self.fit_notice(notice, o, r);
         self.notice();
+        self.academy_label(o, r);
     }
 
     /// A 2.4 fit-to-text: 1032 is resized to its text just before stacking (top edge kept, height from `notice_height`).
@@ -259,6 +260,15 @@ impl FrontEnd {
         self.main.screen.show(1032, show);
         let invalid = self.current.as_ref().is_some_and(super::profile_rules::invalid);
         self.main.stack_widgets(invalid);
+    }
+
+    /// A 2.3: the Driving Academy dot (button 1040) shows while the academy book count differs from `g_academy_book_count`.
+    fn academy_label(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        let units = self.vfs.read("/def/academy_book_meta_data.sii").map_or(0, |b| super::profile_rules::academy_book_units(&String::from_utf8_lossy(&b)));
+        let cvar = self.current.as_ref().and_then(|p| p.cvar("g_academy_book_count")).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v as i64);
+        let dot = super::profile_rules::academy_dot(units, cvar);
+        let text = if dot { super::profile_rules::ACADEMY_DOT_LABEL } else { "@@driving_academy@@" };
+        self.main.screen.set_inline(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1040, "btn.main.menu.item.launcher", text);
     }
 
     /// "Start Career" until the chosen profile has a save, then "Continue Career".
@@ -421,7 +431,7 @@ impl FrontEnd {
     /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
     fn drive(&mut self) {
         let Some(p) = self.current.clone() else {
-            self.new_career();
+            self.new_career(false);
             return;
         };
         self.touch_last_played();
@@ -444,9 +454,10 @@ impl FrontEnd {
         }
     }
 
-    fn new_career(&mut self) {
+    /// `from_careers`: Career Selection button 101 (return screen `screen.profiles`); the others have no return screen (R20).
+    fn new_career(&mut self, from_careers: bool) {
         let first = self.profiles.as_deref().map(Profile::list).unwrap_or_default().is_empty();
-        self.wizard.begin_new(first);
+        self.wizard.begin_new(first, from_careers);
         self.go(Page::Wizard);
     }
 
@@ -577,7 +588,7 @@ impl FrontEnd {
             }
             menu_career::Event::Create => {
                 self.remembered = None;
-                self.new_career();
+                self.new_career(true);
             }
             menu_career::Event::Select(i) => {
                 self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
@@ -617,7 +628,7 @@ impl FrontEnd {
         if empty {
             // No profile left: New Career in its first form.
             self.remembered = None;
-            self.new_career();
+            self.new_career(false);
         }
     }
 
@@ -636,6 +647,10 @@ impl FrontEnd {
     fn wizard_event(&mut self, ev: menu_profile::Event) {
         match ev {
             menu_profile::Event::Cancel => self.go(Page::Main),
+            menu_profile::Event::BackCareers => {
+                self.go(Page::Main);
+                self.open_careers_next = true;
+            }
             menu_profile::Event::Quit => self.outcome = Some(Outcome::Quit),
             menu_profile::Event::Done => self.finish(),
             menu_profile::Event::Created => {
@@ -810,7 +825,7 @@ impl FrontEnd {
         o.begin(window.0, window.1);
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
         if !(self.page == Page::Wizard && self.wizard.solid()) {
-            self.background.draw(o, r, &self.vfs, fit);
+            self.background.draw(o, r, &self.vfs, window);
         }
         if self.page == Page::Input
             && let Some(under) = self.controls.behind()
@@ -1017,7 +1032,7 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     }
     if fe.current.is_none() && fe.profiles.is_some() {
         // Stock with no profile opens the profile creation at once (first run: Escape asks to quit).
-        fe.new_career();
+        fe.new_career(false);
     }
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut app = App { window: None, size, visible: !hidden, input: Input::default() };

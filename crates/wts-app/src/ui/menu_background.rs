@@ -111,7 +111,7 @@ impl Background {
         self.slide = Slide::new(self.names.len());
     }
 
-    pub fn draw(&mut self, o: &mut Overlay, r: &mut Renderer, vfs: &Vfs, fit: Fit) {
+    pub fn draw(&mut self, o: &mut Overlay, r: &mut Renderer, vfs: &Vfs, window: (f32, f32)) {
         let now = Instant::now();
         let dt = (now - self.last).as_micros() as i64;
         self.last = now;
@@ -133,15 +133,25 @@ impl Background {
             self.last = Instant::now();
         }
         let Some(atlas) = atlas else { return };
-        let [w, h] = self.slide.size;
-        // The picture is drawn centered (`ka=center`) in its box and keeps its aspect.
-        let [iw, ih] = o.atlas_size(atlas);
-        let k = (w / iw.max(1) as f32).min(h / ih.max(1) as f32);
-        let (pw, ph) = (iw as f32 * k, ih as f32 * k);
-        let (left, top) = ((w - pw) * 0.5, 450.0 + ph * 0.5);
-        let [x, y, rw, rh] = fit.rect([left, left + pw, top, top - ph]);
-        o.image(atlas, x, y, rw, rh, [0.0, 0.0, 1.0, 1.0], [255, 255, 255, (self.slide.opacity * 255.0) as u8]);
+        let [x, y, rw, rh] = picture_rect(window, self.slide.size, o.atlas_size(atlas));
+        o.image(atlas, x, y, rw, rh, PICTURE_UV,[255, 255, 255, (self.slide.opacity * 255.0) as u8]);
     }
+}
+
+/// Only texels 0..3277 x 0..2048 of the 4096 x 2048 texture are drawn: `txt.launcher.image` has `right=p3277 bottom=p2048` (A 2.5 "Picture fit" 2).
+const PICTURE_UV: [f32; 4] = [0.0, 0.0, 3277.0 / 4096.0, 1.0];
+
+/// The picture rectangle in window pixels (x, y, w, h) (A 2.5 "Picture fit"): the background window is stretched to the whole
+/// window (x by W/1440, y by H/900); its box (`size` design units, left edge 0, centered vertically) holds the drawn part of the
+/// texture at its own aspect, fitted inside (`ka=center`) and centered. `tex` is the whole texture's size.
+pub fn picture_rect(window: (f32, f32), size: [f32; 2], tex: [u32; 2]) -> [f32; 4] {
+    let (sx, sy) = (window.0 / 1440.0, window.1 / 900.0);
+    let (bw, bh) = (size[0] * sx, size[1] * sy);
+    let by = (900.0 - size[1]) * 0.5 * sy;
+    let aspect = tex[0].max(1) as f32 * (PICTURE_UV[2] - PICTURE_UV[0]) / (tex[1].max(1) as f32 * (PICTURE_UV[3] - PICTURE_UV[1]));
+    let pw = bw.min(bh * aspect);
+    let ph = pw / aspect;
+    [(bw - pw) * 0.5, by + (bh - ph) * 0.5, pw, ph]
 }
 
 /// Stock's shuffle: for every i, swap with j drawn over the whole list from one MT19937.
@@ -164,6 +174,21 @@ mod tests {
         super::shuffle(&mut names);
         let got: Vec<u32> = names.iter().map(|n| n.parse().unwrap()).collect();
         assert_eq!(got, [12, 8, 7, 10, 1, 9, 11, 4, 5, 13, 3, 14, 2, 6]);
+    }
+
+    /// A 2.5 picture fit 3-4: at the start box the image is 1152 x 720 px at 1280 x 720 (columns 0..63 black); at s = 1.047 the
+    /// left edge is 67 px (stock: columns 0..66 exactly 0, 67 onward not).
+    #[test]
+    fn picture_fit_leaves_the_black_band() {
+        let r = picture_rect((1280.0, 720.0), [1440.0, 900.0], [4096, 2048]);
+        // 3277 of 4096 texels is 0.80005 of the width: 63.96 px, not exactly 64.
+        assert!((r[0] - 64.0).abs() < 0.1 && r[1] == 0.0 && (r[2] - 1152.0).abs() < 0.2 && r[3] == 720.0, "{r:?}");
+        let s = 1.047;
+        let r = picture_rect((1280.0, 720.0), [1440.0 * s, 900.0 * s], [4096, 2048]);
+        assert!((r[0] - 67.0).abs() < 0.1 && (r[2] - 1152.0 * s).abs() < 0.1, "{r:?}");
+        // A 16:10 window: the picture fills the box exactly (item 5).
+        let r = picture_rect((1440.0, 900.0), [1440.0, 900.0], [4096, 2048]);
+        assert!(r[0] == 0.0 && r[2] == 1440.0 && (r[3] - 900.0).abs() < 0.1, "{r:?}");
     }
 
     const FRAME: i64 = 16_667;

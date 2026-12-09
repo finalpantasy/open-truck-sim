@@ -49,6 +49,8 @@ impl MainMenu {
         screen.show(10001, true);
         screen.set_label(10001, locale.get("enable_news1").unwrap_or("Click to Enable"));
         screen.show(1030, false);
+        // A 2.3 version text: widget 40 of `startup_screen_base_right.sii`, look `txt.country`, our own version + " (64-bit)".
+        screen.add_text(vfs, assets, locale, o, r, 40, "txt.country", &[&version_text()], [68.0, 388.0, 87.0, 58.0], 16);
         // A profile that has not driven yet reads "Start Career" where the script's text says "Continue Career".
         if fresh_profile && let Some(t) = locale.get("start_career") {
             screen.set_label(CONTINUE, t);
@@ -71,5 +73,24 @@ impl MainMenu {
             1090 => MainAction::Unbuilt("Extras"),
             _ => return None,
         })
+    }
+}
+
+/// A 2.3: the title's version text: the program's version and " (64-bit)".
+pub fn version_text() -> String {
+    format!("{} (64-bit)", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    /// A 2.3: widget 40 sits at px (109.6..365.6, 650.4..673.6) at 1280 x 720: center (246, 662).
+    #[test]
+    fn version_box_is_centered_at_246_662() {
+        let fit = super::super::screen::Fit::new((1280.0, 720.0));
+        let r = fit.rect([68.0, 388.0, 87.0, 58.0]);
+        assert_eq!(((r[0] + r[2] * 0.5).round(), (r[1] + r[3] * 0.5).round()), (246.0, 662.0));
+        assert!(version_text().ends_with(" (64-bit)"));
     }
 }

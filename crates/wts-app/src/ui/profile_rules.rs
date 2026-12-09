@@ -416,3 +416,32 @@ mod tests {
         assert_eq!((icon_color(true), icon_color(false)), ("FFFAB003", "FF787878"));
     }
 }
+
+/// A 2.3: units in `/def/academy_book_meta_data.sii` (the academy book count).
+pub fn academy_book_units(sii: &str) -> usize {
+    sii.lines().filter(|l| l.trim_start().starts_with("academy_book_meta_data :")).count()
+}
+
+/// A 2.3 Driving Academy dot: shown while the unit count differs from the cvar `g_academy_book_count` (default 0).
+pub fn academy_dot(units: usize, cvar: Option<i64>) -> bool {
+    units as i64 != cvar.unwrap_or(0)
+}
+
+/// The Driving Academy label with the dot (A 2.3): the dot is part of the centered string.
+pub const ACADEMY_DOT_LABEL: &str = "<img src=/material/ui/desktop/dot.mat color=@@clr_sel@@ width=10 height=10><offset vshift=-8 hshift=5>@@driving_academy@@";
+
+#[cfg(test)]
+mod academy_tests {
+    use super::*;
+
+    /// A 2.3: stock has 3 book units and the cvar defaults to 0, so the dot shows; it goes once the count is written.
+    #[test]
+    fn academy_dot_follows_the_book_count() {
+        let sii = "SiiNunit\n{\n\nacademy_book_meta_data : .a.book1\n{\n}\nacademy_book_meta_data : .a.book2\n{\n}\nacademy_book_meta_data : .a.book3\n{\n}\n}\n";
+        assert_eq!(academy_book_units(sii), 3);
+        assert!(academy_dot(3, None));
+        assert!(academy_dot(3, Some(0)));
+        assert!(!academy_dot(3, Some(3)));
+        assert!(academy_dot(3, Some(2)));
+    }
+}
