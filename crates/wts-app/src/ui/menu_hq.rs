@@ -248,7 +248,6 @@ impl HqMap {
         // R52: the picture over `ui_map_center` +- half `ui_map_size`.
         let half = MAP_SIZE_KM * 0.5 * M_PER_KM;
         let (cx, cz) = (MAP_CENTER_KM[0] * M_PER_KM, MAP_CENTER_KM[1] * M_PER_KM);
-        o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]); // R52 (a): dark grey land under the picture
         let white = [255, 255, 255, 255];
         if self.land.len() == 4 {
             for (i, l) in self.land.iter().enumerate() {
@@ -369,5 +368,48 @@ mod tests {
     #[test]
     fn floats_read_a_position_text() {
         assert_eq!(floats("(1.5, -2, 30)"), vec![1.5, -2.0, 30.0]);
+    }
+}
+
+#[cfg(test)]
+mod picture_probe {
+    /// Reads the real install (set WTS_GAME): prints the format, size and alpha of the map textures.
+    #[test]
+    #[ignore]
+    fn map_textures_decode() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "C:/Program Files (x86)/Steam/steamapps/common/American Truck Simulator".into());
+        let vfs = wts_formats::vfs::Vfs::open(std::path::Path::new(&game)).unwrap();
+        for name in ["map", "map0", "map1", "map2", "map3"] {
+            let t = vfs.texture(&format!("/material/ui/map/{name}.tobj"), 2048);
+            match t {
+                Ok(t) => {
+                    let d = super::super::menu_faces::decode(&t);
+                    let stat = d.as_ref().map(|(px, w, h)| {
+                        let n = (*w * *h) as usize;
+                        let a0 = px.chunks_exact(4).filter(|p| p[3] == 0).count();
+                        let black = px.chunks_exact(4).filter(|p| p[0] < 8 && p[1] < 8 && p[2] < 8).count();
+                        (*w, *h, n, a0, black)
+                    });
+                    if let (Some((px, w, h)), Ok(dir)) = (d.as_ref(), std::env::var("PROBE_OUT")) {
+                        let mut rgb = format!("P6
+{w} {h}
+255
+").into_bytes();
+                        let mut al = format!("P6
+{w} {h}
+255
+").into_bytes();
+                        for p in px.chunks_exact(4) {
+                            rgb.extend_from_slice(&p[..3]);
+                            al.extend_from_slice(&[p[3], p[3], p[3]]);
+                        }
+                        std::fs::write(format!("{dir}/{name}_rgb.ppm"), rgb).unwrap();
+                        std::fs::write(format!("{dir}/{name}_a.ppm"), al).unwrap();
+                    }
+                    eprintln!("{name}: {:?} {}x{} mips {} decoded {:?}", t.format, t.width, t.height, t.mips.len(), stat);
+                }
+                Err(e) => eprintln!("{name}: {e}"),
+            }
+        }
     }
 }
