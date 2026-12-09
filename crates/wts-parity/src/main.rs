@@ -1,0 +1,135 @@
+//! `wts-parity [--specs DIR] [--baseline FILE] [--check] [--update] [--missing SPEC] [--cited SPEC] [--unresolved] [--root DIR]`
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use wts_parity::*;
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            walk(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+fn main() {
+    let mut a = std::env::args().skip(1);
+    let (mut specs_dir, mut baseline, mut root) = (None, None, None);
+    let (mut check, mut update, mut unresolved, mut missing, mut cited) = (false, false, false, None, None);
+    while let Some(x) = a.next() {
+        match x.as_str() {
+            "--specs" => specs_dir = a.next(),
+            "--baseline" => baseline = a.next(),
+            "--root" => root = a.next(),
+            "--missing" => missing = a.next(),
+            "--cited" => cited = a.next(),
+            "--check" => check = true,
+            "--update" => update = true,
+            "--unresolved" => unresolved = true,
+            _ => {
+                eprintln!("usage: wts-parity [--specs DIR] [--baseline FILE] [--check] [--update] [--missing SPEC] [--unresolved] [--root DIR]");
+                std::process::exit(2);
+            }
+        }
+    }
+    let root = PathBuf::from(root.unwrap_or_else(|| {
+        let mut d = std::env::current_dir().unwrap();
+        while !d.join("crates").is_dir() {
+            if !d.pop() {
+                break;
+            }
+        }
+        d.to_string_lossy().into_owned()
+    }));
+    let specs_dir = PathBuf::from(specs_dir.or_else(|| std::env::var("OTS_SPECS").ok()).unwrap_or_else(|| "A:/dev/wts-re/specs".into()));
+    let baseline = root.join(baseline.unwrap_or_else(|| "docs/parity-baseline.tsv".into()));
+    let Ok(rd) = fs::read_dir(&specs_dir) else {
+        println!("specs not found, skipped");
+        return;
+    };
+    let mut specs: BTreeMap<String, Spec> = BTreeMap::new();
+    let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with("-complete.md")).collect();
+    names.sort();
+    for p in names {
+        let Ok(text) = fs::read_to_string(&p) else { continue };
+        if spec_status(&text) != Some(true) {
+            continue;
+        }
+        let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+        specs.insert(name.clone(), Spec { name, rules: parse_rules(&text) });
+    }
+    let stems: Vec<String> = specs.keys().cloned().collect();
+    let mut files = Vec::new();
+    walk(&root.join("crates"), &mut files);
+    files.retain(|f| !f.to_string_lossy().replace('\\', "/").contains("/wts-parity/"));
+    files.sort();
+    let (mut counts, mut bad): (BTreeMap<String, Counts>, Vec<Unresolved>) = (BTreeMap::new(), Vec::new());
+    for f in &files {
+        let Ok(text) = fs::read_to_string(f) else { continue };
+        if !stems.iter().any(|s| text.contains(s.as_str())) {
+            continue;
+        }
+        let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        let fname = f.file_name().unwrap().to_string_lossy();
+        let is_test = rel.contains("/tests/") || fname == "tests.rs" || fname.ends_with("_tests.rs") || fname.ends_with("_test.rs");
+        let cites = scan_source(&text, is_test, &stems);
+        credit(&rel, &cites, &specs, &mut counts, &mut bad);
+    }
+    let mut now = BTreeMap::new();
+    println!("{:<24} {:>5} {:>6} {:>6} {:>6} {:>6}", "spec", "rules", "impl", "tested", "impl%", "test%");
+    for (name, sp) in &specs {
+        let c = counts.get(name).cloned().unwrap_or_default();
+        let n = sp.rules.len().max(1) as f64;
+        println!("{:<24} {:>5} {:>6} {:>6} {:>5.1}% {:>5.1}%", name, sp.rules.len(), c.implemented.len(), c.tested.len(), 100.0 * c.implemented.len() as f64 / n, 100.0 * c.tested.len() as f64 / n);
+        now.insert(name.clone(), (c.implemented.len(), c.tested.len()));
+    }
+    let cnt = |w: &str| bad.iter().filter(|b| b.why == w).count();
+    println!("unresolved citations: {} no-id, {} unknown-id, {} ambiguous", cnt("no-id"), cnt("unknown"), cnt("ambiguous"));
+    if unresolved {
+        for b in &bad {
+            println!("{}:{}: {} {}", b.file, b.line, b.spec, b.why);
+        }
+    }
+    if let Some(want) = missing {
+        let hits: Vec<_> = specs.iter().filter(|(k, _)| k.contains(want.trim_end_matches(".md"))).collect();
+        for (name, sp) in hits {
+            let c = counts.get(name).cloned().unwrap_or_default();
+            let miss: Vec<&String> = sp.rules.iter().filter(|r| !c.implemented.contains(*r) && !c.tested.contains(*r)).collect();
+            println!("{name}: {} uncited: {}", miss.len(), miss.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
+    if let Some(want) = cited {
+        for (name, _) in specs.iter().filter(|(k, _)| k.contains(want.trim_end_matches(".md"))) {
+            let c = counts.get(name).cloned().unwrap_or_default();
+            println!("{name}: implemented {}", c.implemented.iter().cloned().collect::<Vec<_>>().join(", "));
+            println!("{name}: tested {}", c.tested.iter().cloned().collect::<Vec<_>>().join(", "));
+        }
+    }
+    if update {
+        let mut s = String::new();
+        for (k, (i, t)) in &now {
+            s.push_str(&format!("{k}\t{i}\t{t}\n"));
+        }
+        fs::write(&baseline, s).expect("write baseline");
+        println!("baseline updated: {}", baseline.display());
+    }
+    if check {
+        let base = parse_baseline(&fs::read_to_string(&baseline).unwrap_or_default());
+        let d = drops(&base, &now);
+        if d.is_empty() {
+            println!("parity check: ok ({} specs)", base.len());
+        } else {
+            for l in &d {
+                println!("PARITY DROP {l}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
