@@ -201,7 +201,7 @@ after_land() {
     else
         echo "$(date '+%F %H:%M') FAIL $h" >> "$M/run/main-watch.log"
         { echo "BLOCKED $h main watch: the window drive check fails on main."; echo "Last pass: $(grep PASS "$M/run/main-watch.log" | tail -1)"; echo "$out"; tail -n 20 "$shots/err.txt"; echo "Landings since the last pass:"; git -C "$M" log --first-parent --format='%h %s' -12; } > "$M/run/done/MAIN-WATCH-FAILED.md"
-        echo "MAIN WATCH FAILED on $h. Your landing stays. Message the coordinator now with this line and run/done/MAIN-WATCH-FAILED.md."
+        echo "MAIN WATCH FAILED on $h. Your landing stays. Message the coordinator now with this line and run/done/MAIN-WATCH-FAILED.md. To re-check, build $h itself in a throwaway worktree (no uncommitted edits) and run the check alone in the GPU queue."
     fi
 }
 
