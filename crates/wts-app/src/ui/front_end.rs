@@ -990,6 +990,18 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
                     fe.frame(&mut o, &mut r, window, &mut input);
                     continue;
                 }
+                "px" => {
+                    // `px:X/Y` puts the cursor on a pixel; `px:X/Y/click` clicks there.
+                    let mut it = id.split('/');
+                    let mut n = || it.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                    input.cursor = [n(), n()];
+                    fe.frame(&mut o, &mut r, window, &mut input);
+                    if id.ends_with("/click") {
+                        input.clicked = true;
+                        fe.frame(&mut o, &mut r, window, &mut input);
+                    }
+                    continue;
+                }
                 "face" => {
                     fe.wizard.pick_face(id.parse().context("--do face:N")?);
                     continue;
