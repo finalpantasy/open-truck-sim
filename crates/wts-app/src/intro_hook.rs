@@ -117,6 +117,7 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
 }
 
 fn end(state: &mut Option<Boxes>) {
+    println!("intro: boxes closed (page keys, the button or Escape); control handed over");
     *state = None;
     ACTIVE.store(false, Ordering::Relaxed);
     FINISHED.store(true, Ordering::Relaxed);
