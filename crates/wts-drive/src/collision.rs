@@ -73,6 +73,8 @@ pub struct Hit {
     pub distance: f32,
     /// Unit normal, facing against the ray.
     pub normal: [f32; 3],
+    /// Uid of the road or prefab map item whose ground was hit, 0 for any other ground (gps-complete.md 15.1).
+    pub item: u64,
 }
 
 /// Edge of a ground tile, metres. A sector's ground is cut into tiles by the
@@ -97,6 +99,27 @@ struct Tile {
     min: [f32; 3],
     max: [f32; 3],
     cell: u16,
+    /// The map item of the tile's triangles as runs: (first triangle, item uid), first ascending from 0.
+    items: Box<[(u32, u64)]>,
+}
+
+impl Tile {
+    /// The item uid of triangle `t`.
+    fn item(&self, t: u32) -> u64 {
+        let i = self.items.partition_point(|r| r.0 <= t);
+        i.checked_sub(1).map_or(0, |i| self.items[i].1)
+    }
+}
+
+/// Runs of equal items over `items` in order: (first index, item).
+fn runs(items: impl Iterator<Item = u64>) -> Box<[(u32, u64)]> {
+    let mut out: Vec<(u32, u64)> = Vec::new();
+    for (i, it) in items.enumerate() {
+        if out.last().is_none_or(|r| r.1 != it) {
+            out.push((i as u32, it));
+        }
+    }
+    out.into_boxed_slice()
 }
 
 /// The collision of one sector.
@@ -121,6 +144,8 @@ pub struct SectorCollision {
 struct Soup {
     vertices: Vec<Vector>,
     indices: Vec<[u32; 3]>,
+    /// Per triangle: its map item ([`Hit::item`]).
+    items: Vec<u64>,
     /// Triangles whose model-space vertices all lie higher than this are no ground (roofs of yard buildings); 0 means no limit.
     roof_y: f32,
 }
@@ -138,7 +163,7 @@ fn cell_of(x: f32, z: f32) -> u16 {
 
 impl Soup {
     /// Adds the top-level triangles of one submesh placed at an instance.
-    fn add(&mut self, vertices: &[Vertex], indices: &[u32], sub: &Submesh, local: [f32; 3], basis: [[f32; 3]; 3]) {
+    fn add(&mut self, vertices: &[Vertex], indices: &[u32], sub: &Submesh, local: [f32; 3], basis: [[f32; 3]; 3], item: u64) {
         let lod = sub.lods[0];
         let Some(idx) = indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { return };
         // Indices count from the submesh's first vertex; a mesh that counts
@@ -162,6 +187,7 @@ impl Soup {
             let len = n.length();
             if len > 1e-6 && n.y.abs() >= MAX_SLOPE_COS * len {
                 self.indices.push([first + t[0], first + t[1], first + t[2]]);
+                self.items.push(item);
             }
         }
     }
@@ -187,7 +213,8 @@ impl Soup {
             return done(Vec::new(), Vec::new(), 0.0);
         }
         if whole {
-            let tiles = TriMesh::new(self.vertices, self.indices).ok().map(|mesh| Tile { mesh, min, max, cell: 0 }).into_iter().collect();
+            let items = runs(self.items.iter().copied());
+            let tiles = TriMesh::new(self.vertices, self.indices).ok().map(|mesh| Tile { mesh, min, max, cell: 0, items }).into_iter().collect();
             return done(tiles, Vec::new(), 0.0);
         }
         // Triangles sorted by cell, in the order they came within a cell.
@@ -229,7 +256,8 @@ impl Soup {
                     hi[k] = hi[k].max(p[k]);
                 }
             }
-            TriMesh::new(verts, idx).ok().map(|mesh| Tile { mesh, min: lo, max: hi, cell })
+            let items = runs(tris.iter().map(|&t| self.items[t as usize]));
+            TriMesh::new(verts, idx).ok().map(|mesh| Tile { mesh, min: lo, max: hi, cell, items })
         };
         let made: Vec<Option<Tile>> = match jobs {
             Some(jobs) if used.len() > 1 => {
@@ -323,7 +351,7 @@ impl SectorCollision {
                             continue;
                         }
                         if let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) {
-                            part.add(vertices, indices, sub, inst.local, inst.basis);
+                            part.add(vertices, indices, sub, inst.local, inst.basis, pkg.instance_items.get(d.instance as usize).copied().unwrap_or(0));
                         }
                     }
                 };
@@ -364,6 +392,7 @@ impl SectorCollision {
                 let base = soup.vertices.len() as u32;
                 soup.vertices.extend(part.vertices);
                 soup.indices.extend(part.indices.iter().map(|t| t.map(|i| i + base)));
+                soup.items.extend(part.items);
                 if let Some(m) = shared.filter(|_| held_bytes < HOLD_BYTES) {
                     held_bytes += std::mem::size_of_val(&m.vertices[..]) + std::mem::size_of_val(&m.indices[..]);
                     held.push(m);
@@ -387,6 +416,10 @@ impl SectorCollision {
             for t in tile.mesh.indices() {
                 t.iter().for_each(|&i| eat(u64::from(i)));
             }
+            for &(first, item) in &tile.items {
+                eat(u64::from(first));
+                eat(item);
+            }
         }
         eat(u64::from(self.triangles));
         h
@@ -404,7 +437,7 @@ impl SectorCollision {
 
     /// Collision from plain triangles in sector-local coordinates (test pads).
     pub fn from_triangles(id: SectorId, origin: [f64; 3], vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> SectorCollision {
-        let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec(), roof_y: 0.0 };
+        let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec(), items: vec![0; indices.len()], roof_y: 0.0 };
         soup.finish(id, origin, Instant::now(), None, false)
     }
 
@@ -436,7 +469,7 @@ impl SectorCollision {
                 && best.is_none_or(|b| hit.time_of_impact < b.distance)
             {
                 let n = if hit.normal.dot(d) > 0.0 { -hit.normal } else { hit.normal };
-                best = Some(Hit { distance: hit.time_of_impact, normal: n.to_array() });
+                best = Some(Hit { distance: hit.time_of_impact, normal: n.to_array(), item: t.item(hit.subshape as u32) });
             }
         };
         if self.cells.is_empty() {
@@ -494,9 +527,9 @@ impl CollisionView {
             }
         }
         for s in self.floors.iter().flatten() {
-            if let Some((distance, normal)) = s.cast_ground(from, dir, best.map_or(max, |b| b.distance)) {
+            if let Some((distance, normal, item)) = s.cast_ground(from, dir, best.map_or(max, |b| b.distance)) {
                 if best.is_none_or(|b| distance < b.distance) {
-                    best = Some(Hit { distance, normal });
+                    best = Some(Hit { distance, normal, item });
                 }
             }
         }
@@ -635,5 +668,45 @@ impl CollisionWorld {
             }
         }
         Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two squares side by side, 10 m apart in height: the left one road 7, the right one other ground.
+    fn two_pads(whole: bool) -> SectorCollision {
+        let mut s = Soup::default();
+        for (x0, y, item) in [(100.0f32, 1.0f32, 7u64), (110.0, 11.0, 0)] {
+            let base = s.vertices.len() as u32;
+            for (x, z) in [(x0, 100.0), (x0 + 10.0, 100.0), (x0 + 10.0, 110.0), (x0, 110.0)] {
+                s.vertices.push(Vector::new(x, y, z));
+            }
+            for t in [[0, 2, 1], [0, 3, 2]] {
+                s.indices.push(t.map(|i| base + i));
+                s.items.push(item);
+            }
+        }
+        s.finish(SectorId::new(0, 0), [0.0; 3], Instant::now(), None, whole)
+    }
+
+    #[test]
+    fn s15_1_a_ray_names_the_item_of_the_ground_it_hits() {
+        for whole in [false, true] {
+            let c = two_pads(whole);
+            let down = [0.0, -1.0, 0.0];
+            assert_eq!(c.cast([105.0, 3.0, 105.0], down, 4.0).map(|h| h.item), Some(7), "road pad");
+            assert_eq!(c.cast([115.0, 13.0, 105.0], down, 4.0).map(|h| h.item), Some(0), "other ground");
+            assert_eq!(c.cast([105.0, 6.0, 105.0], down, 4.0), None, "4.0 m ray ends 1 m above the pad");
+        }
+    }
+
+    #[test]
+    fn s15_1_item_runs() {
+        let r = runs([5u64, 5, 0, 0, 9].into_iter());
+        assert_eq!(&*r, &[(0, 5), (2, 0), (4, 9)]);
+        let t = Tile { mesh: two_pads(true).tiles.into_iter().next().expect("a tile").mesh, min: [0.0; 3], max: [0.0; 3], cell: 0, items: r };
+        assert_eq!([0, 1, 2, 3, 4].map(|i| t.item(i)), [5, 5, 0, 0, 9]);
     }
 }

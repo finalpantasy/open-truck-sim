@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -110,7 +110,9 @@ pub struct Placed {
     pub min: [f32; 3],
     pub kind: u32,
     pub max: [f32; 3],
-    pub _pad: u32,
+    /// The road or prefab map item this copy is part of: 1 + its index in the sector's item list, 0 for none
+    /// (gps-complete.md 15.1).
+    pub item: u32,
 }
 
 /// Counts for reports.
@@ -141,6 +143,8 @@ pub struct SectorCollide {
     placed: Vec<Placed>,
     cell_start: Vec<u32>,
     cell_items: Vec<u32>,
+    /// Map item uids, [`Placed::item`] counts into (1-based).
+    items: Vec<u64>,
     pub stats: Stats,
 }
 
@@ -247,14 +251,14 @@ impl SectorCollide {
     }
 
     /// The nearest wheel ground of this sector's `coll` parts along a ray given in world `f64`, at most `max`
-    /// away: (distance, unit normal facing back along the ray). Triangles are hit from either side; `invis`
+    /// away: (distance, unit normal facing back along the ray, uid of its road or prefab map item or 0). Triangles are hit from either side; `invis`
     /// pieces are not wheel ground (spec item-collision-and-curves 10.1, 10.2). No allocation.
-    pub fn cast_ground(&self, from: [f64; 3], dir: [f32; 3], max: f32) -> Option<(f32, [f32; 3])> {
+    pub fn cast_ground(&self, from: [f64; 3], dir: [f32; 3], max: f32) -> Option<(f32, [f32; 3], u64)> {
         let o = Vec3::from([0, 1, 2].map(|k| (from[k] - self.origin[k]) as f32));
         let d = Vec3::from(dir);
         let end = o + d * max;
-        let mut best: Option<(f32, [f32; 3])> = None;
-        self.query(o.min(end), o.max(end), &mut |kind, [a, b, c]| {
+        let mut best: Option<(f32, [f32; 3], u32)> = None;
+        self.query_copies(o.min(end), o.max(end), &mut |copy, kind, [a, b, c]| {
             if kind != Kind::Coll {
                 return;
             }
@@ -282,9 +286,9 @@ impl SectorCollide {
             }
             let n = e1.cross(e2).normalize_or_zero();
             let n = if n.dot(d) > 0.0 { -n } else { n };
-            best = Some((t, n.to_array()));
+            best = Some((t, n.to_array(), self.placed[copy as usize].item));
         });
-        best
+        best.map(|(t, n, slot)| (t, n, slot.checked_sub(1).map_or(0, |i| self.items[i as usize])))
     }
 
     /// Obstacles from plain triangles in sector coordinates (test pads).
@@ -335,6 +339,7 @@ impl SectorCollide {
         put(&mut b, &self.placed);
         put(&mut b, &self.cell_start);
         put(&mut b, &self.cell_items);
+        put(&mut b, &self.items);
         b
     }
 
@@ -375,14 +380,14 @@ impl SectorCollide {
         }
         stats.skipped = r.u32()?;
         stats.empty = r.u32()?;
-        let c = SectorCollide { id, origin, vertices: r.pods()?, triangles: r.pods()?, nodes: r.pods()?, placed: r.pods()?, cell_start: r.pods()?, cell_items: r.pods()?, stats };
+        let c = SectorCollide { id, origin, vertices: r.pods()?, triangles: r.pods()?, nodes: r.pods()?, placed: r.pods()?, cell_start: r.pods()?, cell_items: r.pods()?, items: r.pods()?, stats };
         // Nothing read from disk may index out of range.
         let (nv, nt, nn, np) = (c.vertices.len() as u32, c.triangles.len() as u32, c.nodes.len() as u32, c.placed.len() as u32);
         let ok = c.cell_start.len() == GRID * GRID + 1
             && c.cell_start.windows(2).all(|w| w[0] <= w[1])
             && c.cell_start.last().copied() == Some(c.cell_items.len() as u32)
             && c.cell_items.iter().all(|&i| i < np)
-            && c.placed.iter().all(|p| p.root < nn)
+            && c.placed.iter().all(|p| p.root < nn && p.item as usize <= c.items.len())
             && c.triangles.iter().flatten().all(|&i| i < nv)
             && c.nodes.iter().all(|n| if n.count == 0 { n.first.checked_add(1).is_some_and(|x| x < nn) } else { n.first.checked_add(n.count).is_some_and(|x| x <= nt) });
         ok.then_some(c)
@@ -396,6 +401,9 @@ struct Builder {
     triangles: Vec<[u32; 3]>,
     nodes: Vec<Node>,
     placed: Vec<Placed>,
+    /// Uids [`Placed::item`] counts into, and where each one is.
+    items: Vec<u64>,
+    item_at: std::collections::HashMap<u64, u32>,
     stats: Stats,
 }
 
@@ -481,12 +489,23 @@ impl Builder {
         n
     }
 
+    /// [`Placed::item`] of a map item uid (0 for none).
+    fn item_slot(&mut self, uid: u64) -> u32 {
+        if uid == 0 {
+            return 0;
+        }
+        *self.item_at.entry(uid).or_insert_with(|| {
+            self.items.push(uid);
+            self.items.len() as u32
+        })
+    }
+
     fn place(&mut self, root: u32, kind: Kind, local: Vec3, basis: Mat3) {
-        self.place_counted(root, self.triangles_under(root), kind, local, basis);
+        self.place_counted(root, self.triangles_under(root), kind, local, basis, 0);
     }
 
     /// [`Self::place`] for a shape whose triangle count is known.
-    fn place_counted(&mut self, root: u32, triangles: u64, kind: Kind, local: Vec3, basis: Mat3) {
+    fn place_counted(&mut self, root: u32, triangles: u64, kind: Kind, local: Vec3, basis: Mat3, item: u64) {
         if basis.determinant().abs() < 1e-9 || !local.is_finite() {
             self.stats.empty += 1;
             return;
@@ -501,7 +520,8 @@ impl Builder {
         }
         self.stats.placed[kind as usize] += 1;
         self.stats.triangles[kind as usize] += triangles;
-        self.placed.push(Placed { local: local.to_array(), root, basis: basis.to_cols_array_2d(), inverse: basis.inverse().to_cols_array_2d(), min: lo.to_array(), kind: kind as u32, max: hi.to_array(), _pad: 0 });
+        let item = self.item_slot(item);
+        self.placed.push(Placed { local: local.to_array(), root, basis: basis.to_cols_array_2d(), inverse: basis.inverse().to_cols_array_2d(), min: lo.to_array(), kind: kind as u32, max: hi.to_array(), item });
     }
 
     fn finish(mut self, id: SectorId, origin: [f64; 3], started: Instant) -> SectorCollide {
@@ -527,7 +547,7 @@ impl Builder {
             }
         }
         self.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
-        SectorCollide { id, origin, vertices: self.vertices, triangles: self.triangles, nodes: self.nodes, placed: self.placed, cell_start: counts, cell_items: items, stats: self.stats }
+        SectorCollide { id, origin, vertices: self.vertices, triangles: self.triangles, nodes: self.nodes, placed: self.placed, cell_start: counts, cell_items: items, items: self.items, stats: self.stats }
     }
 }
 
@@ -898,7 +918,7 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
                             continue;
                         }
                         match (root, pkg.instances.get(inst as usize)) {
-                            (Some((root, tris)), Some(i)) => b.place_counted(root, tris, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
+                            (Some((root, tris)), Some(i)) => b.place_counted(root, tris, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis), pkg.instance_items.get(inst as usize).copied().unwrap_or(0)),
                             _ => b.stats.empty += 1,
                         }
                     }
@@ -914,7 +934,7 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
         let (points, tris, invis) = pkg.curve_coll.shape(i);
         let made = Made::of(points.into_iter().map(Vec3::from).collect(), tris);
         match b.add(made) {
-            Some((root, tris)) => b.place_counted(root, tris, if invis { Kind::CollInvis } else { Kind::Coll }, Vec3::ZERO, Mat3::IDENTITY),
+            Some((root, tris)) => b.place_counted(root, tris, if invis { Kind::CollInvis } else { Kind::Coll }, Vec3::ZERO, Mat3::IDENTITY, 0),
             None => b.stats.empty += 1,
         }
     }

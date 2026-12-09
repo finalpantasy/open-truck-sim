@@ -9,7 +9,7 @@ use std::collections::BinaryHeap;
 
 use crate::alt::{WIDTH, bound};
 use crate::build::cell_slot;
-use crate::{CELL_SIZE, CELLS, Graph, NONE, SECTOR_SIZE, kind, link};
+use crate::{CELL_SIZE, CELLS, Edge, Graph, NONE, SECTOR_SIZE, kind, link};
 
 /// Cost of moving to the neighbor lane, in meters of route. At least the lane
 /// width, so the straight-line estimate never overstates what is left.
@@ -104,6 +104,11 @@ impl Graph {
     /// [`Graph::nearest`] among the lanes that have every flag of `need` set
     /// (`eflag::MAIN` for a lane a route can start or end on).
     pub fn nearest_with(&self, p: [f64; 3], y_weight: f32, need: u16) -> Option<Hit> {
+        self.nearest_by(p, y_weight, |e| e.flags & need == need)
+    }
+
+    /// [`Graph::nearest`] among the lanes `keep` accepts.
+    pub fn nearest_by(&self, p: [f64; 3], y_weight: f32, keep: impl Fn(&Edge) -> bool) -> Option<Hit> {
         if self.cells.is_empty() {
             return None;
         }
@@ -136,7 +141,7 @@ impl Graph {
                             let t = if dd > 0.0 { ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0) } else { 0.0 };
                             let r = [w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t];
                             let d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-                            if d2 < best && self.edges[s.edge as usize].flags & need == need {
+                            if d2 < best && keep(&self.edges[s.edge as usize]) {
                                 best = d2;
                                 found = Some((i, t, sx, sz));
                             }
