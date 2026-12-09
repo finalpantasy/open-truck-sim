@@ -1042,6 +1042,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
     crate::hud_stock::feed::profile_units(&args); // HUD hook: g_mph of the profile's config.cfg
+    if let Some(dir) = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)) { crate::first_hints::set_start_auto(crate::first_hints::start_auto_of(&std::fs::read_to_string(std::path::Path::new(dir).join("config.cfg")).unwrap_or_default())); } // hints hook: g_engine_start_auto
     let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
     if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_arg_given = truck_arg.is_some();
@@ -1275,6 +1276,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Err(e) => return Err(e),
     };
     crate::first_gate::set_open(first_picked && job.is_some()); // the no_cancel_first_job guard applies until the first delivery
+    if std::env::var_os("OTS_LOCKED_MENU").is_some() { crate::first_gate::toggle_locked_menu(); } // check hook: open the locked jobs pop-up for a picture (J is not in the scripted key list)
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
     if let Some(j) = job.as_mut() {
         if job_from_save {
@@ -1388,6 +1390,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let vfs = vfs.clone();
         wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
+    crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
     let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
 
@@ -2065,7 +2068,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {
-            crate::first_gate::draw_locked_menu(o, presenter.extent()); // row 36
+            crate::jobs_popup::draw(o, presenter.extent()); // row 36 (jobs_popup.rs)
         }
         if let Some(o) = hud.overlay() {
             crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)
