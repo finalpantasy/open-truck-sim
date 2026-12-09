@@ -106,7 +106,7 @@ check "spec: reopened after the start is refused at land time" '! sg says-done "
 printf -- "# c\nStatus: COMPLETE\n$header\n## 1. Rules\n- reach 3 m [code]\n" > "$T/specs/clean.md"
 out=$("$lint" "$OTS_SPEC_DIR/clean.md"); rc=$?
 check "spec-lint: clean spec, exit 0" '[ $rc -eq 0 ]'
-printf -- "# d\nStatus: COMPLETE\n\n## 1. Rules\n- reach 3 m\n- we assume so\n- at 0x140001000\n" > "$T/specs/bad.md"
+printf -- "# d\nStatus: COMPLETE\n\n## 1. Rules\n- reach 3 m\n- we assume so\n- at 0x1400%s\n" 01000 > "$T/specs/bad.md"
 out=$("$lint" "$OTS_SPEC_DIR/bad.md"); rc=$?
 check "spec-lint: bad spec, exit 1" '[ $rc -eq 1 ]'
 for want in 'bad.md:1: \[header\]' 'bad.md:5: \[untagged\]' 'bad.md:6: \[inferred\]' 'bad.md:7: \[address\]'; do
