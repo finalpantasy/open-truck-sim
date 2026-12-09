@@ -231,13 +231,41 @@ impl Profile {
 
     /// Records that the Input Wizard ran (or was skipped).
     pub fn set_input_configured(&self) -> Result<(), Error> {
+        self.set_local_cvars(&[("g_input_configured", "1")])
+    }
+
+    /// R31 Apply: `g_hshifter_layout`, `g_trans` (0 simple, 1 sequential, 2 H-shifter, 3 automatic) and
+    /// `g_input_configured 1`, written to this profile's `config_local.cfg`.
+    pub fn apply_input(&self, gearbox: u32, layout: &str) -> Result<(), Error> {
+        self.set_local_cvars(&[("g_hshifter_layout", layout), ("g_trans", &gearbox.min(3).to_string()), ("g_input_configured", "1")])
+    }
+
+    /// Sets `uset` cvars in `config_local.cfg`: an existing line of the same name is dropped, the new one appended.
+    pub fn set_local_cvars(&self, vars: &[(&str, &str)]) -> Result<(), Error> {
         let path = self.dir.join("config_local.cfg");
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut text: String = old.lines().filter(|l| !l.contains("g_input_configured")).map(|l| format!("{l}
-")).collect();
-        text.push_str("uset g_input_configured \"1\"
-");
+        let mut text = String::new();
+        for l in old.lines() {
+            let mut w = l.split_whitespace();
+            let hit = w.next() == Some("uset") && w.next().is_some_and(|n| vars.iter().any(|(k, _)| *k == n));
+            if !hit {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        for (k, v) in vars {
+            text.push_str(&format!("uset {k} \"{v}\"\n"));
+        }
         write_atomic(&path, text.as_bytes())
+    }
+
+    /// The value of cvar `name` in this profile's `config_local.cfg`.
+    pub fn local_cvar(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("config_local.cfg")).ok()?;
+        text.lines().rev().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
+        })
     }
 
     /// The value of cvar `name` in this profile's `config.cfg` (`uset <name> "<value>"`; the last line wins).
@@ -533,6 +561,21 @@ mod tests {
         p.set_input_configured().unwrap();
         assert!(p.input_configured());
         assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_input_writes_the_three_cvars_to_config_local() {
+        let (dir, p) = temp_profile("apply-input");
+        p.apply_input(2, "range_splitter").unwrap();
+        let local = std::fs::read_to_string(p.dir.join("config_local.cfg")).unwrap();
+        for line in ["uset g_hshifter_layout \"range_splitter\"", "uset g_trans \"2\"", "uset g_input_configured \"1\""] {
+            assert!(local.lines().any(|l| l == line), "{line} missing in {local}");
+        }
+        assert_eq!(local.matches("g_input_configured").count(), 1);
+        assert!(!std::fs::read_to_string(p.dir.join("config.cfg")).unwrap().contains("g_trans"));
+        p.apply_input(0, "splitter").unwrap();
+        assert_eq!((p.local_cvar("g_trans").as_deref(), p.local_cvar("g_hshifter_layout").as_deref()), (Some("0"), Some("splitter")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
