@@ -349,6 +349,7 @@ impl Desktop {
             // Top bar (R6): level, the clock.
             o.rect(0.0, 0.0, w, 44.0 * u, BAR_BG);
             o.text(1, 20.0 * u, 10.0 * u, TEXT, &self.top);
+            o.text(1, w * 0.5 - 120.0 * u, 10.0 * u, TEXT, "Profit / 7 days: N / A"); // R6, a new driver's profit
             let clock = clock_text(self.quick.now);
             o.text_right(1, w - 20.0 * u, 10.0 * u, TEXT, &clock);
             // Bottom bar.
@@ -397,7 +398,18 @@ impl Desktop {
                 Box_::Text(t) => ("", t.as_str(), "OK", None),
             };
             o.text(2, bx + 24.0 * u, by + 14.0 * u, AMBER, title);
-            o.text(0, bx + 24.0 * u, by + 70.0 * u, TEXT, text);
+            // The text stays inside its box: words wrap at the box width (desktop-jobs-complete.md R5).
+            let (mut line, mut y) = (String::new(), by + 60.0 * u);
+            for word in text.split_whitespace() {
+                let try_line = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                if !line.is_empty() && o.text_width(0, &try_line) > bw - 48.0 * u {
+                    o.text(0, bx + 24.0 * u, y, TEXT, &line);
+                    (line, y) = (word.to_string(), y + 24.0 * u);
+                } else {
+                    line = try_line;
+                }
+            }
+            o.text(0, bx + 24.0 * u, y, TEXT, &line);
             o.rect(bx + 60.0 * u, by + bh - 60.0 * u, 200.0 * u, 44.0 * u, AMBER);
             o.text(1, bx + 90.0 * u, by + bh - 50.0 * u, [8, 10, 14, 255], yes);
             if let Some(n) = no {
