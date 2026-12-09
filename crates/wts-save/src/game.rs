@@ -31,6 +31,9 @@ pub use buy::{Purchase, TrailerPurchase};
 #[path = "cheat.rs"]
 mod cheat;
 pub use cheat::{facing, SKILLS};
+#[path = "use_trailer.rs"]
+mod use_trailer;
+pub use use_trailer::{use_poses, UseTrailer, HITCH_6X2_CH28_M, USE_APPROACH_M, USE_UNLOCKS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

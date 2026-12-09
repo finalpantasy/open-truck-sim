@@ -38,6 +38,15 @@ fn cheats_read_back_on_text_and_binary_saves() {
         let g = check(load_game_file(&Path::new(&dir).join("assigned.sii")).unwrap());
         // With the own trailer attached, it travels with the truck.
         assert!(g.summary().unwrap().trailer.is_some_and(|t| (t.pos[0] + 46890.0).abs() < 30.0));
+        // Attach on the save from before Use: the truck stays, the trailer sits 5.03 m behind it.
+        let mut pre = load_game_file(&Path::new(&dir).join("resave.sii")).unwrap();
+        let before = pre.summary().unwrap().truck.unwrap();
+        pre.cheat_attach_trailer().unwrap();
+        let s = pre.summary().unwrap();
+        let (t, r) = (s.truck.unwrap(), s.trailer.unwrap());
+        let d = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        assert!(d(t.pos, before.pos) < 1e-3, "truck moved: {t:?} {before:?}");
+        assert!((d(t.pos, r.pos) - 5.0308).abs() < 1e-3, "hitch {}", d(t.pos, r.pos));
     }
     if let Ok(dir) = std::env::var("OTS_TRAILER_BUY") {
         let g = check(load_game_file(&Path::new(&dir).join("post-bin.sii")).unwrap());

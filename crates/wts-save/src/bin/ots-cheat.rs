@@ -5,7 +5,8 @@
 //! ots-cheat <game.sii> OPS...                                          edits in place (.bak kept)
 //! ```
 //! OPS: `--money N` `--add-money N` `--xp N` `--skills` `--unlock` `--loans N` `--repair` `--fuel`
-//! `--all` (skills, unlock, loans 1000000, repair, fuel, +1000000 money)
+//! `--all` (skills, unlock, loans 1000000, repair, fuel, +1000000 money) `--attach-trailer` (first owned
+//! trailer onto the truck, as Trailer Manager Use)
 //! `--to x,y,z[,dx,dz]` `--forward M` `--to-company NAME[@CITY]` `--to-city CITY` `--spot [K]`
 //! (stand in the yard's K-th trailer spot instead of its gate) `--list CITY` `--summary`.
 //!
@@ -91,7 +92,7 @@ fn main() {
                 continue;
             }
             _ if takes_value(o) => ops.push((o.into(), Some(val.unwrap_or_else(|| fail(format!("{o} needs a value")))))),
-            "--skills" | "--unlock" | "--repair" | "--fuel" | "--all" | "--summary" => {
+            "--skills" | "--unlock" | "--repair" | "--fuel" | "--all" | "--attach-trailer" | "--summary" => {
                 ops.push((o.into(), None));
                 i += 1;
                 continue;
@@ -188,6 +189,7 @@ fn main() {
                 };
                 g.cheat_teleport(to).map(|_| format!("truck at {}@{} {} ({:.1}, {:.1}, {:.1})", site.company, site.city, if spot_choice.is_some() { "spot" } else { "gate" }, to.pos[0], to.pos[1], to.pos[2]))
             }
+            "--attach-trailer" => g.cheat_attach_trailer().map(|t| format!("trailer {t} attached (Trailer Manager Use writes)")),
             "--summary" | "--spot" => Ok(String::new()),
             _ => unreachable!(),
         };
