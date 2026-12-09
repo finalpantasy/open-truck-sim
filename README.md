@@ -41,9 +41,9 @@ The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress
 
-![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 3 of 7, M5 1 of 6](docs/media/progress.svg)
+![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 5 of 7 partly, M5 1 of 6](docs/media/progress.svg)
 
-You can drive the stock truck around the stock ATS map today and take a first cargo job at Barstow: pick it from a list on screen, couple the trailer, drive, deliver. It is not a game yet. All 20 scripted test jobs deliver, and the Barstow starter job has been played by hand from the job list to coupling; the drive after that waits on building collision in the pick-up yard. There are no saves or economy.
+You can drive the stock truck around the stock ATS map today. A new career starts the way it does in the stock game: profile, home city, truck choice, the first quick job with its intro, the delivery results and the company name and logo. The desktop opens on Escape, and its Quick Job screen lists offers you can take. Saves use the stock format: stock saves load in Open Truck Sim, and saves written by Open Truck Sim load in the real game (checked for quick job and Freight Market takes and for trailer purchases). Job pay, XP, deadlines and the bank follow rules read from the stock game; pay and fuel prices match 238 values taken from it. It is not a full game yet: mods, two-player sessions and most of the desktop's other screens are still to come. All 20 scripted test jobs deliver.
 
 | | Item | State |
 |---|---|---|
@@ -71,10 +71,10 @@ You can drive the stock truck around the stock ATS map today and take a first ca
 | | Sound from the game's own sound banks | Partly: plays, not yet compared with stock by ear |
 | | Weather | Partly: rain with wipers and droplets on the glass; the sky stays sunny and the wet road is blotchy |
 | **M4** | Trailers: drawn, coupled, towed | Partly: no comparison with stock yet |
-| | Route advisor, mini-map and world map | Partly: clock fixed and the stock rear-view mirror inset added; the speed dial scale and several HUD cards differ from stock |
-| | Jobs and cargo | Partly: job list on screen at Barstow, trailer at the pick-up, delivery panel; all 20 scripted test jobs deliver |
-| | Economy | Not started |
-| | Saves | Not started |
+| | Route advisor, mini-map and world map | Partly: mini-map zoom levels follow the stock rules and the stock rear-view mirror inset is in; the speed dial scale and several HUD cards differ from stock |
+| | Jobs and cargo | Partly: the stock first-job career flow, the desktop's Quick Job screen and its offers; all 20 scripted test jobs deliver |
+| | Economy | Partly: job pay, XP and levels, deadlines, bank and loans; pay and fuel prices match 238 stock values |
+| | Saves | Partly: reads and writes stock profiles and saves; saves written here load in the real game |
 | | Mod loading | Not started |
 | | Two-player sessions | Not started |
 | **M5** | ETS2 content | Partly: 13 of 14 scripted drives pass; Berlin lane-follow fails on a map-data case |
@@ -107,7 +107,7 @@ Performance work waits until the pictures and the truck match the stock game at 
 | Truck behavior rows within 2.5% of stock | 269 of 336 | Speed, braking and turning traces recorded in the real game |
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 16.2 | Lower is closer. A perfect match is 0 |
 | Picture difference from the game, 54 Barstow job-route spots | mean dE 8.5 | Chase camera, sky and time pinned to match the stock stills |
-| Automated tests | 340 | |
+| Automated tests | 1,127 | Counted 2026-12-09 |
 
 These come from one PC. The one frame-time comparison with the stock game so far is in [docs/optimizations.md](docs/optimizations.md): stock was faster at that spot, and a run at matched settings is owed.
 
@@ -118,9 +118,9 @@ It is written for SCS engineers, modders and other engine writers. The ideas and
 
 ### Where the code is
 
-![Bar chart of lines of Rust per crate: wts-app 9,671, wts-world 7,868, wts-render 7,278, wts-audio 7,096, wts-drive 6,441 and fifteen smaller crates](docs/media/code-by-crate.svg)
+![Bar chart of lines of Rust per crate: wts-app 52,124, wts-world 15,866, wts-render 12,952, wts-audio 10,349, wts-drive 8,447 and fifteen smaller crates shown](docs/media/code-by-crate.svg)
 
-About 118,000 lines of Rust in 24 crates, plus about 2,650 lines of GLSL.
+About 178,600 lines of Rust in 32 crates, plus about 2,650 lines of GLSL.
 
 ## What is Open Truck Sim?
 
@@ -198,7 +198,7 @@ No. It is a separate program that reads the game's files. It does not change you
 Yes. The engine ships no maps, trucks or other game content. It reads them from the copy you bought.
 
 **Can I play it now?**
-You can drive around the ATS map with traffic and a trailer, and take a cargo job at Barstow from a list on screen (press J). Only some yards accept a delivery so far, there are no saves, and the pictures above list faults you will see.
+You can drive around the ATS map with traffic and a trailer, start a career the stock way, and take cargo jobs from the desktop's Quick Job screen or from the Barstow list (press J). Careers are saved in the stock format in Open Truck Sim's own folder (`%LOCALAPPDATA%\OpenTruckSim`); your game's profiles are never touched. Only some yards accept a delivery so far, and the pictures above list faults you will see.
 
 **Will my ATS and ETS2 map mods work?**
 That is the goal for M5: stock maps and community map mods loaded into one world. It does not work yet.
