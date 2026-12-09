@@ -296,7 +296,9 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     t.job.minutes_late = (-left).max(0) as _;
     let Some(a) = guard.as_mut() else { return };
     let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
+    let level_before = a.money.level(&a.defs);
     let Some(r) = a.book(t, minute) else { return };
+    crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute); // career hook: the results screen
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
     crate::ui::status::set_week_profit(a.week_profit());

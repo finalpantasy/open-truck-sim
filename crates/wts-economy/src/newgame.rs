@@ -13,6 +13,9 @@ pub const START_MINUTE: u32 = 600;
 /// `player.flags` bit 5 (value 32): set at the end of the garage intro after Company Branding (`new-game.md` 4.1).
 pub const FLAG_BRANDING_DONE: u32 = 32;
 
+/// `player.flags` bit 6 (value 64): set by the after-intro event that opens the home screen (firstjob-complete E R30).
+pub const FLAG_AFTER_INTRO: u32 = 64;
+
 /// The first value of `field` in a text save (`bank.money_account: 1500`), as a whole number.
 pub fn text_field(text: &str, field: &str) -> Option<i64> {
     text.lines().find_map(|l| {
@@ -46,6 +49,9 @@ pub enum Start {
     SelectHq,
     TruckPreference,
     CompanyBranding,
+    /// Bit 3 set, bit 5 clear, name and logo set (quit during the garage intro): the intro plays again
+    /// (`first-job.md` 9.7 step 4, 9.8 gap 6).
+    GarageIntro,
     Enter,
 }
 
@@ -56,6 +62,8 @@ pub fn start_router(p: &Profile) -> Start {
         Start::TruckPreference
     } else if p.flags & access::FLAG_FIRST_JOB_PAST != 0 && p.flags & FLAG_BRANDING_DONE == 0 && (p.company_name.is_empty() || p.company_logo.is_empty()) {
         Start::CompanyBranding
+    } else if p.flags & access::FLAG_FIRST_JOB_PAST != 0 && p.flags & FLAG_BRANDING_DONE == 0 {
+        Start::GarageIntro
     } else {
         Start::Enter
     }
@@ -86,8 +94,11 @@ mod tests {
         p.flags = access::FLAG_FIRST_JOB_PAST;
         assert_eq!(start_router(&p), Start::CompanyBranding);
         p.company_name = "Acme".into();
-        p.company_logo = "logo1".into();
+        p.company_logo = "logo_1".into();
+        assert_eq!(start_router(&p), Start::GarageIntro);
+        p.flags |= FLAG_BRANDING_DONE;
         assert_eq!(start_router(&p), Start::Enter);
+        p.flags &= !FLAG_BRANDING_DONE;
         p.company_name.clear();
         p.flags |= FLAG_BRANDING_DONE;
         assert_eq!(start_router(&p), Start::Enter);
