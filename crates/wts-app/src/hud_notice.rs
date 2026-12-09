@@ -119,13 +119,14 @@ impl Notices {
             o.rect(27.0 * u, top + 15.0 * u, 36.0 * u, 36.0 * u, blend(AMBER, k));
             let iw = o.text_width(medium, "i");
             o.text(medium, 27.0 * u + (36.0 * u - iw) / 2.0, top + 15.0 * u + 4.0 * u, blend(BG_MAIN, k), "i");
-            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), "Start the ignition");
+            let hint = crate::first_hints::card_hint();
+            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), hint.title());
             // Body: wrapped to 336 design units.
             let mut y = top + 80.0 * u;
-            const BODY: &str = "Use E to start the ignition.";
-            let (lines, n) = wrap(BODY, |s| o.text_width(small, s) > 336.0 * u);
+            let body = hint.body();
+            let (lines, n) = wrap(body, |s| o.text_width(small, s) > 336.0 * u);
             for &(a, b) in &lines[..n] {
-                o.text(small, 27.0 * u, y, blend(TEXT, k), &BODY[a..b]);
+                o.text(small, 27.0 * u, y, blend(TEXT, k), &body[a..b]);
                 y += 22.0 * u;
             }
             // Progress bar on the seam: fills over the fade-out delay (direction is a placeholder).

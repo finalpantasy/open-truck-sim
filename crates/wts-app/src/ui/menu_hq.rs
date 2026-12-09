@@ -26,12 +26,23 @@ use super::{Assets, Font};
 const AREA: [f32; 4] = [17.0, 1423.0, 847.0, 77.0];
 /// How far inside the widget a city must lie to be preselected (R36 step 1: 30 units a side).
 const MARGIN: f32 = 30.0;
-/// World metres per design unit: the western states (California to Colorado) fill the widget.
-const SCALE: f64 = 95.0;
+/// R52 HQ view transform in design units (y up), from the 1280 x 720 measurement
+/// px_x = 0.010885 x + 1618.7, px_y = 0.010879 z + 316.3 through `Fit` (u 0.8, ox 64, oy 0):
+/// 0.013606 and 0.013599 design units per metre (about 73.5 m per unit).
+const DESIGN_PER_M_X: f64 = 0.013606;
+const DESIGN_PER_M_Z: f64 = 0.013599;
+const VIEW_X0: f64 = 1943.4;
+const VIEW_Y0: f64 = 504.6;
+const SCALE: f64 = 1.0 / DESIGN_PER_M_X;
+
+/// World (x, z) to design units (y up) in the fixed HQ view, moved by `pan` metres (right mouse button).
+pub fn world_to_design(x: f64, z: f64, pan: [f64; 2]) -> [f32; 2] {
+    [((x - pan[0]) * DESIGN_PER_M_X + VIEW_X0) as f32, (VIEW_Y0 - (z - pan[1]) * DESIGN_PER_M_Z) as f32]
+}
 /// A click or hover reaches a pin this far away, design units.
 const REACH: f32 = 13.0;
-/// `def/map_data.sii` `ui_map_center` and `ui_map_size`, km of real distance (R52).
-const MAP_CENTER_KM: [f64; 2] = [-1550.0, -1250.0];
+/// `def/map_data.sii` `ui_map_center` (game metres, NOT scaled, R52) and `ui_map_size` (km of real distance).
+const MAP_CENTER: [f64; 2] = [-1550.0, -1250.0];
 const MAP_SIZE_KM: f64 = 5240.0;
 /// Game metres per km of real distance: `1000 / map scale 20.0` (R52).
 const M_PER_KM: f64 = 50.0;
@@ -105,6 +116,61 @@ pub struct HqMap {
     loaded: bool,
 }
 
+/// R52: the world rectangle (low corner, high corner) of tile `map<i>`: index = 2 x column + row, column 0 west (x low),
+/// row 0 north (z low), each a quarter split at the center (cx, cz) of a rectangle of half size `half`.
+pub fn tile_rect(i: usize, cx: f64, cz: f64, half: f64) -> ([f64; 2], [f64; 2]) {
+    let (col, row) = ((i / 2) as f64, (i % 2) as f64);
+    let (x0, z0) = (cx - half + col * half, cz - half + row * half);
+    ([x0, z0], [x0 + half, z0 + half])
+}
+
+fn pins_path(nav: &std::path::Path) -> PathBuf {
+    nav.with_extension("usa.hqpins1")
+}
+
+fn cached_pins(nav: &std::path::Path) -> Option<Vec<(String, [f64; 3])>> {
+    let text = std::fs::read_to_string(pins_path(nav)).ok()?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let name = parts.next()?.to_string();
+        let mut p = [0.0; 3];
+        for v in &mut p {
+            *v = parts.next()?.parse().ok()?;
+        }
+        out.push((name, p));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// R35 (b) / B-90: a pin sits at the position of its city's visible item (file flag bit 0 clear), one per token.
+/// The earlier pick, the largest area of a city, put Denver 2.6 km from the game's pin.
+pub fn pick_visible(items: impl Iterator<Item = (String, u32, [f64; 3])>) -> Vec<(String, [f64; 3])> {
+    let mut out: Vec<(String, [f64; 3])> = Vec::new();
+    for (name, flags, pos) in items {
+        if flags & 1 == 0 && !out.iter().any(|o| o.0 == name) {
+            out.push((name, pos));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn read_pins(vfs: &Vfs, jobs: &wts_jobs::Jobs, nav: &std::path::Path) -> anyhow::Result<Vec<(String, [f64; 3])>> {
+    use wts_formats::map::ItemData;
+    let index = wts_world::map::MapIndex::open(vfs, "usa");
+    let all: Vec<&wts_world::map::SectorName> = index.sectors.iter().collect();
+    let loaded = wts_world::map::load(vfs, jobs, "usa", &all)?;
+    let items = loaded.items.iter().filter_map(|item| match &item.data {
+        ItemData::City(c) => loaded.node(c.node_uid).map(|n| (c.city.to_string(), item.header.flags, wts_formats::map::kdop::node_position(n))),
+        _ => None,
+    });
+    let out = pick_visible(items);
+    let text: String = out.iter().map(|c| format!("{}\t{}\t{}\t{}\n", c.0, c.1[0], c.1[1], c.1[2])).collect();
+    let _ = std::fs::write(pins_path(nav), text);
+    Ok(out)
+}
+
 impl HqMap {
     pub fn new(vfs: &Arc<Vfs>, game: PathBuf, assets: &mut Assets, o: &mut Overlay, r: &mut wts_render::Renderer, clickable: &[String]) -> HqMap {
         let found: Arc<Mutex<Found>> = Arc::new(Mutex::new(None));
@@ -130,14 +196,14 @@ impl HqMap {
                 }
                 *states.lock().unwrap() = labels;
                 let Ok(nav) = wts_nav::cache::path_for(&game) else { return };
-                let list = crate::fly::play::start::cached_cities(&nav, "usa").or_else(|| crate::fly::play::start::read_cities(&vfs, &wts_jobs::Jobs::new(4), "usa", &nav).ok());
-                *found.lock().unwrap() = Some(list.unwrap_or_default().into_iter().map(|c| (c.name, c.position)).collect());
+                let list = cached_pins(&nav).or_else(|| read_pins(&vfs, &wts_jobs::Jobs::new(4), &nav).ok());
+                *found.lock().unwrap() = Some(list.unwrap_or_default());
             });
         }
         // R52: the whole-extent picture (borders and coast are part of it).
         let mut load = |name: &str, max: u32| vfs.texture(&format!("/material/ui/map/{name}.tobj"), max).ok().and_then(|t| super::menu_faces::decode(&t)).and_then(|(px, w, h)| o.add_atlas(r, &px, w, h).ok());
-        let land: Vec<Option<AtlasId>> = (0..4).map(|i| load(&format!("map{i}"), 2048)).collect();
-        let land = if land.iter().all(Option::is_some) { land } else { vec![load("map", 2048)] };
+        // R52 layers: `map` over the whole rectangle, then the quarters `map0..3` above it (index 0 is `map`).
+        let land: Vec<Option<AtlasId>> = std::iter::once("map".to_string()).chain((0..4).map(|i| format!("map{i}"))).map(|n| load(&n, 2048)).collect();
         HqMap { found, names, states, pins: Vec::new(), clickable: clickable.iter().filter(|c| super::garage_cities::GARAGE_CITIES.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), land, loaded: false }
     }
 
@@ -152,8 +218,7 @@ impl HqMap {
     }
 
     fn to_design(&self, x: f32, z: f32) -> [f32; 2] {
-        let (cx, cy) = ((AREA[0] + AREA[1]) * 0.5, (AREA[2] + AREA[3]) * 0.5);
-        [cx + ((f64::from(x) - self.center[0]) / SCALE) as f32, cy - ((f64::from(z) - self.center[1]) / SCALE) as f32]
+        world_to_design(f64::from(x), f64::from(z), self.center)
     }
 
     fn inside(p: [f32; 2], margin: f32) -> bool {
@@ -183,12 +248,6 @@ impl HqMap {
                 })
                 .collect();
             self.loaded = true;
-            // The start view is centered on the clickable cities of California, Nevada and Utah's side of the map.
-            let mid: Vec<&Pin> = self.pins.iter().filter(|p| self.clickable.contains(&p.token) && matches!(p.state.as_str(), "california" | "nevada" | "utah" | "arizona")).collect();
-            if !mid.is_empty() {
-                let n = mid.len() as f64;
-                self.center = [mid.iter().map(|p| f64::from(p.x)).sum::<f64>() / n, mid.iter().map(|p| f64::from(p.z)).sum::<f64>() / n];
-            }
         }
         self.center[0] -= f64::from(drag[0]) * SCALE;
         self.center[1] += f64::from(drag[1]) * SCALE;
@@ -231,7 +290,8 @@ impl HqMap {
         if let Some(p) = self.pins.iter().find(|p| p.token == token)
             && !Self::inside(self.to_design(p.x, p.z), MARGIN)
         {
-            self.center = [f64::from(p.x), f64::from(p.z)];
+            let (mx, my) = ((AREA[0] + AREA[1]) * 0.5, (AREA[2] + AREA[3]) * 0.5);
+            self.center = [f64::from(p.x) - (f64::from(mx) - VIEW_X0) * SCALE, f64::from(p.z) - (VIEW_Y0 - f64::from(my)) / DESIGN_PER_M_Z];
         }
     }
 
@@ -247,24 +307,27 @@ impl HqMap {
         o.clip(Some(area));
         // R52: the picture over `ui_map_center` +- half `ui_map_size`.
         let half = MAP_SIZE_KM * 0.5 * M_PER_KM;
-        let (cx, cz) = (MAP_CENTER_KM[0] * M_PER_KM, MAP_CENTER_KM[1] * M_PER_KM);
+        let (cx, cz) = (MAP_CENTER[0], MAP_CENTER[1]);
         let white = [255, 255, 255, 255];
-        if self.land.len() == 4 {
-            for (i, l) in self.land.iter().enumerate() {
-                let (col, row) = (i / 2, i % 2);
-                let (x0, z0) = (cx - half + col as f64 * half, cz - half + row as f64 * half);
-                let (nw, se) = (self.to_design_f64(x0, z0), self.to_design_f64(x0 + half, z0 + half));
-                let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
-                if let Some(a) = l {
-                    o.image(*a, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
-                }
-            }
-        } else if let Some(Some(land)) = self.land.first() {
+        let mut drew = false;
+        if let Some(Some(base)) = self.land.first() {
             let nw = self.to_design_f64(cx - half, cz - half);
             let se = self.to_design_f64(cx + half, cz + half);
             let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
-            o.image(*land, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
-        } else {
+            o.image(*base, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+            drew = true;
+        }
+        for (i, l) in self.land.iter().skip(1).enumerate() {
+            // Tile index = 2 x column + row: column 0 west (x low), row 0 north (z low).
+            let ([x0, z0], [x1, z1]) = tile_rect(i, cx, cz, half);
+            let (nw, se) = (self.to_design_f64(x0, z0), self.to_design_f64(x1, z1));
+            let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
+            if let Some(a) = l {
+                o.image(*a, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+                drew = true;
+            }
+        }
+        if !drew {
             o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]);
         }
         let font = self.font.map(|f| assets.font(f));
@@ -275,7 +338,8 @@ impl HqMap {
                 if Self::inside(d, 0.0) {
                     let text = state_name(&s.key);
                     let [x, y, _, _] = fit.rect([d[0], d[0], d[1], d[1]]);
-                    font.draw(o, x - font.width(px, &text) * 0.5, y, px, [190, 190, 190, 255], &text);
+                    // The label is centered on its `pos` (R52: "text centered at"), so the line starts half a line above it.
+                    font.draw(o, x - font.width(px, &text) * 0.5, y - font.vert_span * px * 0.5, px, [190, 190, 190, 255], &text);
                 }
             }
         }
@@ -363,6 +427,57 @@ mod tests {
         // Worked example 6: count 50, r = 0x80000000 -> 25.
         assert_eq!(((0x8000_0000u64 * 50) >> 32) as usize, 25);
         assert_eq!(default_city(1, &[]), None);
+    }
+
+    /// R52 worked examples at 1280 x 720 (Fit u 0.8, ox 64, oy 0): the five measured screen points, within 1 px.
+    /// Reno and San Diego come from the pin rects (left, top in UI units) through the spec's own fit
+    /// left = 0.013606 x + 1928.4, top = -0.013599 z + 487.4, which gives their world positions.
+    #[test]
+    fn world_to_screen_matches_the_worked_examples() {
+        let fit = Fit::new((1280.0, 720.0));
+        let px = |x: f64, z: f64| {
+            let d = world_to_design(x, z, [0.0, 0.0]);
+            let r = fit.rect([d[0], d[0], d[1], d[1]]);
+            [r[0], r[1]]
+        };
+        let world = |left: f64, top: f64| ((left - 1928.4) / 0.013606, (top - 487.4) / -0.013599);
+        let (rx, rz) = world(530.7, 709.6);
+        let (sx, sz) = world(581.7, 167.5);
+        for (name, at, want) in [
+            ("Nevada", px(-90_000.0, -14_000.0), [639.0, 164.0]),
+            ("Arizona", px(-72_000.0, 22_000.0), [835.0, 556.0]),
+            ("Utah", px(-67_000.0, -9_000.0), [889.0, 218.0]),
+            ("Reno", px(rx, rz), [501.0, 139.0]),
+            ("San Diego", px(sx, sz), [541.0, 572.0]),
+        ] {
+            let err = ((at[0] - want[0]).abs()).max((at[1] - want[1]).abs());
+            println!("{name}: {at:?} want {want:?} err {err:.2}");
+            assert!(err <= 1.0, "{name}: {at:?} vs {want:?}");
+        }
+    }
+
+    /// R52: tile index = 2 x column + row (0 NW, 1 SW, 2 NE, 3 SE), split at the center `ui_map_center` (game metres, not scaled).
+    #[test]
+    fn tiles_are_the_quarters_split_at_the_center() {
+        let (cx, cz, half) = (MAP_CENTER[0], MAP_CENTER[1], MAP_SIZE_KM * 0.5 * M_PER_KM);
+        assert_eq!((cx - half, cz - half, cx + half, cz + half), (-132_550.0, -132_250.0, 129_450.0, 129_750.0));
+        let (west, east) = (cx - half, cx);
+        let (north, south) = (cz - half, cz);
+        for (i, want) in [(0, [west, north]), (1, [west, south]), (2, [east, north]), (3, [east, south])] {
+            let (lo, hi) = tile_rect(i, cx, cz, half);
+            assert_eq!(lo, want, "tile {i}");
+            assert_eq!([hi[0] - lo[0], hi[1] - lo[1]], [half, half]);
+        }
+        // Worked example: Reno (-101,652, -16,792) is west of the center and north of it (z below -1250): tile 0 (NW).
+        let (lo, hi) = tile_rect(0, cx, cz, half);
+        assert!(lo[0] <= -101_652.0 && -101_652.0 < hi[0] && lo[1] <= -16_792.0 && -16_792.0 < hi[1], "Reno");
+    }
+
+    /// B-90 / R35 (b): the pin of a city is its visible item (flag bit 0 clear), not the largest area.
+    #[test]
+    fn a_pin_takes_the_visible_item() {
+        let items = vec![("denver".to_string(), 1, [1.0, 0.0, 1.0]), ("denver".to_string(), 0, [2.0, 0.0, 2.0]), ("denver".to_string(), 0, [3.0, 0.0, 3.0]), ("hidden".to_string(), 1, [4.0, 0.0, 4.0])];
+        assert_eq!(pick_visible(items.into_iter()), vec![("denver".to_string(), [2.0, 0.0, 2.0])]);
     }
 
     #[test]

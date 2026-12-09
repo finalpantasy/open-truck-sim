@@ -317,7 +317,7 @@ impl Teaser {
         if late {
             println!("teaser: picture {} taken after 90 s though the world around the camera was not complete", self.cam);
         }
-        let (w, h, _) = self.frame((super::WIDTH, super::HEIGHT));
+        let (w, h, _) = self.frame((crate::fly::frame_w(), crate::fly::frame_h()));
         let path = self.out.join(if self.cams.len() == 1 { format!("{}.png", self.name) } else { format!("{}-{:02}.png", self.name, self.cam) });
         write_png(&path, w, h, &f.renderer.read_rgba()?)?;
         println!("teaser: saved {} ({w}x{h}, supersample {})", path.display(), self.ss.max(1));

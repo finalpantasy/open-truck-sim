@@ -81,6 +81,8 @@ struct Glyph {
     off: [f32; 2],
     size: [f32; 2],
     advance: f32,
+    /// Quad bottom without the distance-field padding, font units below the pen (0 for an empty glyph).
+    bottom: f32,
 }
 
 /// One `.font`: printable ASCII only (the overlay's text is ASCII).
@@ -98,6 +100,28 @@ impl Font {
     fn glyph(&self, c: char) -> &Glyph {
         let i = if (' '..='~').contains(&c) { c as usize - 32 } else { '?' as usize - 32 };
         &self.glyphs[i]
+    }
+
+    /// A font with only the given quad bottoms (unit tests).
+    #[cfg(test)]
+    pub fn for_test(vert_span: f32, scale: f32, bottoms: &[(char, f32)]) -> Font {
+        let mut glyphs = Box::new([Glyph::default(); 96]);
+        for (c, b) in bottoms {
+            glyphs[*c as usize - 32].bottom = *b;
+        }
+        Font { glyphs, vert_span, ascent: vert_span * 0.8, scale }
+    }
+
+    /// A 2.4 block height: the distance from the top of a block of `lines` lines down to the lowest glyph quad of the
+    /// last one. The next line starts at the larger of one `vert_span` and the lowest quad of the line before.
+    pub fn block_height(&self, lines: &[String]) -> f32 {
+        let s = self.scale;
+        let low = |l: &str| l.chars().map(|c| self.glyph(c).bottom).fold(0.0f32, f32::max) * s;
+        let mut pen = 0.0;
+        for l in lines.iter().take(lines.len().saturating_sub(1)) {
+            pen += (self.vert_span * s).max(low(l));
+        }
+        pen + lines.last().map_or(0.0, |l| low(l))
     }
 
     /// Width of `s` at `px` pixels per font unit.
@@ -350,7 +374,7 @@ impl Assets {
                 let image = f(8) as usize;
                 let Some(im) = images.get_mut(image) else { continue };
                 // Every column of the table is in texels of its image.
-                let mut g = Glyph { advance: f(7) * im.scale[0], ..Glyph::default() };
+                let mut g = Glyph { advance: f(7) * im.scale[0], bottom: if f(3) > 0.0 && f(4) > 0.0 { (f(6) + f(4)) * im.scale[1] } else { 0.0 }, ..Glyph::default() };
                 if f(3) > 0.0 && f(4) > 0.0 {
                     if im.atlas.is_none() {
                         // A font atlas is a one-shape distance field; the material names its texture.
@@ -645,6 +669,22 @@ impl Assets {
                         Dim::Less(v) => room - v * u,
                         Dim::Natural => natural * span.abs() * u,
                     };
+                    // A row that is already full pushes the next image to a new line (the three-piece panel
+                    // backgrounds: top row, stretched middle, bottom row, all in one layer without a break).
+                    if used > 0.0 && used >= rect[2] - 0.5 {
+                        let l0 = line.min(MAX_LINES - 1);
+                        if drawing {
+                            y += lines.adv[l0];
+                        } else {
+                            lines.adv[l0] = lines.h[l0];
+                        }
+                        line += 1;
+                        used = 0.0;
+                        shift_x = 0.0;
+                        if drawing {
+                            x = left(st.h, lines.w[line.min(MAX_LINES - 1)], st.margin);
+                        }
+                    }
                     let width = size(*w, img.natural[0], uv[2] - uv[0], (rect[2] - used).max(0.0)).max(0.0);
                     used += width;
                     let height = size(*h, img.natural[1], uv[3] - uv[1], rect[3]);

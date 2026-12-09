@@ -60,6 +60,7 @@ mod gputimes;
 mod hud;
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod first_gate;
+mod jobs_popup;
 mod first_hints;
 mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)

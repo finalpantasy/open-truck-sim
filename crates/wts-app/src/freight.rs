@@ -1071,6 +1071,12 @@ impl Job {
         let ahead = f64::from(origin_ahead - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + f[0] * ahead, pickup.position[1], pickup.position[2] + f[1] * ahead], f);
         let stand_at = [pickup.position[0] + f[0] * f64::from(origin_ahead), pickup.position[1], pickup.position[2] + f[1] * f64::from(origin_ahead)];
+        if pickup.is_load() {
+            // D 2.9: the load node box (2.7 x 4.0 m x L, L = length code + 14 m) must hold the trailer's origin on the node's axis, facing the node's forward.
+            let yaw = f[0].atan2(f[1]);
+            let inside = crate::first_gate::in_node_box([pickup.position[0], pickup.position[2]], f, [stand_at[0], stand_at[2]], yaw, yaw, pickup.flags);
+            println!("job: the trailer {} the load node box ({:.1} m long, flags {:#x})", if inside { "stands inside" } else { "is OUTSIDE" }, crate::first_gate::node_box_len(pickup.flags), pickup.flags);
+        }
         let rear_z: Vec<f32> = truck.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
         println!(
             "job: the coupling: fifth wheel {:.2} m and drive axles {:?} m behind the truck's position; the trailer's axles {:?} m and its tail {:.2} m behind its kingpin",
@@ -1094,6 +1100,9 @@ impl Job {
         }
         if let Ok(mut c) = super::trailer_model::COMPANY.lock() {
             *c = Some(source.company.clone());
+        }
+        if let Ok(mut c) = super::trailer_model::DEST_COMPANY.lock() {
+            *c = Some(dest.company.clone());
         }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {

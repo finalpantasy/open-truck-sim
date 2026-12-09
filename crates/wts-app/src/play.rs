@@ -72,7 +72,7 @@ use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, Sha
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
-use super::{Assets, Flight, HEIGHT, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
+use super::{Assets, Flight, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, frame_h as HEIGHT_FN, frame_w as WIDTH_FN, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
@@ -629,6 +629,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
+            WindowEvent::CursorMoved { position, .. } => crate::jobs_popup::pointer(position.x as f32, position.y as f32), // row 36: the hovered item's tooltip
             WindowEvent::KeyboardInput { event, .. } => {
                 // intro boxes hook (intro_hook.rs): Enter and Escape belong to the boxes, the driving keys wait
                 if let PhysicalKey::Code(k) = event.physical_key && crate::intro_hook::active() {
@@ -1036,12 +1037,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let truck_arg = take(&mut args, "--truck");
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
-    let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    let size_arg = take(&mut args, "--size");
+    let size = size_arg.as_deref().map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    if hidden && size_arg.is_some() { super::set_frame(size.0, size.1); } // a hidden run writes pictures at --size (the frame was fixed at 1920x1080)
     let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
     crate::hud_stock::feed::profile_units(&args); // HUD hook: g_mph of the profile's config.cfg
+    if let Some(dir) = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)) { crate::first_hints::set_start_auto(crate::first_hints::start_auto_of(&std::fs::read_to_string(std::path::Path::new(dir).join("config.cfg")).unwrap_or_default())); } // hints hook: g_engine_start_auto
     let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
     if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_arg_given = truck_arg.is_some();
@@ -1070,7 +1074,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // Loading hook 2 of 5: the renderer is made on its own thread while the game's files are read.
     let make_renderer = {
-        let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
+        let (frame_w, frame_h, supersample) = teaser.frame((WIDTH_FN(), HEIGHT_FN()));
         move || {
             let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
             let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
@@ -1388,6 +1392,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let vfs = vfs.clone();
         wts_audio::session::Session::start(wts_audio::session::Options { pause_unfocused: !script, keys: false, ..sound_options }, &truck_name, 6, move |path| vfs.read(path).ok())
     };
+    crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
     let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
 
@@ -1490,7 +1495,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         println!("ots play: {route_note}");
     }
     println!(
-        "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
+        "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {}x{}; {} gamepads; {} workers",
         spec.truck,
         spec.axles.len(),
         spec.mass_kg,
@@ -1507,6 +1512,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         size.0,
         size.1,
         presenter.mode_name(),
+        WIDTH_FN(),
+        HEIGHT_FN(),
         pads.as_ref().map_or(0, wts_input::devices::Gamepads::connected),
         f.jobs.worker_count(),
     );
@@ -2065,7 +2072,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {
-            crate::first_gate::draw_locked_menu(o, presenter.extent()); // row 36
+            crate::jobs_popup::init(&vfs);
+            crate::jobs_popup::draw(o, presenter.extent()); // row 36 (jobs_popup.rs)
         }
         if let Some(o) = hud.overlay() {
             crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)

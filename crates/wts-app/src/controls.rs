@@ -545,7 +545,7 @@ pub fn pad_gears(c: &mut Controls) {
 
 // ---- scripted key presses (a check, not play) ----------------------------------
 
-const KEYS: [(&str, KeyCode); 57] = [
+const KEYS: [(&str, KeyCode); 58] = [
     ("F11", KeyCode::F11),
     ("KeyE", KeyCode::KeyE),
     ("KeyB", KeyCode::KeyB),
@@ -574,6 +574,7 @@ const KEYS: [(&str, KeyCode); 57] = [
     ("BracketRight", KeyCode::BracketRight),
     ("KeyF", KeyCode::KeyF),
     ("KeyK", KeyCode::KeyK),
+    ("KeyJ", KeyCode::KeyJ),
     ("KeyC", KeyCode::KeyC),
     ("KeyH", KeyCode::KeyH),
     ("KeyN", KeyCode::KeyN),
