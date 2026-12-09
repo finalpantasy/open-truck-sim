@@ -180,3 +180,21 @@ pub fn initial_values(game_sii: &str, locked_screens_sui: &str) -> (Option<i64>,
     let screens = locked_screens_sui.lines().filter_map(|l| value(l, "screen_access_list")).map(|v| v.trim_matches('"').to_string()).collect();
     (money, screens)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Placement;
+
+    /// firstjob-complete C 2.4: the first save holds flags 0; the career flow ORs its bits in (12 at Continue).
+    #[test]
+    fn first_save_flags_take_the_career_bits() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None };
+        let mut g = game(&start).unwrap();
+        assert_eq!(g.player_flags(), Some(0));
+        g.or_player_flags(4).unwrap();
+        g.or_player_flags(8).unwrap();
+        assert_eq!(g.player_flags(), Some(12));
+    }
+}
