@@ -10,6 +10,7 @@ pub mod defs;
 pub mod delivery;
 pub mod level;
 pub mod newgame;
+pub mod used_stock;
 pub mod pay;
 pub mod used;
 pub mod save;

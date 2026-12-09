@@ -28,6 +28,8 @@ pub struct Career {
     pub initial_locks: Vec<String>,
     /// The AI driver pool, built once at the career load (C 2.1 step 6) and kept for every later save.
     pub pool: Vec<AiDriver>,
+    /// The used-truck stock, built at Truck Preference Yes (C 2.8); `None` before (0 offers, next time 0).
+    pub used: Option<first::UsedStock>,
 }
 
 /// The index `N` of every `name[N]` entry of a `driver_names.sii`.
@@ -72,7 +74,7 @@ impl Career {
         let names = name_indexes(&text("locale/en_gb/driver_names.sii")?);
         let level_xp = wts_economy::defs::EconomyDefs::load(vfs).level_xp;
         let pool = driver_pool(&names, face_index(&profile.face), &level_xp, unix_s as u32);
-        Ok(Career { profile, money, initial_locks, pool })
+        Ok(Career { profile, money, initial_locks, pool, used: None })
     }
 
     /// `driver.<face>`'s number: an empty face reads as 0 (C 2.10a).
@@ -87,6 +89,7 @@ impl Career {
             face: self.face(),
             garages: GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
             driver_pool: self.pool.clone(),
+            used: self.used.clone(),
             money: self.money,
             locked_screens: locked_after_load(&self.initial_locks),
             game_time: wts_economy::newgame::START_MINUTE,
@@ -137,9 +140,27 @@ pub fn hq_confirm(c: &Career, hq_city: &str) -> Result<()> {
 
 /// Truck Preference Yes (C 2.1 steps 11-13, C 5.1 rows 9-10): the plain `autosave` first, then the first-job pick's
 /// `autosave_job`. The brand is already in `profile.sii` (the menu stores it first).
-pub fn truck_yes(c: &Career, hq_city: &str) -> Result<()> {
+pub fn truck_yes(c: &mut Career, vfs: Option<&Vfs>, hq_city: &str) -> Result<()> {
+    if let Some(vfs) = vfs {
+        build_used(c, vfs, now_unix());
+    }
     c.save("autosave", hq_city, now_unix())?;
     autosave_job(c, hq_city)
+}
+
+/// Truck Preference Yes builds the used-truck stock (C 2.8): the install's candidates, the preferred model of the stored brand first,
+/// the game minute 600, the seed of the wall clock. The saves written after it carry it.
+pub fn build_used(c: &mut Career, vfs: &Vfs, unix_s: u64) {
+    use wts_economy::used_stock::{build_for_save, load_pools, preferred_of};
+    let brand = Profile::open(&c.profile.dir).map(|p| p.brand).unwrap_or_else(|_| c.profile.brand.clone());
+    let pools = load_pools(vfs, 0);
+    let pref = preferred_of(vfs, &brand);
+    let (saved, stock) = build_for_save(&pools, pref.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), u64::from(wts_economy::newgame::START_MINUTE), time_seed(unix_s as u32));
+    if stock.preferred_failed {
+        eprintln!("[used_vehicles] Failed to generate used truck offer for preferred truck model");
+    }
+    println!("[used_vehicles] {} used truck offers have been generated ({} offers valid), {} slots lost", saved.offers.len(), saved.offers.len(), stock.failures);
+    c.used = Some(saved);
 }
 
 /// The first-job pick's `autosave_job` (C 5.1 row 10, C 5.2): type 2, the next rotating slot, info name `""`, written
@@ -147,6 +168,11 @@ pub fn truck_yes(c: &Career, hq_city: &str) -> Result<()> {
 pub fn autosave_job(c: &Career, hq_city: &str) -> Result<()> {
     let slot = c.profile.next_rotating_slot("autosave_job");
     c.save(&slot, hq_city, now_unix())
+}
+
+/// The used-truck stock of the open career, once Truck Preference Yes built it.
+pub fn current_used() -> Option<first::UsedStock> {
+    CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.used.clone())
 }
 
 /// The pool of the open career, for a first save made from the play state (empty when no career began).
@@ -191,8 +217,9 @@ pub fn on_hq_confirm(city: &str) {
 
 /// Truck Preference Yes clicked (the brand is stored).
 pub fn on_truck_yes(city: &str) {
-    if let Some(c) = CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        report("Yes saves", truck_yes(c, city));
+    let vfs = INSTALL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(c) = CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        report("Yes saves", truck_yes(c, vfs.as_deref(), city));
     }
 }
 
@@ -211,7 +238,7 @@ mod tests {
         let initial: Vec<String> = wts_economy::access::NEW_PROFILE[..30].iter().map(|s| s.to_string()).collect();
         let names: Vec<u32> = (0..355).collect();
         let pool = driver_pool(&names, 10, &LEVEL_XP, 1_796_659_578);
-        (dir, Career { profile, money: 1500, initial_locks: initial, pool })
+        (dir, Career { profile, money: 1500, initial_locks: initial, pool, used: None })
     }
 
     fn count(text: &str, key: &str) -> usize {
@@ -238,7 +265,7 @@ mod tests {
     /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
     #[test]
     fn a_new_career_writes_bak_then_autosave_then_hq_then_yes_then_autosave_job() {
-        let (dir, c) = career("timeline");
+        let (dir, mut c) = career("timeline");
         let before = std::fs::read(c.profile.dir.join("profile.sii")).unwrap();
         load_finish(&c).unwrap();
         // Row 5: profile.bak.sii is the profile as loaded, save_time unchanged.
@@ -249,6 +276,7 @@ mod tests {
         let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
         assert_eq!(count(&g, "screen_access_list"), 36);
         assert_eq!(count(&g, "driver_pool"), 354);
+        assert!(g.contains("used_vehicle_assortment : ") && !g.contains("used_truck_offer"), "0 offers at load");
         assert_eq!(g.matches("driver_ai : driver.").count(), 354);
         assert!(g.contains(" new_game: false") && g.contains(" game_time: 600") && g.contains(" hq_city: \"\""));
         assert!(!g.contains("driver_player") && !g.contains("status: 6") && !g.contains("driver_ai : driver.10 "));
@@ -275,7 +303,7 @@ mod tests {
 
         // Rows 9-10: Yes writes the plain autosave, then autosave_job (name "", rotating slot, no job yet).
         c.profile.set_brand("volvo_vnl2025").unwrap();
-        truck_yes(&c, "st_george").unwrap();
+        truck_yes(&mut c, None, "st_george").unwrap();
         let aj = c.profile.dir.join("save/autosave_job");
         assert!(mtime(&slot.join("game.sii")) <= mtime(&aj.join("info.sii")), "autosave first, autosave_job second");
         let info = std::fs::read_to_string(aj.join("info.sii")).unwrap();
@@ -286,6 +314,46 @@ mod tests {
         // A second type-2 save rotates to the next slot.
         autosave_job(&c, "st_george").unwrap();
         assert!(c.profile.dir.join("save/autosave_job_1/game.sii").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod used_tests {
+    use super::*;
+    use wts_save::profile::NewProfile;
+
+    /// C 2.8 (row 33): Truck Preference Yes writes the used-truck set into `autosave` and `autosave_job` (12 to 18 slots, the
+    /// price in [0.8 V, 1.2 V], expiry in 2880..=4320 after minute 600, the preferred model first); the load-finish save held none.
+    #[test]
+    fn yes_writes_the_used_stock() {
+        let Ok(vfs) = Vfs::open(Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };
+        let dir = std::env::temp_dir().join(format!("ots_lane_d4_used_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = NewProfile { name: "Lane D".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let profile = Profile::create(&dir, &new, 1_796_659_578).unwrap();
+        let initial: Vec<String> = wts_economy::access::NEW_PROFILE[..30].iter().map(|s| s.to_string()).collect();
+        let mut c = Career { profile, money: 1500, initial_locks: initial, pool: vec![], used: None };
+        load_finish(&c).unwrap();
+        let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
+        assert!(!g.contains("used_truck_offer") && g.contains(" next_generation_game_time: 0"), "0 offers and time 0 at load");
+        c.profile.set_brand("volvo_vnl2025").unwrap();
+        truck_yes(&mut c, Some(&vfs), "st_george").unwrap();
+        for slot in ["autosave", "autosave_job"] {
+            let g = std::fs::read_to_string(c.profile.dir.join("save").join(slot).join("game.sii")).unwrap().replace("\r\n", "\n");
+            let n = g.matches("used_truck_offer : ").count();
+            assert!((10..=18).contains(&n), "{slot}: {n} offers");
+            assert_eq!(g.matches(" lefthand_traffic: false").count(), n);
+            let next: u64 = g.lines().find_map(|l| l.trim().strip_prefix("next_generation_game_time: ")?.parse().ok()).unwrap();
+            assert!((600 + 1440..600 + 2160).contains(&next), "next {next}");
+            for l in g.lines().filter_map(|l| l.trim().strip_prefix("expiration_game_time: ")) {
+                assert!((600 + 2880..=600 + 4320).contains(&l.parse::<u64>().unwrap()), "expiry {l}");
+            }
+            // Each offer's vehicle holds the drawn odometer (= integrity_odometer) and a price in a plausible band.
+            let prices: Vec<u64> = g.lines().filter_map(|l| l.trim().strip_prefix("price: ")?.parse().ok()).collect();
+            assert_eq!(prices.len(), n);
+            assert!(prices.iter().all(|p| (50_000..300_000).contains(p)), "{prices:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

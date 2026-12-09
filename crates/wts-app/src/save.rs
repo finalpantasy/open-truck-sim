@@ -292,6 +292,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         face: wts_economy::newgame::face_index(&profile.face),
         garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
         driver_pool: crate::career_saves::current_pool(),
+        used: crate::career_saves::current_used(),
     };
     std::fs::create_dir_all(slot_dir)?;
     std::fs::write(slot_dir.join("info.sii"), first::info_text())?;

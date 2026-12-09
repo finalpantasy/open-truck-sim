@@ -72,7 +72,7 @@ use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, Sha
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
-use super::{Assets, Flight, HEIGHT, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, WIDTH, camera, flag, mib, os, save_shot};
+use super::{Assets, Flight, Handoff, head_start, LOAD_RADIUS, RESERVE_BASE, RESERVE_SCALE, Trash, UNLOAD_RADIUS, frame_h as HEIGHT_FN, frame_w as WIDTH_FN, camera, flag, mib, os, save_shot};
 use crate::{Common, floats, take};
 
 #[path = "start.rs"]
@@ -629,6 +629,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
+            WindowEvent::CursorMoved { position, .. } => crate::jobs_popup::pointer(position.x as f32, position.y as f32), // row 36: the hovered item's tooltip
             WindowEvent::KeyboardInput { event, .. } => {
                 // intro boxes hook (intro_hook.rs): Enter and Escape belong to the boxes, the driving keys wait
                 if let PhysicalKey::Code(k) = event.physical_key && crate::intro_hook::active() {
@@ -1036,7 +1037,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let truck_arg = take(&mut args, "--truck");
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
-    let size = take(&mut args, "--size").map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    let size_arg = take(&mut args, "--size");
+    let size = size_arg.as_deref().map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
+    if hidden && size_arg.is_some() { super::set_frame(size.0, size.1); } // a hidden run writes pictures at --size (the frame was fixed at 1920x1080)
     let mut day_args: Vec<String> = ["--time", "--time-rate"].iter().filter_map(|n| take(&mut args, n).map(|v| [n.to_string(), v])).flatten().collect();
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
@@ -1071,7 +1074,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     // Loading hook 2 of 5: the renderer is made on its own thread while the game's files are read.
     let make_renderer = {
-        let (frame_w, frame_h, supersample) = teaser.frame((WIDTH, HEIGHT));
+        let (frame_w, frame_h, supersample) = teaser.frame((WIDTH_FN(), HEIGHT_FN()));
         move || {
             let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
             let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
@@ -1276,7 +1279,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Err(e) => return Err(e),
     };
     crate::first_gate::set_open(first_picked && job.is_some()); // the no_cancel_first_job guard applies until the first delivery
-    if std::env::var_os("OTS_LOCKED_MENU").is_some() { crate::first_gate::toggle_locked_menu(); } // check hook: open the locked jobs pop-up for a picture (J is not in the scripted key list)
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
     if let Some(j) = job.as_mut() {
         if job_from_save {
@@ -1493,7 +1495,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         println!("ots play: {route_note}");
     }
     println!(
-        "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {WIDTH}x{HEIGHT}; {} gamepads; {} workers",
+        "ots play: {} ({} axles, {:.0} kg, wheelbase {:.2} m) at {:.1}, {:.1}, {:.1} (lane {:.1} m from the spot, heading {:.3}, {:.3}); view step {view_step} ({}); {} ({}), window {}x{} {}, frame {}x{}; {} gamepads; {} workers",
         spec.truck,
         spec.axles.len(),
         spec.mass_kg,
@@ -1510,6 +1512,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         size.0,
         size.1,
         presenter.mode_name(),
+        WIDTH_FN(),
+        HEIGHT_FN(),
         pads.as_ref().map_or(0, wts_input::devices::Gamepads::connected),
         f.jobs.worker_count(),
     );
@@ -2068,6 +2072,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {
+            crate::jobs_popup::init(&vfs);
             crate::jobs_popup::draw(o, presenter.extent()); // row 36 (jobs_popup.rs)
         }
         if let Some(o) = hud.overlay() {
