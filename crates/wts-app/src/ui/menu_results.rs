@@ -6,7 +6,7 @@
 
 #![allow(dead_code)] // menus part 2 wires it into front_end.rs
 
-use wts_economy::delivery::{Delivered, DeliveryResult};
+use wts_economy::delivery::{opens_skills, Delivered, DeliveryResult};
 use wts_economy::{level, EconomyDefs, Skills};
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
@@ -78,13 +78,16 @@ pub struct View<'a> {
     pub skills: Skills,
 }
 
-/// The reward rows in the order of spec 4.2, only the ones that are shown. Money cells come from the pay parts
-/// (`[inferred]` from the labels), XP cells from the XP parts; damage and late are deductions (negative).
+/// The reward rows in the order of `economy-complete.md` C 3, only the ones that are shown. Money cells come
+/// from the pay parts, XP cells from the XP parts; damage and late are deductions (negative).
 pub fn rows(v: &View) -> Vec<Row> {
     let (p, x) = (&v.result.parts, &v.result.xp);
     let sub = |key: &str, n: u32| format!("{key} {n}");
     let s = &v.delivered;
     let mut out = vec![Row { label: "base_reward", sub: String::new(), money: p.fixed + p.base, xp: x.base }];
+    if p.level > 0 {
+        out.push(Row { label: "level_bonus", sub: sub("@@profile_level@@", v.level), money: p.level, xp: 0 });
+    }
     if x.adr > 0 {
         out.push(Row { label: "adr_bonus", sub: sub("@@adr_class@@", s.job.cargo.adr_class), money: 0, xp: x.adr });
     }
@@ -101,7 +104,7 @@ pub fn rows(v: &View) -> Vec<Row> {
     if v.result.damage_deduction != 0 || x.damage != 0 {
         out.push(Row { label: "damage_penalty", sub: format!("{:.1} %", s.cargo_damage_pct), money: -v.result.damage_deduction, xp: -x.damage });
     }
-    if v.result.late_deduction != 0 || x.late != 0 {
+    if v.result.late {
         out.push(Row { label: "late_penalty", sub: String::new(), money: -v.result.late_deduction, xp: -x.late });
     }
     out
@@ -137,6 +140,11 @@ pub fn money_cell(n: i64) -> String {
     }
 }
 
+/// A row's money cell. The late row shows its deduction even when it is 0 (C 3 row 10).
+pub fn row_money(row: &Row) -> String {
+    if row.money == 0 && row.label == "late_penalty" { "$0".into() } else { money_cell(row.money) }
+}
+
 /// An XP cell: "48 XP", "-62 XP"; empty for 0.
 pub fn xp_cell(n: i64, xp_word: &str) -> String {
     if n == 0 { String::new() } else { format!("{} {xp_word}", grouped(n)) }
@@ -147,8 +155,7 @@ pub fn time_text(hours: &str, minutes: &str, total_min: u32) -> String {
     format!("{} {hours}. {} {minutes}.", total_min / 60, total_min % 60)
 }
 
-/// Where Continue goes: the skills screen when the level rose, else the desktop (`screen.index`, spec
-/// `first-job.md` 4.3). The caller adds the XP first and passes the levels before and after.
+/// Where Continue goes (`economy-complete.md` C 2.7 steps 7 and 8). The caller adds the XP first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Desktop,
@@ -157,13 +164,15 @@ pub enum Next {
     Branding,
 }
 
-/// `start` is the start router's answer for the profile as Continue leaves it (flags bit 3 set).
-pub fn next_screen(level_before: u32, level_after: u32, start: wts_economy::newgame::Start) -> Next {
+/// The one hook for Continue's route. `start` is the start router's answer for the profile as Continue leaves
+/// it (flags bit 3 set): the first delivery's route takes over before the skills screen. `ranks` is the sum of
+/// the applied skill ranks, `max_ranks` the sum of their max ranks.
+pub fn next_screen(level_before: u32, level_after: u32, ranks: u32, max_ranks: u32, start: wts_economy::newgame::Start) -> Next {
     use wts_economy::newgame::Start;
-    if level_after > level_before {
-        Next::Skills
-    } else if start == Start::CompanyBranding {
+    if start == Start::CompanyBranding {
         Next::Branding
+    } else if opens_skills(level_before, level_after, ranks, max_ranks) {
+        Next::Skills
     } else {
         Next::Desktop
     }
@@ -213,7 +222,7 @@ impl Results {
             let (top, bottom) = (ROW_TOP - n as f32 * ROW_PITCH, ROW_TOP - n as f32 * ROW_PITCH - ROW_HEIGHT);
             let label = locale.get(row.label).unwrap_or(row.label).to_string();
             let cells: [(String, &str); 4] =
-                [(label, "txt.normal.left"), (locale.expand(&row.sub), "txt.normal.left"), (money_cell(row.money), "txt.normal.center"), (xp_cell(row.xp, &xp_word), "txt.normal.center")];
+                [(label, "txt.normal.left"), (locale.expand(&row.sub), "txt.normal.left"), (row_money(row), "txt.normal.center"), (xp_cell(row.xp, &xp_word), "txt.normal.center")];
             for (c, (text, look)) in cells.iter().enumerate() {
                 if !text.is_empty() {
                     screen.add_text(vfs, &mut assets, &locale, o, r, ids.row + n as i32 * 10 + c as i32, look, &[text], [COLS[c][0], COLS[c][1], top, bottom], 6);
@@ -396,7 +405,8 @@ mod tests {
         de.job.cargo.unit_reward_per_km = 1.0;
         de.distance_xp_km = 1.0;
         de.cargo_damage_pct = 2.7;
-        let r = deliver(&d, &de, 3, &Skills::default());
+        // A first job is delivered at level 0, so there is no Proficiency bonus part.
+        let r = deliver(&d, &de, 0, &Skills::default());
         let t = rows(&view(&d, &de, &r));
         assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "damage_penalty"]);
         assert_eq!((t[0].money, t[0].xp), (647, 1));
@@ -437,18 +447,54 @@ mod tests {
         assert_eq!(bar_fraction(&[200, 500], 1, 250).1, 50);
     }
 
+    /// C 3 row 2: the Proficiency bonus row follows the base row at level 1 or more, and is absent at level 0.
     #[test]
-    fn continue_goes_to_the_skills_screen_only_on_a_level_up() {
-        use wts_economy::newgame::Start;
-        assert_eq!(next_screen(0, 0, Start::Enter), Next::Desktop);
-        assert_eq!(next_screen(0, 1, Start::Enter), Next::Skills);
+    fn c3_the_proficiency_bonus_row_shows_when_the_level_part_is_above_zero() {
+        let d = defs();
+        let mut de = first_job();
+        de.job.distance_km = 400;
+        let r = deliver(&d, &de, 3, &Skills::default());
+        let v = View { level: 3, ..view(&d, &de, &r) };
+        let t = rows(&v);
+        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "level_bonus"]);
+        assert!(r.parts.level > 0);
+        assert_eq!((t[1].money, t[1].xp, t[1].sub.as_str()), (r.parts.level, 0, "@@profile_level@@ 3"));
+        assert_eq!(t.iter().map(|r| r.money).sum::<i64>(), r.payout);
+        let r = deliver(&d, &de, 0, &Skills::default());
+        assert_eq!(rows(&view(&d, &de, &r)).len(), 1);
     }
 
-    /// The first delivery: Continue goes to Company Branding while the branding is not done.
+    /// C 3 row 10: past the deadline the late row shows even when it takes $0; on time it does not.
     #[test]
-    fn the_first_delivery_continues_to_company_branding() {
+    fn c3_the_late_row_shows_even_at_zero_dollars() {
+        let d = defs();
+        let mut de = first_job();
+        de.minutes_late = 0.1;
+        let r = deliver(&d, &de, 0, &Skills::default());
+        assert_eq!(r.late_deduction, 0);
+        let t = rows(&view(&d, &de, &r));
+        let late = t.iter().find(|r| r.label == "late_penalty").expect("a late row");
+        assert_eq!(row_money(late), "$0");
+        de.minutes_late = 0.0;
+        let r = deliver(&d, &de, 0, &Skills::default());
+        assert!(rows(&view(&d, &de, &r)).iter().all(|r| r.label != "late_penalty"));
+    }
+
+    /// C 2.7 step 8: the skills screen opens when the level changed and not every skill is at its max rank.
+    #[test]
+    fn c2_continue_opens_the_skills_screen_on_a_level_change_unless_all_are_maxed() {
         use wts_economy::newgame::Start;
-        assert_eq!(next_screen(0, 0, Start::CompanyBranding), Next::Branding);
+        assert_eq!(next_screen(0, 0, 0, 36, Start::Enter), Next::Desktop);
+        assert_eq!(next_screen(0, 1, 0, 36, Start::Enter), Next::Skills);
+        assert_eq!(next_screen(40, 41, 36, 36, Start::Enter), Next::Desktop);
+    }
+
+    /// C 2.7 step 7: the first delivery's route (Company Branding) takes over before the skills screen.
+    #[test]
+    fn c2_the_first_delivery_continues_to_company_branding() {
+        use wts_economy::newgame::Start;
+        assert_eq!(next_screen(0, 0, 0, 36, Start::CompanyBranding), Next::Branding);
+        assert_eq!(next_screen(0, 1, 0, 36, Start::CompanyBranding), Next::Branding);
     }
 
     #[test]
