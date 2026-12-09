@@ -39,7 +39,52 @@ pub fn sort_by_price(offers: &mut [Offer]) {
     offers.sort_by(|a, b| b.pay.total_cmp(&a.pay).then_with(|| a.to_city.cmp(&b.to_city)).then_with(|| a.expiry.cmp(&b.expiry)));
 }
 
-fn grouped(n: u64) -> String {
+/// The 18 `g_cargo_sort` modes in droplist order (desktop-jobs-complete.md R21 / `job-offers-answers.md` 2.2): label and whether the arrow points down.
+pub const SORTS: [(&str, bool); 18] = [
+    ("Price", true),
+    ("Price", false),
+    ("Price per distance", true),
+    ("Price per distance", false),
+    ("Expiration", false),
+    ("Expiration", true),
+    ("Origin", false),
+    ("Origin", true),
+    ("Destination", false),
+    ("Destination", true),
+    ("Route length", false),
+    ("Route length", true),
+    ("Cargo weight", false),
+    ("Cargo weight", true),
+    ("Sender", false),
+    ("Sender", true),
+    ("Recipient", false),
+    ("Recipient", true),
+];
+
+/// Sorts by `g_cargo_sort` mode `mode` (desktop-jobs-complete.md R21; ties as `job-offers-answers.md` 2.2 lists them).
+pub fn sort_offers(offers: &mut [Offer], mode: usize) {
+    use std::cmp::Ordering;
+    let per_km = |o: &Offer| (o.pay - FIXED_PAY) / o.km.max(0.001);
+    let dest_exp = |a: &Offer, b: &Offer| a.to_city.cmp(&b.to_city).then(a.expiry.cmp(&b.expiry));
+    let orig_exp = |a: &Offer, b: &Offer| a.from_city.cmp(&b.from_city).then(a.expiry.cmp(&b.expiry));
+    let cargo_chain = |a: &Offer, b: &Offer| a.cargo.cmp(&b.cargo).then_with(|| orig_exp(a, b));
+    let sender_chain = |a: &Offer, b: &Offer| a.from_city.cmp(&b.from_city).then_with(|| dest_exp(a, b));
+    let flip = |o: Ordering, desc: bool| if desc { o.reverse() } else { o };
+    let desc = SORTS.get(mode).is_some_and(|s| s.1);
+    offers.sort_by(|a, b| match mode {
+        0 | 1 => flip(a.pay.total_cmp(&b.pay), desc).then_with(|| dest_exp(a, b)),
+        2 | 3 => flip(per_km(a).total_cmp(&per_km(b)), desc).then_with(|| dest_exp(a, b)),
+        4 | 5 => flip(a.expiry.cmp(&b.expiry), desc).then_with(|| orig_exp(a, b)),
+        6 | 7 => flip(a.from_city.cmp(&b.from_city), desc).then_with(|| dest_exp(a, b)),
+        8 | 9 => flip(a.to_city.cmp(&b.to_city), desc).then_with(|| orig_exp(a, b)),
+        10 | 11 => flip(a.km.total_cmp(&b.km), desc).then_with(|| cargo_chain(a, b)),
+        12 | 13 => flip(a.mass_kg.total_cmp(&b.mass_kg), desc).then_with(|| cargo_chain(a, b)),
+        14 | 15 => flip(a.from_company.cmp(&b.from_company), desc).then_with(|| sender_chain(a, b)),
+        _ => flip(a.to_company.cmp(&b.to_company), desc).then_with(|| sender_chain(a, b)),
+    });
+}
+
+ fn grouped(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -215,6 +260,13 @@ impl Layout {
         let cw = ((b - a) / pages.max(1) as f32).min(40.0 * self.u);
         [a + cw * i as f32, 758.0 * self.u, cw - 4.0 * self.u, 24.0 * self.u]
     }
+    pub fn drop_box(&self) -> [f32; 4] {
+        [self.x0() + 80.0 * self.u, 90.0 * self.u, 230.0 * self.u, 30.0 * self.u]
+    }
+    /// Entry `m` of the open droplist, below its box.
+    pub fn drop_item(&self, m: usize) -> [f32; 4] {
+        [self.x0() + 80.0 * self.u, (122.0 + 24.0 * m as f32) * self.u, 230.0 * self.u, 24.0 * self.u]
+    }
     pub fn take(&self) -> [f32; 4] {
         [self.w - 270.0 * self.u, 810.0 * self.u, 240.0 * self.u, 50.0 * self.u]
     }
@@ -234,26 +286,35 @@ pub struct QuickJob {
     pub bit3: bool,
     pub job_held: bool,
     loaded: bool,
+    /// `g_cargo_sort` (0 = Price, high first).
+    pub sort: usize,
+    pub drop_open: bool,
 }
 
 impl QuickJob {
     pub fn new(now: u32, bit3: bool, job_held: bool) -> QuickJob {
-        QuickJob { offers: Vec::new(), page: 0, selected: None, now, bit3, job_held, loaded: false }
+        QuickJob { offers: Vec::new(), page: 0, selected: None, now, bit3, job_held, loaded: false, sort: 0, drop_open: false }
     }
     /// Takes the job menu's offers once they are there, sorted (`g_cargo_sort` 0).
     pub fn poll(&mut self) {
         if !self.loaded && let Some(mut o) = offers() {
-            sort_by_price(&mut o);
+            sort_offers(&mut o, self.sort);
             self.offers = o;
             self.loaded = true;
         }
     }
     pub fn set_offers(&mut self, mut o: Vec<Offer>) {
-        sort_by_price(&mut o);
+        sort_offers(&mut o, self.sort);
         self.offers = o;
         self.loaded = true;
         self.page = 0;
         self.selected = None;
+    }
+    /// `g_cargo_sort` set from the droplist: the list is sorted again, page 1, nothing selected.
+    pub fn set_sort(&mut self, mode: usize) {
+        self.sort = mode.min(SORTS.len() - 1);
+        sort_offers(&mut self.offers, self.sort);
+        (self.page, self.selected) = (0, None);
     }
     pub fn offers(&self) -> &[Offer] {
         &self.offers
@@ -288,6 +349,18 @@ impl QuickJob {
     }
     pub fn click(&mut self, window: (u32, u32), p: [f32; 2]) -> Event {
         let l = Layout::new(window);
+        // The sort droplist (R18, id 400): a click opens it, a click on an entry sets `g_cargo_sort`.
+        if self.drop_open {
+            self.drop_open = false;
+            if let Some(m) = (0..SORTS.len()).find(|m| inside(l.drop_item(*m), p)) {
+                self.set_sort(m);
+            }
+            return Event::None;
+        }
+        if inside(l.drop_box(), p) {
+            self.drop_open = true;
+            return Event::None;
+        }
         for (k, i) in self.page_rows().enumerate() {
             if inside(l.row(k), p) {
                 self.select(i);
@@ -338,7 +411,11 @@ impl QuickJob {
             o.text(1, bx + 14.0 * u, 226.0 * u, TEXT, &b);
         }
         o.text(0, l.x0(), 100.0 * u, DIM, "Sort by");
-        o.text(1, l.x0() + 80.0 * u, 96.0 * u, TEXT, "Price (high first)");
+        let d = l.drop_box();
+        o.rect(d[0], d[1], d[2], d[3], ROW);
+        let (name, down) = SORTS[self.sort];
+        o.text(1, d[0] + 8.0 * u, d[1] + 4.0 * u, TEXT, name);
+        o.text(0, d[0] + d[2] - 22.0 * u, d[1] + 8.0 * u, AMBER, if down { "v" } else { "^" });
         if !self.loaded {
             o.text(1, l.x0() + 20.0 * u, 160.0 * u, DIM, "Reading the offers ...");
         } else if self.offers.is_empty() {
@@ -374,6 +451,14 @@ impl QuickJob {
         o.rect(t[0], t[1], t[2], t[3], if on { AMBER } else { ROW });
         let tw = o.text_width(1, "Take Job");
         o.text(1, t[0] + (t[2] - tw) * 0.5, t[1] + 12.0 * u, if on { [8, 10, 14, 255] } else { DIM }, "Take Job");
+        if self.drop_open {
+            for (m, (name, down)) in SORTS.iter().enumerate() {
+                let r = l.drop_item(m);
+                o.rect(r[0], r[1], r[2], r[3], if m == self.sort { [58, 44, 10, 255] } else { PANEL });
+                o.text(0, r[0] + 8.0 * u, r[1] + 4.0 * u, TEXT, name);
+                o.text(0, r[0] + r[2] - 22.0 * u, r[1] + 4.0 * u, AMBER, if *down { "v" } else { "^" });
+            }
+        }
     }
 }
 
@@ -395,6 +480,23 @@ mod tests {
         assert_eq!(pay_text(o.pay), "$6,621");
         assert_eq!(per_mile_text(o.pay, o.km), "$26.49 / mi");
         assert_eq!(urgency_name(0), "Standard delivery");
+    }
+
+    /// R21 and `job-offers-answers.md` 2.2: mode 1 is price low first, 4 expiry soonest, 10 route length short first, 15 sender Z-A.
+    #[test]
+    fn every_sort_mode_orders_its_key() {
+        let mut v = vec![offer(0, 1519.0, "Ely", 900), offer(1, 6621.0, "Ely", 868), offer(2, 2469.0, "Zion", 700)];
+        v[2].km = 100.0;
+        let ids = |m: usize, v: &mut Vec<Offer>| {
+            sort_offers(v, m);
+            v.iter().map(|o| o.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(0, &mut v), vec![1, 2, 0]);
+        assert_eq!(ids(1, &mut v), vec![0, 2, 1]);
+        assert_eq!(ids(4, &mut v), vec![2, 1, 0]);
+        assert_eq!(ids(5, &mut v), vec![0, 1, 2]);
+        assert_eq!(ids(10, &mut v), vec![2, 1, 0]);
+        assert_eq!(SORTS.len(), 18);
     }
 
     #[test]
