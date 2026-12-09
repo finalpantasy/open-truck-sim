@@ -116,6 +116,10 @@ pub struct FrontEnd {
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
     card_dirty: bool,
+    /// Profile names whose offline notice (1032) was dismissed this session (A 2.3); never saved.
+    dismissed: std::collections::HashSet<String>,
+    /// The name Select or Edit remembered for Career Selection (A 3.3 step 4); cleared by New and on closing.
+    remembered: Option<String>,
     pub log: Vec<String>,
 }
 
@@ -125,13 +129,13 @@ impl FrontEnd {
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        // The career saved last; with no saves, the first by name.
-        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().rev().max_by_key(|p| p.saves().first().map_or(0, |s| s.file_time)));
+        // A 2.2: the newest `save_time` (strictly greater wins, ties keep the earlier entry in list order).
+        let current = profiles.as_deref().and_then(|p| { let mut l = Profile::list(p); super::profile_rules::list_order(&mut l); super::profile_rules::startup_pick(&l, None).map(|i| l.swap_remove(i)) });
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, dismissed: Default::default(), remembered: None, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         fe.profile_card(o, r);
@@ -141,25 +145,40 @@ impl FrontEnd {
     /// The profile card of the title screen (id 1088): picture, name, level and XP bar of the chosen profile
     /// (the card's `%0`..`%9`, `button.sii` btn.widget.profile.launcher). No profile: no card.
     fn profile_card(&mut self, o: &mut Overlay, r: &mut Renderer) {
-        let Some(p) = &self.current else {
-            self.main.screen.show(1088, false);
-            return;
+        use super::profile_rules as rules;
+        // A 2.4 fields 7-9: disabled is the grey the card already used; the enabled colour is not in the spec (question).
+        let off = "@@clr_txt_d@@";
+        let on = ICON_ON;
+        let v = match &self.current {
+            // Without a profile it still shows: empty avatar, "Profile is not selected" in red, no level, bar 0.
+            None => format!("/material/ui/driver/empty|@@no_profile@@|@@clr_red@@||0|0|{off}|{off}|{off}|"),
+            Some(p) => {
+                let defs = wts_economy::EconomyDefs::load(&self.vfs);
+                let (level, prog) = if defs.level_xp.is_empty() { (0, 0.0) } else { rules::level_progress(&defs.level_xp, p.experience) };
+                let word = self.locale.get("profile_level").unwrap_or("Level");
+                let c = |b: bool| if b { on } else { off };
+                format!("{}|{}|@@clr_sel@@|{word} {level}|{}|{}|{}|{}|{}|", rules::avatar(&p.face), p.name, rules::BAR_WIDTH, rules::bar_fill(prog), c(!p.online_user_name.is_empty()), c(false), c(p.active_mods != 0))
+            }
         };
-        let defs = wts_economy::EconomyDefs::load(&self.vfs);
-        let level = wts_economy::level::level(&defs.level_xp, p.experience);
-        let (base, next) = (wts_economy::level::xp_for(&defs.level_xp, level), wts_economy::level::xp_for(&defs.level_xp, level + 1));
-        let bar = 192.0;
-        let fill = if next > base { (p.experience.saturating_sub(base) as f32 / (next - base) as f32).clamp(0.0, 1.0) * bar } else { 0.0 };
-        let face = if p.face.is_empty() { "empty".to_string() } else { p.face.clone() };
-        let v = format!("/material/ui/driver/{face}|{}|@@clr_sel@@|Level {level}|{bar}|{fill}|@@clr_txt_d@@|@@clr_txt_d@@|@@clr_txt_d@@|", p.name);
         self.main.screen.show(1088, true);
         self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
+        self.notice();
+    }
+
+    /// Offline notice 1032 (A 2.4): shown with a current profile that has no `online_user_name` and is not dismissed;
+    /// then 1088, 1032, 1030 are stacked top-down with a gap of 10 (A 2.1 step 3.3).
+    fn notice(&mut self) {
+        let show = self.current.as_ref().is_some_and(|p| p.online_user_name.is_empty() && !self.dismissed.contains(&p.name));
+        self.main.screen.show(1032, show);
+        let invalid = self.current.as_ref().is_some_and(super::profile_rules::invalid);
+        self.main.stack_widgets(invalid);
     }
 
     /// "Start Career" until the chosen profile has a save, then "Continue Career".
     fn continue_label(&mut self) {
-        let saved = self.current.as_ref().is_some_and(|p| !p.saves().is_empty());
-        let (key, fallback) = if saved { ("continue_career", "Continue Career") } else { ("start_game", "Start Career") };
+        // A 2.4: "Start Career" only while `user_data[4]` is empty and `save_time` equals `creation_time`.
+        let start = self.current.as_ref().is_none_or(super::profile_rules::is_start);
+        let (key, fallback) = if start { ("start_game", "Start Career") } else { ("continue_game", "Continue Career") };
         self.main.screen.set_label(menu_main::CONTINUE, self.locale.get(key).unwrap_or(fallback));
     }
 
@@ -273,7 +292,11 @@ impl FrontEnd {
 
     fn open_careers(&mut self, o: &mut Overlay, r: &mut Renderer) {
         let list = self.profiles.as_deref().map(Profile::list).unwrap_or_default();
-        match Careers::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, list) {
+        let defs = wts_economy::EconomyDefs::load(&self.vfs);
+        let names = self.vfs.read("/def/economy_data_xp.sii").map(|b| super::profile_rules::parse_level_names(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        let facts = menu_career::Facts { level_xp: defs.level_xp.clone(), level_names: names, mph: !self.settings.metric };
+        let current = self.current.as_ref().map(|p| p.dir.clone());
+        match Careers::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, list, current, self.remembered.as_deref(), facts) {
             Ok(c) => {
                 self.careers = Some(c);
                 self.go(Page::Careers);
@@ -364,6 +387,13 @@ impl FrontEnd {
                 Some(MainAction::Careers) => self.open_careers(o, r),
                 Some(MainAction::Load) => self.open_load(o, r),
                 Some(MainAction::Options) => self.open_options(o, r),
+                Some(MainAction::Dismiss) => {
+                    // A 2.3 button 1032: hide it for this profile name, kept for the session only.
+                    if let Some(p) = &self.current {
+                        self.dismissed.insert(p.name.clone());
+                    }
+                    self.notice();
+                }
                 Some(MainAction::Unbuilt(name)) => self.log.push(format!("{name}: not built yet")),
                 None => {}
             },
@@ -373,15 +403,54 @@ impl FrontEnd {
 
     fn career_event(&mut self, ev: menu_career::Event) {
         match ev {
-            menu_career::Event::Back => self.go(Page::Main),
-            menu_career::Event::Create => self.new_career(),
+            menu_career::Event::Back => {
+                // A 3.8: closing clears the remembered name.
+                self.remembered = None;
+                self.go(Page::Main);
+            }
+            menu_career::Event::Create => {
+                self.remembered = None;
+                self.new_career();
+            }
             menu_career::Event::Select(i) => {
                 self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
+                self.remembered = None;
                 self.continue_label();
                 self.card_dirty = true;
                 self.go(Page::Main);
             }
+            menu_career::Event::Edit(i) => {
+                // A 3.6: remember the name; the edit screen is outside this lane.
+                self.remembered = self.careers.as_ref().and_then(|c| c.profiles.get(i)).map(|p| p.name.clone());
+                self.log.push("Edit Career: not built yet".into());
+            }
+            menu_career::Event::Delete(i) => self.delete_profile(i),
             menu_career::Event::None => {}
+        }
+    }
+
+    /// A 3.7: remove the confirmed profile's folder (the name's bytes as hex under the profiles root), then its card.
+    fn delete_profile(&mut self, i: usize) {
+        let Some(root) = self.profiles.clone() else { return };
+        let Some(p) = self.careers.as_ref().and_then(|c| c.profiles.get(i)).cloned() else { return };
+        self.log.push(format!("Sending request to delete profile: '{}'", p.name));
+        if let Err(e) = super::profile_rules::delete_profile_dir(&root, &p.name) {
+            self.log.push(format!("Error removing profile {}: {e}", wts_save::profile::folder_name(&p.name)));
+            return;
+        }
+        self.log.push("Profile  deleted successfully".into());
+        let empty = self.careers.as_mut().is_some_and(|c| c.remove(i));
+        if self.current.as_ref().is_some_and(|c| c.dir == p.dir) {
+            let mut l = Profile::list(&root);
+            super::profile_rules::list_order(&mut l);
+            self.current = super::profile_rules::startup_pick(&l, None).map(|k| l.swap_remove(k));
+            self.continue_label();
+            self.card_dirty = true;
+        }
+        if empty {
+            // No profile left: New Career in its first form.
+            self.remembered = None;
+            self.new_career();
         }
     }
 
@@ -449,6 +518,9 @@ impl FrontEnd {
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
         if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
+        if let Some(c) = self.careers.as_mut() {
+            c.apply(&self.vfs, &mut self.assets, o, r);
+        }
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
         let hover = self.hit(at);
@@ -650,6 +722,10 @@ fn clear_frame(r: &mut Renderer) -> Result<()> {
 }
 
 /// `ots menu`.
+/// Colour of an enabled globe, cloud or mods icon on the profile widget. The spec says "enabled" without naming it
+/// (question in `run/done/firstjob-lane-a.md`).
+const ICON_ON: &str = "@@clr_white@@";
+
 pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     if let Some(i) = args.iter().position(|a| a == "--inventory") {
         let out = args.get(i + 1).cloned();

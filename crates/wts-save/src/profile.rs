@@ -79,6 +79,16 @@ pub struct Profile {
     pub male: bool,
     pub experience: u64,
     pub distance_km: u64,
+    /// `save_time` and `creation_time` of `profile.sii` (Unix seconds); -1 when the file has none (firstjob A 2.2, 2.4).
+    pub save_time: i64,
+    pub creation_time: i64,
+    pub version: u32,
+    /// World of Trucks link name; empty when not connected.
+    pub online_user_name: String,
+    /// `user_data[4]`, the roads-explored fraction as text; empty while the profile has not played.
+    pub user_data4: String,
+    /// Number of `active_mods` entries.
+    pub active_mods: u32,
 }
 
 /// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
@@ -123,6 +133,12 @@ impl Profile {
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
+            save_time: get("save_time").parse().unwrap_or(-1),
+            creation_time: get("creation_time").parse().unwrap_or(-1),
+            version: get("version").parse().unwrap_or(0),
+            online_user_name: unquote(get("online_user_name")),
+            user_data4: unquote(get("user_data[4]")),
+            active_mods: u.array("active_mods").len() as u32,
         })
     }
 
@@ -474,6 +490,8 @@ mod tests {
         assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
+        // firstjob A 2.2, 2.4: the title screen reads these fields.
+        assert_eq!((p.save_time, p.creation_time, p.version, p.user_data4.as_str(), p.online_user_name.as_str(), p.active_mods), (1_796_659_578, 1_796_659_578, 6, "", "", 0));
         assert_eq!(p.active_mods().unwrap(), vec![]);
         assert!(!p.input_configured());
         p.set_input_configured().unwrap();
