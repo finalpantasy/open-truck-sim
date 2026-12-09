@@ -19,6 +19,7 @@ use wts_render::overlay::Overlay;
 use wts_save::profile::{NewProfile, Profile};
 
 use super::menu_faces::Faces;
+use super::menu_form_bar;
 use super::menu_hq::HqMap;
 use super::screen::{Fit, Locale, Screen, Templates};
 use super::Assets;
@@ -50,12 +51,27 @@ pub enum Step {
     Ready,
 }
 
+/// Where Escape on page 1 goes (R20): the screen manager closes to the return screen when it has one, else the quit box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscRoute {
+    Careers,
+    QuitBox,
+}
+
+/// R20: Career Selection button 101 opens `profile.new` with return screen `screen.profiles`; the start-up check and the
+/// last-profile delete open `profile.new.first` with none.
+pub fn driver_escape(from_careers: bool) -> EscRoute {
+    if from_careers { EscRoute::Careers } else { EscRoute::QuitBox }
+}
+
 /// What a click or key did to the wizard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     None,
     /// Back out to the main menu.
     Cancel,
+    /// Page 1 Escape with a return screen: back to Career Selection (R20).
+    BackCareers,
     /// Quit the program.
     Quit,
     /// The profile was written and the connectivity page is done: back to the title screen.
@@ -83,6 +99,11 @@ const YES: i32 = 9101;
 const NO: i32 = 9102;
 const OK: i32 = 9103;
 const NAME_TEXT: i32 = 9202;
+/// The form top bar (R20a): background, then two variants of five items (ids ours; the script has none).
+const BAR_BG_ID: i32 = 9300;
+const BAR_ITEMS: i32 = 9310;
+const BAR_HOME: i32 = BAR_ITEMS;
+const BAR_PREV: i32 = BAR_ITEMS + 2;
 const CARD_NAME: i32 = 2100;
 /// Items the screen script has no kind for (inputline, button rows, droplists), made here at the script's places.
 const MALE_B: i32 = MALE;
@@ -130,6 +151,10 @@ pub struct Wizard {
     strip: Vec<usize>,
     /// The first-run form: no profile exists yet (Escape on page 1 asks to quit).
     first: bool,
+    /// Opened from Career Selection (return screen `screen.profiles`).
+    from_careers: bool,
+    /// The faces scroll bar handle (R20a).
+    handle: super::Markup,
     cities: Vec<String>,
     hq_map: HqMap,
     trucks: Vec<String>,
@@ -193,6 +218,29 @@ impl Wizard {
         create.add_button(vfs, assets, &locale, &templates, o, r, LANGUAGE_B, "btn.normal", "@@lang_name@@", [868.0, 1141.0, 229.0, 199.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, MAP_B, "btn.normal", "@@usa.mbd@@", [868.0, 1141.0, 149.0, 119.0], 30);
 
+        // R20a: the launchpad top bar above the form (`ui/launchpad_top_bar.sii`): background, home, separators and the history.
+        // Both variants are built; `begin_new` shows the one that matches the return screen.
+        let bar_font = assets.load_font(vfs, o, r, "/font/small_bold.font");
+        let text_w = |assets: &Assets, s: &str| bar_font.map_or(0.0, |f| { let f = assets.font(f); f.width(f.scale, s) });
+        let (prev_s, cur_s) = (locale.expand("@@profile_sel_t@@"), locale.expand("@@profile_create_t@@"));
+        let (prev_w, cur_w) = (text_w(assets, &prev_s), text_w(assets, &cur_s));
+        create.add_text(vfs, assets, &locale, o, r, BAR_BG_ID, "txt.window.bcg_rect4", &["@@clr_desktop_bg_main@@"], menu_form_bar::BAR_BG, 5);
+        for (variant, from_careers) in [(0, true), (1, false)] {
+            let l = menu_form_bar::bar_layout(from_careers, prev_w, cur_w);
+            let base = BAR_ITEMS + variant * 10;
+            if let Some(h) = l.home {
+                create.add_button(vfs, assets, &locale, &templates, o, r, base, "btn.launcher.top_bar.home", "", menu_form_bar::bar_rect(h), 6);
+            }
+            create.add_text(vfs, assets, &locale, o, r, base + 1, "txt.desktop.top_bar.separator", &[], menu_form_bar::bar_rect(l.sep_first), 6);
+            if let Some(p) = l.prev {
+                create.add_button(vfs, assets, &locale, &templates, o, r, base + 2, "btn.desktop.top_bar.screen_hist", "@@profile_sel_t@@", menu_form_bar::bar_rect(p), 6);
+            }
+            if let Some(s) = l.sep_second {
+                create.add_text(vfs, assets, &locale, o, r, base + 3, "txt.desktop.top_bar.separator", &[], menu_form_bar::bar_rect(s), 6);
+            }
+            create.add_text(vfs, assets, &locale, o, r, base + 4, "txt.desktop.top_bar.screen_hist", &["@@profile_create_t@@"], menu_form_bar::bar_rect(l.current), 6);
+        }
+        let handle = assets.compile(vfs, o, r, "<img src=/material/ui/slider/slider_v2.mat xscale=stretch yscale=stretch>");
         let hq = load("/ui/hq_selection.sii", assets, o, r)?;
         let mut truck = load("/ui/truck_preference.sii", assets, o, r)?;
         truck.add_button(vfs, assets, &locale, &templates, o, r, TRUCK_RANDOM, "btn.generic", "<img src=/material/ui/random.mat width=42 height=42>", [1342.0, 1390.0, 96.0, 48.0], 30);
@@ -204,7 +252,6 @@ impl Wizard {
         boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, OK, "btn.normal", "@@ok@@", [585.0, 855.0, 372.0, 342.0], 30);
-        create.add_button(vfs, assets, &locale, &templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
 
         let (files, _) = vfs.list("/def/city");
         let mut cities: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sui")).filter(|c| !c.starts_with("common")).map(str::to_string).collect();
@@ -255,6 +302,8 @@ impl Wizard {
             scroll: 0,
             strip: Vec::new(),
             first: false,
+            from_careers: false,
+            handle,
             cities,
             hq_map,
             trucks,
@@ -281,7 +330,7 @@ impl Wizard {
             card_dirty: false,
             locale,
         };
-        w.begin_new(false);
+        w.begin_new(false, false);
         Ok(w)
     }
 
@@ -301,7 +350,14 @@ impl Wizard {
         self.first
     }
 
-    pub fn begin_new(&mut self, first: bool) {
+    /// `from_careers`: opened from Career Selection button 101 with return screen `screen.profiles` (R20); otherwise `profile.new.first`, no return screen.
+    pub fn begin_new(&mut self, first: bool, from_careers: bool) {
+        self.from_careers = from_careers;
+        for variant in 0..2 {
+            for k in 0..5 {
+                self.create.show(BAR_ITEMS + variant * 10 + k, (variant == 0) == from_careers);
+            }
+        }
         self.first = first;
         // R4: a coin flip per form; R6: the platform user name, the first free of name, name1 .. name999.
         self.choices = NewCareer { male: coin(), ..NewCareer::default() };
@@ -471,6 +527,14 @@ impl Wizard {
                 frame(o, fit.rect([583.0, 873.0, 770.0, 740.0]), t, [120, 120, 120, 255]);
                 let on = if self.choices.male { [610.0, 715.0] } else { [725.0, 830.0] };
                 frame(o, fit.rect([on[0], on[1], 700.0, 665.0]), t, [255, 168, 0, 255]);
+                // R20a: the faces scroll bar: a 2-unit track and a fixed-size handle, drawn only when the faces need scrolling.
+                let rows = self.strip.len().div_ceil(self.columns.max(1));
+                if menu_form_bar::slider_shown(rows, FACE_ROWS) {
+                    let tr = fit.rect([menu_form_bar::SLIDER[0] + (menu_form_bar::SLIDER[1] - menu_form_bar::SLIDER[0] - menu_form_bar::TRACK_W) * 0.5, menu_form_bar::SLIDER[0] + (menu_form_bar::SLIDER[1] - menu_form_bar::SLIDER[0] + menu_form_bar::TRACK_W) * 0.5, menu_form_bar::SLIDER[2], menu_form_bar::SLIDER[3]]);
+                    o.rect(tr[0], tr[1], tr[2], tr[3], menu_form_bar::TRACK_COLOR);
+                    let h = fit.rect(menu_form_bar::handle_rect(self.scroll, rows - FACE_ROWS));
+                    assets.draw(o, &self.handle, &[], h, fit.u, 1.0);
+                }
                 for row in 0..FACE_ROWS {
                     for col in 0..self.columns {
                         let index = (self.scroll + row) * self.columns + col;
@@ -600,8 +664,6 @@ impl Wizard {
         for &(id, p) in &self.extra {
             self.create.show(id, p == page);
         }
-        // The back button shows on the driver page only (the settings page has Edit Driver).
-        self.create.show(BACK, step == Step::Driver);
         self.sync();
     }
 
@@ -653,6 +715,13 @@ impl Wizard {
 
     /// A button was taken.
     pub fn act(&mut self, id: i32) -> Event {
+        // R20a: the bar's home button goes to the title, the previous screen back to Career Selection.
+        if self.step == Step::Driver && id == BAR_HOME {
+            return Event::Cancel;
+        }
+        if self.step == Step::Driver && id == BAR_PREV {
+            return Event::BackCareers;
+        }
         if id == BACK || id == BOX_CLOSE || id == NO {
             match self.step {
                 Step::Driver => return Event::Cancel,
@@ -773,11 +842,13 @@ impl Wizard {
                     Event::Cancel
                 }
             }
-            Step::Driver if self.first => {
-                self.go(Step::Quit);
-                Event::None
-            }
-            Step::Driver => self.act(BACK),
+            Step::Driver => match driver_escape(self.from_careers) {
+                EscRoute::Careers => Event::BackCareers,
+                EscRoute::QuitBox => {
+                    self.go(Step::Quit);
+                    Event::None
+                }
+            },
             Step::Quit => self.act(NO),
             Step::Notice => self.act(OK),
             Step::Ready => self.act(NO),
@@ -1240,5 +1311,18 @@ pub mod info {
             assert_eq!(value("\tfuel_tank_size: 1041.0\n", "fuel_tank_size").as_deref(), Some("1041.0"));
             assert_eq!(list("\tinfo[]: \"a\"\n\tinfo[]: \"b\"\n", "info"), vec!["a", "b"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+
+    /// R20: Esc on page 1 returns to Career Selection when the form came from button 101; on the first-run form (start-up check
+    /// or last profile deleted) there is no return screen, so Esc opens the quit box.
+    #[test]
+    fn page_one_escape_follows_the_return_screen() {
+        assert_eq!(driver_escape(true), EscRoute::Careers);
+        assert_eq!(driver_escape(false), EscRoute::QuitBox);
     }
 }

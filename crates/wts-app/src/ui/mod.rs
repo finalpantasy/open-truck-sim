@@ -28,6 +28,7 @@ pub mod garage_cities;
 pub mod menu_background;
 pub mod menu_hq;
 pub mod menu_intro;
+pub mod menu_form_bar;
 pub mod menu_main;
 pub mod launchpad_widgets;
 pub mod menu_mods;
@@ -478,16 +479,7 @@ impl Assets {
             }
             "img" => {
                 let Some(img) = get("src").and_then(|p| self.mat(vfs, o, r, p)) else { return };
-                let dim = |k: &str, stretch: &str| -> Dim {
-                    if matches!(get(stretch), Some("stretch" | "stretch_full")) {
-                        return Dim::Stretch;
-                    }
-                    match get(k).and_then(|v| v.parse::<f32>().ok()) {
-                        Some(v) if v < 0.0 => Dim::Less(-v),
-                        Some(v) => Dim::Units(v),
-                        None => Dim::Natural,
-                    }
-                };
+                let dim = |k: &str, stretch: &str| parse_dim(get(k), get(stretch));
                 let crop = |k: &str| -> Crop {
                     match get(k) {
                         None => Crop::None,
@@ -687,7 +679,9 @@ impl Assets {
                     }
                     let width = size(*w, img.natural[0], uv[2] - uv[0], (rect[2] - used).max(0.0)).max(0.0);
                     used += width;
-                    let height = size(*h, img.natural[1], uv[3] - uv[1], rect[3]);
+                    // A height that fills or leaves room takes what is left of the box below the rows already placed.
+                    let above: f32 = lines.adv[..line.min(MAX_LINES - 1)].iter().sum();
+                    let height = size(*h, img.natural[1], uv[3] - uv[1], (rect[3] - above).max(0.0));
                     let l = line.min(MAX_LINES - 1);
                     match o.as_deref_mut() {
                         None => {
@@ -781,6 +775,52 @@ fn pieces(text: &str) -> Vec<Piece> {
 enum ColorSrc {
     Fixed([u8; 4]),
     Arg(u8),
+}
+
+/// An image size from its `width`/`height` value and its `xscale`/`yscale` value. A negative size next to `stretch`
+/// still counts (`xscale=stretch width=-16`: what is left, less 16): taking the plain stretch made the second piece of
+/// the notice background's top row fill the row, so the third piece wrapped onto a row of its own (A 2.4 notice: 111 px
+/// tall where the rule gives 72.6).
+fn parse_dim(size: Option<&str>, scale: Option<&str>) -> Dim {
+    let explicit = size.and_then(|v| v.parse::<f32>().ok());
+    if matches!(scale, Some("stretch" | "stretch_full")) && !explicit.is_some_and(|v| v < 0.0) {
+        return Dim::Stretch;
+    }
+    match explicit {
+        Some(v) if v < 0.0 => Dim::Less(-v),
+        Some(v) => Dim::Units(v),
+        None => Dim::Natural,
+    }
+}
+
+/// The three-piece panel of a widget (`btn.reminder.widget.launcher`) in a box `w` x `h` px at `u` px per unit, with corner
+/// pieces of `corner` px: the width of each piece of the top row, then the height of the top, middle and bottom rows.
+#[cfg(test)]
+fn panel_rows(w: f32, h: f32, corner: f32, u: f32) -> ([f32; 3], [f32; 3]) {
+    let Dim::Less(v) = parse_dim(Some("-16"), Some("stretch")) else { return ([0.0; 3], [0.0; 3]) };
+    // Row 1: corner, middle (the room left less 16 units), then a stretch that takes the rest.
+    let second = (w - corner) - v * u;
+    let cols = [corner, second, w - corner - second];
+    // Rows: top corner row, a middle that leaves 16 units of what is left below the top row, a bottom row of natural height.
+    let mid = (h - corner) - v * u;
+    (cols, [corner, mid, corner])
+}
+
+#[cfg(test)]
+mod dim_tests {
+    use super::*;
+
+    /// The notice panel is one row of three pieces and three rows high: 260 px wide, 72.57 px tall (A 2.4 rule), not 111.
+    #[test]
+    fn notice_panel_fills_exactly_its_box() {
+        assert!(matches!(parse_dim(Some("-16"), Some("stretch")), Dim::Less(v) if v == 16.0));
+        assert!(matches!(parse_dim(None, Some("stretch")), Dim::Stretch));
+        assert!(matches!(parse_dim(Some("20"), None), Dim::Units(v) if v == 20.0));
+        let (cols, rows) = panel_rows(260.0, 72.572754, 12.8, 0.8);
+        assert!((cols[2] - 12.8).abs() < 0.01, "the third piece is a corner again, not a row of its own: {cols:?}");
+        assert!((cols.iter().sum::<f32>() - 260.0).abs() < 0.01, "{cols:?}");
+        assert!((rows.iter().sum::<f32>() - 72.572754).abs() < 0.01, "{rows:?}");
+    }
 }
 
 #[derive(Clone, Copy)]

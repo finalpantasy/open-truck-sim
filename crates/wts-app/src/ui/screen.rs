@@ -321,6 +321,18 @@ impl Screen {
         item.kind = Kind::Button { looks, values: [String::new(), String::new()] };
     }
 
+    /// Sets the look of button `id` from `template` with markup `value` in place of `%0` (an inline picture in a label, as `add_button` does).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_inline(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+        let base = templates.buttons.get(template).cloned().unwrap_or_default();
+        let value = locale.expand(value);
+        let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value));
+        let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id && id != 0) {
+            i.kind = Kind::Button { looks, values: [String::new(), String::new()] };
+        }
+    }
+
     /// Adds a button the script does not have (a row the game's code makes), drawn with the look template `template`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
