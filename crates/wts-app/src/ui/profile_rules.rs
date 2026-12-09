@@ -428,7 +428,7 @@ pub fn academy_dot(units: usize, cvar: Option<i64>) -> bool {
 }
 
 /// The Driving Academy label with the dot (A 2.3): the dot is part of the centered string.
-pub const ACADEMY_DOT_LABEL: &str = "<img src=/material/ui/desktop/dot.mat color=@@clr_sel@@ width=10 height=10><offset vshift=-8 hshift=5>@@driving_academy@@";
+pub const ACADEMY_DOT_LABEL: &str = "<img src=/material/ui/desktop/dot.mat color=@@clr_sel@@ width=10 height=10><offset hshift=5>@@driving_academy@@";
 
 #[cfg(test)]
 mod academy_tests {

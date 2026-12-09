@@ -240,7 +240,7 @@ impl Wizard {
             }
             create.add_text(vfs, assets, &locale, o, r, base + 4, "txt.desktop.top_bar.screen_hist", &["@@profile_create_t@@"], menu_form_bar::bar_rect(l.current), 6);
         }
-        let handle = assets.compile(vfs, o, r, "<img src=/material/ui/slider/slider_v2.mat xscale=stretch yscale=stretch>");
+        let handle = assets.compile(vfs, o, r, "<img src=/material/ui/slider/slider_v2.mat left=p3 right=p21 xscale=stretch yscale=stretch>");
         let hq = load("/ui/hq_selection.sii", assets, o, r)?;
         let mut truck = load("/ui/truck_preference.sii", assets, o, r)?;
         truck.add_button(vfs, assets, &locale, &templates, o, r, TRUCK_RANDOM, "btn.generic", "<img src=/material/ui/random.mat width=42 height=42>", [1342.0, 1390.0, 96.0, 48.0], 30);
