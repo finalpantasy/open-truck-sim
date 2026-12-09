@@ -19,6 +19,8 @@ use crate::ui::menu_intro::{Event, Intro};
 use crate::ui::screen::Fit;
 use crate::ui::Assets;
 
+/// `--script`: the scripted driver presses Enter on each shown page, a second apart, the way a player takes the pages.
+static SCRIPT: AtomicBool = AtomicBool::new(false);
 static WANT: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static FINISHED: AtomicBool = AtomicBool::new(false);
@@ -27,6 +29,8 @@ static POINTER: Mutex<([f32; 2], bool)> = Mutex::new(([0.0; 2], false));
 struct Boxes {
     intro: Intro,
     assets: Assets,
+    /// Seconds the current page has been up (the scripted driver's pacing).
+    page_s: f64,
 }
 
 static STATE: Mutex<Option<Boxes>> = Mutex::new(None);
@@ -36,6 +40,14 @@ static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 pub fn want(on: bool) {
     WANT.store(on, Ordering::Relaxed);
 }
+
+/// A scripted run takes the pages with Enter (C 2.1 step 15b), it does not skip the rule.
+pub fn script(on: bool) {
+    SCRIPT.store(on, Ordering::Relaxed);
+}
+
+/// The scripted driver's pacing: Enter once a page has been up for this long.
+pub(crate) const SCRIPT_PAGE_S: f64 = 1.0;
 
 /// The boxes are up: the driving keys do not reach the truck.
 pub fn active() -> bool {
@@ -48,15 +60,10 @@ pub fn finished() -> bool {
 }
 
 /// The cargo's shown name from `/def/cargo/<token>.sii` (`name: "Bitumen"`), the token's words without it.
+/// The cargo's shown name ("Big Tires"): the locale text of the definition's `name`, the same as the job card.
 pub(crate) fn cargo_name(vfs: &Vfs, token: &str) -> String {
-    let text = vfs.read(&format!("/def/cargo/{token}.sii")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("name:"))
-        .map(|v| v.trim().trim_matches('"').to_string())
-        .find(|v| !v.starts_with("@@"))
-        .unwrap_or_else(|| token.replace('_', " "))
+    crate::fly::play::job_menu::cargo_title(vfs, token)
 }
-
 /// One frame: opens the boxes when wanted and the job is known, draws them, takes a click on the button.
 pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
     if !WANT.load(Ordering::Relaxed) {
@@ -72,17 +79,25 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
             return;
         };
         intro.begin(&cargo_name(vfs, &card.cargo), &card.company, &card.city);
-        *state = Some(Boxes { intro, assets });
+        *state = Some(Boxes { intro, assets, page_s: 0.0 });
         ACTIVE.store(true, Ordering::Relaxed);
     }
     let Some(b) = state.as_mut() else { return };
     // C 2.1 step 15a-15c: the box exists at once, page 1 shows 2.0 s later, and nothing ever advances it by time.
     let now = std::time::Instant::now();
+    let mut dt = 0.0;
     if let Ok(mut last) = LAST.lock() {
-        b.intro.tick(last.replace(now).map_or(0.0, |l| now.duration_since(l).as_secs_f64().min(0.25)));
+        dt = last.replace(now).map_or(0.0, |l| now.duration_since(l).as_secs_f64().min(0.25));
+        b.intro.tick(dt);
     }
     if !b.intro.visible() {
         return;
+    }
+    if SCRIPT.load(Ordering::Relaxed) && script_due(&mut b.page_s, dt) {
+        if b.intro.enter() == Event::Done {
+            end(&mut state);
+            return;
+        }
     }
     let fit = Fit::new((window.0 as f32, window.1 as f32));
     let (cursor, click) = {
@@ -106,6 +121,16 @@ fn end(state: &mut Option<Boxes>) {
     ACTIVE.store(false, Ordering::Relaxed);
     FINISHED.store(true, Ordering::Relaxed);
     WANT.store(false, Ordering::Relaxed);
+}
+
+/// The scripted driver presses Enter once the page has been up `SCRIPT_PAGE_S`; true when it does.
+fn script_due(page_s: &mut f64, dt: f64) -> bool {
+    *page_s += dt;
+    if *page_s < SCRIPT_PAGE_S {
+        return false;
+    }
+    *page_s = 0.0;
+    true
 }
 
 /// A key press while the boxes are up: Enter or numpad Enter (0.1 s repeat guard) takes the page, Escape ends the box. True when taken.
@@ -135,5 +160,19 @@ pub fn event(e: &WindowEvent) {
         WindowEvent::CursorMoved { position, .. } => p.0 = [position.x as f32, position.y as f32],
         WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => p.1 = true,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_presses_once_per_second() {
+        let mut t = 0.0;
+        assert!(!script_due(&mut t, 0.5));
+        assert!(script_due(&mut t, 0.6));
+        assert!(!script_due(&mut t, 0.9));
+        assert!(script_due(&mut t, 0.2));
     }
 }

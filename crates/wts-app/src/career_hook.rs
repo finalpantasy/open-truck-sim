@@ -304,7 +304,7 @@ fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booke
         origin: &origin,
         destination: &dest,
         distance: distance_text(b.delivered.distance_xp_km),
-        fuel: crate::fly::play::rules_hook::used_liters().map(|l| fuel_text(l, f64::from(b.delivered.job.distance_km) * fuel_rate(if crate::first_hints::electric() { FuelKind::Electric } else { FuelKind::Diesel }, true, 0))).unwrap_or_default(), // E R8: rank 0 (ots has no skills screen)
+        fuel: fuel_text(crate::fly::play::rules_hook::used_liters().unwrap_or(0.0), f64::from(b.delivered.job.distance_km) * fuel_rate(if crate::first_hints::electric() { FuelKind::Electric } else { FuelKind::Diesel }, true, 0)), // E R8 (no --rules: planned-km fallback): rank 0 (ots has no skills screen)
         minutes_taken: b.minute.saturating_sub(newgame::START_MINUTE),
         late: b.result.late,
         level_name: "",
