@@ -402,6 +402,8 @@ struct Server {
     last_script: Instant,
     up_since: Option<u64>,
     log: std::fs::File,
+    /// `(profile dir, slot)` imported fresh at every start.
+    save: Option<(String, String)>,
 }
 
 impl Server {
@@ -417,6 +419,7 @@ impl Server {
             "started_unix": self.started,
             "updated_unix": now_unix(),
             "home": self.home,
+            "save": self.save,
             "game_up_since_unix": self.up_since,
             "game_pid": read_game_pid(&self.home),
             "launches": self.launches,
@@ -496,8 +499,23 @@ impl Server {
         self.note(&format!("restart: {why}"));
         self.stop_game();
         self.up_since = None;
+        // Keep the last game's log (the launch starts a new one): it holds why the game was restarted.
+        let log = self.game.log_path();
+        if log.is_file() {
+            let _ = std::fs::rename(&log, self.root.join("game.log.prev.txt"));
+        }
         let t0 = Instant::now();
+        // Every start is a fresh import of the current save: Continue then has exactly one save to
+        // load (restarts on a used home sat at the menu for minutes, 12-08).
+        if let Some((from, slot)) = self.save.clone() {
+            crate::cmd_import(&Args::parse(&["import".to_string(), from, "--slot".into(), slot, "--home".into(), self.home.display().to_string()]))?;
+        }
         let r = self.game.up();
+        if r.is_err() {
+            if let Ok(v) = self.game.call(&["screenshot"]) {
+                self.note(&format!("start failed; picture {}", v.get("path").and_then(Value::as_str).unwrap_or("?")));
+            }
+        }
         let entry = json!({ "unix": now_unix(), "why": why, "seconds": t0.elapsed().as_secs_f64(), "ok": r.is_ok(), "error": r.as_ref().err().map(|e| format!("{e:#}")) });
         self.launches.push(entry);
         if self.launches.len() > 50 {
@@ -666,7 +684,10 @@ fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Resu
     let t0 = Instant::now();
     let profile = find_profile(&sv.home, &kit_args(&[], &sv.home))?;
     let hex = profile.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let src_profile = from.map_or_else(|| profile.clone(), PathBuf::from);
+    // A bare slot is a slot of the profile serve started from (the home copy holds only one).
+    let src_profile = from.map(PathBuf::from).or_else(|| sv.save.as_ref().map(|(p, _)| PathBuf::from(p))).unwrap_or_else(|| profile.clone());
+    let from = Some(src_profile.display().to_string());
+    let from = from.as_deref();
     let m = read_manifest(&src_profile);
     let src_slot = if src_profile.join("save").join(slot).is_dir() { slot.to_string() } else { slot_of_label(&m, slot).ok_or_else(|| anyhow!("no slot or label '{slot}' in {}", src_profile.display()))? };
     let dir_name = if from.is_some() {
@@ -683,7 +704,8 @@ fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Resu
     let n = sv.game.log_lines();
     let console = sv.game.call(&["console", &format!("load_game {hex} {dir_name}")]);
     let mut how = "console load_game";
-    let loaded = console.is_ok() && sv.game.wait_log(n, "Initialized at", left.as_secs().min(180));
+    // The game refuses `load_game` outside its in-game state ("Invalid game state!"); stop early then.
+    let loaded = console.is_ok() && !sv.game.wait_log(n, "Invalid game state", 3) && sv.game.wait_log(n, "Initialized at", left.as_secs().min(90));
     if loaded {
         std::thread::sleep(Duration::from_secs(3));
         for round in 0..20 {
@@ -699,23 +721,13 @@ fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Resu
         }
     }
     if sv.game.in_world().is_none() {
-        // Fall back: restart the game with this save as the newest one (Continue loads it).
+        // Fall back: restart the game on a fresh import of this save (later restarts keep it).
         how = "restart on the save";
-        let dst = profile.join("save").join(&dir_name);
-        touch_tree(&dst);
+        sv.save = Some((src_profile.display().to_string(), src_slot.clone()));
         sv.restart(&format!("load {slot}: the console load did not reach the world"))?;
     }
     let s = sv.game.state()?;
     Ok(json!({ "how": how, "save_dir": dir_name, "console": console.ok(), "position": s.get("position"), "seconds": t0.elapsed().as_secs_f64() }))
-}
-
-/// Marks every file of a save folder as just written (Continue loads the newest save).
-fn touch_tree(dir: &Path) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if let Ok(f) = std::fs::OpenOptions::new().append(true).open(e.path()) {
-            let _ = f.set_modified(SystemTime::now());
-        }
-    }
 }
 
 pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
@@ -739,13 +751,17 @@ pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
     }
     let home_args = if a.val("--home").is_some() { a.opts.clone() } else { vec![("--home".to_string(), Some("serve".to_string()))] };
     let home = home_dir(&Args { pos: vec![], opts: home_args });
-    if let Some(from) = a.val("--from") {
-        let mut raw = vec!["import".to_string(), from.to_string(), "--home".into(), home.display().to_string()];
-        if let Some(s) = a.val("--slot") {
-            raw.extend(["--slot".into(), s.into()]);
+    // The save every start imports fresh (`load` switches it).
+    let save = match a.val("--from") {
+        None => None,
+        Some(from) => {
+            let slot = match a.val("--slot") {
+                Some(s) => s.to_string(),
+                None => crate::slots_of(Path::new(from)).iter().filter_map(|s| s.parse::<u32>().ok()).filter(|&n| n < 1_000_000).max().ok_or_else(|| anyhow!("{from} holds no numbered save; pass --slot"))?.to_string(),
+            };
+            Some((from.to_string(), slot))
         }
-        crate::cmd_import(&Args::parse(&raw))?;
-    }
+    };
     let life_s = (a.num("--life-min", 230.0) * 60.0) as u64;
     let idle = Duration::from_secs_f64(a.num("--idle-min", 60.0) * 60.0);
     let end = Instant::now() + Duration::from_secs_f64(a.num("--hours", 10.0) * 3600.0);
@@ -785,6 +801,7 @@ pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
         last_script: Instant::now(),
         up_since: None,
         log,
+        save,
     };
     sv.note(&format!("serve pid {} home {} life {} s", std::process::id(), sv.home.display(), sv.life_s));
     if !a.flag("--lazy") {

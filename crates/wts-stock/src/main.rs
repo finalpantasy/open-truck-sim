@@ -381,8 +381,8 @@ impl Game {
         }
         let n = self.log_lines();
         self.call(&["click", "0.195", "0.436"])?; // Continue Career
-        if !self.wait_log(n, "Initialized at", 400) {
-            bail!("the save did not load within 400 s (no 'Initialized at' in the game log)");
+        if !self.wait_log(n, "Initialized at", 600) {
+            bail!("the save did not load within 600 s (no 'Initialized at' in the game log)");
         }
         std::thread::sleep(Duration::from_secs(3));
         self.call(&["click", "0.234", "0.924"])?; // Drive
