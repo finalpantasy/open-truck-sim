@@ -3,9 +3,10 @@
 //!
 //! `d N STEER THROTTLE BRAKE` runs N frames with those values (steer + is right) and answers with the state line;
 //! `k KeyT|KeyE|Space|F12` presses that key and answers after one frame; `r` answers with the shown route's points;
-//! `g up|down` taps the range up or down for one frame (two taps at a standstill go from drive to reverse);
+//! `p 0|1` holds the parking brake off or on; `g up|down` taps the range up or down for one frame (two taps at a standstill go from drive to reverse);
 //! `q` lets the game run on by itself. The state line is `s time x y z heading speed gear coupled tx tz theading`
-//! (heading in degrees, atan2(east x, south z) of the forward axis; speed m/s, negative backwards).
+//! (heading in degrees, atan2(east x, south z) of the forward axis; speed m/s, negative backwards),
+//! then `rpm` and litres of fuel burnt (`-1` without `--rules`), then the throttle, brake and steer the simulation used and its flag bits (1 shifting, 2 parking brake, 4 body on ground).
 //! This is not the stock game's input and not the data bus (its socket is read-only).
 
 use std::io::{BufRead, BufReader, Write};
@@ -25,6 +26,8 @@ struct Port {
     free: bool,
     /// A gear press for the next frame: +1 up, -1 down.
     gear: i8,
+    /// `p 0|1`: the parking brake held at that value every frame (the key toggles the mapper, which a save with the brake set keeps on).
+    park: Option<bool>,
 }
 
 static PORT: Mutex<Option<Port>> = Mutex::new(None);
@@ -37,7 +40,7 @@ pub fn start() {
         l.accept()
     });
     match accept.and_then(|(s, _)| Ok((BufReader::new(s.try_clone()?), s))) {
-        Ok((reader, writer)) => *PORT.lock().unwrap() = Some(Port { reader, writer, left: 0, values: [0.0; 3], reply: false, state: String::new(), free: false, gear: 0 }),
+        Ok((reader, writer)) => *PORT.lock().unwrap() = Some(Port { reader, writer, left: 0, values: [0.0; 3], reply: false, state: String::new(), free: false, gear: 0, park: None }),
         Err(e) => eprintln!("drive port: {e}"),
     }
 }
@@ -48,12 +51,14 @@ fn heading(q: [f32; 4]) -> f32 {
 }
 
 /// Keeps what the next answer says.
-pub fn observe(time_s: f64, truck: ([f64; 3], [f32; 4], f32, i32), coupled: bool, trailer: ([f64; 3], [f32; 4])) {
+pub fn observe(time_s: f64, truck: ([f64; 3], [f32; 4], f32, i32, f32, [f32; 3], u32), coupled: bool, trailer: ([f64; 3], [f32; 4])) {
     let Ok(mut g) = PORT.lock() else { return };
     let Some(p) = g.as_mut() else { return };
-    let ([x, y, z], q, speed, gear) = truck;
+    let ([x, y, z], q, speed, gear, rpm, pedals, flags) = truck;
     let ([tx, _, tz], tq) = trailer;
     p.state = format!("s {time_s:.3} {x:.2} {y:.2} {z:.2} {:.1} {speed:.2} {gear} {} {tx:.2} {tz:.2} {:.1}", heading(q), u8::from(coupled), heading(tq));
+    // Appended for the replay check (wts-replay): engine rpm and litres burnt (-1 without --rules).
+    p.state.push_str(&format!(" {rpm:.1} {:.4} {:.3} {:.3} {:.3} {flags}", crate::fly::play::rules_hook::used_liters().unwrap_or(-1.0), pedals[0], pedals[1], pedals[2]));
 }
 
 /// The frame's inputs from the driver; returns a key to press, if one was asked.
@@ -96,6 +101,11 @@ pub fn apply(c: &mut Controls) -> Option<KeyCode> {
                 p.left = 1;
                 p.reply = true;
             }
+            ["p", v] => {
+                p.park = Some(*v == "1");
+                p.left = 1;
+                p.reply = true;
+            }
             ["r"] => {
                 let mut out = String::from("r");
                 crate::ui::route::with_line(&mut |pts, _, _| pts.iter().for_each(|q| out.push_str(&format!(" {:.1},{:.1}", q[0], q[1]))));
@@ -116,6 +126,9 @@ pub fn apply(c: &mut Controls) -> Option<KeyCode> {
     c.brake = p.values[2];
     c.gear_up = p.gear > 0;
     c.gear_down = p.gear < 0;
+    if let Some(on) = p.park {
+        c.parking_brake = on;
+    }
     p.gear = 0;
     key
 }

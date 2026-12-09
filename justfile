@@ -131,3 +131,15 @@ bisect-job good bad job seed seconds="570":
     git bisect start {{bad}} {{good}} >/dev/null && git bisect run bash "$T.step.sh" {{job}} {{seed}} "$T.out" | tail -n 12
     echo "first bad: $(git log -1 --oneline refs/bisect/bad)"; echo "stage at it: $(grep -o "job {{job}} seed {{seed}}: .*" "$T.out" | tail -1)"
     git bisect reset >/dev/null 2>&1; rm -f "$T.step.sh" "$T.out" "$T.out.build"
+
+# Drive replay (crates/wts-replay): replays the inputs of a recorded stock drive in our sim and prints, per channel,
+# where our truck differs. `just replay run/replay/drive1.rec.jsonl`. Record one with `just replay-record drive1`
+# (needs the stock-serve kit and a stopped serve: it starts its own game in run/replay-home, about 2 min).
+replay rec:
+    CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-app --bin ots
+    CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
+    spira-tool heavy --gpu -n replay-run -t 580 -- A:/dev/wts-targets/replay/release/wts-replay.exe run {{rec}}
+
+replay-record name="drive1":
+    CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
+    A:/dev/wts-targets/replay/release/wts-replay.exe record {{name}}

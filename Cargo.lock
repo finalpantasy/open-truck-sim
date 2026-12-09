@@ -13655,6 +13655,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-replay"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+]
+
+[[package]]
 name = "wts-rules"
 version = "0.0.1"
 dependencies = [
