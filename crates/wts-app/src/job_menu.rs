@@ -354,11 +354,15 @@ fn cargo_names(vfs: &Vfs) -> HashMap<String, String> {
     definitions(vfs, "/def", "cargo")
         .into_iter()
         .filter_map(|(token, u)| {
-            let name = clean(u.get("name")?);
-            let key = name.strip_prefix("@@")?.strip_suffix("@@")?;
-            text.get(key).filter(|t| !t.is_empty()).map(|t| (token, t.clone()))
+            localized(u.get("name")?, &text).map(|t| (token, t))
         })
         .collect()
+}
+
+/// The text a `name: "@@key@@"` attribute stands for; none when it is not a key or has no text.
+fn localized(name: &str, text: &HashMap<String, String>) -> Option<String> {
+    let key = name.trim().trim_matches('"').strip_prefix("@@")?.strip_suffix("@@")?;
+    text.get(key).filter(|t| !t.is_empty()).cloned()
 }
 
 fn pretty(out: &mut impl Write, token: &str) {
@@ -1418,6 +1422,16 @@ mod tests {
         b.clear();
         grouped(&mut b, 0.0);
         assert_eq!(b.as_str(), "0");
+    }
+
+    /// `economy-complete.md` 0.3 item 9: the cargo's name is the localized text of its `name`, not the token.
+    #[test]
+    fn s0_3_9_the_cargo_name_is_the_localized_name() {
+        let text = HashMap::from([("cn_pole".to_string(), "Utility Poles".to_string()), ("cn_none".to_string(), String::new())]);
+        assert_eq!(localized("\"@@cn_pole@@\"", &text).as_deref(), Some("Utility Poles"));
+        assert_eq!(localized("@@cn_none@@", &text), None);
+        assert_eq!(localized("@@cn_missing@@", &text), None);
+        assert_eq!(localized("util_pole", &text), None);
     }
 
     #[test]
