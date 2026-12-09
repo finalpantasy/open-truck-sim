@@ -106,3 +106,33 @@ fn used_own_trailer_reads_its_def_name() {
         assert_eq!(parts[0].len(), 15, "head + 14 accessories");
     }
 }
+
+/// Writes OTS_BUY_OUT/<profile>/save/72 from OTS_TEST_OWNPROF (a stock profile that owns a truck,
+/// HQ Los Angeles, slot 7): the OTS_TRAILER_BUY Dry Van 28 bought into the LA garage, for a stock
+/// Trailer Manager "Use" with another chassis (save-dealer.md 8b, the approach gap).
+#[test]
+#[ignore]
+fn dry_van_into_the_own_profile() {
+    let (Ok(src), Ok(buy), Ok(out)) = (std::env::var("OTS_TEST_OWNPROF"), std::env::var("OTS_TRAILER_BUY"), std::env::var("OTS_BUY_OUT")) else { return };
+    let post = load_game_file(&Path::new(&buy).join("post.sii")).unwrap();
+    let (trailer, def, _) = stock_trailer(&post);
+    let src = Path::new(&src);
+    let mut g = wts_save::profile::Profile::open(src).unwrap().load_game("7").unwrap();
+    g.buy_trailer(&TrailerPurchase { trailer, def, price: 41_380, garage: "garage.los_angeles".into() }).unwrap();
+    let w = Path::new(&out).join(src.file_name().unwrap());
+    let _ = std::fs::remove_dir_all(&w);
+    copy_dir(src, &w);
+    wts_save::profile::Profile::open(&w).unwrap().write_game("72", "7", &g, "ots trailer buy", 1796700000).unwrap();
+}
+
+fn copy_dir(a: &Path, b: &Path) {
+    std::fs::create_dir_all(b).unwrap();
+    for e in std::fs::read_dir(a).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &b.join(e.file_name()))
+        } else {
+            std::fs::copy(e.path(), b.join(e.file_name())).unwrap();
+        }
+    }
+}
