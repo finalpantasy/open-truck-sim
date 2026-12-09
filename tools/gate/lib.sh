@@ -120,3 +120,22 @@ spec_gate() {
 
 # One line per landing: when, main's hash, the branch, the spec or the reason there is none.
 land_log() { mkdir -p "$(dirname "$1")"; echo "$(date '+%F %H:%M:%S') $2 $3 $4" >> "$1"; }
+
+# The main checkout must be clean before a merge. A tracked file whose only change is line endings (cargo rewrites
+# Cargo.lock with LF when someone builds in the main folder) is restored and named; any other change stops the
+# landing and names each file with its last-write time, so the coordinator can find what touched it.
+main_clean() {
+    local m=$1 f eol=() other=()
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if git -C "$m" diff --quiet --ignore-cr-at-eol -- "$f"; then eol+=("$f"); else other+=("$f"); fi
+    done < <(git -C "$m" diff --name-only)
+    while IFS= read -r f; do [ -n "$f" ] && other+=("$f (staged)"); done < <(git -C "$m" diff --cached --name-only)
+    for f in "${eol[@]+"${eol[@]}"}"; do
+        git -C "$m" checkout -- "$f" && echo "main checkout: restored $f (line endings only; someone built in the main folder at $(date -r "$m/$f" '+%F %H:%M' 2>/dev/null || echo '?'))"
+    done
+    [ ${#other[@]} -eq 0 ] && return 0
+    echo "main checkout is not clean: tell the coordinator. Changed in A:/dev/world-truck-sim itself (builds and edits belong in a worktree):"
+    for f in "${other[@]}"; do echo "  ${f}  last written $(date -r "$m/${f% (staged)}" '+%F %H:%M:%S' 2>/dev/null || echo '?')"; done
+    return 1
+}
