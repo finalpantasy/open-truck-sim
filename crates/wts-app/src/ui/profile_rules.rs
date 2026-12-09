@@ -140,6 +140,8 @@ pub fn now_us() -> i64 {
 /// A 2.4 fields 7-9: the icon colors (ARGB), enabled `FAB003` and disabled `787878` (measured, A 2.4).
 pub const ICON_ENABLED: &str = "FFFAB003";
 pub const ICON_DISABLED: &str = "FF787878";
+/// The mods icon of the title widget with no active mod: stock draws only the globe and the cloud (side-by-side s0, 2 icons), so the third has no color.
+pub const ICON_ABSENT: &str = "00000000";
 pub fn icon_color(on: bool) -> &'static str {
     if on { ICON_ENABLED } else { ICON_DISABLED }
 }

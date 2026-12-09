@@ -165,6 +165,8 @@ pub struct FrontEnd {
     mods: Option<ModManager>,
     /// The mod manager's welcome dialog shows the first time only.
     mods_help_seen: bool,
+    /// The mod manager was opened from the New Career form (R18): closing it returns there.
+    mods_from_form: bool,
     settings: Settings,
     settings_path: PathBuf,
     page: Page,
@@ -199,7 +201,7 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         fe.profile_card(o, r);
@@ -214,13 +216,13 @@ impl FrontEnd {
         let (off, on) = (super::profile_rules::ICON_DISABLED, super::profile_rules::ICON_ENABLED);
         let v = match &self.current {
             // Without a profile it still shows: empty avatar, "Profile is not selected" in red, no level, bar 0.
-            None => format!("/material/ui/driver/empty|@@no_profile@@|@@clr_red@@||0|0|{off}|{off}|{off}|"),
+            None => format!("/material/ui/driver/empty|@@no_profile@@|@@clr_red@@||0|0|{off}|{off}|{}|", rules::ICON_ABSENT),
             Some(p) => {
                 let defs = wts_economy::EconomyDefs::load(&self.vfs);
                 let (level, prog) = if defs.level_xp.is_empty() { (0, 0.0) } else { rules::level_progress(&defs.level_xp, p.experience) };
                 let word = self.locale.get("profile_level").unwrap_or("Level");
                 let c = |b: bool| if b { on } else { off };
-                format!("{}|{}|@@clr_sel@@|{word} {level}|{}|{}|{}|{}|{}|", rules::avatar(&p.face), p.name, rules::BAR_WIDTH, rules::bar_fill(prog), c(!p.online_user_name.is_empty()), c(false), c(p.active_mods != 0))
+                format!("{}|{}|@@clr_sel@@|{word} {level}|{}|{}|{}|{}|{}|", rules::avatar(&p.face), p.name, rules::BAR_WIDTH, rules::bar_fill(prog), c(!p.online_user_name.is_empty()), c(false), if p.active_mods != 0 { on } else { rules::ICON_ABSENT })
             }
         };
         self.main.screen.show(1088, true);
@@ -294,11 +296,23 @@ impl FrontEnd {
                 self.mods = Some(m);
                 self.go(Page::Mods);
             }
-            Err(e) => self.log.push(format!("mod manager: {e:#}")),
+            Err(e) => {
+                self.mods_from_form = false;
+                self.log.push(format!("mod manager: {e:#}"));
+            }
         }
     }
 
     fn mods_event(&mut self, ev: menu_mods::Event) {
+        if std::mem::take(&mut self.mods_from_form) {
+            // The form's profile is not written yet: nothing to save the list to (gap: R18 keeps the form state; the list is not carried over).
+            if !matches!(ev, menu_mods::Event::None) {
+                self.go(Page::Wizard);
+            } else {
+                self.mods_from_form = true;
+            }
+            return;
+        }
         match ev {
             menu_mods::Event::Close => self.go(Page::Main),
             menu_mods::Event::Confirm(list) => {
@@ -483,6 +497,10 @@ impl FrontEnd {
         }
         match self.page {
             Page::Wizard => match self.wizard.act(id) {
+                menu_profile::Event::Mods => {
+                    self.mods_from_form = true;
+                    self.open_mods(o, r);
+                }
                 ev => self.wizard_event(ev),
             },
             Page::Intro => {
@@ -499,10 +517,8 @@ impl FrontEnd {
                     if let Err(e) = self.settings.save(&self.settings_path) {
                         self.log.push(format!("settings not saved: {e}"));
                     }
-                    if let Some(p) = &self.current {
-                        if let Err(e) = p.apply_input(gearbox, self.controls.layout()) {
-                            self.log.push(format!("input flag not saved: {e}"));
-                        }
+                    if let Err(e) = save_input(self.current.as_ref().or(self.wizard.created.as_ref()), gearbox, self.controls.layout()) {
+                        self.log.push(format!("input flag not saved: {e}"));
                     }
                     self.drive();
                 }
@@ -634,7 +650,7 @@ impl FrontEnd {
                 self.open_careers_next = !self.wizard.is_first();
 
             }
-            menu_profile::Event::None => {}
+            menu_profile::Event::Mods | menu_profile::Event::None => {}
         }
     }
 
@@ -673,6 +689,7 @@ impl FrontEnd {
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
         if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
         if std::mem::take(&mut self.open_careers_next) { self.open_careers(o, r); }
+        self.wizard.apply(&mut self.assets, o, r);
         if let Some(c) = self.careers.as_mut() {
             c.apply(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r);
         }
@@ -1102,4 +1119,32 @@ pub fn inventory(c: &Common, out: Option<String>) -> Result<()> {
 /// player's Documents folder (the stock game's profiles are not touched).
 fn default_profiles() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("home").join("profiles"))
+}
+
+/// Input Wizard Apply (B R31): `g_trans`, `g_hshifter_layout` and `g_input_configured 1` into the profile the career
+/// belongs to (the chosen profile, or the one the New Career form just wrote). No profile at all is an error, never a silent skip.
+fn save_input(profile: Option<&Profile>, gearbox: u32, layout: &str) -> Result<(), String> {
+    let p = profile.ok_or("no profile to write the input settings to")?;
+    p.apply_input(gearbox, layout).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod input_save_tests {
+    use super::*;
+
+    #[test]
+    fn apply_writes_the_configured_flag_once() {
+        let root = std::env::temp_dir().join(format!("ots-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let new = wts_save::profile::NewProfile { name: "Tester".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() };
+        let p = Profile::create(&root, &new, 1_700_000_000).unwrap();
+        assert!(!p.input_configured());
+        assert!(save_input(None, 0, "splitter").is_err());
+        save_input(Some(&p), 0, "splitter").unwrap();
+        assert!(p.input_configured());
+        let text = std::fs::read_to_string(p.dir.join("config_local.cfg")).unwrap();
+        assert_eq!(text.matches("g_input_configured").count(), 1);
+        assert!(text.contains("uset g_trans \"0\"") && text.contains("uset g_hshifter_layout \"splitter\""));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
