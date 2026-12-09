@@ -1030,6 +1030,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
+    crate::hud_stock::feed::profile_units(&args); // HUD hook: g_mph of the profile's config.cfg
     let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
     if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));

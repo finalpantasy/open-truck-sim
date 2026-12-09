@@ -49,7 +49,7 @@ pub struct SectorRange {
 pub struct MapStyle {
     pub road: [u8; 4],
     pub outline: [u8; 4],
-    /// `navigation_color`: the route. `road_discovered_color`: a road the player has driven.
+    /// `navigation_current_color`: the route (hud-complete.md 4.7). `road_discovered_color`: a road the player has driven.
     pub navigation: [u8; 4],
     pub discovered: [u8; 4],
     /// Camera heights: [2], [3] the mini-map's close and far zoom, [4]..[7] the world map's.
@@ -67,7 +67,9 @@ impl MapStyle {
             // No profile, so no road has been driven: every road is in the color of a new game.
             s.road = color("road_color").unwrap_or(s.road);
             s.outline = color("outline_color").unwrap_or(s.outline);
-            s.navigation = color("navigation_color").unwrap_or(s.navigation);
+            // hud-complete.md 4.7: the active route is drawn in `navigation_current_color` (code default FF0C42DF when
+            // the file does not set it, as stock's does not), not in `navigation_color`.
+            s.navigation = color("navigation_current_color").unwrap_or(s.navigation);
             s.discovered = color("road_discovered_color").unwrap_or(s.discovered);
             s.pitch = u.get("map_3d_camera_pitch").and_then(|v| v.trim().parse().ok()).filter(|p: &f32| (5.0..=85.0).contains(p)).unwrap_or(s.pitch);
             for (i, v) in u.all("zoom_uplift").enumerate().take(8) {

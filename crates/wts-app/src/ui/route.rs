@@ -12,11 +12,9 @@ use wts_freight::route::Line;
 use wts_nav::gps::shown as gps_shown;
 use wts_render::overlay::{LineView, Overlay, TextBuf};
 
-/// The route's color until the game's own is read: `navigation_color` of `/def/map_data.sii`
-/// (`0xFF0C0CCF`, alpha blue green red: the red line of the game's GPS). The orange-yellow
-/// 255 188 32 used here before is the file's `road_discovered_color`: the stock frame it was
-/// measured on has no route, only the road the truck had driven.
-pub const COLOR: [u8; 4] = [207, 12, 12, 255];
+/// hud-complete.md 4.7: the active route's colour, `map_data` field `navigation_current_color`, code default
+/// `FF0C42DF` (ABGR, so #DF420C), which the stock `/def/map_data.sii` does not set. Measured #DE430B to #E0430C.
+pub const COLOR: [u8; 4] = [0xDF, 0x42, 0x0C, 255];
 static NAVIGATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::from_le_bytes(COLOR));
 
 /// Sets the route's color from the game's map data (`map.rs`, `MapStyle`).
@@ -92,21 +90,6 @@ pub fn progress(segment: usize, seconds: f64, metres: f64, miles: bool, name: &s
 /// The strip's unit word.
 pub fn unit(miles: bool) -> &'static str {
     if miles { "mi" } else { "km" }
-}
-
-/// The advisor row's text, when a route is up.
-pub fn row(out: &mut TextBuf<64>) -> bool {
-    match SHOWN.lock() {
-        Ok(g) => match g.as_ref() {
-            Some(s) => {
-                out.clear();
-                let _ = out.write_str(s.row.as_str());
-                true
-            }
-            None => false,
-        },
-        Err(_) => false,
-    }
 }
 
 /// The shown route for another painter (the cab GPS screen, gps.rs): its points, the segment
