@@ -10,11 +10,14 @@
 //! ots-stock save <label> [--home NAME] [--no-verify]                 next free slot, manifest, reload check
 //! ots-stock export <label> <dest> [--home NAME] [--all]              profile under <dest>/<hex id> + manifest
 //! ots-stock state | down [--home NAME]
+//! ots-stock serve | submit SCRIPT [--rule] [--wait] | status         kept-open game running queued check scripts (src/serve.rs)
 //! ```
 //! Homes live under `<run root>/stock-kit/NAME` (default `kit`); the run root is env
 //! `OTS_STOCK_RUN_ROOT`, else `A:/dev/world-truck-sim/run`. Every game command starts with the run
 //! home as working directory and never goes through a spira ticket. One game at a time, 640x360,
 //! muted, BelowNormal. Send output to a file, not a pipe (the game inherits a pipe and the reader waits for it). Never touches the owner's Documents profiles.
+
+mod serve;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +105,7 @@ struct Args {
 
 impl Args {
     fn parse(raw: &[String]) -> Self {
-        const FLAGS: [&str; 7] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact"];
+        const FLAGS: [&str; 10] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact", "--rule", "--stop", "--lazy"];
         let (mut pos, mut opts) = (vec![], vec![]);
         let mut i = 0;
         while i < raw.len() {
@@ -224,26 +227,57 @@ fn slot_of_label(m: &Value, label: &str) -> Option<String> {
 struct Game {
     home: PathBuf,
     rw: PathBuf,
+    /// Extra `rw-run game launch` arguments, env `OTS_STOCK_LAUNCH_EXTRA` (`serve` sets it).
+    launch_extra: Vec<String>,
+    /// Console lines run at the menu before Continue, env `OTS_STOCK_MENU_CONSOLE` (`|` between lines).
+    menu_console: Vec<String>,
 }
 
 impl Game {
     fn new(home: &Path) -> Self {
         let rw = std::env::var_os("OTS_STOCK_RW_RUN").map_or_else(|| run_root().join("ots-control/bin/rw-run.exe"), PathBuf::from);
-        Self { home: home.to_path_buf(), rw }
+        let launch_extra = std::env::var("OTS_STOCK_LAUNCH_EXTRA").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default();
+        let menu_console = std::env::var("OTS_STOCK_MENU_CONSOLE").map(|s| s.split('|').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
+        Self { home: home.to_path_buf(), rw, launch_extra, menu_console }
     }
 
     /// One `rw-run game ...` call from the run home (never through a spira ticket).
     fn call(&self, args: &[&str]) -> Result<Value> {
+        let t = if args.first() == Some(&"launch") { 480 } else { 150 };
+        self.call_t(args, Duration::from_secs(t))
+    }
+
+    /// [`Game::call`] that stops (kills our own `rw-run` child, by handle) after `timeout`.
+    /// Output goes to a file, not a pipe, so no background process can hold the reader.
+    fn call_t(&self, args: &[&str], timeout: Duration) -> Result<Value> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let repo = std::env::var("ROADWRIGHT_REPO").unwrap_or_else(|_| "A:/dev/roadwright".into());
-        let out = Command::new(&self.rw)
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let out_path = std::env::temp_dir().join(format!("ots-stock-{}-{n}.json", std::process::id()));
+        let file = std::fs::File::create(&out_path).with_context(|| out_path.display().to_string())?;
+        let mut child = Command::new(&self.rw)
             .arg("game")
             .args(args)
             .current_dir(&self.home)
             .env("ROADWRIGHT_REPO", repo)
             .env("RW_GAME_HOME", &self.home)
-            .output()
+            .stdin(std::process::Stdio::null())
+            .stdout(file)
+            .stderr(std::process::Stdio::null())
+            .spawn()
             .with_context(|| format!("run {}", self.rw.display()))?;
-        let text = String::from_utf8_lossy(&out.stdout);
+        let end = Instant::now() + timeout;
+        while child.try_wait()?.is_none() {
+            if Instant::now() > end {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&out_path);
+                bail!("rw-run game {} gave no answer within {} s", args.first().copied().unwrap_or(""), timeout.as_secs());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let text = std::fs::read_to_string(&out_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&out_path);
         let v: Value = serde_json::from_str(text.trim()).unwrap_or_else(|_| json!({ "raw": text.trim() }));
         if let Some(e) = v.get("error") {
             bail!("rw-run game {}: {}", args.first().copied().unwrap_or(""), e.as_str().map_or_else(|| e.to_string(), str::to_string));
@@ -272,22 +306,43 @@ impl Game {
         self.home.join(ATS_DIR).join("game.log.txt")
     }
 
-    /// Waits until the game log has a line with `needle` after line `from`.
-    fn wait_log(&self, from: usize, needle: &str, secs: u64) -> bool {
+    /// Waits until the game log has `needle` after byte `from` (a [`Game::log_lines`] mark).
+    /// Reads only the new bytes each second: with the GPS graph dump the log passes 300 MB.
+    fn wait_log(&self, from: u64, needle: &str, secs: u64) -> bool {
         let end = Instant::now() + Duration::from_secs(secs);
+        let mut pos = from;
+        let mut carry = String::new();
         while Instant::now() < end {
-            if let Ok(t) = std::fs::read_to_string(self.log_path()) {
-                if t.lines().skip(from).any(|l| l.contains(needle)) {
-                    return true;
-                }
+            let (text, next) = self.log_bytes_from(pos);
+            pos = next;
+            carry.push_str(&text);
+            if carry.contains(needle) {
+                return true;
             }
+            // Keep only the unfinished last line.
+            carry = carry.rsplit_once('\n').map_or(carry.clone(), |(_, t)| t.to_string());
             std::thread::sleep(Duration::from_secs(1));
         }
         false
     }
 
-    fn log_lines(&self) -> usize {
-        std::fs::read_to_string(self.log_path()).map_or(0, |t| t.lines().count())
+    /// The log mark: its size in bytes now.
+    fn log_lines(&self) -> u64 {
+        std::fs::metadata(self.log_path()).map_or(0, |m| m.len())
+    }
+
+    /// The log text after byte `from` (from the start when the log is new and shorter), and the
+    /// size read up to.
+    fn log_bytes_from(&self, from: u64) -> (String, u64) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = std::fs::File::open(self.log_path()) else { return (String::new(), from) };
+        let len = f.metadata().map_or(0, |m| m.len());
+        let from = if len < from { 0 } else { from };
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_end(&mut buf).is_err() {
+            return (String::new(), from);
+        }
+        (String::from_utf8_lossy(&buf).into_owned(), from + buf.len() as u64)
     }
 
     /// Menu launch, Continue, Drive: leaves the truck in the world.
@@ -309,6 +364,8 @@ impl Game {
                     la.extend(["--cfg".to_string(), kv.to_string()]);
                 }
             }
+            // `serve` adds `--long --secs N` (later values win in rw-run's parser).
+            la.extend(self.launch_extra.iter().cloned());
             let l = self.call(&la.iter().map(String::as_str).collect::<Vec<_>>())?;
             if let Some(pid) = l.pointer("/state/pid").and_then(Value::as_u64) {
                 below_normal(pid);
@@ -317,10 +374,15 @@ impl Game {
                 let _ = self.call(&["sdk-start"]);
             }
         }
+        // Console lines that must run at the menu, before the map loads (`serve`'s debug
+        // switches: the GPS graph dump is written only while the map and its graph load).
+        for line in &self.menu_console {
+            let _ = self.call(&["console", line]);
+        }
         let n = self.log_lines();
         self.call(&["click", "0.195", "0.436"])?; // Continue Career
-        if !self.wait_log(n, "Initialized at", 240) {
-            bail!("the save did not load within 240 s (no 'Initialized at' in the game log)");
+        if !self.wait_log(n, "Initialized at", 600) {
+            bail!("the save did not load within 600 s (no 'Initialized at' in the game log)");
         }
         std::thread::sleep(Duration::from_secs(3));
         self.call(&["click", "0.234", "0.924"])?; // Drive
@@ -713,13 +775,16 @@ fn main() {
         Some("export") => cmd_export(&a),
         Some("import") => cmd_import(&a),
         Some("road") => cmd_road(&a),
+        Some("serve") => serve::cmd_serve(&a),
+        Some("submit") => serve::cmd_submit(&a),
+        Some("status") => serve::cmd_status(&a),
         Some("up") => Game::new(&home_dir(&a)).up().map(|s| json!({ "up_seconds": s })),
         Some("state") => Game::new(&home_dir(&a)).state(),
         Some("down") => {
             Game::new(&home_dir(&a)).down();
             Ok(json!({ "quit": true }))
         }
-        _ => Err(anyhow!("usage: ots-stock import|up|road|teleport|save|export|state|down (see the header of crates/wts-stock/src/main.rs)")),
+        _ => Err(anyhow!("usage: ots-stock import|up|road|teleport|save|export|state|down|serve|submit|status (see the header of crates/wts-stock/src/main.rs)")),
     };
     match r {
         Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
