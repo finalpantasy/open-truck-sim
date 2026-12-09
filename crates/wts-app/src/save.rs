@@ -282,14 +282,16 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         // The first job is picked in the HQ city.
         hq_city: job.city.clone(),
         money,
-        locked_screens,
+        locked_screens: crate::career_saves::locked_after_load(&locked_screens),
         game_time: 600,
         truck: state.truck.name.clone(),
         truck_at: place(state.truck.position, state.truck.orientation),
         trailer: state.trailer.as_ref().zip(stock.as_ref()).map(|(t, (_, def))| (def.clone(), place(t.position, t.orientation), t.coupled)),
         job: stock.map(|(j, _)| j),
         // C 2.5 step 4: `driver.<face>`; `face: empty` reads as 0.
-        face: profile.face.parse().unwrap_or(0),
+        face: wts_economy::newgame::face_index(&profile.face),
+        garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
+        driver_pool: crate::career_saves::current_pool(),
     };
     std::fs::create_dir_all(slot_dir)?;
     std::fs::write(slot_dir.join("info.sii"), first::info_text())?;
