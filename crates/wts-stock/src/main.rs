@@ -41,9 +41,33 @@ fn hex_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
 }
 
-/// The `profile_name` value of a decoded profile.sii text.
+/// The `profile_name` value of a decoded profile.sii text. The text form writes non-ASCII
+/// bytes as `\xNN` escapes (`É` is `\xc3\x89`); they are turned back into bytes, so the hex
+/// folder name matches the game's (`C389`), not the escape text (12-09: a 320-character
+/// folder name, os error 123).
 fn profile_name_of(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.trim().strip_prefix("profile_name:").map(|v| v.trim().trim_matches('"').to_string()))
+    let v = text.lines().find_map(|l| l.trim().strip_prefix("profile_name:").map(|v| v.trim().trim_matches('"').to_string()))?;
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            if b[i + 1] == b'x' && i + 3 < b.len() {
+                if let Some(n) = std::str::from_utf8(&b[i + 2..i + 4]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(n);
+                    i += 4;
+                    continue;
+                }
+            } else if b[i + 1] == b'\\' || b[i + 1] == b'"' {
+                out.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The next free numbered slot: one above the highest plain number below 1,000,000
@@ -821,6 +845,15 @@ mod tests {
     fn profile_name_is_read_unquoted() {
         assert_eq!(profile_name_of(" a: 1\n profile_name: TesterPantasy\n").as_deref(), Some("TesterPantasy"));
         assert_eq!(profile_name_of(" profile_name: \"Two Words\"").as_deref(), Some("Two Words"));
+    }
+
+    #[test]
+    fn escaped_non_ascii_names_give_the_games_folder() {
+        // How the text form of the run/re-checks-newgame/h1 profile.sii writes "ÉÉ".
+        let n = profile_name_of(" profile_name: \"\\xc3\\x89\\xc3\\x89\"\n").unwrap();
+        assert_eq!(n, "ÉÉ");
+        assert_eq!(hex_name(&n), "C389C389");
+        assert_eq!(profile_name_of(" profile_name: \"a\\\\b\\\"c\\xZZ\"").as_deref(), Some("a\\b\"c\\xZZ"));
     }
 
     #[test]
