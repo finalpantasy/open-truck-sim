@@ -106,6 +106,13 @@ pub fn rate_lps(d: &FuelDefs, rpm: f32, gross_torque_nm: f32) -> f32 {
     q.max(0.0)
 }
 
+/// Torque the cylinders make before friction (rules-complete.md b2): `T + (0.0015 |w| + 0.66) * R * k_tv`, `T` the drivetrain input
+/// torque, `R` the engine friction value, `k_tv` the global tuning value (1.0, fixed by the oracle grid).
+pub fn gross_torque_nm(rpm: f32, drivetrain_torque_nm: f32, engine_friction: f32) -> f32 {
+    let w = rpm.abs() / 9.549_296;
+    drivetrain_torque_nm + (0.0015 * w + 0.66) * engine_friction
+}
+
 /// The game time scale (spec 1.3: 20 on the open road, 3 in a city): fuel, like the game clock, runs this much faster than real time.
 pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
     if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city { 20.0 } else { 3.0 }
@@ -127,15 +134,25 @@ const ECO_SAVING: [f32; 7] = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35];
 /// `base * 0.01 * (1 - d[r]) / (1 - 0.35)`, with a base by fuel type and trailer state. It drains once per whole
 /// game km of odometer.
 pub fn simple_l_per_km(kind: EngineKind, trailer: bool, rank: usize) -> f32 {
-    let base = match (kind, trailer) {
+    simple_base(kind, trailer) * 0.01 * (1.0 - ECO_SAVING[rank.min(6)]) / (1.0 - ECO_SAVING[6])
+}
+
+/// The simple model's rate setter at Ecodriving rank 0 (rules-complete.md b6, oracle `fuel_simple`): 0.23 / 0.32 L per km diesel
+/// without / with trailer, 0.093 / 0.11 petrol, 0.72 / 1.0 kWh electric. The live rate above divides this by (1 - 0.35), the
+/// measured results-screen value (diesel with trailer 0.4923).
+pub fn simple_setter_l_per_km(kind: EngineKind, trailer: bool) -> f32 {
+    simple_base(kind, trailer) * 0.01
+}
+
+fn simple_base(kind: EngineKind, trailer: bool) -> f32 {
+    match (kind, trailer) {
         (EngineKind::Diesel, false) => 23.0,
         (EngineKind::Diesel, true) => 32.0,
         (EngineKind::Petrol, false) => 9.3,
         (EngineKind::Petrol, true) => 11.0,
         (EngineKind::Electric, false) => 72.0,
         (EngineKind::Electric, true) => 100.0,
-    };
-    base * 0.01 * (1.0 - ECO_SAVING[rank.min(6)]) / (1.0 - ECO_SAVING[6])
+    }
 }
 
 /// The tank (spec 1.4): a fraction of capacity plus a small pending amount.
@@ -368,5 +385,43 @@ accessory_addon_tank_data : long_chrome_240.x.tank {
         assert!((f.add(100.0) - 40.0).abs() < 1e-3);
         assert_eq!(f.liters(), 400.0);
         assert_eq!(f.add(10.0), 0.0);
+    }
+}
+
+/// Oracle vectors: the stock fuel functions over a grid (`tests/data/*.tsv`).
+#[cfg(test)]
+mod oracle_vectors {
+    use super::*;
+
+    fn rows(text: &str) -> Vec<Vec<f32>> {
+        text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect()).collect()
+    }
+
+    /// rules-complete.md b2: engine-model rate over rpm x drivetrain torque x friction value, within 1e-5 relative.
+    #[test]
+    fn b2_engine_rate_grid_matches_stock_within_1e5() {
+        let d = FuelDefs::default();
+        let r = rows(include_str!("../tests/data/fuel_engine.tsv"));
+        assert_eq!(r.len(), 50);
+        for v in r {
+            let q = rate_lps(&d, v[0], gross_torque_nm(v[0], v[1], v[2]));
+            let tol = (v[3].abs() * 1e-5).max(1e-12);
+            assert!((q - v[3]).abs() <= tol, "row {v:?}: got {q}");
+            let frac = -(q as f64) / 473.0;
+            assert!((frac - f64::from(v[5])).abs() <= f64::from(v[5].abs()) * 2e-3 + 1e-9, "row {v:?}: fraction {frac}");
+        }
+    }
+
+    /// rules-complete.md b6 and A13: simple per-km rate (rank 0) and idle burn by engine kind and trailer.
+    #[test]
+    fn b6_simple_rate_and_idle_match_stock() {
+        let r = rows(include_str!("../tests/data/fuel_simple.tsv"));
+        assert_eq!(r.len(), 6);
+        for v in r {
+            let kind = match v[0] as u32 { 1 => EngineKind::Diesel, 3 => EngineKind::Petrol, _ => EngineKind::Electric };
+            let got = simple_setter_l_per_km(kind, v[1] != 0.0);
+            assert!((got - v[2]).abs() <= v[2] * 1e-5, "row {v:?}: got {got}");
+            assert_eq!(simple_idle_l_per_h(kind), v[3], "row {v:?}");
+        }
     }
 }
