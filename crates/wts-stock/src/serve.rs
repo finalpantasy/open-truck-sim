@@ -677,57 +677,23 @@ fn run_step(sv: &mut Server, step: &Step, left: Duration, out_dir: &Path, mark: 
     })
 }
 
-/// Loads a save: the slot is copied into the serve profile (when it comes from another
-/// profile), the game is told to load it from the console, and the truck is put back in the
-/// world. When the console load does not bring the world back, the game restarts on that save.
+/// Loads a save by restarting the game on a fresh import of it (later restarts keep it).
+/// The console `load_game` is not used: issued in the world it ends the game, and at the
+/// main menu it is refused. A load therefore costs one relaunch (about 1 to 7 minutes,
+/// depending on the menu switches); put load steps in their own scripts.
 fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Result<Value> {
     let t0 = Instant::now();
-    let profile = find_profile(&sv.home, &kit_args(&[], &sv.home))?;
-    let hex = profile.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // A bare slot is a slot of the profile serve started from (the home copy holds only one).
-    let src_profile = from.map(PathBuf::from).or_else(|| sv.save.as_ref().map(|(p, _)| PathBuf::from(p))).unwrap_or_else(|| profile.clone());
-    let from = Some(src_profile.display().to_string());
-    let from = from.as_deref();
+    let src_profile = match from.map(PathBuf::from).or_else(|| sv.save.as_ref().map(|(p, _)| PathBuf::from(p))) {
+        Some(p) => p,
+        None => find_profile(&sv.home, &kit_args(&[], &sv.home))?,
+    };
     let m = read_manifest(&src_profile);
     let src_slot = if src_profile.join("save").join(slot).is_dir() { slot.to_string() } else { slot_of_label(&m, slot).ok_or_else(|| anyhow!("no slot or label '{slot}' in {}", src_profile.display()))? };
-    let dir_name = if from.is_some() {
-        // A stable folder per source, so a reload of the same save reuses it.
-        let tag: String = format!("{}-{src_slot}", src_profile.display()).bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))).to_string();
-        let name = format!("serve_{tag}");
-        let dst = profile.join("save").join(&name);
-        let _ = std::fs::remove_dir_all(&dst);
-        crate::copy_dir(&src_profile.join("save").join(&src_slot), &dst)?;
-        name
-    } else {
-        src_slot.clone()
-    };
-    let n = sv.game.log_lines();
-    let console = sv.game.call(&["console", &format!("load_game {hex} {dir_name}")]);
-    let mut how = "console load_game";
-    // The game refuses `load_game` outside its in-game state ("Invalid game state!"); stop early then.
-    let loaded = console.is_ok() && !sv.game.wait_log(n, "Invalid game state", 3) && sv.game.wait_log(n, "Initialized at", left.as_secs().min(90));
-    if loaded {
-        std::thread::sleep(Duration::from_secs(3));
-        for round in 0..20 {
-            if sv.game.in_world().is_some() {
-                break;
-            }
-            match round {
-                0 => drop(sv.game.call(&["click", "0.234", "0.924"])), // Drive
-                3 => drop(sv.game.call(&["key", "enter"])),
-                _ => {}
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    }
-    if sv.game.in_world().is_none() {
-        // Fall back: restart the game on a fresh import of this save (later restarts keep it).
-        how = "restart on the save";
-        sv.save = Some((src_profile.display().to_string(), src_slot.clone()));
-        sv.restart(&format!("load {slot}: the console load did not reach the world"))?;
-    }
+    let _ = left;
+    sv.save = Some((src_profile.display().to_string(), src_slot.clone()));
+    sv.restart(&format!("load {slot}"))?;
     let s = sv.game.state()?;
-    Ok(json!({ "how": how, "save_dir": dir_name, "console": console.ok(), "position": s.get("position"), "seconds": t0.elapsed().as_secs_f64() }))
+    Ok(json!({ "how": "restart on a fresh import", "from": src_profile.display().to_string(), "slot": src_slot, "position": s.get("position"), "seconds": t0.elapsed().as_secs_f64() }))
 }
 
 pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
