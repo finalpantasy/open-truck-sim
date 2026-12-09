@@ -118,7 +118,11 @@ fn dry_van_into_the_own_profile() {
     let (trailer, def, _) = stock_trailer(&post);
     let src = Path::new(&src);
     let mut g = wts_save::profile::Profile::open(src).unwrap().load_game("7").unwrap();
-    g.buy_trailer(&TrailerPurchase { trailer, def, price: 41_380, garage: "garage.los_angeles".into() }).unwrap();
+    // OTS_BUY_COUNT buys that many copies into the one garage (save-dealer.md 8: no capacity check).
+    let n: usize = std::env::var("OTS_BUY_COUNT").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    for _ in 0..n {
+        g.buy_trailer(&TrailerPurchase { trailer: trailer.clone(), def: def.clone(), price: 41_380, garage: "garage.los_angeles".into() }).unwrap();
+    }
     let w = Path::new(&out).join(src.file_name().unwrap());
     let _ = std::fs::remove_dir_all(&w);
     copy_dir(src, &w);
