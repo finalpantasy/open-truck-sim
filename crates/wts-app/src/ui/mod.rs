@@ -438,7 +438,11 @@ impl Assets {
                     ops.push(Op::Color(self.color_src(v)));
                 }
             }
-            "br" => ops.push(Op::Br),
+            "br" => {
+                // `offset=N`: N units below a full line; `pitch=N` (ours, for wrapped texts): N units from line to line.
+                let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                ops.push(Op::Br { extra: n("offset"), pitch: n("pitch") });
+            }
             "ret" => ops.push(Op::Ret),
             "margin" => {
                 let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -576,7 +580,7 @@ impl Assets {
                         lines.w[line.min(MAX_LINES - 1)] += h * u;
                     }
                 }
-                Op::Br => {
+                Op::Br { extra, pitch } => {
                     if !drawing {
                         // An empty line is as tall as the font.
                         let l = line.min(MAX_LINES - 1);
@@ -584,6 +588,12 @@ impl Assets {
                             lines.h[l] = st.font.map_or(0.0, |f| self.fonts[f].vert_span * self.fonts[f].scale * st.sy * u);
                         }
                         lines.adv[l] = lines.h[l] * st.font.map_or(1.0, |f| self.fonts[f].ascent / self.fonts[f].vert_span);
+                        if *pitch > 0.0 {
+                            lines.adv[l] = pitch * u;
+                        } else if *extra != 0.0 {
+                            // A full line plus the extra units (A 2.4 widget: rows at about 10, 35 and 70).
+                            lines.adv[l] = lines.h[l] + extra * u;
+                        }
                     } else {
                         y += lines.adv[line.min(MAX_LINES - 1)];
                     }
@@ -761,7 +771,7 @@ enum Op {
     Color(ColorSrc),
     Text(Vec<Piece>),
     Img { img: Img, w: Dim, h: Dim, color: Option<ColorSrc>, crop: [Crop; 4] },
-    Br,
+    Br { extra: f32, pitch: f32 },
     Ret,
     Offset(f32, f32),
 }

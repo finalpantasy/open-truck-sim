@@ -56,6 +56,14 @@ mod tests {
         assert_eq!(t, [880.0, 742.0, 742.0]);
     }
 
+    /// A 2.4: the widget column is 325 units wide at x 1085..1410, which is 932..1192 px at 1280 x 720 (measured), 130 units each way.
+    #[test]
+    fn widget_spans_932_to_1192_px() {
+        let fit = super::super::screen::Fit::new((1280.0, 720.0));
+        let r = fit.rect([1085.0, 1410.0, 880.0, 780.0]);
+        assert_eq!((r[0].round(), (r[0] + r[2]).round()), (932.0, 1192.0));
+    }
+
     /// A 2.3: 1088 opens Career Selection (as 1004), 1032 dismisses.
     #[test]
     fn widget_buttons() {

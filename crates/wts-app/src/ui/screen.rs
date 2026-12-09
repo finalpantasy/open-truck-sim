@@ -277,12 +277,18 @@ impl Screen {
     /// Replaces the values of a card button (`|` values written into its look: the title, picture and so on).
     #[allow(clippy::too_many_arguments)]
     pub fn set_card(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+        self.set_card_pitch(vfs, assets, locale, templates, o, r, id, template, value, 0.0);
+    }
+
+    /// [`Screen::set_card`] with `pitch` units between the lines of wrapped text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_card_pitch(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, pitch: f32) {
         let base = templates.buttons.get(template).cloned().unwrap_or_default();
         let Some(item) = self.items.iter_mut().find(|i| i.id == id && id != 0) else { return };
         let width = item.coords[1] - item.coords[0];
         let args: Vec<String> = locale.expand(value).split('|').map(str::to_string).collect();
         let mut fill = |m: &str| {
-            let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width);
+            let t = fill_args_pitch(vfs, assets, o, r, &locale.expand(m), &args, width, pitch);
             assets.compile(vfs, o, r, &t)
         };
         let looks = [fill(&base.n), fill(&base.s), fill(&base.p), fill(&base.d)];
@@ -470,6 +476,12 @@ impl Screen {
 /// A button look with its `|` values written into it: a value in a text slot breaks into lines of at most `width`
 /// (measured in the font the slot is drawn in), any other (an icon path) goes in as it is.
 fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32) -> String {
+    fill_args_pitch(vfs, assets, o, r, look, args, width, 0.0)
+}
+
+/// [`fill_args`] with `pitch` units from line to line in wrapped text (0: the engine's own break).
+#[allow(clippy::too_many_arguments)]
+fn fill_args_pitch(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32, pitch: f32) -> String {
     let mut out = look.to_string();
     for (n, a) in args.iter().enumerate() {
         let slot = format!("%{n}");
@@ -496,7 +508,7 @@ fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, 
                         _ => lines.push(word.to_string()),
                     }
                 }
-                text = lines.join("<br>");
+                text = lines.join(&if pitch > 0.0 { format!("<br pitch={pitch}>") } else { "<br>".to_string() });
             }
             out.replace_range(at..at + slot.len(), &text);
         }
