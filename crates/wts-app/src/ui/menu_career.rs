@@ -1,7 +1,10 @@
 //! Career Selection (`/ui/profile_select.sii`, firstjob spec A 3): item 0 is the "+" tile, items 1..n the profiles
-//! (current first, then newest `save_time`), five items to a page; group 100 (New Career) or 200 (Edit, Select, Delete)
-//! follows the selection. Select makes the profile current; Delete asks first, then removes the profile folder.
+//! (current first, then newest `save_time`), five items to a page, one row of 230 x 300 tiles centered on the portal.
+//! Group 100 (New Career) or 200 (Edit, Select, Delete) follows the selection; the selected card draws its `s` state.
+//! Arrows 380 / 390 step the page with wrap; previous / next keys move the selection. Delete asks first (A 3.6), then
+//! removes the profile folder (A 3.7).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use wts_formats::vfs::Vfs;
@@ -10,8 +13,9 @@ use wts_render::overlay::Overlay;
 use wts_save::profile::Profile;
 
 use super::Assets;
+use super::msgbox;
 use super::profile_rules as rules;
-use super::screen::{Locale, Screen, Templates};
+use super::screen::{ButtonLook, Locale, Screen, Templates};
 
 const PREV: i32 = 380;
 const NEXT: i32 = 390;
@@ -20,15 +24,14 @@ const DELETE: i32 = 201;
 const EDIT: i32 = 203;
 const SELECT: i32 = 202;
 const BACK: i32 = 9001;
-/// The five card slots of a page: 9701..9705; the delete box: 9801 text, 9802 Yes, 9803 No.
-const CARD: i32 = 9701;
-const BOX_TEXT: i32 = 9801;
-const BOX_YES: i32 = 9802;
-const BOX_NO: i32 = 9803;
-/// The card portal (A 3.1): x 65..1375, y 348..688.
-const PORTAL: [f32; 4] = [65.0, 1375.0, 688.0, 348.0];
-/// Width of one card slot (`txt.profile.slot` is 230 wide).
-const SLOT_W: f32 = 230.0;
+/// The five tiles of a page: 10000..10004 (stock numbers its items 10000 + index; ours is the slot on the page).
+const CARD: i32 = 10000;
+/// The online-info row above each card (stock: 20000 + index).
+const INFO: i32 = 20000;
+/// The copy of the card inside the delete box.
+const BOX_CARD: i32 = 9810;
+/// The online-info row sits at the top of the portal, 26 units high (A 3.2.1).
+const INFO_H: f32 = 26.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -51,15 +54,24 @@ pub struct Facts {
     pub mph: bool,
 }
 
+/// A card text waiting for [`Careers::apply`]: the pictures in it load when the text is set.
+enum Pending {
+    Card { id: i32, new: bool, selected: bool, value: String },
+    Info { id: i32, icons: String, mods: String },
+    Box { values: [String; 6] },
+}
+
 pub struct Careers {
-    pub screen: Screen,
+    base: Screen,
+    boxes: Screen,
     /// The sorted list (A 3.2): the profile of item `i` is `profiles[i - 1]`.
     pub profiles: Vec<Profile>,
     /// The selected item, 0 the "+" tile.
     pub item: usize,
+    /// The page shown; the arrows change it without moving the selection (A 3.6).
+    pub page: usize,
     confirming: Option<usize>,
-    /// Card texts waiting for [`Careers::apply`] (the pictures in them load when the text is set).
-    pending: Vec<(i32, Vec<String>)>,
+    pending: Vec<Pending>,
     facts: Facts,
     words: Words,
 }
@@ -78,28 +90,67 @@ impl Careers {
     /// `current` is C (the profile the title screen has), `remembered` the name set by Select or Edit.
     #[allow(clippy::too_many_arguments)]
     pub fn new(vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, mut profiles: Vec<Profile>, current: Option<PathBuf>, remembered: Option<&str>, facts: Facts) -> anyhow::Result<Careers> {
-        let mut screen = Screen::load(vfs, "/ui/profile_select.sii", assets, locale, templates, o, r)?;
+        let mut base = Screen::load(vfs, "/ui/profile_select.sii", assets, locale, templates, o, r)?;
         rules::list_order(&mut profiles);
         rules::card_sort(&mut profiles, current.as_deref());
-        for k in 0..rules::PER_PAGE {
-            screen.add_text(vfs, assets, locale, o, r, CARD + k as i32, "txt.profile.slot", &["", "/material/ui/driver/empty", "", "", "", "FF808080"], [0.0, SLOT_W, PORTAL[2], PORTAL[3]], 40);
+        for k in 0..rules::PER_PAGE as i32 {
+            base.add_button(vfs, assets, locale, templates, o, r, CARD + k, "btn.profile.slot", "", [0.0, rules::TILE_W, rules::PORTAL[3] + rules::TILE_H, rules::PORTAL[3]], 20);
+            base.add_text(vfs, assets, locale, o, r, INFO + k, "txt.profile.online.info", &["", ""], [0.0, rules::TILE_W, rules::PORTAL[2], rules::PORTAL[2] - INFO_H], 20);
         }
-        screen.add_button(vfs, assets, locale, templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
-        screen.add_text(vfs, assets, locale, o, r, BOX_TEXT, "txt.profile.slot", &["", "", "", "", "", "FF808080"], [470.0, 970.0, 600.0, 400.0], 80);
-        screen.add_button(vfs, assets, locale, templates, o, r, BOX_YES, "btn.normal", "@@yes@@", [570.0, 700.0, 440.0, 400.0], 90);
-        screen.add_button(vfs, assets, locale, templates, o, r, BOX_NO, "btn.normal", "@@no@@", [740.0, 870.0, 440.0, 400.0], 90);
+        base.add_button(vfs, assets, locale, templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
+
+        // The delete box (A 3.6): the message box stretched to 620 x 477.5 units, the card copy, Yes and No.
+        let mut boxes = Screen::load(vfs, "/ui/message_box.sii", assets, locale, templates, o, r)?;
+        for (id, c) in [(1, [410.0, 1030.0, 690.0, 212.5]), (msgbox::TITLE, [450.0, 990.0, 682.0, 650.0]), (msgbox::CLOSE, [995.0, 1025.0, 686.0, 656.0])] {
+            if let Some(i) = boxes.item_mut(id) {
+                i.coords = c;
+            }
+        }
+        boxes.set_label(msgbox::TITLE, &locale.expand("@@confirmation_t@@"));
+        boxes.add_text(vfs, assets, locale, o, r, BOX_CARD, "txt.msgbox.profile.slot", &["", "", "", "", "", ""], [605.0, 835.0, 630.0, 250.0], 30);
+        boxes.add_button(vfs, assets, locale, templates, o, r, msgbox::YES, "btn.normal", "@@yes@@", [595.0, 695.0, 261.25, 231.25], 30);
+        boxes.add_button(vfs, assets, locale, templates, o, r, msgbox::NO, "btn.normal", "@@no@@", [745.0, 845.0, 261.25, 231.25], 30);
+
         let words = Words { level: locale.get("profile_level").unwrap_or("Level").to_string(), mi: locale.get("mi").unwrap_or("mi").to_string(), km: locale.get("km").unwrap_or("km").to_string(), sep: locale.get("dg").unwrap_or(",").to_string(), na: locale.get("na").unwrap_or("N / A").to_string(), names: facts.level_names.iter().map(|(l, n)| (*l, locale.expand(n))).collect(), remove: locale.expand("@@wanna_remove_profile@@") };
         let item = rules::initial_selection(&profiles, current.as_deref(), remembered);
-        let mut c = Careers { screen, profiles, item, confirming: None, pending: Vec::new(), facts, words };
+        let page = rules::page_of(item);
+        let mut c = Careers { base, boxes, profiles, item, page, confirming: None, pending: Vec::new(), facts, words };
         c.sync();
         Ok(c)
     }
 
+    /// The screen that is up: the delete box while it is open, else the cards.
+    pub fn screen(&self) -> &Screen {
+        if self.confirming.is_some() { &self.boxes } else { &self.base }
+    }
+
+    /// The cards under the delete box (drawn dimmed).
+    pub fn behind(&self) -> Option<&Screen> {
+        self.confirming.is_some().then_some(&self.base)
+    }
+
     /// Writes the waiting card texts into the screen; the front end calls it each frame (the card pictures load here).
-    pub fn apply(&mut self, vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) {
-        for (id, args) in std::mem::take(&mut self.pending) {
-            let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            self.screen.set_value(vfs, assets, o, r, id, &a);
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer) {
+        for p in std::mem::take(&mut self.pending) {
+            match p {
+                Pending::Card { id, new, selected, value } => {
+                    let name = if new { "btn.profile.slot.new" } else { "btn.profile.slot" };
+                    let Some(look) = templates.buttons.get(name) else { continue };
+                    // The selected card simply draws its `s` state (A 3.2.1): the normal look is the selected one.
+                    let mut shown: ButtonLook = look.clone();
+                    if selected {
+                        shown.n = shown.s.clone();
+                    }
+                    let t = Templates { buttons: HashMap::from([("card".to_string(), shown)]) };
+                    self.base.set_card(vfs, assets, locale, &t, o, r, id, "card", &value);
+                }
+                Pending::Info { id, icons, mods } => self.base.set_value(vfs, assets, o, r, id, &[&icons, &mods]),
+                Pending::Box { values } => {
+                    let v: Vec<&str> = values.iter().map(String::as_str).collect();
+                    self.boxes.set_value(vfs, assets, o, r, BOX_CARD, &v);
+                }
+            }
         }
     }
 
@@ -107,67 +158,86 @@ impl Careers {
         self.profiles.len() + 1
     }
 
-    /// The card text of profile `p` (A 3.5): name, face, "Level N", level name, distance.
-    fn card_args(&self, p: &Profile) -> [String; 6] {
+    /// The card values of profile `p` (A 3.5): name, face, "Level N", level name, distance.
+    fn card_values(&self, p: &Profile) -> [String; 5] {
         let (level, name) = if self.facts.level_xp.is_empty() {
-            (u32::MAX, self.words.na.clone())
+            (0, self.words.na.clone())
         } else {
             let (level, _) = rules::level_progress(&self.facts.level_xp, p.experience);
             (level, rules::level_name(&self.words.names, level).to_string())
         };
         let unit = if self.facts.mph { &self.words.mi } else { &self.words.km };
-        [p.name.clone(), rules::avatar(&p.face), format!("{} {level}", self.words.level), name, rules::distance_text(p.distance_km, self.facts.mph, &self.words.sep, unit), "FF808080".into()]
+        [p.name.clone(), rules::avatar(&p.face), format!("{} {level}", self.words.level), name, rules::distance_text(p.distance_km, self.facts.mph, &self.words.sep, unit)]
     }
 
     /// Re-reads the page, the groups and the arrows after the list or the selection changed (A 3.2 step 4, 3.4).
     pub fn sync(&mut self) {
         let n = self.profiles.len();
-        let page = rules::page_of(self.item);
-        let cols = rules::columns(n);
-        let col_w = (PORTAL[1] - PORTAL[0]) / cols as f32;
+        let pages = rules::pages(n);
+        self.page = self.page.min(pages.saturating_sub(1));
+        self.pending.clear();
         for k in 0..rules::PER_PAGE {
-            let item = page * rules::PER_PAGE + k;
-            let args: Option<[String; 6]> = if item == 0 { Some(["+".into(), "/material/ui/driver/empty".into(), String::new(), String::new(), String::new(), "FF808080".into()]) } else { self.profiles.get(item - 1).map(|p| self.card_args(p)) };
-            let id = CARD + k as i32;
-            if let Some(i) = self.screen.item_mut(id) {
-                i.visible = args.is_some() && k < cols;
-                let x = PORTAL[0] + col_w * k as f32 + (col_w - SLOT_W) * 0.5;
-                i.coords[0] = x;
-                i.coords[1] = x + SLOT_W;
+            let item = self.page * rules::PER_PAGE + k;
+            let shown = item < self.item_count();
+            let x = rules::tile_left(n, k);
+            for (id, bottom_top) in [(CARD + k as i32, None), (INFO + k as i32, Some(()))] {
+                if let Some(i) = self.base.item_mut(id) {
+                    i.visible = shown && (bottom_top.is_none() || item > 0);
+                    i.coords[0] = x;
+                    i.coords[1] = x + rules::TILE_W;
+                }
             }
-            if let Some(a) = args {
-                self.pending.push((id, a.to_vec()));
+            if !shown {
+                continue;
+            }
+            let selected = item == self.item;
+            if item == 0 {
+                self.pending.push(Pending::Card { id: CARD + k as i32, new: true, selected, value: String::new() });
+            } else if let Some(p) = self.profiles.get(item - 1) {
+                let v = self.card_values(p);
+                self.pending.push(Pending::Card { id: CARD + k as i32, new: false, selected, value: v.join("|") });
+                let on = |b: bool| rules::icon_color(b);
+                // The cloud (state 4, Steam cloud) is never on here: our profiles are plain folders.
+                let icon = |name: &str, c: &str| format!("<img src=/material/ui/icon/{name}.mat color={c} width=20 height=20>");
+                let icons = [icon("ico_globe", on(!p.online_user_name.is_empty())), icon("ico_cloud", on(false)), icon("ico_mod_manager", on(p.active_mods != 0))].join("<offset hshift=8>");
+                let mods = if p.active_mods != 0 { p.active_mods.to_string() } else { String::new() };
+                self.pending.push(Pending::Info { id: INFO + k as i32, icons, mods });
             }
         }
         let (new, profile, edit) = rules::groups(&self.profiles, self.item);
-        self.screen.show(CREATE, new);
-        for id in [SELECT, DELETE] {
-            self.screen.show(id, profile);
+        self.base.show(CREATE, new);
+        for id in [SELECT, DELETE, EDIT] {
+            self.base.show(id, profile);
         }
-        self.screen.show(EDIT, profile);
-        if let Some(i) = self.screen.item_mut(EDIT) {
+        if let Some(i) = self.base.item_mut(EDIT) {
             i.enabled = edit;
         }
-        let many = rules::pages(n) > 1;
         for id in [PREV, NEXT] {
-            self.screen.show(id, many);
+            self.base.show(id, pages > 1);
         }
-        let boxed = self.confirming.is_some();
-        for id in [BOX_TEXT, BOX_YES, BOX_NO] {
-            self.screen.show(id, boxed);
-        }
-        if let Some(i) = self.confirming.and_then(|i| self.profiles.get(i)) {
-            let a = self.card_args(i);
-            let q = self.words.remove.clone();
-            self.pending.push((BOX_TEXT, vec![a[0].clone(), a[1].clone(), a[2].clone(), a[3].clone(), a[4].clone(), q]));
+        if let Some(p) = self.confirming.and_then(|i| self.profiles.get(i)) {
+            let v = self.card_values(p);
+            self.pending.push(Pending::Box { values: [v[0].clone(), v[1].clone(), v[2].clone(), v[3].clone(), v[4].clone(), self.words.remove.clone()] });
         }
     }
 
-    /// Previous / next over all n + 1 items, with wrap (A 3.6 keys).
+    /// Previous / next over all n + 1 items, with wrap (A 3.6 keys); the page follows the selection.
     pub fn arrow(&mut self, dir: i32) {
+        if self.confirming.is_some() {
+            return;
+        }
         let n = self.item_count() as i32;
         self.item = (self.item as i32 + dir).rem_euclid(n) as usize;
-        self.confirming = None;
+        self.page = rules::page_of(self.item);
+        self.sync();
+    }
+
+    /// The page arrows and the wheel (A 3.6): both wrap; the selection stays.
+    pub fn page_step(&mut self, dir: i32) {
+        if self.confirming.is_some() {
+            return;
+        }
+        self.page = rules::page_step(self.page, rules::pages(self.profiles.len()), dir);
         self.sync();
     }
 
@@ -178,6 +248,7 @@ impl Careers {
             self.profiles.remove(index);
         }
         self.item = rules::after_delete(self.item, self.profiles.len());
+        self.page = rules::page_of(self.item);
         self.confirming = None;
         self.sync();
         self.profiles.is_empty()
@@ -186,8 +257,8 @@ impl Careers {
     pub fn act(&mut self, id: i32) -> Event {
         if let Some(i) = self.confirming {
             return match id {
-                BOX_YES => Event::Delete(i),
-                BOX_NO => {
+                msgbox::YES => Event::Delete(i),
+                msgbox::NO | msgbox::CLOSE | BACK => {
                     self.confirming = None;
                     self.sync();
                     Event::None
@@ -200,11 +271,11 @@ impl Careers {
             BACK => Event::Back,
             CREATE => Event::Create,
             PREV => {
-                self.arrow(-1);
+                self.page_step(-1);
                 Event::None
             }
             NEXT => {
-                self.arrow(1);
+                self.page_step(1);
                 Event::None
             }
             SELECT => sel.map_or(Event::None, Event::Select),
@@ -214,12 +285,26 @@ impl Careers {
                 self.sync();
                 Event::None
             }
-            i if (CARD..CARD + rules::PER_PAGE as i32).contains(&i) => Event::None,
+            i if (CARD..CARD + rules::PER_PAGE as i32).contains(&i) => {
+                // A click on a card selects it (A 3.2.1).
+                let item = self.page * rules::PER_PAGE + (i - CARD) as usize;
+                if item < self.item_count() {
+                    self.item = item;
+                    self.sync();
+                }
+                Event::None
+            }
             _ => Event::None,
         }
     }
 
     pub fn enter(&mut self) -> Event {
-        if self.item == 0 { self.act(CREATE) } else { self.act(SELECT) }
+        if self.confirming.is_some() {
+            Event::None
+        } else if self.item == 0 {
+            self.act(CREATE)
+        } else {
+            self.act(SELECT)
+        }
     }
 }

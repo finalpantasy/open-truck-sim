@@ -27,6 +27,7 @@ use wts_render::present::Presenter;
 use wts_render::{Camera, Options, Renderer};
 
 use super::menu_main::{self, MainAction, MainMenu};
+use super::msgbox::{self, MsgBox};
 use std::path::PathBuf;
 use wts_save::profile::Profile;
 
@@ -71,6 +72,13 @@ struct Input {
     shot: bool,
 }
 
+/// What the returning-player box (A 2.3) goes on to after Yes or No.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    Drive,
+    Load,
+}
+
 /// Which screen is up.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -98,6 +106,8 @@ pub struct FrontEnd {
     controls: Controls,
     intro: Intro,
     careers: Option<Careers>,
+    /// The returning-player box (A 2.3) over the title screen, and what Yes / No go on to.
+    returning: Option<(MsgBox, Resume)>,
     load: Option<LoadGame>,
     options: Option<OptionsPage>,
     mods: Option<ModManager>,
@@ -135,7 +145,7 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, dismissed: Default::default(), remembered: None, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         fe.profile_card(o, r);
@@ -146,9 +156,8 @@ impl FrontEnd {
     /// (the card's `%0`..`%9`, `button.sii` btn.widget.profile.launcher). No profile: no card.
     fn profile_card(&mut self, o: &mut Overlay, r: &mut Renderer) {
         use super::profile_rules as rules;
-        // A 2.4 fields 7-9: disabled is the grey the card already used; the enabled colour is not in the spec (question).
-        let off = "@@clr_txt_d@@";
-        let on = ICON_ON;
+        // A 2.4 fields 7-9: enabled FAB003, disabled 787878 (measured).
+        let (off, on) = (super::profile_rules::ICON_DISABLED, super::profile_rules::ICON_ENABLED);
         let v = match &self.current {
             // Without a profile it still shows: empty avatar, "Profile is not selected" in red, no level, bar 0.
             None => format!("/material/ui/driver/empty|@@no_profile@@|@@clr_red@@||0|0|{off}|{off}|{off}|"),
@@ -239,11 +248,11 @@ impl FrontEnd {
 
     fn current(&self) -> &Screen {
         match self.page {
-            Page::Main => &self.main.screen,
+            Page::Main => self.returning.as_ref().map_or(&self.main.screen, |(b, _)| &b.screen),
             Page::Wizard => self.wizard.screen(),
             Page::Input => self.controls.screen(),
             Page::Intro => self.intro.screen(),
-            Page::Careers => &self.careers.as_ref().expect("careers page is built").screen,
+            Page::Careers => self.careers.as_ref().expect("careers page is built").screen(),
             Page::Load => &self.load.as_ref().expect("load page is built").screen,
             Page::Options => self.options.as_ref().expect("options page is built").screen(),
             Page::Mods => &self.mods.as_ref().expect("mods page is built").screen,
@@ -265,22 +274,70 @@ impl FrontEnd {
         a
     }
 
+    /// Buttons 1002 and 1003 (A 2.3): the returning-player test first; a box when the last play was over 60 days ago,
+    /// else on at once.
+    fn start(&mut self, then: Resume, o: &mut Overlay, r: &mut Renderer) {
+        let ask = self.current.as_ref().is_some_and(|p| super::profile_rules::returning_player(p, super::profile_rules::now_us()));
+        if ask && self.returning.is_none() {
+            let title = self.locale.expand("@@returning_player_prompt_title@@");
+            let text = self.locale.expand("@@returning_player_prompt_text@@");
+            match MsgBox::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, &title, &text) {
+                Ok(b) => self.returning = Some((b, then)),
+                Err(e) => {
+                    self.log.push(format!("returning player box: {e:#}"));
+                    self.resume(then, o, r);
+                }
+            }
+        } else if !ask {
+            self.resume(then, o, r);
+        }
+    }
+
+    fn resume(&mut self, then: Resume, o: &mut Overlay, r: &mut Renderer) {
+        match then {
+            Resume::Drive => self.drive(),
+            Resume::Load => self.open_load(o, r),
+        }
+    }
+
+    /// The returning-player box buttons: Yes resets the hint progress, then on; No goes on; X closes it and stays (A 2.3).
+    fn returning_take(&mut self, id: i32, o: &mut Overlay, r: &mut Renderer) {
+        let Some((_, then)) = self.returning.as_ref().map(|(b, t)| (b, *t)) else { return };
+        match id {
+            msgbox::YES | msgbox::NO => {
+                self.returning = None;
+                if id == msgbox::YES {
+                    self.log.push("[THINT] Reset progress of all hints".into());
+                }
+                self.resume(then, o, r);
+            }
+            msgbox::CLOSE => self.returning = None,
+            _ => {}
+        }
+    }
+
     /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
     fn drive(&mut self) {
-        match &self.current {
-            Some(p) => match p.saves().first() {
-                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
-                None if !p.input_configured() => {
-                    // The first career start: the Input Wizard comes before the loading steps.
-                    self.controls.begin();
-                    self.go(Page::Input);
-                }
-                None => {
-                    self.wizard.begin_start(p);
-                    self.go(Page::Wizard);
-                }
-            },
-            None => self.new_career(),
+        let Some(p) = self.current.clone() else {
+            self.new_career();
+            return;
+        };
+        // A 2.3: the continue path writes `g_last_played_hours` = floor(now / 3600) at once.
+        let hours = super::profile_rules::hours_now(super::profile_rules::now_us());
+        if let Err(e) = p.set_cvar("g_last_played_hours", &hours.to_string()) {
+            self.log.push(format!("g_last_played_hours not saved: {e}"));
+        }
+        match p.saves().first() {
+            Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
+            None if !p.input_configured() => {
+                // The first career start: the Input Wizard comes before the loading steps.
+                self.controls.begin();
+                self.go(Page::Input);
+            }
+            None => {
+                self.wizard.begin_start(&p);
+                self.go(Page::Wizard);
+            }
         }
     }
 
@@ -330,6 +387,11 @@ impl FrontEnd {
     }
 
     fn take(&mut self, id: i32, o: &mut Overlay, r: &mut Renderer) {
+        if self.page == Page::Main && self.returning.is_some() {
+            self.returning_take(id, o, r);
+            self.selected = None;
+            return;
+        }
         match self.page {
             Page::Wizard => match self.wizard.act(id) {
                 ev => self.wizard_event(ev),
@@ -382,10 +444,10 @@ impl FrontEnd {
             }
             Page::Main => match MainMenu::act(id) {
                 Some(MainAction::Mods) => self.open_mods(o, r),
-                Some(MainAction::Drive) => self.drive(),
+                Some(MainAction::Drive) => self.start(Resume::Drive, o, r),
                 Some(MainAction::Quit) => self.outcome = Some(Outcome::Quit),
                 Some(MainAction::Careers) => self.open_careers(o, r),
-                Some(MainAction::Load) => self.open_load(o, r),
+                Some(MainAction::Load) => self.start(Resume::Load, o, r),
                 Some(MainAction::Options) => self.open_options(o, r),
                 Some(MainAction::Dismiss) => {
                     // A 2.3 button 1032: hide it for this profile name, kept for the session only.
@@ -519,7 +581,7 @@ impl FrontEnd {
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
         if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
         if let Some(c) = self.careers.as_mut() {
-            c.apply(&self.vfs, &mut self.assets, o, r);
+            c.apply(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r);
         }
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
@@ -543,6 +605,15 @@ impl FrontEnd {
                 input.clicked = false;
             }
         }
+        if self.page == Page::Careers {
+            // A 3.6: the wheel over the row steps the page (down: next), with wrap.
+            let w = std::mem::take(&mut input.wheel);
+            if let Some(c) = self.careers.as_mut() {
+                for _ in 0..w.abs() {
+                    c.page_step(w.signum());
+                }
+            }
+        }
         if self.page == Page::Mods {
             let t = std::mem::take(&mut input.text);
             if let Some(m) = self.mods.as_mut() {
@@ -558,7 +629,11 @@ impl FrontEnd {
                 _ => 9001,
             };
             match (k, self.page) {
-                (KeyCode::Escape, Page::Main) => {}
+                (KeyCode::Escape, Page::Main) => {
+                    if self.returning.is_some() {
+                        self.returning_take(msgbox::CLOSE, o, r);
+                    }
+                }
                 (KeyCode::Escape, Page::Mods) => self.mods.as_mut().map_or((), |m| m.escape()),
                 (KeyCode::Backspace, Page::Mods) => self.mods.as_mut().map_or((), |m| m.backspace()),
                 (KeyCode::Escape, Page::Intro) => {
@@ -629,6 +704,16 @@ impl FrontEnd {
         }
         if self.page == Page::Input
             && let Some(under) = self.controls.behind()
+        {
+            under.draw(o, &self.assets, fit, None, None);
+            o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
+        }
+        if self.page == Page::Main && self.returning.is_some() {
+            self.main.screen.draw(o, &self.assets, fit, None, None);
+            o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
+        }
+        if self.page == Page::Careers
+            && let Some(under) = self.careers.as_ref().and_then(|c| c.behind())
         {
             under.draw(o, &self.assets, fit, None, None);
             o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
@@ -722,9 +807,6 @@ fn clear_frame(r: &mut Renderer) -> Result<()> {
 }
 
 /// `ots menu`.
-/// Colour of an enabled globe, cloud or mods icon on the profile widget. The spec says "enabled" without naming it
-/// (question in `run/done/firstjob-lane-a.md`).
-const ICON_ON: &str = "@@clr_white@@";
 
 pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     if let Some(i) = args.iter().position(|a| a == "--inventory") {

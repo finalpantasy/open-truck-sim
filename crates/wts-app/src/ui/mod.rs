@@ -39,6 +39,7 @@ pub mod menu_garage_intro;
 pub mod results_shot;
 pub mod menu_profile;
 pub mod menu_career;
+pub mod msgbox;
 pub mod profile_rules;
 pub mod menu_load;
 pub mod menu_options;

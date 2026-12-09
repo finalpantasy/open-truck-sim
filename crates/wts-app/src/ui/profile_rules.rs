@@ -10,10 +10,10 @@ use super::menu_results::grouped;
 /// Items per Career Selection page (A 3.2 step 4).
 pub const PER_PAGE: usize = 5;
 
-/// Stock's profile list order: the folder listing runs in the reverse direction (A 4: Ee, folder 4565, before Dd, folder
-/// 4464, at the same `save_time`), so descending folder name.
+/// Stock's profile list order (A 2.2, 3.9): the folder listing, ascending folder name (NTFS). Of two profiles with the
+/// same newest `save_time` the start-up pick keeps the one whose folder sorts first (Kk `4B6B` before Ll `4C6C`).
 pub fn list_order(list: &mut [Profile]) {
-    list.sort_by(|a, b| b.dir.file_name().cmp(&a.dir.file_name()));
+    list.sort_by(|a, b| a.dir.file_name().cmp(&b.dir.file_name()));
 }
 
 /// Invalid flag or `version` >= 7 (A 2.4 "Widget height", 3.5 overlay): both times missing is the loader's invalid flag.
@@ -41,11 +41,12 @@ pub fn startup_pick(list: &[Profile], current: Option<&Path>) -> Option<usize> {
     pick
 }
 
-/// A 3.2 step 2: the current profile first, then `save_time` newest first; equal times keep list order.
+/// A 3.2 step 2: the current profile first, then `save_time` newest first. Equal times: the later folder name first (the
+/// game's sort is not stable; measured Ee `4565` before Dd `4464`, A 4).
 pub fn card_sort(list: &mut [Profile], current: Option<&Path>) {
     list.sort_by(|a, b| {
         let (ac, bc) = (current == Some(a.dir.as_path()), current == Some(b.dir.as_path()));
-        bc.cmp(&ac).then(b.save_time.cmp(&a.save_time))
+        bc.cmp(&ac).then(b.save_time.cmp(&a.save_time)).then(b.dir.file_name().cmp(&a.dir.file_name()))
     });
 }
 
@@ -81,6 +82,66 @@ pub fn pages(profiles: usize) -> usize {
 }
 pub fn page_of(item: usize) -> usize {
     item / PER_PAGE
+}
+
+/// A 3.2.1: a card tile is 230 x 300 design units, 40 apart, in one row.
+pub const TILE_W: f32 = 230.0;
+pub const TILE_H: f32 = 300.0;
+pub const TILE_GAP: f32 = 40.0;
+/// The card portal 1000 (A 3.1): x 65..1375, y 348..688. The row is centered on its center; the top and bottom stay.
+pub const PORTAL: [f32; 4] = [65.0, 1375.0, 688.0, 348.0];
+
+/// A 3.2.1: left edge of the row of `cols` tiles: (65 + 1375) / 2 - W / 2, W = cols x (230 + 40) - 40.
+pub fn row_left(cols: usize) -> f32 {
+    let w = cols as f32 * (TILE_W + TILE_GAP) - TILE_GAP;
+    (PORTAL[0] + PORTAL[1]) / 2.0 - w / 2.0
+}
+
+/// A 3.2.1: left edge of the tile in column `k` of a grid with `profiles` profiles (a later page keeps the column positions).
+pub fn tile_left(profiles: usize, k: usize) -> f32 {
+    row_left(columns(profiles)) + k as f32 * (TILE_W + TILE_GAP)
+}
+
+/// A 3.6 page arrows: `dir` +1 (390) or -1 (380); both wrap.
+pub fn page_step(page: usize, pages: usize, dir: i32) -> usize {
+    if pages == 0 {
+        return 0;
+    }
+    (page as i32 + dir).rem_euclid(pages as i32) as usize
+}
+
+/// A 2.3: sixty days in microseconds; the box needs strictly more (the game tests against 5,184,000,000,001).
+const SIXTY_DAYS_US: i64 = 5_184_000_000_000;
+
+/// A 2.3 returning-player box: `prompt` is `g_show_returning_player_prompt` (default 1), `last_hours` is
+/// `g_last_played_hours` (default -1; whole hours since 1970), `now_us` the clock in microseconds since 1970.
+/// A negative cvar counts as elapsed 0.
+pub fn returning_player_box(prompt: i64, last_hours: i64, now_us: i64) -> bool {
+    let elapsed = if last_hours < 0 { 0 } else { now_us - last_hours * 3_600_000_000 };
+    prompt != 0 && elapsed > SIXTY_DAYS_US
+}
+
+/// A 2.3: the box test for a profile, from its `config.cfg` cvars.
+pub fn returning_player(p: &Profile, now_us: i64) -> bool {
+    let get = |name: &str, default: i64| p.cvar(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(default, |v| v as i64);
+    returning_player_box(get("g_show_returning_player_prompt", 1), get("g_last_played_hours", -1), now_us)
+}
+
+/// A 2.3: the value the continue path writes into `g_last_played_hours`: floor(now / 3600).
+pub fn hours_now(now_us: i64) -> i64 {
+    now_us.div_euclid(3_600_000_000)
+}
+
+/// The clock in microseconds since 1970.
+pub fn now_us() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64)
+}
+
+/// A 2.4 fields 7-9: the icon colors (ARGB), enabled `FAB003` and disabled `787878` (measured, A 2.4).
+pub const ICON_ENABLED: &str = "FFFAB003";
+pub const ICON_DISABLED: &str = "FF787878";
+pub fn icon_color(on: bool) -> &'static str {
+    if on { ICON_ENABLED } else { ICON_DISABLED }
 }
 
 /// A 3.4: which button group shows (100 New, 200 Edit/Select/Delete) and whether Edit (203) is enabled.
@@ -165,7 +226,7 @@ mod tests {
     use super::*;
 
     fn prof(name: &str, save: i64) -> Profile {
-        Profile { dir: PathBuf::from(folder_name(name)), name: name.into(), company_name: String::new(), map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 0, save_time: save, creation_time: save, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0 }
+        Profile { dir: PathBuf::from(folder_name(name)), name: name.into(), company_name: String::new(), logo: String::new(), male: true, map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 0, save_time: save, creation_time: save, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0 }
     }
 
     /// A 5 example 1: the lone profile RW with `save_time` 1700000000 is picked.
@@ -291,5 +352,65 @@ mod tests {
     fn avatar_path() {
         assert_eq!(avatar("10"), "/material/ui/driver/10");
         assert_eq!(avatar(""), "/material/ui/driver/unknown");
+    }
+
+    /// A 2.2: Kk (folder 4B6B) and Ll (4C6C) with the same newest `save_time`: the listing is ascending folder name, so
+    /// the first one, Kk, is picked (measured "New profile selected: 'Kk'"); Career Selection puts the later folder first.
+    #[test]
+    fn tie_rule() {
+        let mut l = vec![prof("Ll", 1_796_800_000), prof("Aa", 1_796_000_000), prof("Kk", 1_796_800_000), prof("Bb", 1_796_100_000)];
+        list_order(&mut l);
+        let i = startup_pick(&l, None).unwrap();
+        assert_eq!(l[i].name, "Kk");
+        card_sort(&mut l, None);
+        let names: Vec<&str> = l.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Ll", "Kk", "Bb", "Aa"], "later folder name first on a tie");
+    }
+
+    /// A 3.2.1: columns min(n + 1, 5), row centered on the portal (center 720), tiles 270 apart; 5 columns = the portal.
+    #[test]
+    fn grid_layout() {
+        assert_eq!(row_left(5), 65.0);
+        assert_eq!(row_left(1), 720.0 - 115.0);
+        assert_eq!(row_left(3), 720.0 - 385.0);
+        assert_eq!(tile_left(2, 0), 335.0);
+        assert_eq!(tile_left(2, 2), 875.0);
+        assert_eq!(tile_left(6, 4), 65.0 + 4.0 * 270.0);
+        assert_eq!(tile_left(0, 0), 605.0);
+        // Measured at 1280 x 720 with 7 items: tiles at x 116, 332, 548, 764, 980 (x 0.8 plus the 64 px side bar of a 16:10 layout on 16:9).
+        assert_eq!((0..5).map(|k| (tile_left(6, k) * 0.8 + 64.0).round() as i32).collect::<Vec<_>>(), [116, 332, 548, 764, 980]);
+    }
+
+    /// A 3.6: the page arrows wrap in both directions.
+    #[test]
+    fn page_wrap() {
+        assert_eq!(page_step(0, 2, 1), 1);
+        assert_eq!(page_step(1, 2, 1), 0);
+        assert_eq!(page_step(0, 2, -1), 1);
+        assert_eq!(page_step(1, 3, -1), 0);
+        assert_eq!(page_step(0, 3, -1), 2);
+        assert_eq!(page_step(0, 1, 1), 0);
+    }
+
+    /// A 2.3: more than 60 days and the prompt cvar on; exactly 60 days gives no box; -1 counts as elapsed 0;
+    /// the worked example: hours 400000 against Unix 1796799231.
+    #[test]
+    fn returning_player_rule() {
+        let now = 1_796_799_231i64 * 1_000_000;
+        assert!(returning_player_box(1, 400_000, now));
+        assert!(!returning_player_box(0, 400_000, now), "prompt cvar 0");
+        assert!(!returning_player_box(1, -1, now), "a fresh profile");
+        let h = 499_000i64;
+        let exactly = h * 3_600_000_000 + 5_184_000_000_000;
+        assert!(!returning_player_box(1, h, exactly), "exactly 60 days");
+        assert!(returning_player_box(1, h, exactly + 1));
+        assert!(!returning_player_box(1, h, exactly - 1));
+        assert_eq!(hours_now(now), 499_110);
+    }
+
+    /// A 2.4 fields 7-9: orange when on, grey when off.
+    #[test]
+    fn icon_colors() {
+        assert_eq!((icon_color(true), icon_color(false)), ("FFFAB003", "FF787878"));
     }
 }

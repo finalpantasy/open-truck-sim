@@ -240,6 +240,42 @@ impl Profile {
         write_atomic(&path, text.as_bytes())
     }
 
+    /// The value of cvar `name` in this profile's `config.cfg` (`uset <name> "<value>"`; the last line wins).
+    pub fn cvar(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("config.cfg")).ok()?;
+        text.lines().rev().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
+        })
+    }
+
+    /// Sets cvar `name` in `config.cfg`: the line is replaced in place, or appended.
+    pub fn set_cvar(&self, name: &str, value: &str) -> Result<(), Error> {
+        let path = self.dir.join("config.cfg");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let line = format!("uset {name} \"{value}\"");
+        let mut found = false;
+        let mut text = String::new();
+        for l in old.lines() {
+            let mut w = l.split_whitespace();
+            if w.next() == Some("uset") && w.next() == Some(name) {
+                if !found {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                found = true;
+            } else {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        if !found {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        write_atomic(&path, text.as_bytes())
+    }
+
     /// Every profile folder under `<home>/profiles`.
 
     pub fn list(profiles: &Path) -> Vec<Profile> {
@@ -576,6 +612,20 @@ mod tests {
         assert!(!new.contains("old"));
         assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
+    }
+
+    /// A 2.3: cvars of `config.cfg` read (last wins) and set in place.
+    #[test]
+    fn cvars_read_and_set() {
+        let dir = std::env::temp_dir().join(format!("ots-cvar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Profile::create(&dir, &NewProfile { name: "Cv".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() }, 1_796_659_578).unwrap();
+        assert_eq!(p.cvar("g_last_played_hours"), None);
+        p.set_cvar("g_last_played_hours", "499110").unwrap();
+        p.set_cvar("g_last_played_hours", "499111").unwrap();
+        assert_eq!(p.cvar("g_last_played_hours").as_deref(), Some("499111"));
+        assert_eq!(p.cvar("g_input_configured").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
