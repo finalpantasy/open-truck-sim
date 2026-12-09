@@ -60,6 +60,8 @@ pub enum Event {
     Quit,
     /// The profile was written and the connectivity page is done: back to the title screen.
     Created,
+    /// The Mods button (1950 on page 1, 2950 on page 2, R18): the mod manager opens over the form.
+    Mods,
     /// Every start step is confirmed: the career starts.
     Done,
 }
@@ -107,9 +109,6 @@ const FACE_SIZE: f32 = 170.0;
 /// B R8: used only when the layout files cannot be read (the stock layout gives these numbers).
 const FACE_GAP: f32 = 4.0;
 const FACE_ROWS: usize = 3;
-/// The face on the profile card of the settings page.
-const CARD_FACE: [f32; 3] = [635.0, 544.0, 170.0];
-
 pub struct Wizard {
     pub choices: NewCareer,
     pub step: Step,
@@ -159,6 +158,11 @@ pub struct Wizard {
     /// The page a message box sits over.
     behind: Step,
     locale: Locale,
+    /// The card of the settings page (widget 2100, `txt.profile.slot`): "Level 0", the level name and the distance of a new career.
+    card_lines: [String; 3],
+    /// The card values waiting to be compiled into widget 2100 (`apply`).
+    card: [String; 7],
+    card_dirty: bool,
 }
 
 fn title_case(token: &str) -> String {
@@ -171,9 +175,12 @@ impl Wizard {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
         let load = |p: &str, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer| Screen::load(vfs, p, assets, &locale, &templates, o, r);
 
+        // A new career is level 0 with 0 distance (A 3.5.1: level from the XP table, name from `def/economy_data_xp.sii`, distance in the unit of `g_mph`; ATS default miles).
+        let names = vfs.read("/def/economy_data_xp.sii").map(|b| super::profile_rules::parse_level_names(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        let card_lines = [format!("{} 0", locale.get("profile_level").unwrap_or("Level")), locale.expand(super::profile_rules::level_name(&names, 0)), super::profile_rules::distance_text(0, true, locale.get("dg").unwrap_or(","), locale.get("mi").unwrap_or("mi"))];
         let mut create = load("/ui/profile_create.sii", assets, o, r)?;
         // The scan page and the mod manager links (the mod manager opens from the title screen).
-        create.hide_ids(&[4001, 1950, 2950, 29, 900]);
+        create.hide_ids(&[4001, 29, 900]);
         // The droplists' popup lists start closed.
         for name in ["_nameless.2fe.eff0", "_nameless._.ui.comp.list"] {
             create.show_under(name, false);
@@ -183,8 +190,8 @@ impl Wizard {
         create.add_button(vfs, assets, &locale, &templates, o, r, FEMALE_B, "btn.normal", "<img src=/material/ui/female_icon.mat>", [725.0, 830.0, 700.0, 665.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, EDIT_DRIVER_B, "btn.normal", "@@change_avatar@@", [308.0, 715.0, 67.0, 37.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, CONFIRM_B, "btn.normal", "@@confirm@@", [725.0, 1132.0, 67.0, 37.0], 30);
-        create.add_button(vfs, assets, &locale, &templates, o, r, LANGUAGE_B, "btn.normal", "en_us", [868.0, 1141.0, 229.0, 199.0], 30);
-        create.add_button(vfs, assets, &locale, &templates, o, r, MAP_B, "btn.normal", "usa", [868.0, 1141.0, 149.0, 119.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, LANGUAGE_B, "btn.normal", "@@lang_name@@", [868.0, 1141.0, 229.0, 199.0], 30);
+        create.add_button(vfs, assets, &locale, &templates, o, r, MAP_B, "btn.normal", "@@usa.mbd@@", [868.0, 1141.0, 149.0, 119.0], 30);
 
         let hq = load("/ui/hq_selection.sii", assets, o, r)?;
         let mut truck = load("/ui/truck_preference.sii", assets, o, r)?;
@@ -269,6 +276,9 @@ impl Wizard {
             truck_at,
             notice: (String::new(), String::new(), Step::Driver),
             behind: Step::Driver,
+            card_lines,
+            card: Default::default(),
+            card_dirty: false,
             locale,
         };
         w.begin_new(false);
@@ -489,10 +499,6 @@ impl Wizard {
                     let m = r[2] * 0.25;
                     o.rect(r[0] + m, r[1] + m, r[2] - 2.0 * m, r[3] - 2.0 * m, [255, 168, 0, 255]);
                 }
-                if let Some(index) = self.choices.face.and_then(|f| self.faces.ids.iter().position(|&i| i == f)) {
-                    let [x, y, s] = CARD_FACE;
-                    self.faces.draw(o, index, fit.rect([x, x + s, y, y - s]));
-                }
             }
             _ => {}
         }
@@ -504,7 +510,11 @@ impl Wizard {
         self.choices.truck = self.trucks.get(self.truck_at).cloned().unwrap_or_default();
         let name = if self.choices.name.is_empty() { self.text("enter_name_default", "Type...") } else { format!("{}_", self.choices.name) };
         self.create.set_label(NAME_TEXT, &name);
-        self.create.set_label(CARD_NAME, &self.choices.name);
+        // %5 is the square behind the picture (`FF5C5C5C`, the data of `btn.profile.slot`), %6 the alpha of the empty-slot cross (hidden under a picture).
+        let (lvl, lname, dist) = (&self.card_lines[0], &self.card_lines[1], &self.card_lines[2]);
+        let face = self.choices.face.map(|f| super::profile_rules::avatar(&f.to_string())).unwrap_or_else(|| "/material/ui/driver/empty".into());
+        self.card = [self.choices.name.clone(), face, lvl.clone(), lname.clone(), dist.clone(), "FF5C5C5C".into(), "00".into()];
+        self.card_dirty = true;
         self.hq.set_label(HQ_TEXT, &city);
         self.sync_truck_rows();
         let brand = self.trucks.get(self.truck_at).map(|t| t.split('_').next().unwrap_or("")).unwrap_or("");
@@ -531,6 +541,14 @@ impl Wizard {
         let rows = info::rows(&self.vfs, &self.locale, &stem, gallon);
         self.truck.set_args(TRUCK_TEXT, &rows.iter().map(String::as_str).collect::<Vec<_>>());
         self.rows_for = stem;
+    }
+
+    /// Compiles the waiting card values into widget 2100 (the picture is a texture, so it needs the assets).
+    pub fn apply(&mut self, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) {
+        if std::mem::take(&mut self.card_dirty) {
+            let v: Vec<&str> = self.card.iter().map(String::as_str).collect();
+            self.create.set_value(&self.vfs, assets, o, r, CARD_NAME, &v);
+        }
     }
 
     /// R44: 610 opens the brand list, 710 and the jumps close it.
@@ -662,6 +680,7 @@ impl Wizard {
                 self.choices.male = false;
                 self.refresh_strip();
             }
+            (Step::Driver, 1950) | (Step::Settings, 2950) => return Event::Mods,
             (Step::Driver, NAME_CONTINUE) => self.driver_done(),
             (Step::Settings, EDIT_DRIVER) => self.go(Step::Driver),
             (Step::Settings, CLOUD) => {

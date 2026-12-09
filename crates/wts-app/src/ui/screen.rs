@@ -51,7 +51,33 @@ impl Locale {
                 }
             }
         }
-        Locale(map)
+        let mut locale = Locale(map);
+        locale.resolve_nested();
+        locale
+    }
+
+    /// A value that is only another key (`new` = `@@profile_create_t@@`) takes that key's text; a few passes cover chains.
+    fn resolve_nested(&mut self) {
+        for _ in 0..4 {
+            let pending: Vec<(String, String)> = self.0.iter().filter(|(_, v)| v.contains("@@")).map(|(k, v)| (k.clone(), self.expand(v))).collect();
+            let mut changed = false;
+            for (k, v) in pending {
+                if self.0.get(&k) != Some(&v) {
+                    self.0.insert(k, v);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_pairs(pairs: &[(&str, &str)]) -> Locale {
+        let mut l = Locale(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        l.resolve_nested();
+        l
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -543,5 +569,27 @@ fn wrap_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, 
         }
         *template = template.replace(&slot, &lines.join("<br>"));
         a.clear();
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    /// `new` is `@@profile_create_t@@` in the game's table: the New Career button must read the title text, not the key.
+    #[test]
+    fn a_value_that_is_another_key_takes_its_text() {
+        let l = Locale::from_pairs(&[("profile_create_t", "New Career"), ("new", "@@profile_create_t@@"), ("a", "@@b@@!"), ("b", "@@profile_create_t@@")]);
+        assert_eq!(l.get("new"), Some("New Career"));
+        assert_eq!(l.get("a"), Some("New Career!"));
+        assert_eq!(l.expand("@@new@@"), "New Career");
+    }
+
+    #[test]
+    fn unknown_keys_and_colors_stay_and_loops_end() {
+        let l = Locale::from_pairs(&[("x", "@@y@@"), ("y", "@@x@@"), ("c", "@@clr_sel@@ ok"), ("lang_name", "English (United States)"), ("usa.mbd", "California")]);
+        assert_eq!(l.get("c"), Some("@@clr_sel@@ ok"));
+        assert!(l.get("x").is_some());
+        assert_eq!(l.expand("@@lang_name@@ / @@usa.mbd@@"), "English (United States) / California");
     }
 }
