@@ -325,7 +325,7 @@ fn from_slots() -> bool {
 }
 
 /// The cargo definition's own name ("Utility Poles"). The texts are read once.
-pub(super) fn cargo_title(vfs: &Vfs, token: &str) -> String {
+pub(crate) fn cargo_title(vfs: &Vfs, token: &str) -> String {
     static NAMES: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| cargo_names(vfs)).get(token).cloned().unwrap_or_else(|| crate::ui::route::cargo_name(token))
 }
