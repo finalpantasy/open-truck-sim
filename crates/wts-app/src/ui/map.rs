@@ -175,14 +175,11 @@ pub fn end_half_width(own: &RoadLook, far: Option<&RoadLook>) -> f32 {
     }
 }
 
-/// The half width a road item is drawn with: its two end widths ([`end_half_width`]) when they agree.
-///
-/// TODO(hud-complete.md 4.8, end merge): how the width runs between two different end widths is
-/// not in the spec yet (question sent to the reader 2026-12-09), so such an item keeps its own
-/// unmerged width until it is.
-pub fn item_half_width(own: &RoadLook, start: Option<&RoadLook>, end: Option<&RoadLook>) -> f32 {
-    let (a, b) = (end_half_width(own, start), end_half_width(own, end));
-    if a == b { a } else { own.half }
+/// The half widths of a road item at its start and end ([`end_half_width`]); the band runs linearly
+/// between them along the item (4.8 "End merge": linear in the curve parameter; an end with no road
+/// item beyond it keeps the item's own rule width).
+pub fn item_half_width(own: &RoadLook, start: Option<&RoadLook>, end: Option<&RoadLook>) -> [f32; 2] {
+    [end_half_width(own, start), end_half_width(own, end)]
 }
 
 /// The dash blocks of a road item's fill, as fractions of its length (4.8 "Road fill and outline
@@ -281,8 +278,8 @@ impl RoadMap {
         RoadMap { looks: road_looks(vfs, graph), ends, dashed: style.full_detail[..MINI_STEPS].iter().all(|d| *d) }
     }
 
-    /// The half width of road item `item` of look `look` ([`item_half_width`]).
-    fn half(&self, item: u32, look: u16) -> Option<f32> {
+    /// The half widths of road item `item` of look `look` at its start and end ([`item_half_width`]).
+    fn half(&self, item: u32, look: u16) -> Option<[f32; 2]> {
         let own = self.looks.get(usize::from(look))?;
         let end = self.ends.get(item as usize).copied().unwrap_or([NO_LOOK; 2]);
         let far = |i: usize| self.looks.get(usize::from(end[i]));
@@ -307,9 +304,13 @@ pub fn build_segments(graph: &Graph, roads: &RoadMap, style: &MapStyle) -> (Vec<
     (out, ranges)
 }
 
-/// Appends the thinned segments of the polyline `pts`, as it is.
-fn thin(pts: &[[f32; 2]], half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>) {
-    let mut anchor = 0;
+/// Appends the thinned segments of the polyline `pts`, as it is, its half width running linearly
+/// from `half[0]` at the first point to `half[1]` at the last by length (each segment takes the
+/// width at its middle).
+fn thin(pts: &[[f32; 2]], half: [f32; 2], color: [u8; 4], out: &mut Vec<MapSeg>) {
+    let dist = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let total: f32 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+    let (mut anchor, mut done) = (0, 0.0f32);
     while anchor + 1 < pts.len() {
         let mut end = anchor + 1;
         'grow: while end + 1 < pts.len() {
@@ -323,14 +324,17 @@ fn thin(pts: &[[f32; 2]], half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>
             }
             end += 1;
         }
-        out.push(MapSeg { a: pts[anchor], b: pts[end], half_width, color });
+        let len: f32 = pts[anchor..=end].windows(2).map(|w| dist(w[0], w[1])).sum();
+        let f = if total > 0.0 { (done + len * 0.5) / total } else { 0.0 };
+        out.push(MapSeg { a: pts[anchor], b: pts[end], half_width: half[0] + (half[1] - half[0]) * f, color });
+        done += len;
         anchor = end;
     }
 }
 
 /// Appends the dash blocks ([`dash_blocks`]) of the polyline `line`, each thinned, built in `piece`.
 /// The blocks are fractions of the polyline's length, so on a curve they follow the curve.
-fn dashed(line: &[[f32; 2]], dashes: bool, half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>, piece: &mut Vec<[f32; 2]>) {
+fn dashed(line: &[[f32; 2]], dashes: bool, half: [f32; 2], color: [u8; 4], out: &mut Vec<MapSeg>, piece: &mut Vec<[f32; 2]>) {
     if line.len() < 2 {
         return;
     }
@@ -357,7 +361,8 @@ fn dashed(line: &[[f32; 2]], dashes: bool, half_width: f32, color: [u8; 4], out:
             piece.push(line[i]);
         }
         piece.push(point(i, acc, d1));
-        thin(piece, half_width, color, out);
+        let at = |t: f32| half[0] + (half[1] - half[0]) * t;
+        thin(piece, [at(t0), at(t1)], color, out);
     }
 }
 
@@ -385,7 +390,9 @@ pub fn item_segments(graph: &Graph, roads: &RoadMap, e: u32, color: [u8; 4], out
         return;
     }
     let lanes = info.map_or(1, |l| u32::from(l.lanes_left) + u32::from(l.lanes_right));
-    let half = roads.half(edge.item, edge.def).unwrap_or_else(|| road_half_width(lanes, None, None));
+    let half = roads.half(edge.item, edge.def).unwrap_or_else(|| [road_half_width(lanes, None, None); 2]);
+    // The points of a REVERSE lane run from the item's end node to its start node.
+    let half = if reverse { [half[1], half[0]] } else { half };
     let to_node = look.map_or(0.0, |l| if reverse { l.to_node_left } else { l.to_node_right });
     let mirror = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
     // The node line in `scratch`; `pts` then holds one dash block at a time.
@@ -925,9 +932,9 @@ mod minimap_tests {
         assert_eq!(end_half_width(&look(1, 0.0), None), 6.75);
         // Both ends agree: that width. The test road: us_tmpla33 between two us_tmpla33.
         let a33 = look(4, 4.5);
-        assert_eq!(item_half_width(&a33, Some(&a33), Some(&a33)), 22.5);
+        assert_eq!(item_half_width(&a33, Some(&a33), Some(&a33)), [22.5; 2]);
         // Ends that differ: the spec does not say how the width runs between them yet; own width.
-        assert_eq!(item_half_width(&look(4, 5.5), Some(&look(4, 5.5)), Some(&look(4, 10.0))), 23.5);
+        assert_eq!(item_half_width(&look(4, 5.5), Some(&look(4, 5.5)), Some(&look(4, 10.0))), [23.5, 28.0]);
     }
 
     #[test]
@@ -950,8 +957,20 @@ mod minimap_tests {
     #[test]
     fn s4_8_a_straight_item_is_cut_into_its_dash_blocks() {
         let (mut out, mut piece) = (Vec::new(), Vec::new());
-        dashed(&[[0.0, 0.0], [200.0, 0.0], [510.66, 0.0]], true, 22.5, [0; 4], &mut out, &mut piece);
+        dashed(&[[0.0, 0.0], [200.0, 0.0], [510.66, 0.0]], true, [22.5; 2], [0; 4], &mut out, &mut piece);
         assert_eq!(out.len(), 14, "{:?}", out.iter().map(|s| (s.a[0], s.b[0])).collect::<Vec<_>>());
         assert!((out[0].b[0] - 9.82).abs() < 0.01 && (out[1].a[0] - 29.46).abs() < 0.01 && (out[13].a[0] - 500.84).abs() < 0.01);
+    }
+
+    #[test]
+    fn s4_8_width_runs_linearly_between_the_end_widths() {
+        // 22.5 at the start, 28 at the end (4.8 end merge, linear along the item): each block takes
+        // the width at its middle, so the middle block of a 400 m item (n 10) is at 200 m, 25.25.
+        let (mut out, mut piece) = (Vec::new(), Vec::new());
+        dashed(&[[0.0, 0.0], [400.0, 0.0]], true, [22.5, 28.0], [0; 4], &mut out, &mut piece);
+        assert_eq!(out.len(), 11);
+        assert!((out[0].half_width - (22.5 + 5.5 * 5.0 / 400.0)).abs() < 1e-4, "{}", out[0].half_width);
+        assert!((out[5].half_width - 25.25).abs() < 1e-4, "{}", out[5].half_width);
+        assert!((out[10].half_width - (28.0 - 5.5 * 5.0 / 400.0)).abs() < 1e-4, "{}", out[10].half_width);
     }
 }
