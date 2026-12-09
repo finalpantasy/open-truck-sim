@@ -12,6 +12,7 @@ use super::Assets;
 use super::screen::{Locale, Screen, Templates};
 
 const BACK: i32 = 20;
+const INSTRUCTION: i32 = 10600;
 const SKIP: i32 = 10010;
 const KEYBOARD: i32 = 10100;
 const MOUSE: i32 = 10110;
@@ -113,7 +114,12 @@ pub struct Controls {
 impl Controls {
     pub fn new(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Controls> {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let screen = Screen::load(vfs, "/ui/options/input_wizard.sii", assets, &locale, &templates, o, r)?;
+        let mut screen = Screen::load(vfs, "/ui/options/input_wizard.sii", assets, &locale, &templates, o, r)?;
+        // The two instruction lines carry markup (`<br>`, `<color>`) in their value, so they go into the template before it is compiled.
+        if let Some(i) = screen.items.iter_mut().find(|i| i.name == "_nameless.21b.ee40") {
+            i.id = INSTRUCTION;
+        }
+        screen.set_value(vfs, assets, o, r, INSTRUCTION, &[&locale.expand("@@wiz_control_steam_instruction@@")]);
         let mut boxes = Screen::load(vfs, "/ui/message_box.sii", assets, &locale, &templates, o, r)?;
         boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
@@ -160,13 +166,11 @@ impl Controls {
             self.screen.show(30500, false);
             self.screen.show(30501, false);
         }
-        // The Steam Input instruction under the method buttons: only shown with Steam running.
-        for i in self.screen.items.iter_mut().filter(|i| i.name == "_nameless.21b.ee40") {
-            i.visible = false;
-        }
+        // The instruction lines under the heading (`wiz_control_steam_instruction`, widget id 0 of the method group) are part of
+        // the page the stock run shows (side-by-side z2); the script gives no condition for them.
         self.screen.show(10500, false);
         self.screen.show(10501, false);
-        self.screen.show(BACK, page != Page::Method);
+        self.screen.show(BACK, true); // B6.2: stock page 10000 lists Back and Skip wizard
         self.screen.show(SKIP, page != Page::Done);
         let text = |k: &str, d: &str| self.locale.get(k).unwrap_or(d).to_string();
         let (title, body) = (text("cancel_wizard_t", "CONFIRMATION"), text("cancel_wizard", "Do you want to cancel the input wizard?"));
@@ -236,7 +240,7 @@ impl Controls {
                 Page::Gearbox if self.mode != MODE_CONTROLLER => self.show(Page::Method),
                 Page::Gearbox => self.show(Page::Type),
                 Page::Layout => self.show(Page::Gearbox),
-                Page::Method => {}
+                Page::Method => return Event::Cancel, // R32: forced wizard, the shared screen handler (assumed: back to the title)
             },
             _ => {}
         }
