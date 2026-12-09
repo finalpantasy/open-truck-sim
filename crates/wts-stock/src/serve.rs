@@ -505,6 +505,14 @@ impl Server {
     }
 
     fn restart(&mut self, why: &str) -> Result<()> {
+        self.restart_on(why, None)
+    }
+
+    /// [`Server::restart`] on `next` (a `load`'s profile and slot) when given. `next` becomes
+    /// the kept save only once its import succeeds: a load whose import fails leaves the old
+    /// save, so the next restart still works (12-09: a failed import was kept and every later
+    /// restart failed for 25 minutes).
+    fn restart_on(&mut self, why: &str, next: Option<(String, String)>) -> Result<()> {
         self.note(&format!("restart: {why}"));
         self.stop_game();
         self.up_since = None;
@@ -517,10 +525,11 @@ impl Server {
         // Every start is a fresh import of the current save: Continue then has exactly one save to
         // load (restarts on a used home sat at the menu for minutes, 12-08).
         // Files of a game that just died can stay locked for a while (os error 32, 12-08): retry.
-        let mut r = Ok(());
-        if let Some((from, slot)) = self.save.clone() {
+        let home = self.home.display().to_string();
+        let r = import_then_keep(&mut self.save, next, |from, slot| {
+            let mut r = Ok(());
             for attempt in 0..6 {
-                r = crate::cmd_import(&Args::parse(&["import".to_string(), from.clone(), "--slot".into(), slot.clone(), "--home".into(), self.home.display().to_string()])).map(drop);
+                r = crate::cmd_import(&Args::parse(&["import".to_string(), from.to_string(), "--slot".into(), slot.to_string(), "--home".into(), home.clone()])).map(drop);
                 if r.is_ok() {
                     break;
                 }
@@ -528,7 +537,8 @@ impl Server {
                     std::thread::sleep(Duration::from_secs(10));
                 }
             }
-        }
+            r
+        });
         let r = r.and_then(|()| self.game.up());
         if r.is_err() {
             if let Ok(v) = self.game.call(&["screenshot"]) {
@@ -709,10 +719,22 @@ fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Resu
     // Checked before `sv.save` changes: every later restart imports that slot again.
     let src_slot = resolve_slot(&src_profile, &read_manifest(&src_profile), slot)?;
     let _ = left;
-    sv.save = Some((src_profile.display().to_string(), src_slot.clone()));
-    sv.restart(&format!("load {slot}"))?;
+    // `sv.save` switches only once the import succeeds (see [`import_then_keep`]).
+    sv.restart_on(&format!("load {slot}"), Some((src_profile.display().to_string(), src_slot.clone())))?;
     let s = sv.game.state()?;
     Ok(json!({ "how": "restart on a fresh import", "from": src_profile.display().to_string(), "slot": src_slot, "position": s.get("position"), "seconds": t0.elapsed().as_secs_f64() }))
+}
+
+/// Imports `next`, else the kept save, with `import(from, slot)`; `next` replaces the kept save
+/// only when its import succeeded.
+fn import_then_keep(kept: &mut Option<(String, String)>, next: Option<(String, String)>, mut import: impl FnMut(&str, &str) -> Result<()>) -> Result<()> {
+    if let Some((from, slot)) = next.as_ref().or(kept.as_ref()) {
+        import(from, slot)?;
+    }
+    if next.is_some() {
+        *kept = next;
+    }
+    Ok(())
 }
 
 /// The numbered save slot a `load` step names: a slot number that exists in the profile, or a
@@ -943,6 +965,23 @@ mod tests {
         assert_eq!(s.steps[2].2, Step::Console("g_gps_debug_next_search 1".into()));
         assert_eq!(s.steps[4].2, Step::Log { secs: 10.0, hz: 5.0, names: vec!["truck.speed".into(), "game.time".into()], out: Some("speed.tsv".into()) });
         assert_eq!(s.steps[5].2, Step::LogLines { pats: vec!["gps".into(), "route".into()], max: 50 });
+    }
+
+    #[test]
+    fn a_load_is_kept_only_after_its_import_succeeds() {
+        let old = Some(("A:/old".to_string(), "4".to_string()));
+        let new = Some(("A:/new".to_string(), "1".to_string()));
+        let mut kept = old.clone();
+        let mut seen = vec![];
+        // The new profile fails to import: the old save stays for the next restart.
+        assert!(import_then_keep(&mut kept, new.clone(), |f, _| { seen.push(f.to_string()); bail!("os error 123") }).is_err());
+        assert_eq!(kept, old);
+        // A plain restart imports the kept save.
+        import_then_keep(&mut kept, None, |f, _| { seen.push(f.to_string()); Ok(()) }).unwrap();
+        assert_eq!(seen, ["A:/new", "A:/old"]);
+        // The new profile imports: it becomes the kept save.
+        import_then_keep(&mut kept, new.clone(), |_, _| Ok(())).unwrap();
+        assert_eq!(kept, new);
     }
 
     #[test]
