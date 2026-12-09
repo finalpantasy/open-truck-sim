@@ -123,7 +123,8 @@ impl Careers {
         }
         for k in 0..SLOTS {
             let x = slot_left(k);
-            base.add_button(vfs, assets, locale, templates, o, r, SLOT + k as i32, "btn.page", "", [x, x + SLOT_W, ROW_TOP, ROW_BOTTOM], 20);
+            let pt = page_templates(templates, false);
+            base.add_button(vfs, assets, locale, &pt, o, r, SLOT + k as i32, "btn.page", "", [x, x + SLOT_W, ROW_TOP, ROW_BOTTOM], 20);
         }
         base.add_button(vfs, assets, locale, templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
 
@@ -175,12 +176,7 @@ impl Careers {
                 }
                 Pending::Page { id, current } => {
                     let Some(look) = templates.buttons.get("btn.page") else { continue };
-                    let mut shown: ButtonLook = look.clone();
-                    if current {
-                        // The current page is the orange one (B4810C measured = the `clr_page_p` look; the data is ABGR).
-                        shown.n = shown.p.clone();
-                    }
-                    let t = Templates { buttons: HashMap::from([("page".to_string(), shown)]) };
+                    let t = Templates { buttons: HashMap::from([("page".to_string(), page_look(look, current))]) };
                     self.base.set_card(vfs, assets, locale, &t, o, r, id, "page", "");
                 }
                 Pending::Info { id, icons, mods } => self.base.set_value(vfs, assets, o, r, id, &[&icons, &mods]),
@@ -387,5 +383,50 @@ mod tests {
         assert_eq!(first_slot(19), 0);
         assert_eq!(slot_left(0), 541.0);
         assert_eq!(slot_left(18) + SLOT_W, 899.0);
+    }
+}
+
+/// Square colors (A 3.6, measured; `AABBGGRR`): other page 3B454D, hovered 4B5963; current page B4810C, hovered AB7B1C; disabled opaque 2F2F2F.
+const PAGE_OTHER: (&str, &str) = ("FF4D453B", "FF63594B");
+const PAGE_CURRENT: (&str, &str) = ("FF0C81B4", "FF1C7BAB");
+const PAGE_DISABLED: &str = "FF2F2F2F";
+
+/// The page square look `base` with the A 3.6 colors for a current or other page.
+fn page_look(base: &ButtonLook, current: bool) -> ButtonLook {
+    let (n, s) = if current { PAGE_CURRENT } else { PAGE_OTHER };
+    ButtonLook { n: recolor(&base.n, n), s: recolor(&base.s, s), s2: recolor(&base.s2, s), p: recolor(&base.p, s), d: recolor(&base.d, PAGE_DISABLED) }
+}
+
+/// A template set holding the page square look under "btn.page".
+fn page_templates(templates: &Templates, current: bool) -> Templates {
+    let look = templates.buttons.get("btn.page").map(|b| page_look(b, current)).unwrap_or_default();
+    Templates { buttons: HashMap::from([("btn.page".to_string(), look)]) }
+}
+
+/// Sets the color of the first `<img` in `markup` to `color`, adding the attribute when the picture has none.
+fn recolor(markup: &str, color: &str) -> String {
+    let Some(at) = markup.find("<img") else { return markup.to_string() };
+    let end = markup[at..].find('>').map_or(markup.len(), |e| at + e);
+    let tag = &markup[at..end];
+    match tag.find("color=") {
+        Some(c) => {
+            let v = at + c + 6;
+            let stop = markup[v..end].find(' ').map_or(end, |s| v + s);
+            format!("{}{color}{}", &markup[..v], &markup[stop..])
+        }
+        None => format!("{} color={color}{}", &markup[..end], &markup[end..]),
+    }
+}
+
+#[cfg(test)]
+mod page_color_tests {
+    use super::*;
+
+    /// A 3.6: the square's picture takes the measured color, with or without one in the data.
+    #[test]
+    fn recolor_sets_or_adds_the_picture_color() {
+        assert_eq!(recolor("<img src=/a.mat color=@@clr_page_n@@ xscale=stretch>", "FF2F2F2F"), "<img src=/a.mat color=FF2F2F2F xscale=stretch>");
+        assert_eq!(recolor("<img src=/a.mat>", "FF2F2F2F"), "<img src=/a.mat color=FF2F2F2F>");
+        assert_eq!(recolor("<img src=/a.mat color=@@x@@>", "FF2F2F2F"), "<img src=/a.mat color=FF2F2F2F>");
     }
 }
