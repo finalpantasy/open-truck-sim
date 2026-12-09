@@ -720,6 +720,29 @@ impl GameSave {
         self.has(player, "flags").then(|| self.int(player, "flags").ok()).flatten()
     }
 
+    /// D R4, D-07: the sum of every `count_per_dock` entry of every unit that has the field (the
+    /// `generic`, `undamaged` and `clean` transport counters of `game_progress`). 0 on a new career.
+    pub fn transports_total(&self) -> u64 {
+        let mut sum = 0u64;
+        for b in &self.doc.blocks {
+            let Block::Unit(u) = b else { continue };
+            let Some(i) = self.field_index(u.struct_id, "count_per_dock") else { continue };
+            sum += match &u.values[i] {
+                Value::U32Arr(a) => a.iter().map(|&x| u64::from(x)).sum(),
+                Value::I32Arr(a) => a.iter().map(|&x| x.max(0) as u64).sum(),
+                Value::U16Arr(a) => a.iter().map(|&x| u64::from(x)).sum(),
+                Value::U32(x) => u64::from(*x),
+                _ => 0,
+            };
+        }
+        sum
+    }
+
+    /// D R4: `player.flags` bit 3 (first job done) is clear. A save with no flags field counts as clear.
+    pub fn first_job_open(&self) -> bool {
+        self.player_flags().is_none_or(|f| f & 8 == 0)
+    }
+
     /// Sets `economy.stored_camera_mode`, the live camera when the save is written (save-delivery.md
     /// 10.2: 2 interior, 1 chase). Left as is when the save has no such field.
     pub fn set_camera_mode(&mut self, mode: u32) -> Result<(), Error> {

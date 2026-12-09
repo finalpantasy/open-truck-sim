@@ -617,6 +617,51 @@ pub fn snapshot(
     }
 }
 
+/// DELTA row 34: the `autosave_job` of a first job picked outside the menus (a load with no job, D R7a) is due once, before
+/// the job exists (D R20 step 2). The menu path writes it at Truck Preference Yes (`career_saves::truck_yes`).
+static JOB_SAVE_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn want_job_save() {
+    JOB_SAVE_DUE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True once after [`want_job_save`]: the caller then hands a state with no job to [`SaveHook::spawn_autosave`] with [`StockSlot::Job`].
+pub fn take_job_save() -> bool {
+    JOB_SAVE_DUE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The profile's brand when a loaded save had no truck of its own (DELTA row 33), set by [`load_stock`], taken once.
+static BRAND_FALLBACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The brand [`load_stock`] fell back to, once: `play` resolves it through `truck_desktop/<brand>.sii` (it has the Vfs).
+pub fn take_brand_fallback() -> Option<String> {
+    BRAND_FALLBACK.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// What the first-job event reads from a stock profile and its save slot (firstjob-complete D R3-R4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileFacts {
+    pub hq_city: String,
+    pub brand: String,
+    pub truck_job: bool,
+    pub bit3: bool,
+    pub transports: u64,
+}
+
+/// Reads [`ProfileFacts`] from `dir` and `slot`; `None` when the profile or the slot cannot be read.
+pub fn profile_facts(dir: &Path, slot: &str) -> Option<ProfileFacts> {
+    let profile = wts_save::profile::Profile::open(dir).ok()?;
+    let game = profile.load_game(slot).ok()?;
+    let player = game.first("player").ok()?;
+    Some(ProfileFacts {
+        hq_city: game.text(player, "hq_city").unwrap_or_default().trim_matches('"').to_string(),
+        brand: profile.brand.clone(),
+        truck_job: game.id(player, "current_job").ok().flatten().is_some(),
+        bit3: !game.first_job_open(),
+        transports: game.transports_total(),
+    })
+}
+
 /// Reads a stock profile's save slot (via `wts-save`) into the state `ots play` starts from:
 /// truck model and pose, trailer and coupling, job destination, time of day. The truck starts
 /// idling in D (see the comment on `gear`).
@@ -635,7 +680,13 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         .and_then(|p| p.strip_prefix("/def/vehicle/truck/")?.strip_suffix("/data.sii"))
         .map(str::to_string)
         // After a quick job the company truck has left: the profile's preferred truck.
-        .or_else(|| (!profile.brand.is_empty()).then(|| profile.brand.replacen('_', ".", 1)))
+        .or_else(|| {
+            (!profile.brand.is_empty()).then(|| {
+                // DELTA row 33: `play` resolves the brand through truck_desktop (it has a Vfs); this string swap is the fallback.
+                *BRAND_FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = Some(profile.brand.clone());
+                profile.brand.replacen('_', ".", 1)
+            })
+        })
         .unwrap_or_else(|| "kenworth.w900".into());
     let cargo_kg = s.job.as_ref().map_or(0.0, |j| j.cargo_mass_kg);
     println!(

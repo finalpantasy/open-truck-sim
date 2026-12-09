@@ -582,7 +582,11 @@ impl App {
             Act::ViewNext => self.view_key = Some(0),
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
-            Act::JobList => drop(job_menu::key(KeyCode::KeyJ)),
+            Act::JobList => {
+                if !job_menu::key(KeyCode::KeyJ) && crate::first_gate::open() {
+                    crate::hud::notice(crate::first_gate::TUTORIAL_LOCK_TEXT); // row 36: the jobs menu is locked during the first job
+                }
+            }
             Act::Signal(k) => crate::truck_lights::key(k),
             Act::Cruise => crate::cruise::key(),
             Act::CruiseStep(up) => crate::cruise::step(up),
@@ -988,6 +992,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
     let first_job = args.iter().any(|a| a == "--first-job"); // econ hook: a new career's money is booked
+    let career_menu = args.iter().any(|a| a == "--career"); // first job hook: the menus wrote the career's saves (Truck Preference Yes)
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
@@ -1039,6 +1044,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::hud_stock::feed::profile_units(&args); // HUD hook: g_mph of the profile's config.cfg
     let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
     if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
+    let truck_arg_given = truck_arg.is_some();
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
     let with_trailer = with_trailer_flag || save_hook.loaded.as_ref().is_some_and(|s| s.trailer.is_some());
     let cargo_kg = cargo_kg_arg.unwrap_or_else(|| save_hook.loaded.as_ref().and_then(|s| s.trailer.as_ref()).map_or(0.0, |t| t.cargo_kg));
@@ -1169,6 +1175,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         None => truck_name,
     };
+    // first job hook (first_gate.rs, row 33): a profile whose save has no truck of its own drives its brand: the truck folder of
+    // `truck_desktop/<brand>.sii` and that file as the preset, not a string swap of the brand.
+    let truck_name = match crate::save::take_brand_fallback().and_then(|b| crate::career_hook::desktop_truck(&vfs, &b)) {
+        Some((_, _)) if truck_arg_given => truck_name,
+        Some((truck, file)) => {
+            if teaser.preset.is_none() {
+                teaser.preset = Some(file);
+            }
+            truck
+        }
+        None => truck_name,
+    };
     let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
     let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
     let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };
@@ -1203,6 +1221,37 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
     }
+    // first job hook (first_gate.rs, rows 31 and 34): the stock "first job" event, asked once at launch (our first job is built
+    // before the world is up). A new career's `--first-job` and a load with no job and bit 3 clear (D R7a) both pass it.
+    let job_args = {
+        use crate::first_gate::{self, Facts, Step};
+        let read = save_hook.stock.as_ref().and_then(|(d, slot)| crate::save::profile_facts(d, slot));
+        let facts = |city: &str, f: &crate::save::ProfileFacts| Facts { career_game: true, transition: false, economy: econ_on, hq_city: city.to_string(), hq_missing: false, brand: f.brand.clone(), truck_job: f.truck_job, bit3: f.bit3, transports: f.transports };
+        let wall_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
+        match (job_args, read) {
+            (Some(a), Some(f)) if a.is_first() => match first_gate::step(&facts(a.city(), &f)) {
+                Step::Remove => {
+                    println!("first job: event removed (a job exists, bit 3 is set or a delivery is counted): no first job");
+                    None
+                }
+                s => {
+                    if s == Step::Wait {
+                        println!("first job: event not ready (HQ, brand or economy missing); --first-job forces it");
+                    }
+                    if !career_menu {
+                        crate::save::want_job_save();
+                    }
+                    Some(a)
+                }
+            },
+            (None, Some(f)) if econ_on && save_hook.loaded.is_some() && first_gate::step(&facts(&f.hq_city, &f)) == Step::Run => {
+                println!("first job: a save with no job and bit 3 clear: the selection runs (D R7a)");
+                crate::save::want_job_save();
+                Some(freight::Args::first_job(&f.hq_city, wall_seed))
+            }
+            (a, _) => a,
+        }
+    };
     // Freight hook 3 of 7: the job's offer and route search; the truck starts with the loaded trailer in the source's pick-up place.
     let (job_args, job_from_save) = match job_args {
         Some(a) => (Some(a), false),
@@ -1213,7 +1262,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced
     crate::career_hook::begin(&vfs, &jobs, &c.map, |hq| cities.iter().find(|x| x.name == hq).map(|x| x.position)); // career hook: the HQ garage lookup
-    let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
+    let first_picked = job_args.as_ref().is_some_and(|a| a.is_first());
+    let mut job = match job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose() {
+        Ok(j) => j,
+        // first job hook (D R23-R24): an empty pool or a failed take logs and runs the console command `quit`.
+        Err(e) if e.is::<freight::FirstJobQuit>() => {
+            println!("quit");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    crate::first_gate::set_open(first_picked && job.is_some()); // the no_cancel_first_job guard applies until the first delivery
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
     if let Some(j) = job.as_mut() {
         if job_from_save {
@@ -1799,11 +1858,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         last = cur;
         last_resume = rs;
         (last_tcur, last_coupled) = (tcur, coupled);
+        if crate::first_gate::open() && job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered) {
+            crate::first_gate::set_open(false); // the first delivery sets player.flags bit 3: the guard lifts
+        }
         if crate::career_hook::cinematic() { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
             app.quick_save = false;
         } else if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+        } else if crate::save::take_job_save() { // first job hook (row 34): `autosave_job` before the job exists, D R20 step 2
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), None), crate::save::StockSlot::Job);
         } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_drive_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));

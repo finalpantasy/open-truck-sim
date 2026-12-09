@@ -1,7 +1,7 @@
 //! The game intro boxes in the world (`ui/menu_intro.rs`), behind `--intro`: after the load the four boxes
 //! of `intro_1` .. `intro_4` show over the world, the first job's cargo, company and city fill the fourth,
-//! and the driving keys are held back until the last box is taken (Enter or the button) or Escape ends them
-//! all (`new-game.md` 10.9). When they end, [`finished`] is true: the save writer sets `player.flags` bit 2.
+//! and the driving keys are held back until the last page is taken (Enter or the button) or Escape or the X closes
+//! the box (firstjob-complete C 2.1 step 15a-15c): page 1 shows 2.0 s after the box is created, and no timer ever closes it. When they end, [`finished`] is true: the save writer sets `player.flags` bit 2.
 //! It plays whatever `g_cutscenes` says: only the camera part of the stock cutscene is skipped here.
 //!
 //! Hooks in `play.rs`: `want`, `frame` (drawn with the HUD overlay), `key` and `event` (window events).
@@ -30,6 +30,7 @@ struct Boxes {
 }
 
 static STATE: Mutex<Option<Boxes>> = Mutex::new(None);
+static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// `--intro` was given: the boxes open as soon as the first job's card is known.
 pub fn want(on: bool) {
@@ -75,6 +76,14 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
         ACTIVE.store(true, Ordering::Relaxed);
     }
     let Some(b) = state.as_mut() else { return };
+    // C 2.1 step 15a-15c: the box exists at once, page 1 shows 2.0 s later, and nothing ever advances it by time.
+    let now = std::time::Instant::now();
+    if let Ok(mut last) = LAST.lock() {
+        b.intro.tick(last.replace(now).map_or(0.0, |l| now.duration_since(l).as_secs_f64().min(0.25)));
+    }
+    if !b.intro.visible() {
+        return;
+    }
     let fit = Fit::new((window.0 as f32, window.1 as f32));
     let (cursor, click) = {
         let Ok(mut p) = POINTER.lock() else { return };
@@ -99,7 +108,7 @@ fn end(state: &mut Option<Boxes>) {
     WANT.store(false, Ordering::Relaxed);
 }
 
-/// A key press while the boxes are up: Enter takes the box, Escape ends them all. True when taken.
+/// A key press while the boxes are up: Enter or numpad Enter (0.1 s repeat guard) takes the page, Escape ends the box. True when taken.
 pub fn key(code: KeyCode) -> bool {
     if !active() {
         return false;
