@@ -42,6 +42,7 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
+mod career_saves;
 mod census;
 mod econ; // lane B1: ots econ SAVE
 mod effect_cov;

@@ -1,0 +1,291 @@
+//! The saves a new career writes before the first job, in stock's order (`firstjob-complete.md` C 2.1 and C 5.1-5.3):
+//! the career load finish, HQ Confirm, Truck Preference Yes, then the `autosave_job` of the first-job pick. The menus
+//! (`ui/menu_profile.rs`) call these through the `begin`, `hq_confirm` and `truck_yes` hooks; nothing here draws.
+//!
+//! | step | files written, in order |
+//! |---|---|
+//! | career load finish (C 5.1 rows 5-7) | `profile.bak.sii` (keep-time save), slot `autosave` (`info.sii`, `game.sii`), `profile.sii` |
+//! | HQ Confirm (row 8) | slot `autosave`, `profile.sii` |
+//! | Truck Preference Yes (row 9) | `profile.sii` (brand, by the menu), slot `autosave`, then slot `autosave_job` (row 10) |
+
+use anyhow::{Context, Result};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use wts_economy::access::{Access, OwnVehicles};
+use wts_economy::newgame::{build_driver_pool, face_index};
+use wts_formats::vfs::Vfs;
+use wts_save::first::{self, AiDriver, CareerStart, GARAGE_ORDER};
+use wts_save::game::Placement;
+use wts_save::profile::Profile;
+
+/// What every save of a career's start needs: the install's initial-save values and the driver pool.
+#[derive(Clone, Debug)]
+pub struct Career {
+    pub profile: Profile,
+    /// `bank.money_account` of the initial save.
+    pub money: i64,
+    /// The initial save's 30 locked screens.
+    pub initial_locks: Vec<String>,
+    /// The AI driver pool, built once at the career load (C 2.1 step 6) and kept for every later save.
+    pub pool: Vec<AiDriver>,
+}
+
+/// The index `N` of every `name[N]` entry of a `driver_names.sii`.
+pub fn name_indexes(text: &str) -> Vec<u32> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("name[")?.split_once("]:")?.0.parse().ok()).collect()
+}
+
+/// Stock's time seed (C-49, R37): SHA-1 of the Unix time as 4 little-endian bytes, the first 4 digest bytes read
+/// little-endian.
+pub fn time_seed(unix_s: u32) -> u32 {
+    use sha1::Digest;
+    let d = sha1::Sha1::digest(unix_s.to_le_bytes());
+    u32::from_le_bytes([d[0], d[1], d[2], d[3]])
+}
+
+/// The pool of a career created at `unix_s`: the economy's MT19937 seeded from the time. The seed is not saved, so no
+/// order has to match stock bit for bit.
+pub fn driver_pool(names: &[u32], face: u32, level_xp: &[u32], unix_s: u32) -> Vec<AiDriver> {
+    let mut mt = wts_freight::mt::Mt::new(time_seed(unix_s));
+    build_driver_pool(names, face, level_xp, || mt.next())
+}
+
+/// The locked screens after the load-time refresh (C 2.7): the initial 30 plus 6 (a new career owns no bus, car or
+/// trailer). The two mode screens come with the first desktop, not here.
+pub fn locked_after_load(initial: &[String]) -> Vec<String> {
+    let mut a = Access::from_saved(initial);
+    a.on_load(OwnVehicles::default());
+    a.saved().to_vec()
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Career {
+    /// Reads the install's initial save (`/def/initial_save/normal/`), the driver names and `level_xp`, and builds the
+    /// pool at `unix_s`.
+    pub fn new(vfs: &Vfs, profile: Profile, unix_s: u64) -> Result<Career> {
+        let text = |p: &str| vfs.read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).with_context(|| format!("new career: {p}"));
+        let (money, initial_locks) = first::initial_values(&text("def/initial_save/normal/game.sii")?, &text("def/initial_save/normal/locked_screens.sui")?);
+        let money = money.context("new career: no money_account in the initial save")?;
+        let names = name_indexes(&text("locale/en_gb/driver_names.sii")?);
+        let level_xp = wts_economy::defs::EconomyDefs::load(vfs).level_xp;
+        let pool = driver_pool(&names, face_index(&profile.face), &level_xp, unix_s as u32);
+        Ok(Career { profile, money, initial_locks, pool })
+    }
+
+    /// `driver.<face>`'s number: an empty face reads as 0 (C 2.10a).
+    pub fn face(&self) -> u32 {
+        face_index(&self.profile.face)
+    }
+
+    /// The game state of a save at this step: minute 600, no vehicle, no job (`hq_city` empty before HQ Confirm).
+    pub fn start(&self, hq_city: &str) -> CareerStart {
+        CareerStart {
+            hq_city: hq_city.to_string(),
+            face: self.face(),
+            garages: GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
+            driver_pool: self.pool.clone(),
+            money: self.money,
+            locked_screens: locked_after_load(&self.initial_locks),
+            game_time: wts_economy::newgame::START_MINUTE,
+            truck: String::new(),
+            truck_at: Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] },
+            trailer: None,
+            job: None,
+        }
+    }
+
+    /// One game save into `slot`: `info.sii`, `game.sii`, then the profile's `save_time` and mirror fields.
+    fn save(&self, slot: &str, hq_city: &str, now: u64) -> Result<()> {
+        let dir = self.profile.dir.join("save").join(slot);
+        std::fs::create_dir_all(&dir)?;
+        // The template `write_game` fills in; a rotating slot starts from the plain autosave's.
+        let info = dir.join("info.sii");
+        if !info.is_file() {
+            std::fs::write(&info, first::info_text())?;
+        }
+        let game = first::game(&self.start(hq_city)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Autosaves carry an empty name (C 5.2).
+        self.profile.write_game(slot, slot, &game, "", now).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+/// The keep-time profile save of the career load finish (C 5.3, C-45): the profile on disk goes to `profile.bak.sii`;
+/// `profile.sii` and its `save_time` stay as they are.
+pub fn write_backup(dir: &Path) -> Result<()> {
+    let bytes = std::fs::read(dir.join("profile.sii")).context("profile.bak.sii: profile.sii")?;
+    let tmp = dir.join("profile.bak.sii.atomic");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dir.join("profile.bak.sii"))?;
+    Ok(())
+}
+
+/// Career load finish with no save (C 5.1 rows 5-7): `profile.bak.sii`, then because `new_game` is true a plain
+/// `autosave` (minute 600, no HQ, no driver, 36 locked screens, the AI pool), which rewrites `profile.sii`.
+pub fn load_finish(c: &Career) -> Result<()> {
+    write_backup(&c.profile.dir)?;
+    c.save("autosave", "", now_unix())
+}
+
+/// HQ Confirm (C 2.5, C 5.1 row 8): the HQ garage (status 6, one slot), the player's driver `driver.<face>`, the visited
+/// city; plain `autosave`. The Steam stat `<state>_visit_cities-progress` = 1 is a platform stat, not a save field.
+pub fn hq_confirm(c: &Career, hq_city: &str) -> Result<()> {
+    c.save("autosave", hq_city, now_unix())
+}
+
+/// Truck Preference Yes (C 2.1 steps 11-13, C 5.1 rows 9-10): the plain `autosave` first, then the first-job pick's
+/// `autosave_job`. The brand is already in `profile.sii` (the menu stores it first).
+pub fn truck_yes(c: &Career, hq_city: &str) -> Result<()> {
+    c.save("autosave", hq_city, now_unix())?;
+    autosave_job(c, hq_city)
+}
+
+/// The first-job pick's `autosave_job` (C 5.1 row 10, C 5.2): type 2, the next rotating slot, info name `""`, written
+/// before the job exists (`current_job null`).
+pub fn autosave_job(c: &Career, hq_city: &str) -> Result<()> {
+    let slot = c.profile.next_rotating_slot("autosave_job");
+    c.save(&slot, hq_city, now_unix())
+}
+
+/// The pool of the open career, for a first save made from the play state (empty when no career began).
+pub fn current_pool() -> Vec<AiDriver> {
+    CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.pool.clone()).unwrap_or_default()
+}
+
+// ---- hooks for the menus: the career of the open wizard -------------------------------------------------------
+
+static INSTALL: Mutex<Option<Arc<Vfs>>> = Mutex::new(None);
+static CAREER: Mutex<Option<Career>> = Mutex::new(None);
+
+/// The wizard hands over the install's files.
+pub fn install(vfs: &Arc<Vfs>) {
+    *INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = Some(vfs.clone());
+}
+
+fn report(what: &str, r: Result<()>) {
+    if let Err(e) = r {
+        eprintln!("ots career: {what}: {e:#}");
+    }
+}
+
+/// A career with no save starts (HQ selection opens): the load finish writes the first saves.
+pub fn begin(profile: &Profile) {
+    let Some(vfs) = INSTALL.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    match Career::new(&vfs, profile.clone(), now_unix()) {
+        Ok(c) => {
+            report("load finish", load_finish(&c));
+            *CAREER.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+        }
+        Err(e) => eprintln!("ots career: {e:#}"),
+    }
+}
+
+/// HQ Confirm clicked with a city picked.
+pub fn on_hq_confirm(city: &str) {
+    if let Some(c) = CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        report("HQ Confirm save", hq_confirm(c, city));
+    }
+}
+
+/// Truck Preference Yes clicked (the brand is stored).
+pub fn on_truck_yes(city: &str) {
+    if let Some(c) = CAREER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        report("Yes saves", truck_yes(c, city));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wts_save::profile::NewProfile;
+
+    const LEVEL_XP: [u32; 5] = [200, 500, 700, 900, 1100];
+
+    fn career(tag: &str) -> (std::path::PathBuf, Career) {
+        let dir = std::env::temp_dir().join(format!("ots_lane_c2_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = NewProfile { name: "Lane C".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let profile = Profile::create(&dir, &new, 1_796_659_578).unwrap();
+        let initial: Vec<String> = wts_economy::access::NEW_PROFILE[..30].iter().map(|s| s.to_string()).collect();
+        let names: Vec<u32> = (0..355).collect();
+        let pool = driver_pool(&names, 10, &LEVEL_XP, 1_796_659_578);
+        (dir, Career { profile, money: 1500, initial_locks: initial, pool })
+    }
+
+    fn count(text: &str, key: &str) -> usize {
+        text.lines().filter(|l| l.trim_start().starts_with(&format!("{key}["))).count()
+    }
+
+    fn mtime(p: &Path) -> std::time::SystemTime {
+        std::fs::metadata(p).unwrap().modified().unwrap()
+    }
+
+    /// C 2.6: 354 drivers (face 10 skipped), highest XP first, a different order for another time.
+    #[test]
+    fn the_pool_is_sorted_by_xp_and_follows_the_time() {
+        let names: Vec<u32> = (0..355).collect();
+        let a = driver_pool(&names, 10, &LEVEL_XP, 1_796_659_578);
+        assert_eq!(a.len(), 354);
+        assert!(a.iter().all(|d| d.index != 10));
+        assert!(a.windows(2).all(|w| w[0].xp >= w[1].xp));
+        assert_eq!(a, driver_pool(&names, 10, &LEVEL_XP, 1_796_659_578), "same time, same pool");
+        assert_ne!(a, driver_pool(&names, 10, &LEVEL_XP, 1_796_659_579), "the pool follows the time");
+        assert_eq!(name_indexes("a\n name[0]: \"+Ann\"\n name[12]: \"Bo\"\n"), vec![0, 12]);
+    }
+
+    /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
+    #[test]
+    fn a_new_career_writes_bak_then_autosave_then_hq_then_yes_then_autosave_job() {
+        let (dir, c) = career("timeline");
+        let before = std::fs::read(c.profile.dir.join("profile.sii")).unwrap();
+        load_finish(&c).unwrap();
+        // Row 5: profile.bak.sii is the profile as loaded, save_time unchanged.
+        let bak = std::fs::read_to_string(c.profile.dir.join("profile.bak.sii")).unwrap();
+        assert_eq!(bak.as_bytes(), &before[..]);
+        assert!(bak.contains("save_time: 1796659578"));
+        // Rows 6-7: the autosave (36 locks, the pool, no HQ, no driver), then profile.sii with a new save_time.
+        let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
+        assert_eq!(count(&g, "screen_access_list"), 36);
+        assert_eq!(count(&g, "driver_pool"), 354);
+        assert_eq!(g.matches("driver_ai : driver.").count(), 354);
+        assert!(g.contains(" new_game: false") && g.contains(" game_time: 600") && g.contains(" hq_city: \"\""));
+        assert!(!g.contains("driver_player") && !g.contains("status: 6") && !g.contains("driver_ai : driver.10 "));
+        assert!(!std::fs::read_to_string(c.profile.dir.join("profile.sii")).unwrap().contains("save_time: 1796659578"));
+        // Garage table: 124 units in the fixed order, none owned yet.
+        let order: Vec<&str> = g.lines().filter_map(|l| l.strip_prefix("garage : garage.")?.strip_suffix(" {")).collect();
+        assert_eq!(order, GARAGE_ORDER);
+
+        // Row 8: HQ Confirm.
+        let first_info = mtime(&c.profile.dir.join("save/autosave/info.sii"));
+        hq_confirm(&c, "st_george").unwrap();
+        let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
+        assert!(g.contains(" hq_city: st_george") && g.contains(" last_visited_city: st_george") && g.contains("driver_player : driver.10 {"));
+        assert!(g.replace("\r\n", "\n").contains("garage : garage.st_george {\n vehicles: 1\n vehicles[0]: null\n drivers: 1\n drivers[0]: driver.10\n trailers: 0\n status: 6"));
+        assert!(g.contains(" visited_cities[0]: st_george") && g.contains(" visited_cities_count[0]: 1"));
+        assert_eq!((count(&g, "driver_flags"), count(&g, "driver_readiness_timer"), count(&g, "driver_undrivable_truck_timers")), (1, 1, 1));
+        assert_eq!(g.matches("status: 6").count(), 1, "one garage owned, 123 at status 0");
+        assert_eq!(count(&g, "screen_access_list"), 36);
+        assert!(g.contains(" flags: 0") && g.contains(" current_job: null"));
+        // C 5.2: info.sii is written before game.sii (mtimes can tie on a coarse clock, never reverse).
+        let slot = c.profile.dir.join("save/autosave");
+        assert!(mtime(&slot.join("info.sii")) <= mtime(&slot.join("game.sii")));
+        assert!(mtime(&slot.join("info.sii")) >= first_info);
+
+        // Rows 9-10: Yes writes the plain autosave, then autosave_job (name "", rotating slot, no job yet).
+        c.profile.set_brand("volvo_vnl2025").unwrap();
+        truck_yes(&c, "st_george").unwrap();
+        let aj = c.profile.dir.join("save/autosave_job");
+        assert!(mtime(&slot.join("game.sii")) <= mtime(&aj.join("info.sii")), "autosave first, autosave_job second");
+        let info = std::fs::read_to_string(aj.join("info.sii")).unwrap();
+        assert!(info.contains("name: \"\"") && info.contains("time: 600"), "{info}");
+        let job = std::fs::read_to_string(aj.join("game.sii")).unwrap();
+        assert!(job.contains(" current_job: null") && job.contains(" hq_city: st_george"));
+        assert_eq!(Profile::open(&c.profile.dir).unwrap().brand, "volvo_vnl2025");
+        // A second type-2 save rotates to the next slot.
+        autosave_job(&c, "st_george").unwrap();
+        assert!(c.profile.dir.join("save/autosave_job_1/game.sii").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
