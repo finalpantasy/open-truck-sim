@@ -75,6 +75,8 @@ pub struct Profile {
     pub brand: String,
     /// Face picture number (`/material/ui/driver/<face>`).
     pub face: String,
+    /// `male` (the gender button of New Career).
+    pub male: bool,
     pub experience: u64,
     pub distance_km: u64,
 }
@@ -117,6 +119,7 @@ impl Profile {
             logo: unquote(get("logo")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
             face: unquote(get("face")),
+            male: get("male") == "true",
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
@@ -490,6 +493,8 @@ mod tests {
     #[test]
     fn creation_leaves_no_atomic_files_and_writes_the_new_profile_config() {
         let (dir, p) = temp_profile("atomic");
+        // C 2.10a: the face and gender read back (row 16 carries them into the career).
+        assert_eq!((p.face.as_str(), p.male), ("10", false));
         let names: Vec<String> = std::fs::read_dir(&p.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.ends_with(".atomic")), "{names:?}");
         let cfg = std::fs::read_to_string(p.dir.join("config.cfg")).unwrap();
