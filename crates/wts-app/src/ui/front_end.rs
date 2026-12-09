@@ -46,6 +46,49 @@ use crate::{Common, take};
 
 /// Line pitch of the offline notice text, design units (A 2.4).
 const NOTICE_PITCH: f32 = 18.0;
+/// A 2.4: the wrap width of the fit-to-text rule.
+const NOTICE_WRAP: f32 = 250.0;
+
+/// Lines of `text` word-wrapped at `room` units (`width` measures a string); an empty text has none.
+fn wrap_count(text: &str, room: f32, width: impl Fn(&str) -> f32) -> usize {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if width(&format!("{l} {word}")) <= room => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.len()
+}
+
+/// A 2.4 fit-to-text height: H(message) + 14, plus H(rest) + 10 when the rest is not empty (H = lines x line height).
+fn notice_height(msg_lines: usize, rest_lines: usize, line_h: f32) -> f32 {
+    let mut h = msg_lines as f32 * line_h + 14.0;
+    if rest_lines > 0 {
+        h += rest_lines as f32 * line_h + 10.0;
+    }
+    h
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    /// A 2.4: 3 message lines + 1 dismiss line is 89.4 units in the game; ours at a 17.75 line height is reported.
+    #[test]
+    fn notice_height_formula_and_3_plus_1_case() {
+        let line_h = 21.389 * 0.83;
+        let h = notice_height(3, 1, line_h);
+        eprintln!("notice 3+1 lines: {h:.2} units vs 89.4 (diff {:+.2})", h - 89.4);
+        assert!((h - (4.0 * line_h + 24.0)).abs() < 1e-4);
+        assert_eq!(notice_height(2, 0, 10.0), 34.0);
+        assert_eq!(wrap_count("aa bb cc dd", 5.0, |s| s.len() as f32), 2);
+        assert_eq!(wrap_count("", 5.0, |s| s.len() as f32), 0);
+    }
+}
 
 /// How the front end ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,7 +222,22 @@ impl FrontEnd {
         // Notice 1032 (A 2.4): the text in a 250-unit word-wrapped box (margins 60 and 15 in 325), an 18-unit line pitch; `%1` is the dismiss hint.
         let notice = "@@online_content_connect_offline_profile@@|@@online_content_connect_offline_profile_dismiss_hint@@";
         self.main.screen.set_card_pitch(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1032, "btn.reminder.widget.launcher", notice, NOTICE_PITCH);
+        self.fit_notice(notice, o, r);
         self.notice();
+    }
+
+    /// A 2.4 fit-to-text: 1032 is resized to its text just before stacking (top edge kept, height from `notice_height`).
+    fn fit_notice(&mut self, text: &str, o: &mut Overlay, r: &mut Renderer) {
+        let Some(font) = self.assets.load_font(&self.vfs, o, r, "/font/normal.font") else { return };
+        let f = self.assets.font(font);
+        let line_h = f.vert_span * f.scale;
+        let expanded = self.locale.expand(text);
+        let (msg, rest) = expanded.split_once('|').unwrap_or((&expanded, ""));
+        let lines = |t: &str| wrap_count(t, NOTICE_WRAP, |s| f.width(f.scale, s));
+        let h = notice_height(lines(msg), lines(rest), line_h);
+        if let Some(i) = self.main.screen.item_mut(1032) {
+            i.coords[3] = i.coords[2] - h;
+        }
     }
 
     /// Offline notice 1032 (A 2.4): shown with a current profile that has no `online_user_name` and is not dismissed;
