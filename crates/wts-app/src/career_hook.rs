@@ -165,10 +165,16 @@ pub fn cinematic() -> bool {
     WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading | Phase::Intro(_))))
 }
 
-/// `player.flags` as the flow leaves them (bits 2, 3, 5, 6), for the save writer; `None` without `--career`.
-#[allow(dead_code)]
+/// `player.flags` bits the flow has set (2, 3, 5, 6), for the save writer; `None` without `--career`. Bit 2 only
+/// once the intro boxes are done (C 2.4: 0 at minute 600, 4 after the intro), or once bit 3 is set (it follows them).
 pub fn flags() -> Option<u32> {
-    STATE.lock().ok()?.as_ref().map(|f| f.flags)
+    let f = STATE.lock().ok()?.as_ref().map(|f| f.flags)?;
+    Some(saved_flags(f, crate::intro_hook::finished()))
+}
+
+fn saved_flags(flow: u32, intro_finished: bool) -> u32 {
+    let intro = intro_finished || flow & access::FLAG_FIRST_JOB_PAST != 0;
+    if intro { flow } else { flow & !access::FLAG_INTRO_DONE }
 }
 
 /// `economy.screen_access_list` as the flow leaves it, for the save writer.
@@ -604,6 +610,15 @@ pub fn truck_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C 2.4 / E 2.11 measured: 0 before the intro ends, 4 after it, 12 at Continue, 108 after the garage intro.
+    #[test]
+    fn saved_flags_hold_bit_2_only_after_the_intro() {
+        assert_eq!(saved_flags(4, false), 0);
+        assert_eq!(saved_flags(4, true), 4);
+        assert_eq!(saved_flags(12, false), 12);
+        assert_eq!(saved_flags(4 | 8 | 32 | 64, true), 108);
+    }
 
     /// firstjob-complete E R6 / E 4.1: a sub-1 km drive shows 1,093 yd (clamped to 1 km).
     #[test]

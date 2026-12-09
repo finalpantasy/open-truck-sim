@@ -702,6 +702,24 @@ impl GameSave {
         Ok(true)
     }
 
+    /// Sets `bits` in `player.flags`, keeping the others (firstjob-complete C 2.4: bit 2 at the intro end, 3 at the
+    /// first results Continue, 5 at the garage intro end, 6 at the after-intro event). Left as is without the field.
+    pub fn or_player_flags(&mut self, bits: u32) -> Result<(), Error> {
+        let player = self.first("player")?;
+        if !self.has(player, "flags") {
+            return Ok(());
+        }
+        let f = self.int(player, "flags")? | i64::from(bits);
+        let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+        self.set(player, "flags", nv)
+    }
+
+    /// The `player.flags` value; `None` without the field.
+    pub fn player_flags(&self) -> Option<i64> {
+        let player = self.first("player").ok()?;
+        self.has(player, "flags").then(|| self.int(player, "flags").ok()).flatten()
+    }
+
     /// Sets `economy.stored_camera_mode`, the live camera when the save is written (save-delivery.md
     /// 10.2: 2 interior, 1 chase). Left as is when the save has no such field.
     pub fn set_camera_mode(&mut self, mode: u32) -> Result<(), Error> {

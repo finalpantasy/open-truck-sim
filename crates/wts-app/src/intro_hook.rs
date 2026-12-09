@@ -42,7 +42,6 @@ pub fn active() -> bool {
 }
 
 /// The boxes have been taken or skipped: the save writer sets `player.flags` bit 2.
-#[allow(dead_code)]
 pub fn finished() -> bool {
     FINISHED.load(Ordering::Relaxed)
 }

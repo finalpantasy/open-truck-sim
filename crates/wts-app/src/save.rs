@@ -314,6 +314,10 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     // `autosave_job` is written from the job screen: stock records its UI camera, 14 (save-job-take.md 5).
     let camera = if kind == StockSlot::Job { 14 } else if state.view == "chase" { 1 } else { 2 };
     game.set_camera_mode(camera).map_err(err)?;
+    // career hook: the player.flags bits the first-job flow has set (firstjob-complete C 2.4, DELTA row 29).
+    if let Some(bits) = crate::career_hook::flags() {
+        game.or_player_flags(bits).map_err(err)?;
+    }
     if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
         if tank > 0.0 {
             game.set_fuel(litres / tank, tank).map_err(err)?;
