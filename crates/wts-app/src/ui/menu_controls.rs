@@ -57,6 +57,18 @@ const HIDDEN: [&str; 6] = [
     "_nameless._.controller.api.selection",
 ];
 
+/// R26, R28: the page a method button or the gearbox choice leads to (a keyboard career: method, gearbox, summary).
+#[cfg_attr(not(test), allow(dead_code))]
+fn page_after(page: Page, id: i32) -> Option<Page> {
+    match (page, id) {
+        (Page::Method, KEYBOARD | MOUSE) => Some(Page::Gearbox),
+        (Page::Method, CONTROLLER) => Some(Page::Type),
+        (Page::Gearbox, SIMPLE | AUTOMATIC | SEQUENTIAL) => Some(Page::Done),
+        (Page::Gearbox, HSHIFTER) => Some(Page::Layout),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Method,
@@ -163,16 +175,18 @@ impl Controls {
             (_, ESCAPE) => self.asking = true,
             // Skip logs "Wizard skipped.", sets the method to Keyboard and applies.
             (_, SKIP) => {
+                // R26: method 0 (keyboard), gearbox 0 (simple).
                 self.mode = MODE_KEYBOARD;
+                self.gearbox = 0;
                 return self.finish();
             }
             (Page::Method, KEYBOARD) => {
                 self.mode = MODE_KEYBOARD;
-                self.show(Page::Done);
+                self.show(Page::Gearbox); // R26: Keyboard and Mouse go to the gearbox page (30000)
             }
             (Page::Method, MOUSE) => {
                 self.mode = MODE_MOUSE;
-                self.show(Page::Done);
+                self.show(Page::Gearbox);
             }
             (Page::Method, CONTROLLER) => {
                 self.mode = MODE_CONTROLLER;
@@ -195,7 +209,9 @@ impl Controls {
             (Page::Done, FINISH | ADVANCED) => return self.finish(),
             (_, BACK) => match self.page {
                 Page::Done if self.mode == MODE_CONTROLLER => self.show(Page::Gearbox),
+                Page::Done if self.mode != MODE_CONTROLLER => self.show(Page::Gearbox),
                 Page::Type | Page::Done => self.show(Page::Method),
+                Page::Gearbox if self.mode != MODE_CONTROLLER => self.show(Page::Method),
                 Page::Gearbox => self.show(Page::Type),
                 Page::Layout => self.show(Page::Gearbox),
                 Page::Method => {}
@@ -203,5 +219,19 @@ impl Controls {
             _ => {}
         }
         Event::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_goes_method_gearbox_summary() {
+        assert_eq!(page_after(Page::Method, KEYBOARD), Some(Page::Gearbox));
+        assert_eq!(page_after(Page::Method, MOUSE), Some(Page::Gearbox));
+        assert_eq!(page_after(Page::Gearbox, AUTOMATIC), Some(Page::Done));
+        assert_eq!(page_after(Page::Gearbox, HSHIFTER), Some(Page::Layout));
+        assert_eq!(page_after(Page::Method, CONTROLLER), Some(Page::Type));
     }
 }

@@ -126,6 +126,8 @@ pub struct FrontEnd {
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
     card_dirty: bool,
+    /// B R17: a created profile of a non-first career opens Career Selection (needs the overlay, so the frame does it).
+    open_careers_next: bool,
     /// Profile names whose offline notice (1032) was dismissed this session (A 2.3); never saved.
     dismissed: std::collections::HashSet<String>,
     /// The name Select or Edit remembered for Career Selection (A 3.3 step 4); cleared by New and on closing.
@@ -145,7 +147,7 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         fe.profile_card(o, r);
@@ -328,8 +330,13 @@ impl FrontEnd {
             self.log.push(format!("g_last_played_hours not saved: {e}"));
         }
         match p.saves().first() {
+            // B R18 / R22: the Input Wizard opens whenever the profile is not configured, before every start.
+            _ if !p.input_configured() => {
+                self.controls.begin();
+                self.go(Page::Input);
+            }
             Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
-            None if !p.input_configured() => {
+            None if false => {
                 // The first career start: the Input Wizard comes before the loading steps.
                 self.controls.begin();
                 self.go(Page::Input);
@@ -541,6 +548,9 @@ impl FrontEnd {
                     self.mods_label();
                 }
                 self.go(Page::Main);
+                // B R17: Connect Later goes to the title on the first run, to Career Selection otherwise.
+                self.open_careers_next = !self.wizard.is_first();
+
             }
             menu_profile::Event::None => {}
         }
@@ -580,6 +590,7 @@ impl FrontEnd {
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
         if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
+        if std::mem::take(&mut self.open_careers_next) { self.open_careers(o, r); }
         if let Some(c) = self.careers.as_mut() {
             c.apply(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r);
         }
