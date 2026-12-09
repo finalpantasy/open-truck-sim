@@ -267,7 +267,7 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     step=spec
     spec_gate "$(spec_exe)" . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1
     step=merge
-    test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
+    main_clean "$M" || exit 1
     git -C "$M" merge --no-ff "$b" -m "$msg" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
     land_log "$M/run/land.log" "$(git -C "$M" log -1 --format=%h)" "$b" "$SPEC_NOTE"
     git -C "$M" log --oneline -1
@@ -280,7 +280,7 @@ fi
 step=checks
 [ $# -ge 1 ] || { echo "usage: just land-batch <branch>[=message] <branch>[=message] ..."; exit 1; }
 test "$(git -C "$M" branch --show-current)" = main || { echo "the main checkout is not on main: tell the coordinator"; exit 1; }
-test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean"; exit 1; }
+main_clean "$M" || exit 1
 names=(); msgs=(); dropped=()
 for a in "$@"; do
     n=${a%%=*}; m=""; [ "$n" = "$a" ] || m=${a#*=}
