@@ -27,7 +27,7 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) in vec4 in_ends;       // a.xy, b.xy
-layout(location = 1) in float in_half_width; // metres
+layout(location = 1) in vec2 in_half_width; // metres, at a and at b
 layout(location = 2) in vec4 in_color;      // sRGB-encoded
 
 layout(location = 0) out vec4 out_color;
@@ -87,7 +87,7 @@ void main() {
     // Window pixels per ground pixel at this end: across the band, and the smaller of sideways and up the window.
     float across = max(length(vec2(normal.x / w + normal.y * e.x * pc.tilt.x / (w * w), normal.y * pc.tilt.y / (w * w))), 1e-4);
     float least = max(min(1.0 / w, pc.tilt.y / (w * w)), 1e-4);
-    float half_g = max(in_half_width * pc.width_scale * pc.zoom, pc.min_half_px / across) + pc.grow_px / across;
+    float half_g = max((c.x < 0.5 ? in_half_width.x : in_half_width.y) * pc.width_scale * pc.zoom, pc.min_half_px / across) + pc.grow_px / across;
     float reach = half_g + 0.5 / least;
     // Ends reach past the joint so a bend has no notch (none for dashed roads, whose blocks end where they end).
     vec2 g = e + along * (c.x < 0.5 ? -pc.end_reach : pc.end_reach) * half_g + normal * c.y * reach;
