@@ -103,7 +103,7 @@ pub(crate) fn qrot(q: [f64; 4], v: P3) -> P3 {
 pub(crate) const FORWARD: P3 = [0.0, 0.0, -1.0];
 
 /// Position and tangent of the cubic Hermite curve at `t`.
-fn hermite(p0: P3, m0: P3, p1: P3, m1: P3, t: f64) -> (P3, P3) {
+pub(crate) fn hermite(p0: P3, m0: P3, p1: P3, m1: P3, t: f64) -> (P3, P3) {
     let (t2, t3) = (t * t, t * t * t);
     let at = [0, 1, 2].map(|i| (2.0 * t3 - 3.0 * t2 + 1.0) * p0[i] + (t3 - 2.0 * t2 + t) * m0[i] + (-2.0 * t3 + 3.0 * t2) * p1[i] + (t3 - t2) * m1[i]);
     let tan = [0, 1, 2].map(|i| (6.0 * t2 - 6.0 * t) * p0[i] + (3.0 * t2 - 4.0 * t + 1.0) * m0[i] + (-6.0 * t2 + 6.0 * t) * p1[i] + (3.0 * t2 - 2.0 * t) * m1[i]);

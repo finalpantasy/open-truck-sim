@@ -88,3 +88,35 @@ gate_verdict() {
     [ "$rc" -eq 0 ] && return 1
     return "$rc"
 }
+
+# No landing without a COMPLETE spec (docs/reverse-engineering.md section 5).
+# spec_gate <spec-lint exe|-> <repo> <range> <no-spec reason> [spec...]
+# Specs: the ones given plus every "Spec: <file>" line in the range's commit messages. A branch with no system
+# spec gives a reason instead (--no-spec, or a "No-Spec: <reason>" line). With "-" for the exe only that
+# choice is checked (the start of a run); with the exe each spec's header is read now. Prints why it refuses.
+# Sets SPEC_NOTE, the land log's text.
+spec_gate() {
+    local lint=$1 repo=$2 range=$3 why=$4 body specs s out rc=0
+    shift 4
+    SPEC_NOTE=""
+    body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
+    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | sed -n 's/^Spec:[[:space:]]*\([^[:space:]]\{1,\}\).*/\1/p'; } | sort -u | sed '/^$/d')
+    [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
+    if [ -n "$specs" ] && [ -n "$why" ]; then
+        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one"; return 1
+    fi
+    if [ -z "$specs" ]; then
+        [ -n "${why// /}" ] || { echo "REFUSED: name the spec this implements (--spec <file under A:/dev/wts-re/specs>, or a \"Spec: <file>\" line in a commit), or --no-spec \"<why none applies>\""; return 1; }
+        SPEC_NOTE="no-spec: $why"; return 0
+    fi
+    [ "$lint" != - ] || return 0
+    while IFS= read -r s; do
+        out=$("$lint" status "$s") || { echo "REFUSED: ${out:-spec $s: the status check did not run}"; rc=1; continue; }
+        echo "$out"
+    done <<< "$specs"
+    SPEC_NOTE="spec: $(echo $specs) COMPLETE"
+    return $rc
+}
+
+# One line per landing: when, main's hash, the branch, the spec or the reason there is none.
+land_log() { mkdir -p "$(dirname "$1")"; echo "$(date '+%F %H:%M:%S') $2 $3 $4" >> "$1"; }

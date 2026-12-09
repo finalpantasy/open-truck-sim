@@ -41,6 +41,7 @@ One reader covers the whole runtime path of the system, and the spec holds:
 ## 5. Implementing a COMPLETE spec
 - Implement the whole spec in one go, not rule by rule.
 - One test per rule and per branch, named after its spec section. The worked examples are tests too.
+- Checked by code: `just land-self` lands only with a `Status: COMPLETE` spec (or `--no-spec "<why>"`), and `just spec-lint` flags headers, guesses, untagged numbers and addresses.
 - Acceptance compares measured numbers against stock at the same spot or save, within the spec's tolerance.
   Pictures only find defects.
 - A mismatch is never tuned away. It goes back to the reader as a spec gap, and the implementer waits or works on

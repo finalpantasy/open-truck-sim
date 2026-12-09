@@ -166,6 +166,17 @@ mod tests {
         assert!(a.is_locked("jobs.quick") && a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
     }
 
+    /// economy-complete A 7: after the first delivery the second job comes from Quick Jobs only.
+    #[test]
+    fn a7_after_the_first_delivery_only_quick_jobs_is_open() {
+        let mut a = Access::new_profile();
+        a.on_load(OwnVehicles::default());
+        let flags = a.continue_results(0);
+        let open: Vec<&str> = NEW_PROFILE.iter().copied().filter(|id| id.starts_with("jobs.") && !a.is_locked(id)).collect();
+        assert_eq!(open, ["jobs.quick"]);
+        assert!(!first_job_due(flags, false));
+    }
+
     #[test]
     fn loading_without_a_truck_keeps_the_freight_screens_locked() {
         let mut a = Access::new_profile();

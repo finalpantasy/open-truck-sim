@@ -124,5 +124,5 @@ mod server;
 pub use bus::{Bus, BusError, ChannelDesc, ChannelRef, Kind, Publisher, ReadMiss, Reader, Sample, Stamp};
 pub use client::{Client, Endpoint};
 pub use command::{COMMAND_WORDS, Command, CommandDrain, CommandHub, CommandId, CommandInfo, CommandSender};
-pub use schema::{CAMERA, Camera, FRAME_STATS, Field, FieldKind, FrameStats, Prim, Record, STREAM_STATE, StreamState};
+pub use schema::{CAMERA, Camera, FRAME_STATS, Field, FieldKind, FrameStats, NAVIGATION, Navigation, Prim, Record, STREAM_STATE, StreamState};
 pub use server::{DEFAULT_PIPE, DEFAULT_PORT, Server, ServerConfig};
