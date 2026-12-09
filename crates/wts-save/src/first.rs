@@ -84,6 +84,32 @@ fn array(key: &str, items: &[String]) -> String {
     s
 }
 
+/// The empty `job_info` of an AI driver (C 2.6, measured).
+const JOB_INFO_BODY: &str = " cargo: null
+ source_company: null
+ target_company: null
+ cargo_model_index: 0
+ is_articulated: false
+ is_cargo_market_job: false
+ start_time: 0
+ planned_distance_km: 0
+ ferry_time: 0
+ ferry_price: 0
+ urgency: nil
+ special: null
+ car: null
+ units_count: 0
+ fill_ratio: 1
+";
+
+fn profit_log(name: &str, history_age: u32) -> String {
+    unit("profit_log", name, &format!(" stats_data: 0
+ acc_distance_free: 0
+ acc_distance_on_job: 0
+ history_age: {history_age}
+"))
+}
+
 fn unit(kind: &str, name: &str, body: &str) -> String {
     format!("{kind} : {name} {{\n{body}}}\n\n")
 }
@@ -106,7 +132,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let (econ, bank, player, progress, events) = (id(1), id(2), id(3), id(4), id(5));
     let (mail, police, log, used, driven) = (id(6), id(7), id(8), id(9), id(10));
     let (own, truck, truck_data, trailer, job) = (id(11), id(12), id(13), id(14), id(15));
-    let (garage_log, driver_log) = (id(16), id(17));
+    let driver_log = id(17);
     let hq = &s.hq_city;
     let company = |(c, city): &(String, String)| format!("company.volatile.{c}.{city}");
     let mut companies: Vec<String> = Vec::new();
@@ -134,6 +160,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let visited: Vec<String> = (!hq.is_empty()).then(|| hq.clone()).into_iter().collect();
     e.push_str(&array("visited_cities", &visited));
     e.push_str(&array("visited_cities_count", &visited.iter().map(|_| "1".to_string()).collect::<Vec<_>>()));
+    e.push_str(&format!(" last_visited_city: {}\n", if hq.is_empty() { "\"\"" } else { hq.as_str() }));
     e.push_str(&array("driver_pool", &s.driver_pool.iter().map(|d| format!("driver.{}", d.index)).collect::<Vec<_>>()));
     e.push_str(" drivers_offer: 0\n");
 
@@ -151,7 +178,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let has_truck = !s.truck.is_empty();
     let hq_value = if hq.is_empty() { "\"\"".to_string() } else { hq.clone() };
     let assigned = if has_truck { driven.as_str() } else { "null" };
-    let mut p = format!(" hq_city: {hq_value}\n last_visited_city: {hq_value}\n flags: 0\n assigned_vehicles: {assigned}\n assigned_vehicles_mode: truck\n");
+    let mut p = format!(" hq_city: {hq_value}\n flags: 0\n assigned_vehicles: {assigned}\n assigned_vehicles_mode: truck\n");
 
     p.push_str(&array("my_vehicles", std::slice::from_ref(&own)));
     p.push_str(" trucks: 0\n truck_profit_logs: 0\n trailers: 0\n");
@@ -207,32 +234,71 @@ pub fn game_text(s: &CareerStart) -> String {
         let short = c.split('.').nth(2).unwrap_or_default();
         t.push_str(&unit("company", c, &format!(" permanent_data: company.permanent.{short}\n delivered_trailer: null\n delivered_pos: 0\n job_offer: 0\n discovered: true\n")));
     }
-    // C 2.5: the HQ garage is owned (status 6, tiny: one vehicle slot, one driver slot); every other garage is status 0.
-    for c in &garage_names {
+    // C 2.5: field order vehicles, drivers, trailers, status, profit_log, productivity; the HQ garage is owned (status 6,
+    // tiny: one vehicle slot, one driver slot), every other garage is status 0 with 0 in each array. Each garage is
+    // followed by its own profit_log unit (history_age 14).
+    for (i, c) in garage_names.iter().enumerate() {
+        let log_id = id(0x1000 + i as u32);
         let body = if *c == hq.as_str() {
-            format!(" vehicles: 1\n vehicles[0]: null\n{} trailers: 0\n status: 6\n profit_log: {garage_log}\n productivity: 0\n", array("drivers", std::slice::from_ref(&driver)))
+            format!("{}{} trailers: 0
+ status: 6
+ profit_log: {log_id}
+ productivity: 0
+", array("vehicles", &["null".to_string()]), array("drivers", std::slice::from_ref(&driver)))
         } else {
-            " status: 0\n".to_string()
+            format!(" vehicles: 0
+ drivers: 0
+ trailers: 0
+ status: 0
+ profit_log: {log_id}
+ productivity: 0
+")
         };
         t.push_str(&unit("garage", &format!("garage.{c}"), &body));
+        t.push_str(&profit_log(&log_id, 14));
     }
     if !hq.is_empty() {
-        t.push_str(&unit("driver_player", &driver, &format!(" profit_log: {driver_log}\n")));
+        t.push_str(&unit("driver_player", &driver, &format!(" profit_log: {driver_log}
+")));
+        t.push_str(&profit_log(&driver_log, 8));
     }
-    // C 2.6: the constants the spec names; the fields it only describes (efficiencies, axles, masses, links, job_info,
-    // profit_log unit) are left to the unit defaults.
+    // C 2.6: every driver_ai field in save order, then its job_info unit and its profit_log unit (history_age 8).
     for d in &s.driver_pool {
         let [adr, long_dist, heavy, fragile, urgent, mechanical] = d.skills;
+        let (job_id, log_id) = (id(0x2000 + 2 * d.index), id(0x2001 + 2 * d.index));
         let body = format!(
-            " experience_points: {}\n adr: {adr}\n long_dist: {long_dist}\n heavy: {heavy}\n fragile: {fragile}\n urgent: {urgent}\n mechanical: {mechanical}\n state: 1\n hometown: \"\"\n current_city: \"\"\n old_hometown: \"\"\n on_duty_timer: 0\n extra_maintenance: 0\n training_policy: 0\n",
+            " adr: {adr}
+ long_dist: {long_dist}
+ heavy: {heavy}
+ fragile: {fragile}
+ urgent: {urgent}
+ mechanical: {mechanical}
+ hometown: \"\"
+ current_city: \"\"
+ state: 1
+ on_duty_timer: 0
+ extra_maintenance: 0
+ driver_job: {job_id}
+ experience_points: {}
+ training_policy: 0
+ adopted_truck: null
+ assigned_truck: null
+ assigned_truck_efficiency: 1
+ assigned_truck_axle_count: 2
+ assigned_truck_mass: 10000
+ slot_truck_efficiency: 1
+ slot_truck_axle_count: 2
+ slot_truck_mass: 10000
+ adopted_trailer: null
+ assigned_trailer: null
+ old_hometown: \"\"
+ profit_log: {log_id}
+",
             d.xp
         );
         t.push_str(&unit("driver_ai", &format!("driver.{}", d.index), &body));
-    }
-
-    let logs: Vec<&String> = if hq.is_empty() { Vec::new() } else { vec![&garage_log, &driver_log] };
-    for l in logs {
-        t.push_str(&unit("profit_log", l, " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n"));
+        t.push_str(&unit("job_info", &job_id, JOB_INFO_BODY));
+        t.push_str(&profit_log(&log_id, 8));
     }
 
     t.push_str(&unit("delivery_log", &log, " version: 1\n entries: 0\n cached_jobs_count: 0\n"));
@@ -281,5 +347,79 @@ mod tests {
         // C 2.5 step 4: the player driver is named from the face (M0 face 10 -> driver.10).
         let text = game_text(&start);
         assert!(text.contains("driver_player : driver.10 {") && !text.contains("driver.0"));
+    }
+
+    /// Text of the unit `kind : name`, up to its closing brace.
+    fn unit_text<'a>(text: &'a str, kind: &str, name: &str) -> &'a str {
+        let head = format!("{kind} : {name} {{
+");
+        let a = text.find(&head).unwrap_or_else(|| panic!("no unit {head}")) + head.len();
+        &text[a..a + text[a..].find("}
+").unwrap()]
+    }
+
+    fn keys(body: &str) -> Vec<&str> {
+        body.lines().filter_map(|l| l.trim().split_once(':').map(|(k, _)| k)).filter(|k| !k.contains('[')).collect()
+    }
+
+    fn value<'a>(body: &'a str, key: &str) -> &'a str {
+        body.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(':')).unwrap().trim()
+    }
+
+    /// firstjob-complete C 2.5 and C 2.6: field order and values of garages, driver_ai, job_info and profit logs.
+    #[test]
+    fn garage_driver_and_log_units_follow_the_spec() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let pool = vec![AiDriver { index: 3, xp: 1234, skills: [1, 2, 0, 0, 1, 0] }, AiDriver { index: 4, xp: 500, skills: [0; 6] }];
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec!["reno".into(), "bakersfield".into()], driver_pool: pool };
+        let text = game_text(&start);
+
+        // Unowned garage: 0 in each array, then status, profit_log, productivity; its log has history_age 14.
+        let reno = unit_text(&text, "garage", "garage.reno");
+        assert_eq!(keys(reno), ["vehicles", "drivers", "trailers", "status", "profit_log", "productivity"]);
+        assert_eq!((value(reno, "vehicles"), value(reno, "drivers"), value(reno, "trailers"), value(reno, "status"), value(reno, "productivity")), ("0", "0", "0", "0", "0"));
+        let log = unit_text(&text, "profit_log", value(reno, "profit_log"));
+        assert_eq!(keys(log), ["stats_data", "acc_distance_free", "acc_distance_on_job", "history_age"]);
+        assert_eq!(value(log, "history_age"), "14");
+        // HQ garage: one vehicle slot, the driver, status 6, same order.
+        let hq = unit_text(&text, "garage", "garage.bakersfield");
+        assert_eq!(keys(hq), ["vehicles", "drivers", "trailers", "status", "profit_log", "productivity"]);
+        assert!(hq.contains("vehicles[0]: null") && hq.contains("drivers[0]: driver.10") && value(hq, "status") == "6");
+        assert_eq!(value(unit_text(&text, "profit_log", value(hq, "profit_log")), "history_age"), "14");
+
+        // driver_ai: save order, null links, job_info (urgency nil, fill_ratio 1), profit_log history_age 8.
+        let d = unit_text(&text, "driver_ai", "driver.3");
+        assert_eq!(
+            keys(d),
+            ["adr", "long_dist", "heavy", "fragile", "urgent", "mechanical", "hometown", "current_city", "state", "on_duty_timer", "extra_maintenance", "driver_job", "experience_points", "training_policy", "adopted_truck", "assigned_truck", "assigned_truck_efficiency", "assigned_truck_axle_count", "assigned_truck_mass", "slot_truck_efficiency", "slot_truck_axle_count", "slot_truck_mass", "adopted_trailer", "assigned_trailer", "old_hometown", "profit_log"]
+        );
+        assert_eq!((value(d, "experience_points"), value(d, "adr"), value(d, "long_dist"), value(d, "assigned_truck_mass"), value(d, "assigned_truck"), value(d, "assigned_trailer")), ("1234", "1", "2", "10000", "null", "null"));
+        let job = unit_text(&text, "job_info", value(d, "driver_job"));
+        assert_eq!(
+            keys(job),
+            ["cargo", "source_company", "target_company", "cargo_model_index", "is_articulated", "is_cargo_market_job", "start_time", "planned_distance_km", "ferry_time", "ferry_price", "urgency", "special", "car", "units_count", "fill_ratio"]
+        );
+        assert_eq!((value(job, "urgency"), value(job, "fill_ratio"), value(job, "cargo")), ("nil", "1", "null"));
+        assert_eq!(value(unit_text(&text, "profit_log", value(d, "profit_log")), "history_age"), "8");
+        // The player driver's log is also 8.
+        assert_eq!(value(unit_text(&text, "profit_log", value(unit_text(&text, "driver_player", "driver.10"), "profit_log")), "history_age"), "8");
+    }
+
+    /// C 2.5 unit placement: visited cities and last_visited_city in the economy unit; hq_city and the driver arrays in the player unit.
+    #[test]
+    fn visited_cities_are_economy_fields_and_hq_is_a_player_field() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![] };
+        let text = game_text(&start);
+        let econ = text.split("economy : ").nth(1).unwrap().split("
+}
+").next().unwrap().to_string();
+        let player = text.split("player : ").nth(1).unwrap().split("
+}
+").next().unwrap().to_string();
+        assert!(econ.contains("visited_cities[0]: bakersfield") && econ.contains("visited_cities_count[0]: 1") && econ.contains("last_visited_city: bakersfield"));
+        assert!(!econ.contains("hq_city") && !econ.contains("driver_flags"));
+        assert!(player.contains("hq_city: bakersfield") && player.contains("drivers[0]: driver.10") && player.contains("driver_undrivable_truck_timers[0]: 0"));
+        assert!(!player.contains("visited_cities") && !player.contains("last_visited_city"));
     }
 }
