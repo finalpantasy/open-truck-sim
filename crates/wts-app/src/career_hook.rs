@@ -145,13 +145,38 @@ pub fn distance_text(driven_km: f32) -> String {
     if m < 1610.0 { format!("{} yd", menu_results::grouped((m * 1.093_613_3) as i64)) } else { format!("{:.1} mi", m / 1000.0 * 0.621_371) }
 }
 
-/// The results header fuel (E R8), US gallons (unit setting 1: litres x 0.26417205), one decimal truncated. Below
-/// 0.1 l stock shows the planned km times the truck's per-km use; that fallback is not built, so it shows nothing.
-pub fn fuel_text(liters: f32) -> String {
-    if liters < 0.1 {
-        return String::new();
-    }
-    let g = f64::from(liters) * 0.264_172_05;
+/// The engine fuel type of the player's truck (rules.md 1.1 `type`; anything but petrol and electric is diesel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuelKind {
+    Diesel,
+    Petrol,
+    Electric,
+}
+
+/// Ecodriving factor `e(r) = (1 - d[r]) / (1 - d_last)` (skills.md 2.5), `d` = 0 at rank 0 then 0.10 .. 0.35.
+pub fn eco_factor(rank: usize) -> f64 {
+    const D: [f64; 6] = [0.10, 0.15, 0.20, 0.25, 0.30, 0.35];
+    let d = if rank == 0 { 0.0 } else { D[(rank - 1).min(5)] };
+    (1.0 - d) / (1.0 - 0.35)
+}
+
+/// The truck's live per-km rate (skills.md 2.5, E R8): `base x 0.01 x e(rank)`; electric in kWh per km. Diesel at rank 0, coupled: 0.4923.
+pub fn fuel_rate(kind: FuelKind, coupled: bool, rank: usize) -> f64 {
+    let base = match (kind, coupled) {
+        (FuelKind::Diesel, false) => 23.0,
+        (FuelKind::Diesel, true) => 32.0,
+        (FuelKind::Petrol, false) => 9.3,
+        (FuelKind::Petrol, true) => 11.0,
+        (FuelKind::Electric, false) => 72.0,
+        (FuelKind::Electric, true) => 100.0,
+    };
+    base * 0.01 * eco_factor(rank)
+}
+
+/// The results header fuel (E R8), US gallons (unit setting 1: litres x 0.26417205), one decimal truncated. Below 0.1 l stock
+/// shows the planned whole km x the truck's per-km rate (`fallback`), taken AFTER the unit conversion (stock quirk: not converted).
+pub fn fuel_text(liters: f32, fallback: f64) -> String {
+    let g = if liters < 0.1 { fallback } else { f64::from(liters) * 0.264_172_05 };
     format!("{}.{} gal", g.trunc() as i64, (g.fract() * 10.0).trunc() as i64)
 }
 
@@ -279,7 +304,7 @@ fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booke
         origin: &origin,
         destination: &dest,
         distance: distance_text(b.delivered.distance_xp_km),
-        fuel: crate::fly::play::rules_hook::used_liters().map(fuel_text).unwrap_or_default(),
+        fuel: crate::fly::play::rules_hook::used_liters().map(|l| fuel_text(l, f64::from(b.delivered.job.distance_km) * fuel_rate(if crate::first_hints::electric() { FuelKind::Electric } else { FuelKind::Diesel }, true, 0))).unwrap_or_default(), // E R8: rank 0 (ots has no skills screen)
         minutes_taken: b.minute.saturating_sub(newgame::START_MINUTE),
         late: b.result.late,
         level_name: "",
@@ -631,9 +656,12 @@ mod tests {
     /// E R8: US gallons, one decimal truncated; "1.5 gal" measured on the first job; below 0.1 l nothing.
     #[test]
     fn results_fuel_is_us_gallons_truncated_to_one_decimal() {
-        assert_eq!(fuel_text(5.9), "1.5 gal");
-        assert_eq!(fuel_text(5.67), "1.4 gal");
-        assert_eq!(fuel_text(0.05), "");
+        assert_eq!(fuel_text(5.9, 0.0), "1.5 gal");
+        assert_eq!(fuel_text(5.67, 0.0), "1.4 gal");
+        assert_eq!(fuel_text(0.05, 24.0 * fuel_rate(FuelKind::Diesel, true, 0)), "11.8 gal", "fallback is litres shown as is");
+        assert!((fuel_rate(FuelKind::Diesel, true, 0) - 0.4923).abs() < 1e-4);
+        assert!((fuel_rate(FuelKind::Diesel, false, 6) - 0.23).abs() < 1e-9);
+        assert!((fuel_rate(FuelKind::Electric, true, 0) - 1.5385).abs() < 1e-4 && fuel_rate(FuelKind::Petrol, false, 0) > 0.14);
     }
 
     #[test]

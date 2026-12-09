@@ -11,8 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The text key and text of the refusal box (D R25).
 pub const NO_CANCEL_KEY: &str = "no_cancel_first_job";
 pub const NO_CANCEL_TEXT: &str = "You cannot cancel your first job. Nobody would respect you after that.";
-/// The locked jobs menu's tooltip (D R22, measured).
-pub const TUTORIAL_LOCK_TEXT: &str = "To access Quick Jobs you need to complete the current tutorial.";
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 static MENU: AtomicBool = AtomicBool::new(false);
@@ -28,35 +26,6 @@ pub fn toggle_locked_menu() -> bool {
 
 pub fn locked_menu_shown() -> bool {
     open() && MENU.load(Ordering::Relaxed)
-}
-
-/// The menu rows: both job screens are locked until the first delivery (`jobs.company` and `jobs.quick`, first-job.md 1.2).
-pub const LOCKED_ITEMS: [&str; 2] = ["Freight Market", "Quick Jobs"];
-
-/// D R22: the jobs menu, items grey, the tutorial tooltip under them. Drawn while [`locked_menu_shown`].
-pub fn draw_locked_menu(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
-    const PANEL: [u8; 4] = [8, 10, 14, 255];
-    const GREY: [u8; 4] = [0x78, 0x78, 0x78, 255]; // disabled draws grey `787878` (firstjob-complete A 2.4)
-    const TEXT: [u8; 4] = [240, 242, 245, 255];
-    const AMBER: [u8; 4] = [255, 176, 0, 255];
-    let (w, h) = (window.0 as f32, window.1 as f32);
-    if w < 1.0 || h < 1.0 {
-        return;
-    }
-    let u = h / 900.0;
-    let (medium, small) = (o.line_height(1), o.line_height(0));
-    let tip_w = o.text_width(0, TUTORIAL_LOCK_TEXT);
-    let pw = (tip_w + 48.0 * u).max(320.0 * u).round();
-    let ph = (24.0 * u + LOCKED_ITEMS.len() as f32 * (medium + 12.0 * u) + small + 36.0 * u).round();
-    let (x, y) = (((w - pw) * 0.5).round(), ((h - ph) * 0.4).round());
-    o.rect(x, y, pw, ph, PANEL);
-    o.rect(x, y, pw, (5.0 * u).round(), AMBER);
-    let mut ly = y + 20.0 * u;
-    for item in LOCKED_ITEMS {
-        o.text(1, x + 24.0 * u, ly, GREY, item);
-        ly += medium + 12.0 * u;
-    }
-    o.text(0, x + 24.0 * u, ly + 6.0 * u, TEXT, TUTORIAL_LOCK_TEXT);
 }
 
 /// D R2 every step: the event as the game runs it, one [`step`] per frame on the live facts. Once removed or run it never
