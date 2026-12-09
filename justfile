@@ -131,3 +131,14 @@ bisect-job good bad job seed seconds="570":
     git bisect start {{bad}} {{good}} >/dev/null && git bisect run bash "$T.step.sh" {{job}} {{seed}} "$T.out" | tail -n 12
     echo "first bad: $(git log -1 --oneline refs/bisect/bad)"; echo "stage at it: $(grep -o "job {{job}} seed {{seed}}: .*" "$T.out" | tail -1)"
     git bisect reset >/dev/null 2>&1; rm -f "$T.step.sh" "$T.out" "$T.out.build"
+
+# Parity scoreboard (crates/wts-parity): per COMPLETE spec, rules cited in code and in tests. Specs outside the repo
+# (`$OTS_SPECS`, default A:/dev/wts-re/specs); a clone without them prints "specs not found, skipped".
+# Extra args pass through: `just parity --missing gps`, `just parity --update`, `just parity --unresolved`.
+[positional-arguments]
+parity *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- "$@"
+
+# Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
+parity-check:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check
