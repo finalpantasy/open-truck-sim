@@ -1085,6 +1085,14 @@ pub mod info {
 
     /// R58: the fuel tank text: litres `n` by `g_gallon` (1 US, 2 imperial, else litres), truncated to an integer.
     pub fn tank_value(litres: f64, gallon: u32) -> (i64, &'static str) {
+        tank_amount(litres, gallon, false)
+    }
+
+    /// The tank row value and unit key: an electric truck shows its capacity as kWh, unconverted (spec B question 11).
+    pub fn tank_amount(litres: f64, gallon: u32, electric: bool) -> (i64, &'static str) {
+        if electric {
+            return (litres as i64, "@@kwh@@");
+        }
         match gallon {
             1 => ((litres * 0.264_172_05) as i64, "@@gal@@"),
             2 => ((litres * 0.219_969_15) as i64, "@@gal@@"),
@@ -1092,8 +1100,8 @@ pub mod info {
         }
     }
 
-    pub fn tank_text(litres: f64, gallon: u32, locale: &Locale) -> String {
-        let (n, unit) = tank_value(litres, gallon);
+    pub fn tank_text(litres: f64, gallon: u32, electric: bool, locale: &Locale) -> String {
+        let (n, unit) = tank_amount(litres, gallon, electric);
         locale.expand(&format!("{n} {unit}"))
     }
 
@@ -1173,7 +1181,7 @@ pub mod info {
             nth(list(engine, "info"), 0),
             torque,
             value(of("transmission"), "name").unwrap_or_default(),
-            tank_text(litres, gallon, locale),
+            tank_text(litres, gallon, value(engine, "type").as_deref() == Some("electric"), locale),
         ]
         .into_iter()
         .map(|s| locale.expand(&accessory_text(vfs, &s)))
@@ -1196,6 +1204,8 @@ pub mod info {
             assert_eq!(tank_value(1041.0, 1).0, 275);
             assert_eq!(tank_value(1041.0, 0).0, 1041);
             assert_eq!(tank_value(1041.0, 2).0, 228);
+            assert_eq!(tank_amount(565.0, 1, true), (565, "@@kwh@@"));
+            assert_eq!(tank_amount(565.0, 2, true), (565, "@@kwh@@"));
         }
 
         #[test]
