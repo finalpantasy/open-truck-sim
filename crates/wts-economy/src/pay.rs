@@ -228,3 +228,55 @@ mod tests {
         assert_eq!(pay(&d, &j, 0, &s).urgent, (0.15f32 * p1).trunc() as i64);
     }
 }
+
+/// Oracle vectors: the stock pay function over a grid (`tests/data/*.tsv`, economy-complete.md E rule 1 and economy.md 1.3).
+#[cfg(test)]
+mod oracle_vectors {
+    use super::*;
+    use crate::defs::fixture::defs;
+
+    fn rows(text: &str) -> Vec<Vec<&str>> {
+        text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect()).collect()
+    }
+
+    /// economy-complete.md E rule 2 / economy.md 1.3: 50 quick-job rows, every part and the total to the dollar.
+    #[test]
+    fn economy_1_3_quick_job_grid_matches_stock_to_the_dollar() {
+        let d = defs();
+        let mut n = 0;
+        for r in rows(include_str!("../tests/data/pay_stock.tsv")) {
+            let p = |i: usize| r[i].parse::<f64>().unwrap();
+            let job = JobInputs { kind: JobKind::Quick, units: p(2) as u32, distance_km: p(3) as u32, urgency: p(5) as u32, ferry_price: 0,
+                cargo: CargoPay { unit_reward_per_km: p(4) as f32, ..Default::default() } };
+            let s = Skills { long_distance: p(6) as u32, urgent: p(7) as u32, ..Default::default() };
+            let got = pay(&d, &job, p(1) as u32, &s);
+            let want = [p(8), p(9), p(10), p(11), p(12), p(13), p(14)].map(|v| v as i64);
+            let have = [got.fixed, got.base, got.level, got.long_distance, got.valuable, got.fragile, got.urgent];
+            assert_eq!(have, want, "row {r:?}");
+            assert_eq!(got.total(), p(15) as i64, "row {r:?}");
+            n += 1;
+        }
+        assert_eq!(n, 50);
+    }
+
+    /// economy-complete.md E rule 1: level part is trunc(base x min(level x 0.01, 1)) in 32-bit float (one dollar low at many
+    /// levels, not the wiki's 0.015); also the skill terms, over 132 rows.
+    #[test]
+    fn e1_level_and_skill_grid_matches_stock_to_the_dollar() {
+        let d = defs();
+        let mut n = 0;
+        for r in rows(include_str!("../tests/data/pay_wiki_grid.tsv")) {
+            let p = |i: usize| r[i].parse::<f64>().unwrap();
+            let job = JobInputs { kind: JobKind::Quick, units: p(1) as u32, distance_km: p(2) as u32, urgency: p(6) as u32, ferry_price: 0,
+                cargo: CargoPay { unit_reward_per_km: p(3) as f32, fragility: p(5) as f32, valuable: p(4) != 0.0, adr_class: 0 } };
+            let s = Skills { long_distance: p(7) as u32, valuable: p(8) as u32, fragile: p(9) as u32, urgent: p(10) as u32, adr: 0 };
+            let got = pay(&d, &job, p(0) as u32, &s);
+            let want = [p(11), p(12), p(13), p(14), p(15), p(16), p(17)].map(|v| v as i64);
+            let have = [got.fixed, got.base, got.level, got.long_distance, got.valuable, got.fragile, got.urgent];
+            assert_eq!(have, want, "row {r:?}");
+            assert_eq!(got.total(), p(18) as i64, "row {r:?}");
+            n += 1;
+        }
+        assert_eq!(n, 132);
+    }
+}
