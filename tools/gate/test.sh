@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for tools/gate/lib.sh: fake stale locks are taken over and logged, live ones are not; the verdict line.
+# Tests of the gate: stale locks are taken over and logged, live ones are not; the verdict line; the spec check; spec-lint.
 # Usage: bash tools/gate/test.sh   (just gate-test). Prints PASS or the failed case; exit 0 or 1.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -67,5 +67,54 @@ check "first-gate owner, before boot: taken over" '[ "$(awk "{print \$4}" "$T/g.
 t2=$(awk '{print $2}' "$T/h.lock/owner")
 check "new owner: field 2 is the time taken" '[ $(( $(date +%s) - t2 )) -lt 60 ]'
 
-[ $fails -eq 0 ] && { echo "PASS lock tests"; exit 0; }
-echo "$fails lock test(s) failed"; exit 1
+# 10. the spec check: land only on a COMPLETE spec, read at land time (the real spec-lint, throwaway specs)
+here=$(cd "$(dirname "$0")" && pwd)
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-A:/dev/wts-targets/gate-test}
+if ! (cd "$here/../.." && cargo build -q --profile land -p wts-lint --bin spec-lint); then echo "FAIL spec-lint does not build"; exit 1; fi
+lint="$CARGO_TARGET_DIR/land/spec-lint.exe"
+mkdir "$T/specs"; export OTS_SPEC_DIR=$(cygpath -m "$T/specs")
+header='- **Coverage:** 1/1\n- **Open checks:** none\n- **Acceptance:** 3 m\n'
+printf -- "# a\n- **Status: COMPLETE (12-08).**\n$header" > "$T/specs/done.md"
+printf -- "# b\n- **Status: INCOMPLETE (reopened).** Before that: COMPLETE\n$header" > "$T/specs/open.md"
+g() { git -C "$R" -c user.name=t -c user.email=t@t "$@"; }
+branch() { g checkout -q main; g checkout -q -b "$1"; g commit -q --allow-empty -m "$2"; }
+branch plain "work"
+branch says-open "$(printf 'work\n\nSpec: open.md\n\nCo-Authored-By: t <t@t>')"
+branch says-done "$(printf 'work\n\nSpec: done.md')"
+g checkout -q main
+sg() { spec_gate "$lint" "$R" "main..$1" "${@:2}"; }
+out=$(sg says-open ""); rc=$?
+check "spec: INCOMPLETE trailer refused with the reason" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: spec open.md:2 is not COMPLETE"'
+check "spec: COMPLETE trailer passes" 'sg says-done "" >/dev/null && [ "$SPEC_NOTE" = "spec: done.md COMPLETE" ]'
+check "spec: --spec COMPLETE passes" 'sg plain "" done.md >/dev/null'
+check "spec: --spec INCOMPLETE refused" '! sg plain "" open.md >/dev/null'
+check "spec: one open spec among two refuses" '! sg says-done "" open.md >/dev/null'
+check "spec: --no-spec passes and its reason is the note" 'sg plain "gate tooling" >/dev/null && [ "$SPEC_NOTE" = "no-spec: gate tooling" ]'
+land_log "$T/land.log" abc123 plain "$SPEC_NOTE"
+check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate tooling$" "$T/land.log"'
+out=$(sg plain ""); rc=$?
+check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
+check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
+check "spec: a missing file is refused" '! sg plain "" nope.md >/dev/null'
+printf 'Status: COMPLETE\n' > "$T/outside.md"
+check "spec: a file outside the spec folder is refused" '! sg plain "" ../outside.md >/dev/null'
+check "spec: start of a run only checks the choice" 'spec_gate - "$R" main..says-open "" >/dev/null'
+sed -i 's/Status: COMPLETE/Status: INCOMPLETE/' "$T/specs/done.md"
+check "spec: reopened after the start is refused at land time" '! sg says-done "" >/dev/null'
+
+# 11. spec-lint: a clean spec passes, a bad one is named by file and line
+printf -- "# c\nStatus: COMPLETE\n$header\n## 1. Rules\n- reach 3 m [code]\n" > "$T/specs/clean.md"
+out=$("$lint" "$OTS_SPEC_DIR/clean.md"); rc=$?
+check "spec-lint: clean spec, exit 0" '[ $rc -eq 0 ]'
+printf -- "# d\nStatus: COMPLETE\n\n## 1. Rules\n- reach 3 m\n- we assume so\n- at 0x1400%s\n" 01000 > "$T/specs/bad.md"
+out=$("$lint" "$OTS_SPEC_DIR/bad.md"); rc=$?
+check "spec-lint: bad spec, exit 1" '[ $rc -eq 1 ]'
+for want in 'bad.md:1: \[header\]' 'bad.md:5: \[untagged\]' 'bad.md:6: \[inferred\]' 'bad.md:7: \[address\]'; do
+    check "spec-lint: $want" 'echo "$out" | grep -q "$want"'
+done
+
+# 12. one way in: only the gate merges to main, so no justfile recipe may (it would skip the spec check)
+check "justfile: no recipe merges or moves main itself" '! grep -qE "^[[:space:]].*git( -C [^ ]+)? (merge|update-ref|branch -f)( |$)" "$here/../../justfile"'
+
+[ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
+echo "$fails gate test(s) failed"; exit 1

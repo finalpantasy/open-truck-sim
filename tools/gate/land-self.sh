@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The landing gate.
-#   just land-self "<msg>"    tools/gate/land-self.sh "<msg>"        gate this branch, then land it
+#   just land-self "<msg>" --spec <file> | --no-spec "<why>"      gate this branch, then land it. It lands only
+#       when every spec named (--spec, or "Spec: <file>" lines in the commits) says Status: COMPLETE at land time.
 #   just land-gate            tools/gate/land-self.sh --dry-run      gate this branch, land nothing
 #   just land-batch b1 b2 ... tools/gate/land-self.sh --batch b1 ... (coordinator) merge ready branches onto main
 #       in a throwaway worktree, gate the result once, fast-forward main. A branch may carry its merge message
@@ -150,7 +151,8 @@ gate_job() {
 }
 
 # The light checks (no queue: one small std-only crate, seconds).
-gate_lint() { ( cd "$S" && cargo run -q --profile land -p wts-lint --bin wts-lint && cargo run -q --profile land -p wts-lint --bin bvcheck ); }
+gate_lint() { ( cd "$S" && cargo run -q --profile land -p wts-lint --bin wts-lint && cargo run -q --profile land -p wts-lint --bin bvcheck && cargo build -q --profile land -p wts-lint --bin spec-lint ); }
+spec_exe() { echo "$CARGO_TARGET_DIR/land/spec-lint.exe"; }
 
 # A gate job is source@city/cargo/target@city:seed (or the old number:seed); OTS_SIM_JOBS overrides the list.
 # The names were 17:34 and 3:1 on the offer list of 2026-12-08. The second backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
@@ -227,11 +229,22 @@ trap on_exit EXIT
 # ---------------------------------------------------------------- one branch (land-self, land-gate)
 if [ "$mode" = land ] || [ "$mode" = dry ]; then
     step=checks
-    msg="${1:-}"; [ "$mode" = dry ] || [ -n "$msg" ] || { echo "usage: just land-self \"<one line: what this adds>\""; exit 1; }
+    msg=""; nospec=""; specs=()
+    usage='usage: just land-self ["<one line: what this adds>"] --spec <file> | --no-spec "<why>"'
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --spec) [ -n "${2:-}" ] || { echo "$usage"; exit 1; }; specs+=("$2"); shift 2 ;;
+            --no-spec) [ -n "${2:-}" ] || { echo "--no-spec needs a reason"; echo "$usage"; exit 1; }; nospec=$2; shift 2 ;;
+            -*) echo "unknown option $1"; echo "$usage"; exit 1 ;;
+            *) [ -z "$msg" ] || { echo "$usage"; exit 1; }; msg=$1; shift ;;
+        esac
+    done
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
+    [ -n "$msg" ] || msg=$(git log -1 --no-merges --format=%s main..HEAD)
+    if [ "$mode" = land ]; then step=spec; spec_gate - . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1; step=checks; fi
     tips=("$(git rev-parse HEAD)")
     echo "gate jobs: $gate_jobs"
     step=slot-wait; open_slot
@@ -251,9 +264,12 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     step=identity-scan
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev "$IDENT"; then echo "identity scan failed"; exit 1; fi
     if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
+    step=spec
+    spec_gate "$(spec_exe)" . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1
     step=merge
     test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
     git -C "$M" merge --no-ff "$b" -m "$msg" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
+    land_log "$M/run/land.log" "$(git -C "$M" log -1 --format=%h)" "$b" "$SPEC_NOTE"
     git -C "$M" log --oneline -1
     release_land; gate_mark merge
     after_land "$(git -C "$M" log -1 --format=%h)"
@@ -279,6 +295,12 @@ echo "gate jobs: $gate_jobs"
 [ "$mode" = batchdry ] || take_land_lock
 step=slot-wait; open_slot
 base=$(git -C "$M" rev-parse main)
+slot_checkout "$base"; ( cd "$S" && cargo build -q --profile land -p wts-lint --bin spec-lint ) || { echo "spec-lint does not build on main"; exit 1; }
+ok_names=(); ok_msgs=()
+for i in "${!names[@]}"; do
+    if out=$(spec_gate "$(spec_exe)" "$M" "main..${names[$i]}" ""); then ok_names+=("${names[$i]}"); ok_msgs+=("${msgs[$i]}"); else dropped+=("${names[$i]}: $(echo "$out" | grep REFUSED | head -n 1)"); fi
+done
+names=("${ok_names[@]+"${ok_names[@]}"}"); msgs=("${ok_msgs[@]+"${ok_msgs[@]}"}")
 W="$G/batch-$$"
 git -C "$M" worktree add -q --detach "$W" "$base"
 cd "$W"
@@ -333,7 +355,14 @@ for i in "${keep[@]}"; do echo "PASSES ${names[$i]}"; tips+=("$(git -C "$M" rev-
 if [ "$mode" = batchdry ]; then echo "BATCH PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
 step=merge
 test "$(git -C "$M" rev-parse main)" = "$base" || { echo "main moved while the batch held the land lock: tell the coordinator"; exit 1; }
+step=spec; notes=()
+for i in "${keep[@]}"; do
+    spec_gate "$(spec_exe)" "$M" "main..${names[$i]}" "" || { echo "${names[$i]}: its spec changed while the batch gated; run land-batch without it"; exit 1; }
+    notes+=("$SPEC_NOTE")
+done
+step=merge
 git -C "$M" merge -q --ff-only "$(git rev-parse HEAD)"
+n=0; for i in "${keep[@]}"; do land_log "$M/run/land.log" "$(git -C "$M" log -1 --format=%h)" "${names[$i]}" "${notes[$n]}"; n=$((n + 1)); done
 git -C "$M" log --oneline -1
 cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || true; W=""
 release_land; gate_mark merge

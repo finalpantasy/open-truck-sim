@@ -1,19 +1,5 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Land a checked worker branch: identity scan, merge, workspace resolve, remove its worktree and branch.
-# Usage: just land claude/m1-foo-123abc "Merge wts-foo: what it adds"
-land branch msg:
-    test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
-    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
-    test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
-    if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
-    git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
-    cargo metadata --offline --format-version 1 > /dev/null
-    wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt" || echo "worktree busy: archive its chat, then run just land again or remove it by hand"; fi
-    git worktree prune
-    git branch -d {{branch}} || true
-    git log --oneline -1
-
 # Repo rules as code (crates/wts-lint): clean room, Rust only, user paths, parser sources, root-instruction budget.
 # Part of the land-self gate (no queue: one small std-only crate, seconds). Prints `path:line: [rule] message` per violation.
 lint:
@@ -78,16 +64,24 @@ play-update:
 # Run from the worker's worktree. Gate (tools/gate/land-self.sh): main merged, lint and bvcheck, the build of every
 # crate the change reaches (all targets) and the two no-window job simulations in one queue job, identity scan.
 # Builds run in a warm gate checkout (A:/dev/wts-gate/slotN), not in the lane's folder. One landing at a time
-# (lock folder). The window drive check runs on main after a landing only when drawing, streaming or the frame
+# (lock folder). It lands only with a COMPLETE spec (--spec or "Spec:" lines) or --no-spec "<why>" (run/land.log).
+# The window drive check runs on main after a landing only when drawing, streaming or the frame
 # loop changed since the last watched commit, at most every 30 minutes (run/main-watch.log).
-land-self msg:
-    bash tools/gate/land-self.sh "{{msg}}"
+[positional-arguments]
+land-self *args:
+    bash tools/gate/land-self.sh "$@"
+
+# The reverse-engineering specs (outside the repo): header, no guesses, every number in rules and worked
+# examples tagged, no executable addresses. Under 2 s. Name files to check only those.
+[positional-arguments]
+spec-lint *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin spec-lint -- "$@"
 
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
     bash tools/gate/land-self.sh --dry-run
 
-# Tests of the gate's locks and its LANDED/FAILED verdict (fake stale locks, a throwaway repo; about 25 s).
+# Tests of the gate's locks, its LANDED/FAILED verdict, the spec check and spec-lint (throwaway repos; under 1 min).
 gate-test:
     bash tools/gate/test.sh
 
