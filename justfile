@@ -1,19 +1,5 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Land a checked worker branch: identity scan, merge, workspace resolve, remove its worktree and branch.
-# Usage: just land claude/m1-foo-123abc "Merge wts-foo: what it adds"
-land branch msg:
-    test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
-    if git log --format='%an %ae %cn %ce' main..{{branch}} | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
-    test -s .git/info/pii-patterns || { echo "write the private patterns, one regex per line, to .git/info/pii-patterns"; exit 1; }
-    if git diff main...{{branch}} | grep '^+' | grep -nEf .git/info/pii-patterns; then echo "identity scan failed"; exit 1; fi
-    git merge --no-ff {{branch}} -m "{{msg}}" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
-    cargo metadata --offline --format-version 1 > /dev/null
-    wt="$(git worktree list --porcelain | awk -v b='refs/heads/{{branch}}' '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')"; if [ -n "$wt" ]; then git worktree remove "$wt" || echo "worktree busy: archive its chat, then run just land again or remove it by hand"; fi
-    git worktree prune
-    git branch -d {{branch}} || true
-    git log --oneline -1
-
 # Repo rules as code (crates/wts-lint): clean room, Rust only, user paths, parser sources, root-instruction budget.
 # Part of the land-self gate (no queue: one small std-only crate, seconds). Prints `path:line: [rule] message` per violation.
 lint:
