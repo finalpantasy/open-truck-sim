@@ -360,4 +360,21 @@ mod tests {
         assert_eq!(o.target, "pic_mkt.garden_city");
         assert_eq!(o.source, "company.volatile.gld_frm.dodge_city");
     }
+
+    /// The first save of a new career with a first job (our writer, `first.rs`) reads back with this reader: the
+    /// `--econ` failure `_nameless.100.000f.ferry_price` was a job unit without the fields stock writes.
+    #[test]
+    fn new_career_first_job_save_reads_back() {
+        use wts_save::first::{CareerStart, FirstJob};
+        use wts_save::game::Placement;
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let job = FirstJob { cargo: "scaffolding".into(), source: ("gld_frm".into(), "san_diego".into()), target: ("pic_mkt".into(), "san_diego".into()), cargo_kg: 9000.0, planned_km: 31, target_at: [1.0, 2.0, 3.0] };
+        let start = CareerStart { hq_city: "san_diego".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("prestige.force_flat.single_53_3.flatbed_f".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let text = wts_save::first::game_text(&start);
+        let st = EconomyState::read_text(&wts_save::text::TextDoc::parse(&text)).unwrap();
+        let j = st.job.unwrap();
+        assert_eq!((j.cargo.as_str(), j.kind, j.units, j.distance_km, j.ferry_price), ("scaffolding", JobKind::Quick, 1, 31, 0));
+        assert_eq!((j.start_time, j.time_lower_limit, j.time_upper_limit), (600, 539, 2040));
+        assert_eq!(st.money, 1500);
+    }
 }

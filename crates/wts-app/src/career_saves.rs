@@ -323,6 +323,26 @@ mod used_tests {
     use super::*;
     use wts_save::profile::NewProfile;
 
+    /// Writes the whole new-career flow (create, load finish, HQ Confirm, brand, Yes) into `$OTS_FJSAVE_OUT/<hex of Tester>` for a
+    /// stock load check; and reads it back: the brand is stored and both slots exist.
+    #[test]
+    fn full_flow_profile_for_stock() {
+        let Ok(out) = std::env::var("OTS_FJSAVE_OUT") else { return };
+        let Ok(vfs) = Vfs::open(Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };
+        let root = Path::new(&out);
+        let new = NewProfile { name: "Tester".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let profile = Profile::create(root, &new, now_unix()).unwrap();
+        let dir = profile.dir.clone();
+        let mut c = Career::new(&vfs, profile, now_unix()).unwrap();
+        load_finish(&c).unwrap();
+        hq_confirm(&c, "san_diego").unwrap();
+        c.profile.set_brand("volvo_vnl2025").unwrap();
+        truck_yes(&mut c, Some(&vfs), "san_diego").unwrap();
+        let p = Profile::open(&dir).unwrap();
+        assert_eq!(p.brand, "volvo_vnl2025");
+        assert!(dir.join("save/autosave/game.sii").is_file() && dir.join("save/autosave_job/game.sii").is_file());
+    }
+
     /// C 2.8 (row 33): Truck Preference Yes writes the used-truck set into `autosave` and `autosave_job` (12 to 18 slots, the
     /// price in [0.8 V, 1.2 V], expiry in 2880..=4320 after minute 600, the preferred model first); the load-finish save held none.
     #[test]
