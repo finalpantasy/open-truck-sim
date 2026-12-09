@@ -45,12 +45,12 @@ use super::Assets;
 use crate::{Common, take};
 
 /// Line pitch of the offline notice text, design units (A 2.4).
-const NOTICE_PITCH: f32 = 18.0;
+const NOTICE_PITCH: f32 = 17.753;
 /// A 2.4: the wrap width of the fit-to-text rule.
 const NOTICE_WRAP: f32 = 250.0;
 
 /// Lines of `text` word-wrapped at `room` units (`width` measures a string); an empty text has none.
-fn wrap_count(text: &str, room: f32, width: impl Fn(&str) -> f32) -> usize {
+fn wrap_lines(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {
@@ -61,30 +61,36 @@ fn wrap_count(text: &str, room: f32, width: impl Fn(&str) -> f32) -> usize {
             _ => lines.push(word.to_string()),
         }
     }
-    lines.len()
+    lines
 }
 
-/// A 2.4 fit-to-text height: H(message) + 14, plus H(rest) + 10 when the rest is not empty (H = lines x line height).
-fn notice_height(msg_lines: usize, rest_lines: usize, line_h: f32) -> f32 {
-    let mut h = msg_lines as f32 * line_h + 14.0;
-    if rest_lines > 0 {
-        h += rest_lines as f32 * line_h + 10.0;
-    }
-    h
+/// A 2.4 fit-to-text height: H(message) + 14, plus H(rest) + 10 when the rest is not empty (H from `Font::block_height`).
+fn notice_height(msg_h: f32, rest_h: Option<f32>) -> f32 {
+    msg_h + 14.0 + rest_h.map_or(0.0, |h| h + 10.0)
+}
+
+/// Line count of `wrap_lines`.
+#[cfg(test)]
+fn wrap_count(text: &str, room: f32, width: impl Fn(&str) -> f32) -> usize {
+    wrap_lines(text, room, width).len()
 }
 
 #[cfg(test)]
 mod notice_tests {
     use super::*;
 
-    /// A 2.4: 3 message lines + 1 dismiss line is 89.4 units in the game; ours at a 17.75 line height is reported.
+    /// A 2.4: 3 message lines + 1 dismiss line is 90.716 units (quad bottoms from normal.font: p 16.835, M and C 14.375 at scale 0.83).
     #[test]
     fn notice_height_formula_and_3_plus_1_case() {
-        let line_h = 21.389 * 0.83;
-        let h = notice_height(3, 1, line_h);
-        eprintln!("notice 3+1 lines: {h:.2} units vs 89.4 (diff {:+.2})", h - 89.4);
-        assert!((h - (4.0 * line_h + 24.0)).abs() < 1e-4);
-        assert_eq!(notice_height(2, 0, 10.0), 34.0);
+        let f = crate::ui::Font::for_test(21.389023, 0.83, &[('p', 16.835 / 0.83), ('M', 14.375 / 0.83), ('C', 14.375 / 0.83)]);
+        let msg: Vec<String> = ["Current profile is not connected to", "World of Trucks or the game is running", "in offline mode. Edit profile to connect."].map(String::from).to_vec();
+        let rest = vec!["Click to Dismiss".to_string()];
+        let (mh, rh) = (f.block_height(&msg), f.block_height(&rest));
+        assert!((mh - 52.341).abs() < 0.01, "{mh}");
+        assert!((rh - 14.375).abs() < 0.01, "{rh}");
+        let h = notice_height(mh, Some(rh));
+        assert!((h - 90.716).abs() < 0.01, "{h}");
+        assert_eq!(notice_height(20.0, None), 34.0);
         assert_eq!(wrap_count("aa bb cc dd", 5.0, |s| s.len() as f32), 2);
         assert_eq!(wrap_count("", 5.0, |s| s.len() as f32), 0);
     }
@@ -230,11 +236,15 @@ impl FrontEnd {
     fn fit_notice(&mut self, text: &str, o: &mut Overlay, r: &mut Renderer) {
         let Some(font) = self.assets.load_font(&self.vfs, o, r, "/font/normal.font") else { return };
         let f = self.assets.font(font);
-        let line_h = f.vert_span * f.scale;
         let expanded = self.locale.expand(text);
         let (msg, rest) = expanded.split_once('|').unwrap_or((&expanded, ""));
-        let lines = |t: &str| wrap_count(t, NOTICE_WRAP, |s| f.width(f.scale, s));
-        let h = notice_height(lines(msg), lines(rest), line_h);
+        let block = |t: &str| {
+            let l = wrap_lines(t, NOTICE_WRAP, |s| f.width(f.scale, s));
+            (l.len(), f.block_height(&l))
+        };
+        let (_, mh) = block(msg);
+        let (rn, rh) = block(rest);
+        let h = notice_height(mh, (rn > 0).then_some(rh));
         if let Some(i) = self.main.screen.item_mut(1032) {
             i.coords[3] = i.coords[2] - h;
         }
