@@ -1,11 +1,11 @@
-//! Search (spec `gps-complete.md` 5): A* over states with the stock heap rules, and the navcache flood.
+//! Search (spec `gps-complete.md` 5): A* over states with the stock heap rules; the navcache flood is in `navcache`.
 //!
 //! Open list: a binary min-heap keyed by f with no secondary key. Push and decrease-key sift up while the
 //! parent is strictly greater; pop sifts down taking the right child only when strictly smaller and
 //! stops when the key is ≤ the child. Relaxation needs a strictly lower g; a closed state is not
 //! reopened; the search stops when a target state is popped. Values are `f32` like the stored costs.
 
-use super::{GEdge, GpsGraph, NONE, ekind, vehicle};
+use super::{GEdge, GpsGraph, NONE, vehicle};
 
 /// The heap of section 5 over state ids, keyed by an external `f32` array.
 #[derive(Default)]
@@ -230,78 +230,6 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
             }
         }
     }
-}
-
-/// Navcache flood (spec 5, 9): plain Dijkstra in mode 0 from both states of every source node; no
-/// U-turns (no reversal through the same item), edges closed to trucks skipped. For each target node
-/// the km of the cheapest arrival: trunc((Σ entry distance − ferry crossings) / 1000), minimum 1.
-pub fn flood_km(g: &GpsGraph, sources: &[u32], targets: &[u32]) -> Vec<Option<u32>> {
-    let mut sc = SearchScratch::new(g.states());
-    flood(g, sources, targets, &mut sc).into_iter().map(|d| d.map(|m| ((m / 1000.0).trunc() as u32).max(1))).collect()
-}
-
-/// The flood itself: Σ entry distance without ferry crossings, per target node.
-pub fn flood(g: &GpsGraph, sources: &[u32], targets: &[u32], sc: &mut SearchScratch) -> Vec<Option<f64>> {
-    sc.fit(g.states());
-    sc.reset();
-    let mut out: Vec<Option<f64>> = vec![None; targets.len()];
-    let mut left = targets.len();
-    for &n in sources {
-        for s in GpsGraph::states_of(n) {
-            if (s as usize) >= g.states() || sc.state[s as usize] != NEW {
-                continue;
-            }
-            sc.touch(s);
-            sc.g[s as usize] = 0.0;
-            sc.f[s as usize] = 0.0;
-            sc.state[s as usize] = OPEN;
-            let SearchScratch { heap, f, pos, .. } = sc;
-            heap.push(s, f, pos);
-        }
-    }
-    while left > 0 {
-        let s = {
-            let SearchScratch { heap, f, pos, .. } = sc;
-            match heap.pop(f, pos) {
-                Some(s) => s,
-                None => break,
-            }
-        };
-        sc.state[s as usize] = CLOSED;
-        let node = GpsGraph::node_of(s);
-        for (i, &t) in targets.iter().enumerate() {
-            if t == node && out[i].is_none() {
-                out[i] = Some(sc.dist[s as usize]);
-                left -= 1;
-            }
-        }
-        let gs = sc.g[s as usize];
-        let ds = sc.dist[s as usize];
-        for e in g.edges_from(s) {
-            if e.kind == ekind::UTURN || e.closed & (1 << vehicle::TRUCK) != 0 {
-                continue;
-            }
-            let t = e.to as usize;
-            if sc.state[t] == CLOSED {
-                continue;
-            }
-            let ng = gs + e.cost;
-            if ng < sc.g[t] {
-                sc.touch(e.to);
-                sc.g[t] = ng;
-                sc.f[t] = ng;
-                sc.dist[t] = ds + if e.ferry { 0.0 } else { e.dist };
-                let SearchScratch { heap, f, pos, state, .. } = sc;
-                if state[t] == OPEN {
-                    heap.decrease(e.to, f, pos);
-                } else {
-                    state[t] = OPEN;
-                    heap.push(e.to, f, pos);
-                }
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

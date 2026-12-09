@@ -397,9 +397,10 @@ fn gps_command(game: &Path, _jobs: usize, args: &mut Vec<String>) -> Result<()> 
                 _ => {
                     let a = g.find_node(uid(&take(args, "--from").context("--from")?)?, u16::MAX).context("from")?;
                     let b = g.find_node(uid(&take(args, "--to").context("--to")?)?, u16::MAX).context("to")?;
-                    let mut sc = wts_nav::gps::SearchScratch::new(g.states());
-                    let d = wts_nav::gps::search::flood(&g, &[a], &[b], &mut sc);
-                    println!("flood: {d:?}");
+                    // The flood of 9 on the unreduced graph (the reduction needs every company's node: see wts-freight market_km).
+                    let fg = wts_nav::gps::navcache::flood_graph(&g, &[]);
+                    let d = wts_nav::gps::navcache::flood(&fg, a, &[b], &mut wts_nav::gps::navcache::Scratch::default());
+                    println!("flood km: {d:?}");
                 }
             }
         }

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
-use wts_nav::gps::{GpsGraph, SearchScratch, check};
+use wts_nav::gps::{GpsGraph, SearchScratch, check, navcache};
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 const DEFAULT_LOG: &str = "A:/dev/wts-re/memwatch/runs/nav/stock-navgen-full.log";
@@ -94,7 +94,8 @@ fn b_s11_1_barstow_to_gpw_route() {
     assert_eq!(bad, 0, "entries off");
 }
 
-/// (c) The 7 offer pairs of spec section 9 via the navcache flood.
+/// (c) The 7 offer pairs of spec section 9 via the flood of 9 (f32, U-turns allowed) on the unreduced graph; the
+/// reduced graph with every company protected is checked in wts-freight `gps_route` and `navcache_whole`.
 #[test]
 #[ignore]
 fn c_s9_offer_km_seven_pairs() {
@@ -108,9 +109,11 @@ fn c_s9_offer_km_seven_pairs() {
         (0x5D3F_0F8A_2781_4F69, 0x3A5C_07A0_5211_084D, 236, "Rapid City flv_food_str -> Gillette fb_farm_mkt"),
         (0x5371_F030_561A_35AC, 0x5371_E47C_559A_3453, 328, "Barstow ele_epw_svc -> GPW"),
     ];
+    let fg = navcache::flood_graph(g, &[]);
+    let mut sc = navcache::Scratch::default();
     let mut off = 0;
     for (s, t, km, name) in pairs {
-        let got = g.flood_km(&[node(g, s)], &[node(g, t)])[0];
+        let got = navcache::flood(&fg, node(g, s), &[node(g, t)], &mut sc)[0];
         eprintln!("(c) {name}: {km} / {got:?}");
         if got != Some(km) {
             off += 1;

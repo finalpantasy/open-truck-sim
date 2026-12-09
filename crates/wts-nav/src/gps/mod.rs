@@ -14,11 +14,13 @@
 //! acceptance tests (`tests/gps_acceptance.rs`).
 
 pub mod check;
+pub mod company;
 pub mod cost;
 pub mod ferry;
 pub mod graph;
 pub mod length;
 pub mod load;
+pub mod navcache;
 pub mod place;
 pub mod ppdnav;
 pub mod search;
@@ -146,6 +148,8 @@ pub struct GpsGraph {
     pub navs: HashMap<u64, Vec<GeoCurve>>,
     /// Per item (parallel to `items`): the lane sides of a road, `None` for other items (7.8 step 2c).
     pub sides: Vec<Option<RoadSides>>,
+    /// The navcache company query (3.5 step 3, 9.3c).
+    pub company: company::Index,
 }
 
 /// One navigation curve of a placed prefab: its end points and unit end directions in the world (the curve is the
@@ -269,11 +273,6 @@ impl GpsGraph {
     /// A* from `starts` to any of `targets` (states), spec 5.
     pub fn search(&self, starts: &[u32], targets: &[u32], scratch: &mut SearchScratch) -> Option<GPath> {
         search::astar(self, starts, targets, scratch)
-    }
-
-    /// Offer km per target node from the source nodes (spec 5 navcache flood, 9).
-    pub fn flood_km(&self, sources: &[u32], targets: &[u32]) -> Vec<Option<u32>> {
-        search::flood_km(self, sources, targets)
     }
 
     /// Both states of a node.
