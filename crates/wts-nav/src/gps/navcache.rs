@@ -77,13 +77,15 @@ fn merge(lists: &mut [Vec<REdge>], protected: &[bool], v: u32) {
     let mut merged: Vec<REdge> = Vec::new();
     for &e in &lists[v as usize] {
         let x = e.to;
-        if protected[x as usize] || x == other(v) {
+        // Kept when X is protected or a state of V's own node (9.3b step 4, node = state / 2).
+        if protected[x as usize] || x / 2 == v / 2 {
             kept.push(e);
             continue;
         }
         let mut best: Option<(REdge, f32)> = None;
         let mut fail = false;
-        for f in lists[x as usize].iter().filter(|f| f.to != other(x)) {
+        // The scan skips every edge that ends on X's own node: its U-turn and X -> X self edges.
+        for f in lists[x as usize].iter().filter(|f| f.to / 2 != x / 2) {
             if let Some((b, _)) = best
                 && (f.to != b.to || f.closed != b.closed)
             {
@@ -396,6 +398,16 @@ mod tests {
         l[2] = vec![e(4, 2.0, 7.0, 0), e(4, 1.5, 9.0, 0)];
         reduce(&mut l, &[0, 1, 4, 5]);
         assert_eq!(l[0], vec![e(4, 2.5, 10.0, 0)], "same target, same byte: the cheaper X -> Y edge");
+    }
+
+    #[test]
+    fn s9_3b_edges_on_the_own_node_are_kept_on_v_and_skipped_on_x() {
+        // X = 2 has a self edge and its U-turn besides 2 -> 4: both are skipped, so 0 -> 2 merges to 0 -> 4.
+        let mut l = vec![Vec::new(); 10];
+        l[0] = vec![e(2, 1.0, 1.0, 0), e(0, 0.5, 0.5, 0)];
+        l[2] = vec![e(2, 0.1, 0.1, 3), e(3, 0.2, 0.2, 0), e(4, 1.0, 1.0, 0)];
+        reduce(&mut l, &[0, 1, 4, 5]);
+        assert_eq!(l[0], vec![e(0, 0.5, 0.5, 0), e(4, 2.0, 2.0, 0)], "V -> V kept; X's same-node edges skipped");
     }
 
     #[test]
