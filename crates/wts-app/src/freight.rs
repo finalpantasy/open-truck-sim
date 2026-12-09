@@ -195,6 +195,18 @@ pub fn jobs(c: &Common, mut args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// The first-job selection found nothing (D R23) or the take failed (D R24): stock quits the game.
+#[derive(Debug)]
+pub struct FirstJobQuit;
+
+impl std::fmt::Display for FirstJobQuit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Error generating first job!")
+    }
+}
+
+impl std::error::Error for FirstJobQuit {}
+
 // ---- the job of `ots play --job N` ---------------------------------------------
 
 pub(super) struct Args {
@@ -206,6 +218,21 @@ pub(super) struct Args {
 }
 
 impl Args {
+    /// The first-job selection for the HQ `city` (D R7a: a load with no job and bit 3 clear).
+    pub fn first_job(city: &str, seed: u64) -> Self {
+        Self { n: 0, city: city_token(city), seed, first: true }
+    }
+
+    /// `--first-job`: the stock first-job selection, not offer `n`.
+    pub fn is_first(&self) -> bool {
+        self.first
+    }
+
+    /// The city whose offers the job is picked from.
+    pub fn city(&self) -> &str {
+        &self.city
+    }
+
     /// Builds job selection from a loaded save file (`save` hook).
     pub fn from_save(city: String, seed: u64, offer: usize) -> Self {
         Self { n: offer, city: city_token(&city), seed, first: false }
@@ -987,7 +1014,12 @@ impl Job {
             // destination, taken as a quick job (company truck and trailer, pay kind 0).
             let nav_path = wts_nav::cache::path_for(&c.game)?;
             let list = super::stock_jobs::stock_offers(vfs, jobs, graph, &l.defs, &l.sites, &nav_path, &a.city, a.seed)?;
-            let n = list.iter().position(|o| o.2).with_context(|| format!("No valid offers found for player's HQ city '{}'; Error generating first job!", a.city))?;
+            let Some(n) = list.iter().position(|o| o.2) else {
+                // D R23: the two log lines, then the console command `quit`; `play` exits on [`FirstJobQuit`].
+                println!("No valid offers found for player's HQ city '{}'", a.city);
+                println!("Error generating first job!");
+                return Err(FirstJobQuit.into());
+            };
             println!("First job selected from: {}", list[n].1);
             l.offers = list.into_iter().map(|o| o.0).collect();
             a.n = n + 1;
