@@ -1280,7 +1280,7 @@ fn stock_slots_env() -> anyhow::Result<()> {
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let mut s = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, 1)?;
-    let rows = s.city_slots(&graph, &fsites, &city);
+    let rows = s.quick_jobs(&graph, &fsites, std::slice::from_ref(&city));
     for r in &rows {
         assert_eq!(s.market.slots[r.company][r.slot].offer.as_ref(), Some(&r.offer));
         println!("SLOT|company.volatile.{}|slot {}|{}", r.company_id, r.slot, r.line);
@@ -1290,8 +1290,9 @@ fn stock_slots_env() -> anyhow::Result<()> {
     assert_eq!(taken.as_ref(), Some(&r.offer));
     assert!(s.market.slots[r.company][r.slot].offer.is_none());
     let (company, slot) = (r.company, r.slot);
-    s.advance(s.market.now);
-    println!("SLOT after take and advance: {}", if s.market.slots[company][slot].offer.is_some() { "refilled" } else { "empty (no-cargo draw)" });
+    // The take adds no event: the slot refills at its old expiry (economy-complete B 2.4).
+    s.advance(s.market.slots[company][slot].due);
+    println!("SLOT after its expiry: {}", if s.market.slots[company][slot].offer.is_some() { "refilled" } else { "empty (no-cargo draw)" });
     jobs.shutdown();
     Ok(())
 }

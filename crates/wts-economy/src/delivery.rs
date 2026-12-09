@@ -30,6 +30,8 @@ pub struct Delivered {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeliveryResult {
     pub parts: PayParts,
+    /// Past the deadline: the late row and medal show even when the deduction rounds to 0 (C 3).
+    pub late: bool,
     pub late_deduction: i64,
     pub damage_deduction: i64,
     /// What reaches the bank.
@@ -62,8 +64,23 @@ impl Xp {
     }
 }
 
-/// Cargo damage at or below this counts as none (spec `damage-effects.md` 9).
-pub const DAMAGE_NEGLIGIBLE: f32 = 0.01;
+/// Cargo damage at or below this many percent counts as none (C 2.2: a mean of 0.01 or less).
+pub const DAMAGE_NEGLIGIBLE: f32 = 1.0;
+
+/// The job's cargo damage in percent from the `cargo_damage` fraction of every trailer of the chain: their
+/// mean, 0 without a trailer (C 2.2).
+pub fn chain_damage_pct(trailers: &[f32]) -> f32 {
+    if trailers.is_empty() {
+        return 0.0;
+    }
+    counted_damage(trailers.iter().sum::<f32>() / trailers.len() as f32 * 100.0)
+}
+
+/// Whether Continue opens the skills screen (C 2.7 step 8): the level changed and not every skill is at its
+/// max rank. `ranks` is the sum of the applied ranks (ADR: the owned classes), `max_ranks` the sum of the max.
+pub fn opens_skills(level_before: u32, level_after: u32, ranks: u32, max_ranks: u32) -> bool {
+    level_before != level_after && ranks < max_ranks
+}
 
 pub fn counted_damage(pct: f32) -> f32 {
     if pct <= DAMAGE_NEGLIGIBLE { 0.0 } else { pct }
@@ -86,7 +103,7 @@ pub fn deliver(d: &EconomyDefs, r: &Delivered, level: u32, skills: &Skills) -> D
     let damage_deduction = if dmg > 0.0 { (dmg * d.cargo_damage_cost_factor * t + dmg * d.cargo_damage_cost + 0.5).floor() as i64 } else { 0 };
     let payout = (total - late_deduction - damage_deduction).max(0);
     let reward = d.reward_damage_level.iter().position(|&l| l > dmg).unwrap_or(d.reward_damage_level.len().saturating_sub(1));
-    DeliveryResult { parts, late_deduction, damage_deduction, payout, xp: xp(d, r, skills), reward }
+    DeliveryResult { parts, late: r.minutes_late > 0.0, late_deduction, damage_deduction, payout, xp: xp(d, r, skills), reward }
 }
 
 pub fn xp(d: &EconomyDefs, r: &Delivered, s: &Skills) -> Xp {
@@ -135,7 +152,7 @@ pub fn xp(d: &EconomyDefs, r: &Delivered, s: &Skills) -> Xp {
 mod tests {
     use super::*;
     use crate::defs::fixture::defs;
-    use crate::pay::{CargoPay, JobKind};
+    use crate::pay::{CargoPay, JobInputs, JobKind};
 
     fn job() -> Delivered {
         Delivered {
@@ -149,30 +166,80 @@ mod tests {
         }
     }
 
-    /// Spec 2.2 rule on the 1.4 job without the level bonus: total 4102, 2.5 % damage, deduction 423.
+    /// C 2.3 step 3 on a total of 4102 at 2.5 % damage: deduction 423.
     #[test]
     fn spec_damage_example() {
         let mut r = job();
         r.cargo_damage_pct = 2.5;
-        let out = deliver(&defs(), &r, 3, &Skills::default());
+        let out = deliver(&defs(), &r, 0, &Skills::default());
         assert_eq!(out.parts.total(), 4102);
         assert_eq!(out.damage_deduction, 423);
         assert_eq!(out.payout, 4102 - 423);
         assert_eq!(out.reward, 1);
     }
 
-    /// Spec `damage-effects.md` 9: 0.01 or less is no damage; the medal is the first level strictly above.
+    /// C 2.2 and 3: the mean over the trailer chain, 1 % or less is no damage, and the medal is the first
+    /// `reward_damage_level` entry strictly above the damage.
     #[test]
-    fn negligible_damage_takes_nothing_and_the_medal_is_the_first_level_above() {
+    fn c2_damage_is_the_chain_mean_and_one_percent_is_forgiven() {
+        let d = defs();
+        assert_eq!(chain_damage_pct(&[]), 0.0);
+        assert_eq!(chain_damage_pct(&[0.008]), 0.0);
+        assert_eq!(chain_damage_pct(&[0.01]), 0.0);
+        assert!((chain_damage_pct(&[0.015]) - 1.5).abs() < 1e-4);
+        assert!((chain_damage_pct(&[0.04, 0.0]) - 2.0).abs() < 1e-4);
+        let mut r = job();
+        r.cargo_damage_pct = 0.8;
+        let out = deliver(&d, &r, 0, &Skills::default());
+        assert_eq!((out.damage_deduction, out.xp.damage, out.reward), (0, 0, 0));
+        // C-R2: 1.5 % on a $4,166 job with 16 XP takes $257 and 8 XP.
+        let mut r = job();
+        r.job = JobInputs { kind: JobKind::Quick, units: 52, distance_km: 328, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.334, ..Default::default() } };
+        (r.distance_xp_km, r.parked, r.cargo_damage_pct) = (1.0, Some(Parked::Easy), 1.5);
+        let out = deliver(&d, &r, 0, &Skills::default());
+        assert_eq!((out.parts.total(), out.damage_deduction, out.xp.damage, out.payout, out.xp.gained()), (4166, 257, 8, 3909, 8));
+        // the medal bands
+        let mut r = job();
+        r.cargo_damage_pct = 1.9;
+        assert_eq!(deliver(&d, &r, 0, &Skills::default()).reward, 1);
+        r.cargo_damage_pct = 2.0;
+        assert_eq!(deliver(&d, &r, 0, &Skills::default()).reward, 1, "the fixture ends at 2.0: the last index");
+    }
+
+    /// C 2.7 step 8.
+    #[test]
+    fn c2_7_skills_open_only_on_a_level_change_with_a_skill_left() {
+        assert!(opens_skills(0, 1, 0, 36));
+        assert!(!opens_skills(1, 1, 0, 36));
+        assert!(!opens_skills(40, 41, 36, 36));
+    }
+
+    /// C 2.3 step 4 and 3: late money is trunc(float(total) x fraction), and being late shows even at $0.
+    #[test]
+    fn c2_3_late_money_truncates_and_late_is_reported_at_zero() {
+        let mut r = job();
+        // C-R3: 61 minutes over on an urgent job: 61 / 240 of $4,102.
+        (r.job.urgency, r.minutes_late) = (2, 61.0);
+        let out = deliver(&defs(), &r, 0, &Skills::default());
+        assert_eq!(out.late_deduction, (4102.0f32 * (61.0f32 / 240.0)).trunc() as i64);
+        let mut r = job();
+        r.job.units = 0;
+        r.job.distance_km = 0;
+        r.job.kind = JobKind::Quick;
+        r.minutes_late = 1.0;
+        let out = deliver(&defs(), &r, 0, &Skills::default());
+        assert!(out.late && out.late_deduction == 0, "{out:?}");
+    }
+
+    /// C 2.4 step 1: X0 = ceil(max(1, job_distance)), the driven kilometres.
+    #[test]
+    fn c2_4_base_xp_is_the_driven_distance_rounded_up_and_at_least_one() {
         let d = defs();
         let mut r = job();
-        r.cargo_damage_pct = 0.01;
-        let out = deliver(&d, &r, 3, &Skills::default());
-        assert_eq!((out.damage_deduction, out.xp.damage, out.reward), (0, 0, 0));
-        r.cargo_damage_pct = 0.4;
-        assert_eq!(deliver(&d, &r, 3, &Skills::default()).reward, 0);
-        r.cargo_damage_pct = 0.5;
-        assert_eq!(deliver(&d, &r, 3, &Skills::default()).reward, 1);
+        for (driven, want) in [(0.0, 1), (1.0, 1), (47.3, 48), (48.0, 48)] {
+            r.distance_xp_km = driven;
+            assert_eq!(xp(&d, &r, &Skills::default()).base, want, "{driven}");
+        }
     }
 
     #[test]
@@ -190,9 +257,9 @@ mod tests {
         let d = defs();
         let mut r = job();
         r.minutes_late = 1440.0;
-        assert_eq!(deliver(&d, &r, 3, &Skills::default()).late_deduction, 2051);
+        assert_eq!(deliver(&d, &r, 0, &Skills::default()).late_deduction, 2051);
         r.minutes_late = 9999.0;
-        assert_eq!(deliver(&d, &r, 3, &Skills::default()).payout, 0);
+        assert_eq!(deliver(&d, &r, 0, &Skills::default()).payout, 0);
     }
 
     #[test]

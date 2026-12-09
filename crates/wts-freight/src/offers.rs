@@ -45,6 +45,10 @@ pub struct Offer {
     /// `road_m` times the map's scale, kilometres: what the pay counts.
     pub map_km: f64,
     pub pay: f64,
+    /// 0 to 2, and the offer's ferry minutes and price: what the delivery window and pay read.
+    pub urgency: u8,
+    pub ferry_time: u32,
+    pub ferry_price: u32,
     /// The trailer is the one `ots play` can draw.
     pub drawn: bool,
     /// Where the route starts and ends on the lane graph.
@@ -226,7 +230,7 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
         let (to, unload) = arrive(graph, &sites[p.dest])?;
         let road_m = road_m(graph, from, to)?;
         let map_km = road_m * scale / 1000.0;
-        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.drawable(trailer), from, to, pickup, unload })
+        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), urgency: 0, ferry_time: 0, ferry_price: 0, drawn: defs.drawable(trailer), from, to, pickup, unload })
     });
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
     out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));
