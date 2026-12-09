@@ -115,18 +115,6 @@ fn s9_2_worked_offer_pairs() {
     assert!(off.is_empty(), "{off:?}");
 }
 
-/// The pairs whose offer km is still one off stock: each path's f32 sum lies within 0.5 m of a whole km (exact sums
-/// 3,257,000.26 / 945,999.97 / 1,328,999.76 / 1,725,999.67 / 1,885,999.57 / 926,999.95 m) and stock rounds to the
-/// other side. The spec states 4,264,886 of 4,264,886; these 6 are sent back to the reader as a mismatch, not tuned.
-const OPEN: [(&str, &str, u32); 6] = [
-    ("mwm_wst_whs.little_rock", "hs_mkt.spokane", 3_257),
-    ("jns_rail_wrk.kansas_ci_ks", "gp_live_auc.fort_pierre", 946),
-    ("dc_car_dlr.jackson", "hs_mkt.truckee", 1_329),
-    ("flv_food_pln.lincoln", "sc_frm.twin_falls", 1_726),
-    ("ai_car_whs.junction_cty", "cm_min_qry.elko", 1_886),
-    ("sb_whs.missoula", "bit_rd_svc.aberdeen_wa", 926),
-];
-
 /// Every row of the stock navcache (5): sources and targets are company item uids; the file lists its sources in
 /// ascending uid, the order [`market_km::protected`] uses.
 #[test]
@@ -171,6 +159,5 @@ fn s9_whole_navcache_matches_stock() {
     eprintln!("pairs {total}: exact {exact}, off {}, no path {nopath}; rows naming no site of ours {unknown}", off.len());
     assert_eq!(unknown, 0, "navcache rows whose company we do not load");
     assert_eq!(nopath, 0);
-    let unexpected: Vec<_> = off.iter().filter(|&&(a, b, k, _)| !OPEN.contains(&(name(a).as_str(), name(b).as_str(), k))).map(|&(a, b, k, x)| (name(a), name(b), k, x)).collect();
-    assert!(unexpected.is_empty(), "pairs off beyond the 6 open ones: {unexpected:?}");
+    assert!(off.is_empty(), "9.3b same-node skip: every pair exact ({} off)", off.len());
 }

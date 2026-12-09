@@ -276,7 +276,7 @@ pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) ->
 }
 
 /// Bump the last byte when the GPS offer flood changes (gps-complete 12 item 17: a new key for the item-graph km).
-const GPS_MAGIC: &[u8; 8] = b"OTSKMG\0\x02";
+const GPS_MAGIC: &[u8; 8] = b"OTSKMG\0\x03";
 
 /// Exact f32 ties across items at these companies are decided by the query's item-tree visit order, whose build
 /// is deferred in the spec; the spec gives the traced picks as data for ATS 1.62.2.2s (gps-complete 9.3c, pass 13
