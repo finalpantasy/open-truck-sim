@@ -246,7 +246,8 @@ impl Wizard {
 
     /// The start of a career that has no save: "YOUR HEADQUARTERS" first.
     pub fn begin_start(&mut self, profile: &Profile) {
-        self.choices = NewCareer { name: profile.name.clone(), male: true, ..NewCareer::default() };
+        // firstjob-complete C 2.10a (DELTA row 16): the profile's face and gender, not "no face".
+        self.choices = NewCareer { name: profile.name.clone(), male: profile.male, face: profile.face.parse().ok(), ..NewCareer::default() };
         self.created = Some(profile.clone());
         let (title, text) = (self.text("hq_msg_t", "YOUR HEADQUARTERS"), self.text("hq_msg", "Select the city you want to start in."));
         self.say(&title, &text, Step::Hq);
