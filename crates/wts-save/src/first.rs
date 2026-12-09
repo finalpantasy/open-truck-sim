@@ -250,11 +250,12 @@ pub fn game_text(s: &CareerStart) -> String {
         let spot = place(&Placement { pos: j.target_at, rot: [1.0, 0.0, 0.0, 0.0] });
         // The deadline is ours (a day): `ots` jobs have none yet.
         let body = format!(
-            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n is_trailer_loaded: true\n autoload_used: true\n start_time: {}\n time_upper_limit: {}\n planned_distance_km: {}\n urgency: 0\n units_count: 1\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n",
+            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n is_trailer_loaded: true\n autoload_used: true\n cargo_model_index: 0\n is_articulated: true\n is_cargo_market_job: false\n start_time: {}\n time_lower_limit: {}\n time_upper_limit: {}\n planned_distance_km: {}\n ferry_time: 0\n ferry_price: 0\n urgency: 0\n units_count: 1\n fill_ratio: 1\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n",
             j.cargo,
             company(&j.source),
             company(&j.target),
             s.game_time,
+            s.game_time.saturating_sub(61), // first-job.md 2.3: 539 at minute 600
             s.game_time + 1440,
             j.planned_km,
         );
