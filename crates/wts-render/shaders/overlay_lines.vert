@@ -23,7 +23,7 @@ layout(push_constant) uniform Push {
     vec4 over;    // linear rgb, and how much it replaces the segment's colour
     vec2 tilt;    // x: depth gained per ground pixel up the window (0 is flat); y: how much the up axis is squeezed (1 is flat)
     float far;    // the tilted eye's far plane as a depth: segments are cut there
-    float pad;
+    float end_reach; // how far a segment reaches past its ends, in half widths
 } pc;
 
 layout(location = 0) in vec4 in_ends;       // a.xy, b.xy
@@ -89,8 +89,8 @@ void main() {
     float least = max(min(1.0 / w, pc.tilt.y / (w * w)), 1e-4);
     float half_g = max(in_half_width * pc.width_scale * pc.zoom, pc.min_half_px / across) + pc.grow_px / across;
     float reach = half_g + 0.5 / least;
-    // Ends reach past the joint so a bend has no notch.
-    vec2 g = e + along * (c.x < 0.5 ? -0.6 : 0.6) * half_g + normal * c.y * reach;
+    // Ends reach past the joint so a bend has no notch (none for dashed roads, whose blocks end where they end).
+    vec2 g = e + along * (c.x < 0.5 ? -pc.end_reach : pc.end_reach) * half_g + normal * c.y * reach;
     out_across = vec2(c.y * reach / half_g, 0.0);
     float gw = depth(g);
     gl_Position = vec4((pc.origin * gw + vec2(g.x, g.y * pc.tilt.y)) * pc.scale - gw, 0.0, gw);

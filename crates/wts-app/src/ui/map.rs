@@ -57,11 +57,13 @@ pub struct MapStyle {
     pub road_factor: [f32; 8],
     /// `map_3d_camera_pitch`: how far the 3D map's eye looks down from level, degrees.
     pub pitch: f32,
+    /// `full_detail[0..7]`: the road fill of that map mode is dashed (hud-complete.md 4.8).
+    pub full_detail: [bool; 8],
 }
 
 impl MapStyle {
     pub fn load(vfs: &Vfs) -> MapStyle {
-        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0 };
+        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false] };
         for u in wts_formats::defs::units(vfs, "/def/map_data.sii") {
             let color = |k: &str| u.get(k).and_then(hex_color);
             // No profile, so no road has been driven: every road is in the color of a new game.
@@ -77,6 +79,13 @@ impl MapStyle {
             }
             for (i, v) in u.all("road_size_factor").enumerate().take(8) {
                 s.road_factor[i] = v.trim().parse().unwrap_or(s.road_factor[i]);
+            }
+            for (i, v) in u.all("full_detail").enumerate().take(8) {
+                s.full_detail[i] = match v.trim() {
+                    "true" => true,
+                    "false" => false,
+                    _ => s.full_detail[i],
+                };
             }
         }
         s
@@ -97,20 +106,25 @@ pub struct MapData {
     pub cities: Arc<Mutex<Vec<City>>>,
 }
 
+/// `pts` moved `shift` metres to the right of its direction, into `out`.
+fn offset(pts: &[[f32; 2]], shift: f32, out: &mut Vec<[f32; 2]>) {
+    out.clear();
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+        // Right of the direction of travel on a map with z down.
+        out.push([pts[i][0] - dz / len * shift, pts[i][1] + dx / len * shift]);
+    }
+}
+
 /// Appends one strip: the polyline `pts` (metres, x east and z south),
 /// moved `shift` metres to the right of its direction, thinned.
 fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>, scratch: &mut Vec<[f32; 2]>) {
     if pts.len() < 2 {
         return;
     }
-    scratch.clear();
-    for i in 0..pts.len() {
-        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
-        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-        let len = (dx * dx + dz * dz).sqrt().max(1e-6);
-        // Right of the direction of travel on a map with z down.
-        scratch.push([pts[i][0] - dz / len * shift, pts[i][1] + dx / len * shift]);
-    }
+    offset(pts, shift, scratch);
     let mut anchor = 0;
     while anchor + 1 < scratch.len() {
         // The farthest point that keeps every point between within THIN of the chord.
@@ -137,14 +151,54 @@ fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mu
 /// its `road_offset` (0 when the file sets neither). `us_tmpla33`: 4 x 4.5 + 4.5 = 22.5.
 /// The result is at least 9, and under two lanes it is then times 0.75 (the n < 2 answer in 4.8,
 /// 2026-12-09): `us_tmpl52`, one lane, gives 6.75.
-///
-/// TODO(hud-complete.md 4.8, end merge): at each end whose node joins another road item the rule
-/// takes the larger lane count and the larger `s` of the two items, so a band can taper along its
-/// item. Not built: the spec's live check (RUN G2) is still open, and the coordinator holds it.
 pub fn road_half_width(lanes: u32, median: Option<f32>, offset: Option<f32>) -> f32 {
-    let s = median.filter(|m| *m >= 0.0).or(offset).unwrap_or(0.0);
+    width_rule(lanes, road_s(median, offset))
+}
+
+/// The `s` of the width rule: `ui_map_median_width` when it is not negative, else `road_offset`, else 0.
+fn road_s(median: Option<f32>, offset: Option<f32>) -> f32 {
+    median.filter(|m| *m >= 0.0).or(offset).unwrap_or(0.0)
+}
+
+/// The width rule on a lane count and an `s` (4.8): max(n x 4.5 + s, 9), times 0.75 when n < 2.
+fn width_rule(lanes: u32, s: f32) -> f32 {
     let w = (lanes as f32 * LANE + s).max(9.0);
     if lanes < 2 { w * 0.75 } else { w }
+}
+
+/// The half width of a road item at one end (4.8 "End merge"): when another road item joins that
+/// end, the rule runs once on the larger lane count and, separately, the larger `s` of the two.
+pub fn end_half_width(own: &RoadLook, far: Option<&RoadLook>) -> f32 {
+    match far {
+        Some(f) => width_rule(own.lanes.max(f.lanes), own.s.max(f.s)),
+        None => own.half,
+    }
+}
+
+/// The half width a road item is drawn with: its two end widths ([`end_half_width`]) when they agree.
+///
+/// TODO(hud-complete.md 4.8, end merge): how the width runs between two different end widths is
+/// not in the spec yet (question sent to the reader 2026-12-09), so such an item keeps its own
+/// unmerged width until it is.
+pub fn item_half_width(own: &RoadLook, start: Option<&RoadLook>, end: Option<&RoadLook>) -> f32 {
+    let (a, b) = (end_half_width(own, start), end_half_width(own, end));
+    if a == b { a } else { own.half }
+}
+
+/// The dash blocks of a road item's fill, as fractions of its length (4.8 "Road fill and outline
+/// are dashed blocks"): n = ceil(length x 0.025) intervals; sample i = 0..n covers (4i - 1) / 4n to
+/// (4i + 1) / 4n, clamped to the item. So a quarter interval at each end, half an interval for
+/// every inner block and every gap, fixed to the item's ends. `dashed` false is one solid block.
+pub fn dash_blocks(length: f32, dashed: bool) -> impl Iterator<Item = (f32, f32)> {
+    let n = if dashed { ((length * 0.025).ceil() as u32).max(1) } else { 1 };
+    let q = 1.0 / (4.0 * n as f32);
+    (0..=n).filter_map(move |i| {
+        if !dashed {
+            return (i == 0).then_some((0.0, 1.0));
+        }
+        let t = 4.0 * i as f32;
+        Some((((t - 1.0) * q).max(0.0), ((t + 1.0) * q).min(1.0)))
+    })
 }
 
 /// What the map reads from one road look (`def/world/road_look*.sii`).
@@ -152,6 +206,9 @@ pub fn road_half_width(lanes: u32, median: Option<f32>, offset: Option<f32>) -> 
 pub struct RoadLook {
     /// [`road_half_width`] of the look.
     pub half: f32,
+    /// Its lane count (both lists) and `s`, for the end merge.
+    pub lanes: u32,
+    pub s: f32,
     /// From the middle of the innermost lane to the road's node line, metres to the right of
     /// that lane's travel: for the lanes of `lanes_right` and those of `lanes_left`.
     pub to_node_right: f32,
@@ -181,14 +238,61 @@ pub fn road_looks(vfs: &Vfs, graph: &Graph) -> Vec<RoadLook> {
             let (right, left) = (usize::from(l.lanes_right), usize::from(l.lanes_left));
             let road_offset = f64::from(offset.unwrap_or(0.0));
             let inner = |same: usize, other: usize, shift: f64| -wts_nav::build::lane_offset(1.0, 0, same, other > 0, road_offset, shift) as f32;
-            RoadLook { half: road_half_width(u32::from(l.lanes_left) + u32::from(l.lanes_right), median, offset), to_node_right: inner(right, left, shift_right), to_node_left: inner(left, right, shift_left) }
+            let lanes = u32::from(l.lanes_left) + u32::from(l.lanes_right);
+            RoadLook { half: road_half_width(lanes, median, offset), lanes, s: road_s(median, offset), to_node_right: inner(right, left, shift_right), to_node_left: inner(left, right, shift_left) }
         })
         .collect()
 }
 
+/// No road item joins this end.
+const NO_LOOK: u16 = u16::MAX;
+
+/// What the map's road bands are built from: the looks, the road look joined to each end of each
+/// road item (for the end merge), and whether the fill is dashed.
+pub struct RoadMap {
+    pub looks: Vec<RoadLook>,
+    /// Per map item: the look of the road item at its start node and at its end node, [`NO_LOOK`] for none.
+    ends: Vec<[u16; 2]>,
+    /// `full_detail[L]` for the mini-map levels (4.8: true for all four in stock): the fill is dashed.
+    pub dashed: bool,
+}
+
+impl RoadMap {
+    pub fn new(vfs: &Vfs, graph: &Graph, style: &MapStyle) -> RoadMap {
+        let items = graph.edges.iter().map(|e| e.item).max().map_or(0, |m| m as usize + 1);
+        let mut ends = vec![[NO_LOOK; 2]; items];
+        // A lane that runs on into another road item's lane: the two items share that node. A lane
+        // with the item's direction ends at the item's end node; a reversed one at its start node.
+        for e in graph.edges.iter() {
+            if e.kind != kind::ROAD {
+                continue;
+            }
+            for &f in &graph.succ[e.succ_start as usize..e.succ_start as usize + usize::from(e.succ_count)] {
+                let Some(f) = graph.edges.get(f as usize) else { continue };
+                if f.kind != kind::ROAD || f.item == e.item {
+                    continue;
+                }
+                let e_side = usize::from(e.flags & eflag::REVERSE == 0);
+                let f_side = usize::from(f.flags & eflag::REVERSE != 0);
+                ends[e.item as usize][e_side] = f.def;
+                ends[f.item as usize][f_side] = e.def;
+            }
+        }
+        RoadMap { looks: road_looks(vfs, graph), ends, dashed: style.full_detail[..MINI_STEPS].iter().all(|d| *d) }
+    }
+
+    /// The half width of road item `item` of look `look` ([`item_half_width`]).
+    fn half(&self, item: u32, look: u16) -> Option<f32> {
+        let own = self.looks.get(usize::from(look))?;
+        let end = self.ends.get(item as usize).copied().unwrap_or([NO_LOOK; 2]);
+        let far = |i: usize| self.looks.get(usize::from(end[i]));
+        Some(item_half_width(own, far(0), far(1)))
+    }
+}
+
 /// The line set for a lane graph, and where each sector's segments are in it: one band per road
 /// item and one strip per prefab lane curve ([`item_segments`]).
-pub fn build_segments(graph: &Graph, looks: &[RoadLook], style: &MapStyle) -> (Vec<MapSeg>, Vec<SectorRange>) {
+pub fn build_segments(graph: &Graph, roads: &RoadMap, style: &MapStyle) -> (Vec<MapSeg>, Vec<SectorRange>) {
     let mut out: Vec<MapSeg> = Vec::with_capacity(graph.edges.len());
     let mut ranges = Vec::with_capacity(graph.sectors.len());
     let mut pts: Vec<[f32; 2]> = Vec::new();
@@ -196,24 +300,79 @@ pub fn build_segments(graph: &Graph, looks: &[RoadLook], style: &MapStyle) -> (V
     for s in &graph.sectors {
         let first = out.len() as u32;
         for e in s.edge_start..s.edge_start + s.edge_count {
-            item_segments(graph, looks, e, style.road, &mut out, &mut pts, &mut scratch);
+            item_segments(graph, roads, e, style.road, &mut out, &mut pts, &mut scratch);
         }
         ranges.push(SectorRange { x: s.x, z: s.z, first, count: out.len() as u32 - first });
     }
     (out, ranges)
 }
 
+/// Appends the thinned segments of the polyline `pts`, as it is.
+fn thin(pts: &[[f32; 2]], half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>) {
+    let mut anchor = 0;
+    while anchor + 1 < pts.len() {
+        let mut end = anchor + 1;
+        'grow: while end + 1 < pts.len() {
+            let (a, b) = (pts[anchor], pts[end + 1]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+            for p in &pts[anchor + 1..=end] {
+                if ((p[0] - a[0]) * dz - (p[1] - a[1]) * dx).abs() / len > THIN {
+                    break 'grow;
+                }
+            }
+            end += 1;
+        }
+        out.push(MapSeg { a: pts[anchor], b: pts[end], half_width, color });
+        anchor = end;
+    }
+}
+
+/// Appends the dash blocks ([`dash_blocks`]) of the polyline `line`, each thinned, built in `piece`.
+/// The blocks are fractions of the polyline's length, so on a curve they follow the curve.
+fn dashed(line: &[[f32; 2]], dashes: bool, half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>, piece: &mut Vec<[f32; 2]>) {
+    if line.len() < 2 {
+        return;
+    }
+    let seg = |i: usize| (line[i + 1][0] - line[i][0]).hypot(line[i + 1][1] - line[i][1]);
+    let total: f32 = (0..line.len() - 1).map(seg).sum();
+    let point = |i: usize, acc: f32, d: f32| {
+        let l = seg(i);
+        let f = if l > 0.0 { ((d - acc) / l).clamp(0.0, 1.0) } else { 0.0 };
+        [line[i][0] + (line[i + 1][0] - line[i][0]) * f, line[i][1] + (line[i + 1][1] - line[i][1]) * f]
+    };
+    // The segment the walk is on, and the length before it.
+    let (mut i, mut acc) = (0usize, 0.0f32);
+    for (t0, t1) in dash_blocks(total, dashes) {
+        let (d0, d1) = (t0 * total, t1 * total);
+        while i + 2 < line.len() && acc + seg(i) < d0 {
+            acc += seg(i);
+            i += 1;
+        }
+        piece.clear();
+        piece.push(point(i, acc, d0));
+        while i + 2 < line.len() && acc + seg(i) < d1 {
+            acc += seg(i);
+            i += 1;
+            piece.push(line[i]);
+        }
+        piece.push(point(i, acc, d1));
+        thin(piece, half_width, color, out);
+    }
+}
+
 /// Appends what the map draws for one lane of the graph in `color` (driven roads come from here
-/// too, driven.rs). A road item is one band on its node line, [`RoadLook::half`] to each side
-/// (hud-complete.md 4.8: the emitted fill pairs run straight across the whole road); it is drawn
-/// from the innermost lane of `lanes_right` (of `lanes_left` on a road that has none on the right).
-/// A prefab lane curve is a strip one lane wide: the prefab map points are not drawn yet.
-pub fn item_segments(graph: &Graph, looks: &[RoadLook], e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
+/// too, driven.rs). A road item is one band on its node line, its [`RoadMap::half`] to each side
+/// (hud-complete.md 4.8: the emitted fill pairs run straight across the whole road), in dash blocks
+/// ([`dash_blocks`]); it is drawn from the innermost lane of `lanes_right` (of `lanes_left` on a
+/// road that has none on the right). A prefab lane curve is a solid strip one lane wide: the prefab
+/// map points are not drawn yet.
+pub fn item_segments(graph: &Graph, roads: &RoadMap, e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
     let edge = &graph.edges[e as usize];
     if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
         return;
     }
-    let (look, info) = (looks.get(usize::from(edge.def)), graph.looks.get(usize::from(edge.def)));
+    let (look, info) = (roads.looks.get(usize::from(edge.def)), graph.looks.get(usize::from(edge.def)));
     let reverse = edge.flags & eflag::REVERSE != 0;
     if edge.kind == kind::ROAD && (edge.lane != 0 || reverse != info.is_some_and(|l| l.lanes_right == 0)) {
         return;
@@ -225,11 +384,13 @@ pub fn item_segments(graph: &Graph, looks: &[RoadLook], e: u32, color: [u8; 4], 
         strip(pts, 0.0, LANE * 0.5, color, out, scratch);
         return;
     }
-    let lanes = info.map_or(1, |l| u32::from(l.lanes_left) + u32::from(l.lanes_right)).max(1);
-    let half = look.map_or_else(|| road_half_width(lanes, None, None), |l| l.half);
+    let lanes = info.map_or(1, |l| u32::from(l.lanes_left) + u32::from(l.lanes_right));
+    let half = roads.half(edge.item, edge.def).unwrap_or_else(|| road_half_width(lanes, None, None));
     let to_node = look.map_or(0.0, |l| if reverse { l.to_node_left } else { l.to_node_right });
     let mirror = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
-    strip(pts, mirror * to_node, half, color, out, scratch);
+    // The node line in `scratch`; `pts` then holds one dash block at a time.
+    offset(pts, mirror * to_node, scratch);
+    dashed(scratch, roads.dashed, half, color, out, pts);
 }
 
 /// Appends the strips of one sector of the lane graph (the cab's GPS screen draws from these too, gps.rs).
@@ -345,13 +506,6 @@ pub fn turned(o: &mut Overlay, img: &Img, at: [f32; 2], size: [f32; 2], turn: f3
 pub const MINI_STEPS: usize = 4;
 /// The level a new game shows (4.7: default 1).
 pub const MINI_START: usize = 1;
-/// The levels F5 reaches for now: 0 and 1, so the key goes 1, 0, 1.
-///
-/// TODO(hud-complete.md 4.8, levels 2/3 orientation): the flat camera ignores the truck's heading
-/// and turns by a fixed table value. One picture shows north-up, but the value is not confirmed
-/// (the spec's RUN G3 is still open). Raise this to [`MINI_STEPS`] once the spec states the turn;
-/// [`mini_camera`] already places the flat eye.
-pub const MINI_BUILT: usize = 2;
 /// The map widget's frustum (4.8 "Projection" [code], confirmed by the live projection dump):
 /// tan of 40 degrees is the horizontal half angle while the widget is narrower than 4:3, and
 /// 3/4 of it the vertical half angle once it is 4:3 or wider.
@@ -395,6 +549,12 @@ pub fn mini_camera(style: &MapStyle, level: usize, size: [f32; 2]) -> MiniCamera
     }
 }
 
+/// The turn of the mini-map: levels 0 and 1 put the truck's heading up; the flat levels 2 and 3
+/// are north-up, screen top = world -z, whatever the heading (4.8, the dumped flat orientation).
+pub fn mini_turn(cam: &MiniCamera, forward: [f32; 2]) -> f32 {
+    if cam.tilted { heading_up(forward[0], forward[1]) } else { 0.0 }
+}
+
 /// The route band's half width before the scale S (4.8 "Route band": K is 13.5 for mode 1 and
 /// 6.75 for modes 0, 2 and 3).
 pub fn route_half_width(level: usize) -> f32 {
@@ -415,7 +575,8 @@ impl MapData {
             clip: rect,
             origin,
             center: [pos[0] as f32, pos[2] as f32],
-            turn: heading_up(forward[0], forward[1]),
+            // Levels 0 and 1 turn the truck's heading up; the flat levels are north-up, screen top = world -z (4.8, orientation dump).
+            turn: mini_turn(&cam, forward),
             zoom: cam.zoom,
             width_scale: cam.road_scale,
             min_half_px: 0.0,
@@ -425,6 +586,8 @@ impl MapData {
             tilt: cam.tilt,
             squeeze: cam.squeeze,
             far: cam.far,
+            // Dash blocks end where the spec puts them: no reach past a segment end (4.8 dashes).
+            end_reach: 0.0,
         };
         // Sectors reach out to the far plane (tilted) or past the rectangle's corners (flat).
         let reach = f64::from(if cam.tilted { cam.distance + MINI_FAR_PAST } else { rect[2].hypot(rect[3]) * 0.5 / cam.zoom }) + 60.0;
@@ -443,7 +606,8 @@ impl MapData {
         if let Some(img) = arrow {
             // The arrow and its halo lie on the ground, so the tilt flattens them.
             let size = 41.0 * u;
-            turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size * sin], 0.0);
+            // On a north-up map the arrow turns with the truck.
+            turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size * sin], mini_turn(&cam, forward) - heading_up(forward[0], forward[1]));
         }
     }
 }
@@ -525,6 +689,7 @@ impl WorldMap {
             tilt: 0.0,
             squeeze: 1.0,
             far: f32::INFINITY,
+            end_reach: 0.6,
         };
         // Only the sectors in the window are drawn, as runs of neighbors in the
         // line set; a view of more runs than fit draws the whole set.
@@ -616,11 +781,11 @@ mod minimap_tests {
     use wts_render::overlay::LineView;
 
     fn stock() -> MapStyle {
-        MapStyle { road: [0; 4], outline: [0; 4], navigation: [0; 4], discovered: [0; 4], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0 }
+        MapStyle { road: [0; 4], outline: [0; 4], navigation: [0; 4], discovered: [0; 4], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false] }
     }
 
     fn view(cam: &MiniCamera, size: [f32; 2]) -> LineView {
-        LineView { clip: [0.0, 0.0, size[0], size[1]], origin: [0.0, 0.0], center: [0.0, 0.0], turn: 0.0, zoom: cam.zoom, width_scale: cam.road_scale, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt: cam.tilt, squeeze: cam.squeeze, far: cam.far }
+        LineView { clip: [0.0, 0.0, size[0], size[1]], origin: [0.0, 0.0], center: [0.0, 0.0], turn: 0.0, zoom: cam.zoom, width_scale: cam.road_scale, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt: cam.tilt, squeeze: cam.squeeze, far: cam.far, end_reach: 0.0 }
     }
 
     #[test]
@@ -716,5 +881,77 @@ mod minimap_tests {
         for (got, want) in full.iter().zip([11.475, 22.95, 17.2125, 34.425]) {
             assert!((got - want).abs() < 1e-3, "{full:?}");
         }
+    }
+
+    #[test]
+    fn s4_8_dash_blocks_worked_example() {
+        // One item 510.66 long: n 13, period 39.28, inner blocks and gaps 19.64, end blocks 9.82.
+        let len = 510.66;
+        let blocks: Vec<(f32, f32)> = dash_blocks(len, true).collect();
+        assert_eq!(blocks.len(), 14);
+        let metres = |b: (f32, f32)| (b.1 - b.0) * len;
+        assert!((metres(blocks[0]) - 9.82).abs() < 0.01 && (metres(blocks[13]) - 9.82).abs() < 0.01, "{blocks:?}");
+        for b in &blocks[1..13] {
+            assert!((metres(*b) - 19.64).abs() < 0.01);
+        }
+        // Gap between blocks: half a period; phase fixed to the ends.
+        assert!(((blocks[2].0 - blocks[1].1) * len - 19.64).abs() < 0.01);
+        assert_eq!((blocks[0].0, blocks[13].1), (0.0, 1.0));
+        // A short item still has n = 1: two quarter blocks.
+        assert_eq!(dash_blocks(30.0, true).collect::<Vec<_>>(), [(0.0, 0.25), (0.75, 1.0)]);
+        // full_detail false (world-map modes 6 and 7): one solid block.
+        assert_eq!(dash_blocks(len, false).collect::<Vec<_>>(), [(0.0, 1.0)]);
+    }
+
+    #[test]
+    fn s4_8_full_detail_dashes_all_four_minimap_levels() {
+        assert!(stock().full_detail[..MINI_STEPS].iter().all(|d| *d));
+        assert!(!stock().full_detail[6] && !stock().full_detail[7]);
+    }
+
+    fn look(lanes: u32, s: f32) -> RoadLook {
+        RoadLook { half: width_rule(lanes, s), lanes, s, ..RoadLook::default() }
+    }
+
+    #[test]
+    fn s4_8_end_merge_takes_max_n_and_max_s_separately() {
+        // us_tmpl1 (n 4, s 5.5) joined to us_tmpl2 (n 4, s 10): that end is 18 + 10 = 28.
+        assert_eq!(end_half_width(&look(4, 5.5), Some(&look(4, 10.0))), 28.0);
+        // us_tmpla33 (n 4, s 4.5) joined to us_tmpl52 (n 1, s 0): n 4, s 4.5, 22.5.
+        assert_eq!(end_half_width(&look(1, 0.0), Some(&look(4, 4.5))), 22.5);
+        // Separate maxima, not the larger finished width: n 1 s 10 with n 4 s 0 gives 4 x 4.5 + 10.
+        assert_eq!(end_half_width(&look(1, 10.0), Some(&look(4, 0.0))), 28.0);
+        // No road item at the end (a prefab or the end of the road): no merge.
+        assert_eq!(end_half_width(&look(1, 0.0), None), 6.75);
+        // Both ends agree: that width. The test road: us_tmpla33 between two us_tmpla33.
+        let a33 = look(4, 4.5);
+        assert_eq!(item_half_width(&a33, Some(&a33), Some(&a33)), 22.5);
+        // Ends that differ: the spec does not say how the width runs between them yet; own width.
+        assert_eq!(item_half_width(&look(4, 5.5), Some(&look(4, 5.5)), Some(&look(4, 10.0))), 23.5);
+    }
+
+    #[test]
+    fn s4_8_flat_levels_are_north_up() {
+        let style = stock();
+        let forward = [-0.866, 0.5];
+        // Levels 0 and 1: the heading is up. Levels 2 and 3: screen top = world -z at any heading.
+        for level in 0..2 {
+            assert_eq!(mini_turn(&mini_camera(&style, level, [108.0, 76.0]), forward), heading_up(forward[0], forward[1]));
+        }
+        for level in 2..4 {
+            assert_eq!(mini_turn(&mini_camera(&style, level, [108.0, 76.0]), forward), 0.0);
+        }
+        // With no turn, a point north of the truck (smaller z) is above it on the screen.
+        let cam = mini_camera(&style, 2, [108.0, 76.0]);
+        let v = view(&cam, [108.0, 76.0]);
+        assert!(v.window(v.ground([0.0, -100.0])).unwrap()[1] < 0.0);
+    }
+
+    #[test]
+    fn s4_8_a_straight_item_is_cut_into_its_dash_blocks() {
+        let (mut out, mut piece) = (Vec::new(), Vec::new());
+        dashed(&[[0.0, 0.0], [200.0, 0.0], [510.66, 0.0]], true, 22.5, [0; 4], &mut out, &mut piece);
+        assert_eq!(out.len(), 14, "{:?}", out.iter().map(|s| (s.a[0], s.b[0])).collect::<Vec<_>>());
+        assert!((out[0].b[0] - 9.82).abs() < 0.01 && (out[1].a[0] - 29.46).abs() < 0.01 && (out[13].a[0] - 500.84).abs() < 0.01);
     }
 }

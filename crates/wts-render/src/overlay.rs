@@ -124,6 +124,9 @@ pub struct LineView {
     /// The tilted eye's far plane as a depth (1 is the depth at `center`): nothing deeper is
     /// drawn. `f32::INFINITY` for none.
     pub far: f32,
+    /// How far each segment reaches past its ends, in half widths, so a bend has no notch.
+    /// 0 when a segment must end where it ends (dashed roads), 0.6 otherwise.
+    pub end_reach: f32,
 }
 
 /// A point nearer the tilted eye than this depth is not placed (1 is the depth at `center`).
@@ -186,7 +189,7 @@ struct LinePush {
     over: [f32; 4],
     tilt: [f32; 2],
     far: f32,
-    _pad: f32,
+    end_reach: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -921,7 +924,7 @@ impl Overlay {
             tilt: [view.tilt, view.squeeze],
             // The shader takes a finite number: past 1e30 nothing is cut.
             far: view.far.min(1.0e30),
-            _pad: 0.0,
+            end_reach: view.end_reach,
         };
         self.batches[self.batch_count] = Batch::Lines { first, count: count.min(have - first), clip: view.clip, push, added };
         self.batch_count += 1;
@@ -1171,7 +1174,7 @@ mod line_view_tests {
     use super::LineView;
 
     fn view(tilt: f32, squeeze: f32) -> LineView {
-        LineView { clip: [0.0, 0.0, 400.0, 400.0], origin: [200.0, 300.0], center: [1000.0, 2000.0], turn: 0.0, zoom: 2.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt, squeeze, far: f32::INFINITY }
+        LineView { clip: [0.0, 0.0, 400.0, 400.0], origin: [200.0, 300.0], center: [1000.0, 2000.0], turn: 0.0, zoom: 2.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt, squeeze, far: f32::INFINITY, end_reach: 0.6 }
     }
 
     #[test]
