@@ -79,6 +79,16 @@ pub struct Profile {
     pub male: bool,
     pub experience: u64,
     pub distance_km: u64,
+    /// `save_time` and `creation_time` of `profile.sii` (Unix seconds); -1 when the file has none (firstjob A 2.2, 2.4).
+    pub save_time: i64,
+    pub creation_time: i64,
+    pub version: u32,
+    /// World of Trucks link name; empty when not connected.
+    pub online_user_name: String,
+    /// `user_data[4]`, the roads-explored fraction as text; empty while the profile has not played.
+    pub user_data4: String,
+    /// Number of `active_mods` entries.
+    pub active_mods: u32,
 }
 
 /// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
@@ -123,6 +133,12 @@ impl Profile {
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
+            save_time: get("save_time").parse().unwrap_or(-1),
+            creation_time: get("creation_time").parse().unwrap_or(-1),
+            version: get("version").parse().unwrap_or(0),
+            online_user_name: unquote(get("online_user_name")),
+            user_data4: unquote(get("user_data[4]")),
+            active_mods: u.array("active_mods").len() as u32,
         })
     }
 
@@ -221,6 +237,42 @@ impl Profile {
 ")).collect();
         text.push_str("uset g_input_configured \"1\"
 ");
+        write_atomic(&path, text.as_bytes())
+    }
+
+    /// The value of cvar `name` in this profile's `config.cfg` (`uset <name> "<value>"`; the last line wins).
+    pub fn cvar(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("config.cfg")).ok()?;
+        text.lines().rev().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
+        })
+    }
+
+    /// Sets cvar `name` in `config.cfg`: the line is replaced in place, or appended.
+    pub fn set_cvar(&self, name: &str, value: &str) -> Result<(), Error> {
+        let path = self.dir.join("config.cfg");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let line = format!("uset {name} \"{value}\"");
+        let mut found = false;
+        let mut text = String::new();
+        for l in old.lines() {
+            let mut w = l.split_whitespace();
+            if w.next() == Some("uset") && w.next() == Some(name) {
+                if !found {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                found = true;
+            } else {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        if !found {
+            text.push_str(&line);
+            text.push('\n');
+        }
         write_atomic(&path, text.as_bytes())
     }
 
@@ -474,6 +526,8 @@ mod tests {
         assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
+        // firstjob A 2.2, 2.4: the title screen reads these fields.
+        assert_eq!((p.save_time, p.creation_time, p.version, p.user_data4.as_str(), p.online_user_name.as_str(), p.active_mods), (1_796_659_578, 1_796_659_578, 6, "", "", 0));
         assert_eq!(p.active_mods().unwrap(), vec![]);
         assert!(!p.input_configured());
         p.set_input_configured().unwrap();
@@ -558,6 +612,20 @@ mod tests {
         assert!(!new.contains("old"));
         assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
+    }
+
+    /// A 2.3: cvars of `config.cfg` read (last wins) and set in place.
+    #[test]
+    fn cvars_read_and_set() {
+        let dir = std::env::temp_dir().join(format!("ots-cvar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Profile::create(&dir, &NewProfile { name: "Cv".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() }, 1_796_659_578).unwrap();
+        assert_eq!(p.cvar("g_last_played_hours"), None);
+        p.set_cvar("g_last_played_hours", "499110").unwrap();
+        p.set_cvar("g_last_played_hours", "499111").unwrap();
+        assert_eq!(p.cvar("g_last_played_hours").as_deref(), Some("499111"));
+        assert_eq!(p.cvar("g_input_configured").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
