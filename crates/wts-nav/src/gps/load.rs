@@ -23,7 +23,10 @@ pub const KPH: f32 = 1.0 / 3.6;
 /// One curve of a prefab descriptor, as the GPS needs it.
 #[derive(Debug, Clone)]
 pub struct Curve {
+    pub start: [f32; 3],
     pub end: [f32; 3],
+    pub start_rot: [f32; 4],
+    pub end_rot: [f32; 4],
     pub flags: u32,
     pub semaphore: i32,
     /// The curve's traffic rule gives the stop wait (route-advisor 12.3).
@@ -35,6 +38,8 @@ pub struct Curve {
 pub struct PrefabNav {
     /// Descriptor nodes: position and direction (model space).
     pub nodes: Vec<([f32; 3], [f32; 3])>,
+    /// Output curve indices of each descriptor node (the nav curve runs into that node).
+    pub outputs: Vec<Vec<u32>>,
     pub curves: Vec<Curve>,
     pub nav: Vec<NavNode>,
     /// Map points with nav flag 0x400 (prefab exits), model space.
@@ -248,10 +253,11 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, models: &[u64]) -> Defs {
             .curves
             .iter()
             .zip(&extras)
-            .map(|(c, x)| Curve { end: c.end, flags: c.flags, semaphore: x.semaphore_id, stop: !x.traffic_rule.is_empty() && stops.contains(&full_rule(&x.traffic_rule)) })
+            .map(|(c, x)| Curve { start: c.start, end: c.end, start_rot: c.start_rotation, end_rot: c.end_rotation, flags: c.flags, semaphore: x.semaphore_id, stop: !x.traffic_rule.is_empty() && stops.contains(&full_rule(&x.traffic_rule)) })
             .collect();
         Some(PrefabNav {
             nodes: desc.nodes.iter().map(|n| (n.position, n.direction)).collect(),
+            outputs: desc.nodes.iter().map(|n| n.output_lanes.clone()).collect(),
             curves,
             nav,
             exits: desc.exits.clone(),

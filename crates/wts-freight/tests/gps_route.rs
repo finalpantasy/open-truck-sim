@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use wts_formats::vfs::Vfs;
-use wts_freight::gps_locate::{Lane, TruckIn, Under};
+use wts_freight::gps_locate::{TruckIn, Under};
 use wts_freight::route::{self, GpsRequest, GpsStart, GpsTarget};
 use wts_freight::sites::{self, Site};
 use wts_jobs::Jobs;
@@ -180,11 +180,11 @@ fn low16(w: &World, r: &route::GpsRoute, entry: usize) -> u64 {
 }
 
 fn truck(pos: [f64; 3], speed: f64, under: Option<Under>) -> TruckIn {
-    TruckIn { pos, heading: [0.0, 0.0, -1.0], speed, under }
+    TruckIn { pos, heading: [0.0, 0.0, -1.0], speed, under, on_ferry: false }
 }
 
-fn prefab(uid: u64, lane: Option<Lane>) -> Option<Under> {
-    Some(Under { uid, prefab: true, lane })
+fn prefab(uid: u64) -> Option<Under> {
+    Some(Under { uid, prefab: true })
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn s7_8_standing_on_the_planning_prefab_keeps_entry_0() {
     let mut r = yard_route(&w);
     let n0 = node_at(&w, &r, 0);
     let at = [n0[0] + 32.03, n0[1], n0[2]];
-    let (pair, drop) = r.frame(&w.gps, &truck(at, 0.0, prefab(PLAN_PREFAB, None)));
+    let (pair, drop) = r.frame(&w.gps, &truck(at, 0.0, prefab(PLAN_PREFAB)));
     println!("standing: current {:?}, shown {:.2}", r.cur, pair[0]);
     assert!(!drop && r.cur == Some(0), "current {:?} drop {drop}", r.cur);
     assert!((pair[0] - 329_021.9).abs() < 0.15, "shown {}", pair[0]);
@@ -220,7 +220,7 @@ fn s7_3_planning_item_exemption_keeps_the_route_far_away() {
     let mut r = yard_route(&w);
     let n0 = node_at(&w, &r, 0);
     let far = [n0[0] + 400.0, n0[1], n0[2]];
-    let (_, drop) = r.frame(&w.gps, &truck(far, 0.0, prefab(PLAN_PREFAB, None)));
+    let (_, drop) = r.frame(&w.gps, &truck(far, 0.0, prefab(PLAN_PREFAB)));
     assert!(!drop && r.cur.is_some());
 }
 
@@ -239,12 +239,11 @@ fn s7_8_creeping_onto_the_next_prefab_steps_entries_0_1_2() {
     // fallback position and its nearest map node decide.
     let b2 = w.gps.item_nodes(w.gps.item_by_uid(c21a).expect("prefab")).iter().copied().find(|&n| uid(&w, n) & 0xFFFF == 0x35B2).expect("node 35B2");
     let p2 = w.gps.node_pos(b2);
-    let (_, drop) = r.frame(&w.gps, &truck([p2[0] + 2.25, p2[1], p2[2]], 0.5, prefab(c21a, None)));
+    let (_, drop) = r.frame(&w.gps, &truck([p2[0] + 2.25, p2[1], p2[2]], 0.5, prefab(c21a)));
     println!("current {:?}", r.cur);
     assert!(!drop && r.cur == Some(1), "after update 1: current {:?}", r.cur);
     // Update 2: the prefab's curve under the truck ends at ...35AF (entry 2's node).
-    let lane = Lane { end: node_at(&w, &r, 2), tangent: [0.0, 0.0, -1.0] };
-    let (pair, drop) = r.frame(&w.gps, &truck(at, 0.5, prefab(c21a, Some(lane))));
+    let (pair, drop) = r.frame(&w.gps, &truck(at, 0.5, prefab(c21a)));
     assert!(!drop && r.cur == Some(2), "after update 2: current {:?}", r.cur);
     let (d1, d2) = (dist3(at, node_at(&w, &r, 1)), dist3(at, node_at(&w, &r, 2)));
     println!("f {:.4}, shown {:.2}", d2 / (d1 + d2), pair[0]);
@@ -286,7 +285,7 @@ fn s7_3_off_route_with_no_location_drops_the_route() {
     let Some(w) = world() else { return eprintln!("skipped: no install") };
     let mut r = yard_route(&w);
     let away = [5_000_000.0, 0.0, 5_000_000.0];
-    let (_, drop) = r.frame(&w.gps, &truck(away, 10.0, Some(Under { uid: 0xDEAD_BEEF, prefab: false, lane: None })));
+    let (_, drop) = r.frame(&w.gps, &truck(away, 10.0, Some(Under { uid: 0xDEAD_BEEF, prefab: false })));
     assert!(drop && r.cur.is_none());
     // With no item under the truck at all the route is kept (7.8 step 4).
     let mut r = yard_route(&w);
@@ -295,7 +294,7 @@ fn s7_3_off_route_with_no_location_drops_the_route() {
 
 /// 7.3, 7.8 step 4, 12 item 26: Barstow job 3 (`ots play --city barstow --job 3 --seed 1`), planned from its source
 /// yard (3.3) with the truck at its start (-96,452.2; 20.1; 11,877.7), 39 m from any lane, so no item is under it
-/// (the app's stand-in for the map item, `UNDER_M` in wts-app freight.rs). With no current map item the route is kept
+/// (the app names the item under the truck from the lane graph, `UNDER_M` in wts-app freight.rs; our map data has no item footprints, so the spec's "item the truck stands on" in the yard, which 7.8 says is the planning prefab, is not known here). With no current map item the route is kept
 /// on the first frame and while the truck stands; before this rule our app dropped it and re-searched (77.50 km ->
 /// 78.76 km).
 #[test]

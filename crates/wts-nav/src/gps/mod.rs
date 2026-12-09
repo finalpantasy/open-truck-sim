@@ -142,6 +142,42 @@ pub struct GpsGraph {
     pub snap: snap::Index,
     /// Prefab exits (nav flag 0x400 map points) in world space, by prefab uid.
     pub exits: HashMap<u64, Vec<[f64; 3]>>,
+    /// Navigation curves of each kept prefab in world space, by prefab uid (7.8 step 3).
+    pub navs: HashMap<u64, Vec<GeoCurve>>,
+    /// Per item (parallel to `items`): the lane sides of a road, `None` for other items (7.8 step 2c).
+    pub sides: Vec<Option<RoadSides>>,
+}
+
+/// One navigation curve of a placed prefab: its end points and unit end directions in the world (the curve is the
+/// Hermite curve of build.rs, tangents scaled by the chord) and its target navigation node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoCurve {
+    pub p0: [f64; 3],
+    pub p1: [f64; 3],
+    pub d0: [f64; 3],
+    pub d1: [f64; 3],
+    /// Graph node of the curve's target navigation node (a vnode, or the map node the curve runs into), `NONE` if absent.
+    pub target: u32,
+}
+
+impl GeoCurve {
+    /// The curve point and unit tangent at `t` in 0..1.
+    pub fn at(&self, t: f64) -> ([f64; 3], [f64; 3]) {
+        let len = (0..3).map(|i| (self.p1[i] - self.p0[i]).powi(2)).sum::<f64>().sqrt();
+        let m = |d: [f64; 3]| d.map(|v| v * len);
+        let (p, tan) = crate::build::hermite(self.p0, m(self.d0), self.p1, m(self.d1), t);
+        let l = (0..3).map(|i| tan[i] * tan[i]).sum::<f64>().sqrt().max(1e-12);
+        (p, tan.map(|v| v / l))
+    }
+}
+
+/// Lanes of a road item by travel direction (its look, route-advisor 1.3) and its traffic hand: `fwd_lanes` is the
+/// side whose traffic runs first node to second (the right side in right-hand traffic, the left side in left-hand).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoadSides {
+    pub left_hand: bool,
+    pub fwd_lanes: bool,
+    pub back_lanes: bool,
 }
 
 impl GpsGraph {
@@ -196,7 +232,7 @@ impl GpsGraph {
     /// 7.8 step 3 "nearest graph node": the map node nearest `p` among the items meeting a box of half-size `half`,
     /// not closed to `vehicle`; a strictly smaller squared 3D distance replaces the best (the first of equals wins).
     pub fn nearest_map_node(&self, p: [f64; 3], half: f64, vehicle: u8) -> Option<u32> {
-        self.snap.query_by(self, p, half, vehicle, true).map(|(n, _)| n)
+        self.snap.nearest_item_map_node(self, p, half, vehicle)
     }
 
     /// Index of the kept item with this uid.

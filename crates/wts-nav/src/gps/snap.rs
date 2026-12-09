@@ -28,6 +28,9 @@ pub struct Index {
     item_first: Vec<u32>,
     item_nodes: Vec<u32>,
     by_uid: HashMap<u64, u32>,
+    /// Axis-aligned bounds of each item (its nodes, a road's curve, a prefab's curves) and the items by cell.
+    bounds: Vec<([f64; 3], [f64; 3])>,
+    item_cells: HashMap<(i32, i32), Vec<u32>>,
 }
 
 fn cell(x: f64) -> i32 {
@@ -80,12 +83,46 @@ impl Index {
         for (i, it) in g.items.iter().enumerate() {
             by_uid.entry(it.uid).or_insert(i as u32);
         }
+        let mut bounds: Vec<([f64; 3], [f64; 3])> = vec![([f64::MAX; 3], [f64::MIN; 3]); g.items.len()];
+        let mut item_cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for (i, it) in g.items.iter().enumerate() {
+            if it.kind == ikind::FERRY {
+                continue;
+            }
+            let mut b = ([f64::MAX; 3], [f64::MIN; 3]);
+            let mut add = |p: [f64; 3]| {
+                for k in 0..3 {
+                    b.0[k] = b.0[k].min(p[k]);
+                    b.1[k] = b.1[k].max(p[k]);
+                }
+            };
+            let (s, e) = (item_first[i] as usize, item_first[i + 1] as usize);
+            for &(n, _) in &pairs[s..e] {
+                add(g.nodes[n as usize].pos);
+            }
+            if let Some(c) = g.road_curve(i as u32) {
+                c.iter().for_each(|&p| add(p));
+            }
+            if let Some(cs) = g.navs.get(&it.uid) {
+                for c in cs {
+                    (0..=8).for_each(|k| add(c.at(f64::from(k) / 8.0).0));
+                }
+            }
+            bounds[i] = b;
+            if b.0[0] <= b.1[0] {
+                for cx in cell(b.0[0])..=cell(b.1[0]) {
+                    for cz in cell(b.0[2])..=cell(b.1[2]) {
+                        item_cells.entry((cx, cz)).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
         let mut cells: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
         for (n, i) in pairs {
             let p = g.nodes[n as usize].pos;
             cells.entry((cell(p[0]), cell(p[2]))).or_default().push((n, i));
         }
-        Index { cells, closed, item_first, item_nodes, by_uid }
+        Index { cells, closed, item_first, item_nodes, by_uid, bounds, item_cells }
     }
 
     pub fn bytes(&self) -> usize {
@@ -107,6 +144,37 @@ impl Index {
 
     pub fn item_by_uid(&self, uid: u64) -> Option<u32> {
         self.by_uid.get(&uid).copied()
+    }
+
+    /// 7.8 step 3 "nearest graph node": the map nodes of the items whose bounds meet the box of half-size `half` around
+    /// `p`, skipping items closed to `vehicle`; the smallest squared 3D distance, a strictly smaller one replacing the
+    /// best, so the first of equals wins (items in item order, each item's nodes in its edge order).
+    pub fn nearest_item_map_node(&self, g: &GpsGraph, p: [f64; 3], half: f64, vehicle: u8) -> Option<u32> {
+        let mut items: Vec<u32> = Vec::new();
+        for cx in cell(p[0] - half)..=cell(p[0] + half) {
+            for cz in cell(p[2] - half)..=cell(p[2] + half) {
+                if let Some(l) = self.item_cells.get(&(cx, cz)) {
+                    items.extend(l.iter().copied());
+                }
+            }
+        }
+        items.sort_unstable();
+        items.dedup();
+        let mut best: Option<(f64, u32)> = None;
+        for i in items {
+            let (lo, hi) = self.bounds[i as usize];
+            if (0..3).any(|k| hi[k] < p[k] - half || lo[k] > p[k] + half) || self.closed(i) & (1 << vehicle) != 0 {
+                continue;
+            }
+            for &n in self.nodes_of(i).iter().filter(|&&n| (n as usize) < g.map_nodes) {
+                let q = g.nodes[n as usize].pos;
+                let d = (0..3).map(|k| (q[k] - p[k]) * (q[k] - p[k])).sum::<f64>();
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, n));
+                }
+            }
+        }
+        best.map(|b| b.1)
     }
 
     pub fn query(&self, g: &GpsGraph, p: [f64; 3], half: f64, vehicle: u8) -> Option<(u32, u32)> {
