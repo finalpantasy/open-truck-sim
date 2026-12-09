@@ -26,7 +26,7 @@ use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf};
 
 use super::adviser_parity::{self, AdvisorClock, DialTickSpec};
-use super::map::{MINI_START, MINI_STEPS, MapData, MapStyle, WorldMap};
+use super::map::{MINI_START, MINI_STEPS, MapData, RoadMap, MapStyle, WorldMap};
 use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Img, Markup, Script, script_number};
 
 /// What the window's keys and mouse asked for since the last frame.
@@ -312,8 +312,9 @@ impl Adviser {
         items.sort_by_key(|i| (i.widget as u8, i.layer));
         let style = MapStyle::load(vfs);
         super::route::set_color(style.navigation);
-        let driven = super::driven::Driven::new(graph, style.discovered);
-        let (segments, sectors) = super::map::build_segments(graph, &style);
+        let roads = Arc::new(RoadMap::new(vfs, graph, &style));
+        let driven = super::driven::Driven::new(graph, style.discovered, roads.clone());
+        let (segments, sectors) = super::map::build_segments(graph, &roads, &style);
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
         super::map::load_cities(vfs.clone(), game.to_path_buf(), cities.clone());
@@ -330,7 +331,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, ets2: game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck"), rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), limit_age: f64::INFINITY, finances: Default::default(), damage_cache: Default::default(), map_b_data, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, ets2: game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck"), rpm_scale, zoom_step: std::env::var("OTS_MINIMAP_LEVEL").ok().and_then(|v| v.parse().ok()).filter(|l| *l < MINI_STEPS).unwrap_or(MINI_START), hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), limit_age: f64::INFINITY, finances: Default::default(), damage_cache: Default::default(), map_b_data, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -383,7 +384,7 @@ impl Adviser {
         let [qx, qy, qz, qw] = s.orientation;
         let forward = [-2.0 * (qx * qz + qw * qy), -(1.0 - 2.0 * (qx * qx + qy * qy))];
         if input.zoom_cycle {
-            self.zoom_step = (self.zoom_step + 1) % MINI_STEPS;
+            self.zoom_step = (self.zoom_step + 1) % MINI_STEPS; // F5: +1 mod 4 (hud-complete.md 4.7)
         }
         if input.map_toggle {
             self.world.toggle(s.position);

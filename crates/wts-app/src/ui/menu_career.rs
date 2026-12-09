@@ -28,6 +28,26 @@ const BACK: i32 = 9001;
 const CARD: i32 = 10000;
 /// The online-info row above each card (stock: 20000 + index).
 const INFO: i32 = 20000;
+/// The invalid overlays over the five tiles (A 3.5; the code only switches each on or off).
+const INVALID: i32 = 30000;
+/// Page row 310 (A 3.6): 19 fixed slots, ids 250..268, each 16 x 32 units, 3 apart, centered in x 540..900, y 266..298.
+const SLOT: i32 = 250;
+pub const SLOTS: usize = 19;
+const SLOT_W: f32 = 16.0;
+const SLOT_GAP: f32 = 3.0;
+const ROW_LEFT: f32 = 541.0;
+const ROW_TOP: f32 = 298.0;
+const ROW_BOTTOM: f32 = 266.0;
+
+/// The first slot holding a page square: floor((19 - pages) / 2), 0-based (A 3.6: 2 pages -> the 9th and 10th slot).
+pub fn first_slot(pages: usize) -> usize {
+    SLOTS.saturating_sub(pages) / 2
+}
+
+/// Left edge (design units) of slot `k`.
+pub fn slot_left(k: usize) -> f32 {
+    ROW_LEFT + k as f32 * (SLOT_W + SLOT_GAP)
+}
 /// The copy of the card inside the delete box.
 const BOX_CARD: i32 = 9810;
 /// The online-info row sits at the top of the portal, 26 units high (A 3.2.1).
@@ -58,6 +78,7 @@ pub struct Facts {
 enum Pending {
     Card { id: i32, new: bool, selected: bool, value: String },
     Info { id: i32, icons: String, mods: String },
+    Page { id: i32, current: bool },
     Box { values: [String; 6] },
 }
 
@@ -96,6 +117,13 @@ impl Careers {
         for k in 0..rules::PER_PAGE as i32 {
             base.add_button(vfs, assets, locale, templates, o, r, CARD + k, "btn.profile.slot", "", [0.0, rules::TILE_W, rules::PORTAL[3] + rules::TILE_H, rules::PORTAL[3]], 20);
             base.add_text(vfs, assets, locale, o, r, INFO + k, "txt.profile.online.info", &["", ""], [0.0, rules::TILE_W, rules::PORTAL[2], rules::PORTAL[2] - INFO_H], 20);
+        }
+        for k in 0..rules::PER_PAGE as i32 {
+            base.add_button(vfs, assets, locale, templates, o, r, INVALID + k, "btn.profile.slot.invalid", "", [0.0, rules::TILE_W, rules::PORTAL[3] + rules::TILE_H, rules::PORTAL[3]], 21);
+        }
+        for k in 0..SLOTS {
+            let x = slot_left(k);
+            base.add_button(vfs, assets, locale, templates, o, r, SLOT + k as i32, "btn.page", "", [x, x + SLOT_W, ROW_TOP, ROW_BOTTOM], 20);
         }
         base.add_button(vfs, assets, locale, templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
 
@@ -145,6 +173,16 @@ impl Careers {
                     let t = Templates { buttons: HashMap::from([("card".to_string(), shown)]) };
                     self.base.set_card(vfs, assets, locale, &t, o, r, id, "card", &value);
                 }
+                Pending::Page { id, current } => {
+                    let Some(look) = templates.buttons.get("btn.page") else { continue };
+                    let mut shown: ButtonLook = look.clone();
+                    if current {
+                        // The current page is the orange one (B4810C measured = the `clr_page_p` look; the data is ABGR).
+                        shown.n = shown.p.clone();
+                    }
+                    let t = Templates { buttons: HashMap::from([("page".to_string(), shown)]) };
+                    self.base.set_card(vfs, assets, locale, &t, o, r, id, "page", "");
+                }
                 Pending::Info { id, icons, mods } => self.base.set_value(vfs, assets, o, r, id, &[&icons, &mods]),
                 Pending::Box { values } => {
                     let v: Vec<&str> = values.iter().map(String::as_str).collect();
@@ -187,6 +225,11 @@ impl Careers {
                     i.coords[1] = x + rules::TILE_W;
                 }
             }
+            if let Some(i) = self.base.item_mut(INVALID + k as i32) {
+                i.coords[0] = x;
+                i.coords[1] = x + rules::TILE_W;
+                i.visible = shown && item > 0 && self.profiles.get(item - 1).is_some_and(rules::invalid);
+            }
             if !shown {
                 continue;
             }
@@ -214,6 +257,18 @@ impl Careers {
         }
         for id in [PREV, NEXT] {
             self.base.show(id, pages > 1);
+        }
+        let first = first_slot(pages);
+        for k in 0..SLOTS {
+            let page = k >= first && k < first + pages;
+            let id = SLOT + k as i32;
+            self.base.show(id, pages > 1);
+            if let Some(i) = self.base.item_mut(id) {
+                i.enabled = page;
+            }
+            if page {
+                self.pending.push(Pending::Page { id, current: k - first == self.page });
+            }
         }
         if let Some(p) = self.confirming.and_then(|i| self.profiles.get(i)) {
             let v = self.card_values(p);
@@ -270,6 +325,17 @@ impl Careers {
         match id {
             BACK => Event::Back,
             CREATE => Event::Create,
+            i if (SLOT..SLOT + SLOTS as i32).contains(&i) => {
+                // A click on a page square jumps to that page (A 3.6).
+                let first = first_slot(rules::pages(self.profiles.len()));
+                let k = (i - SLOT) as usize;
+                if k >= first && k - first < rules::pages(self.profiles.len()) {
+                    self.page = k - first;
+                    self.sync();
+                }
+                Event::None
+            }
+            i if (INVALID..INVALID + rules::PER_PAGE as i32).contains(&i) => self.act(CARD + (i - INVALID)),
             PREV => {
                 self.page_step(-1);
                 Event::None
@@ -306,5 +372,20 @@ impl Careers {
         } else {
             self.act(SELECT)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 3.6, measured: 2 pages -> slots 9 and 10 of 19; the squares are 16 wide with 3 between.
+    #[test]
+    fn page_slots_are_centered() {
+        assert_eq!(first_slot(2), 8);
+        assert_eq!(first_slot(1), 9);
+        assert_eq!(first_slot(19), 0);
+        assert_eq!(slot_left(0), 541.0);
+        assert_eq!(slot_left(18) + SLOT_W, 899.0);
     }
 }

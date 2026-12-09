@@ -18,6 +18,7 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use wts_formats::vfs::Vfs;
+#[cfg(test)] // used by the test-only text helpers
 use wts_render::overlay::TextBuf;
 
 /// The balance, whole units of the game's currency.

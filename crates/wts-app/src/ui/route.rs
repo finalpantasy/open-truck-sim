@@ -223,7 +223,7 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
             }
             let ends = (last, q);
             last = q;
-            if view.depth(ends.0) > FAR && view.depth(ends.1) > FAR {
+            if view.depth(ends.0) > FAR.min(view.far) && view.depth(ends.1) > FAR.min(view.far) {
                 continue;
             }
             let Some((a, b)) = view.in_front(ends.0, ends.1) else { continue };
