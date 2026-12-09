@@ -98,6 +98,19 @@ gate-test:
 land-batch +branches:
     bash tools/gate/land-self.sh --batch "$@"
 
+# Kept-open stock game for runtime checks (crates/wts-stock/src/serve.rs; script steps in its header).
+# One serve on the machine. Rebuild the kit into run/stock-serve/bin (stop serve first: the exe is in use).
+stock-serve-build:
+    CARGO_TARGET_DIR=A:/dev/wts-targets/ots-serve spira-tool heavy --cpu -n ots-serve -t 580 -- cargo build --release -p wts-stock --color never 2>&1 | grep -E "^error|Finished"
+    mkdir -p A:/dev/world-truck-sim/run/stock-serve/bin && cp A:/dev/wts-targets/ots-serve/release/ots-stock.exe A:/dev/world-truck-sim/run/stock-serve/bin/ots-stock.exe
+
+# Queue one check script on the kept-open game and wait for its result (rule checks: just stock-check FILE --rule).
+stock-check script *flags:
+    A:/dev/world-truck-sim/run/stock-serve/bin/ots-stock.exe submit {{script}} --wait 900 {{flags}}
+
+stock-status:
+    A:/dev/world-truck-sim/run/stock-serve/bin/ots-stock.exe status
+
 # Parity scoreboard: our pictures at the census spots and the Barstow slice poses against the stored
 # stock pictures, one line per spot, appended to docs/parity-scores.md with the main hash. One GPU job.
 parity-score note="":
