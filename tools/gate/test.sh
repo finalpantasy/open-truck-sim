@@ -113,5 +113,8 @@ for want in 'bad.md:1: \[header\]' 'bad.md:5: \[untagged\]' 'bad.md:6: \[inferre
     check "spec-lint: $want" 'echo "$out" | grep -q "$want"'
 done
 
+# 12. one way in: only the gate merges to main, so no justfile recipe may (it would skip the spec check)
+check "justfile: no recipe merges or moves main itself" '! grep -qE "^[[:space:]].*git( -C [^ ]+)? (merge|update-ref|branch -f)( |$)" "$here/../../justfile"'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1
