@@ -17,6 +17,8 @@
 
 use std::fmt;
 
+pub mod spec;
+
 /// One broken rule at one line (1-based; 0 for the whole file).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {

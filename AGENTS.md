@@ -81,7 +81,8 @@ spec states it, stop and send the question to the coordinator.
   hook of a few lines behind a flag. Two workers never edit the same file in one round; the brief
   names your files. `crates/wts-render/src/lib.rs` and the shaders have one owner per round.
 - Land your own branch: merge main, then `just land-self "<one line: what this adds>"` from your
-  worktree (`just land-gate` runs the same gate without landing). Land small and often. The gate
+  worktree, plus `--spec <file>` (or a `Spec:` commit line) or `--no-spec "<why>"`; `just land-gate` runs the
+  same gate without landing. Land small and often. The gate
   builds in a shared warm checkout and decides from the changed paths whether the window drive check
   runs; GATE KILLED or OUT OF MEMORY means rerun, not a code fault. If it prints MAIN WATCH FAILED,
   message the coordinator at once.
