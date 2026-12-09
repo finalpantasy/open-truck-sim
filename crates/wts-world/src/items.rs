@@ -556,7 +556,7 @@ fn bend_curve(
         let origin = p + x_axis * f64::from(end_off_x) + y_axis * y - z_axis * f64::from(own.0);
         let s = f64::from(scale);
         let cols = [(x_axis * s).as_vec3().to_array(), (y_axis * s).as_vec3().to_array(), z_axis.as_vec3().to_array()];
-        wants.push(ModelWant { pmd: def.pmd.clone(), look, variant: ONLY_PARTS, parts: vec![part], tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: origin.to_array(), basis: cols } });
+        wants.push(ModelWant { item: 0, pmd: def.pmd.clone(), look, variant: ONLY_PARTS, parts: vec![part], tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: origin.to_array(), basis: cols } });
         add_coll(&mut coll, part, &|v, _| origin + x_axis * (f64::from(v[0]) * s) + y_axis * (f64::from(v[1]) * s) + z_axis * f64::from(v[2]));
     }
 }
@@ -621,7 +621,7 @@ fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64
         let rot = DQuat::from_rotation_y(d.x.atan2(d.z));
         let stretch = (share / f64::from(hi - lo)).clamp(0.25, 4.0);
         let pos = p - rot * DVec3::new(0.0, 0.0, f64::from(lo + hi) * 0.5 * stretch);
-        wants.push(ModelWant {
+        wants.push(ModelWant { item: 0,
             pmd: pmd.to_string(),
             look,
             variant: ONLY_PARTS,
@@ -699,7 +699,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     Body::Free(kg) => Body::Free(kg + r.models.iter().map(|m| m.mass).sum::<f32>()),
                     b => b,
                 };
-                out.wants.push(ModelWant {
+                out.wants.push(ModelWant { item: 0,
                     pmd: pmd.to_string(),
                     look,
                     variant: s.variant.0,
@@ -721,7 +721,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 let part_body = if matches!(body, Body::Free(_)) { Body::FreePart } else { body };
                 for m in &r.models {
                     let at = DVec3::from(node_position(node)) + (rot * m.position).as_dvec3();
-                    out.wants.push(ModelWant {
+                    out.wants.push(ModelWant { item: 0,
                         pmd: m.pmd.clone(),
                         look: wts_formats::token(&m.look),
                         variant: wts_formats::token(&m.variant),
@@ -769,7 +769,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     };
                     let s = Vec3::new(e.scale.x, e.scale.y, e.scale.z);
                     let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
-                    out.wants.push(ModelWant {
+                    out.wants.push(ModelWant { item: 0,
                         pmd: pmd.to_string(),
                         look: 0,
                         variant: 0,
@@ -865,7 +865,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             let rot = DQuat::from_rotation_y(yaw);
             let centre = DVec3::new(f64::from(min[0] + max[0]) * 0.5, 0.0, f64::from(min[2] + max[2]) * 0.5);
             let pos = p - rot * centre;
-            out.wants.push(ModelWant {
+            out.wants.push(ModelWant { item: 0,
                 pmd: pmd.clone(),
                 look: *look,
                 // A railing model is drawn without its collision stand-ins.

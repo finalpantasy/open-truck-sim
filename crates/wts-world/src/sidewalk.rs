@@ -158,10 +158,10 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             Some(DataPayload::Road(d)) => [crate::build::inner_ground(defs, &d.right.terrain), crate::build::inner_ground(defs, &d.left.terrain)],
             _ => [None, None],
         };
-        roads.push((r, a, b, look, tokens, ground));
+        roads.push((r, a, b, look, tokens, ground, item.header.uid));
     }
     let mut paths = HashSet::new();
-    for (_, _, _, look, tokens, _) in &roads {
+    for (_, _, _, look, tokens, _, _) in &roads {
         paths.extend(look.get("template_right").into_iter().chain(look.get("template_left")).map(str::to_string));
         for t in tokens {
             if let Some(m) = edge_defs.get(&t.to_string()).and_then(|u| u.get("model")) {
@@ -171,9 +171,10 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     }
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
-    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground)| {
+    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid)| {
         let is = |m: &str| crate::build::is_stand_in(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
+        built.item = *uid; // 15.1: a road edge is the road item's ground
         let mut missing = Vec::new();
         let mut count = 0;
         let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
@@ -520,6 +521,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         pmd: String,
         ppd: String,
         flags: u32,
+        uid: u64,
     }
     let mut want = Vec::new();
     for item in &map.items {
@@ -534,7 +536,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         }
         let Some(u) = defs.prefabs.get(&p.head.model.to_string()) else { continue };
         let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
-        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string(), flags: item.header.flags });
+        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string(), flags: item.header.flags, uid: item.header.uid });
     }
     // Descriptors and models: the prefabs' and their corners'.
     let mut ppds: HashSet<String> = want.iter().map(|w| w.ppd.clone()).collect();
@@ -564,7 +566,10 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
     let descs: HashMap<String, Option<wts_formats::ppd::Descriptor>> =
         ppds.iter().cloned().zip(jobs.map(&ppds, 4, &|p| vfs.read(p).ok().and_then(|b| wts_formats::ppd::parse(&b).ok()))).collect();
     let models = load_models(vfs, jobs, pmds);
+    // 15.1: what a prefab adds here is that prefab item's ground; tagged when the next prefab starts.
+    let mut since = (out.builds.len(), out.wants.len(), 0u64);
     for w in &want {
+        tag_since(out, &mut since, w.uid);
         let Some(Some(desc)) = descs.get(&w.ppd) else { continue };
         let Some(origin) = desc.nodes.get(usize::from(w.p.head.origin_index)) else { continue };
         // Same placement as the prefab itself (build.rs).
@@ -700,7 +705,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 }
                 None => Vec::new(),
             };
-            out.wants.push(ModelWant {
+            out.wants.push(ModelWant { item: 0,
                 pmd: cpmd.to_string(),
                 look: c.look.0,
                 variant: c.variant.0,
@@ -781,6 +786,14 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             }
         }
     }
+    tag_since(out, &mut since, 0);
+}
+
+/// Gives the builds and models added since `since` its item uid, then starts a run for `next`.
+fn tag_since(out: &mut Ground, since: &mut (usize, usize, u64), next: u64) {
+    out.builds[since.0..].iter_mut().for_each(|b| b.item = since.2);
+    out.wants[since.1..].iter_mut().for_each(|w| w.item = since.2);
+    *since = (out.builds.len(), out.wants.len(), next);
 }
 
 #[cfg(test)]

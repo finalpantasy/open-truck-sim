@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 99;
+pub const BUILDER_VERSION: u32 = 100;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -152,6 +152,8 @@ pub struct SectorPackage {
     /// [`crate::terrain::split_tint`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
+    /// Per instance: uid of the road or prefab map item it is ground of, 0 for anything else (gps-complete.md 15.1).
+    pub instance_items: Vec<u64>,
     /// Instances that are free rigid bodies (`build::Body::Free` and `FreePart`), ascending: drawn, but given no fixed
     /// collision shape; the drive builds their bodies (spec world-content-2 22.4).
     pub free: Vec<u32>,
@@ -354,6 +356,7 @@ impl SectorPackage {
         put(&mut b, &self.curve_coll.shapes);
         put(&mut b, &self.coll_parts.iter().map(|p| p.0).collect::<Vec<u32>>());
         put(&mut b, &self.coll_parts.iter().map(|p| p.1).collect::<Vec<u64>>());
+        put(&mut b, &self.instance_items);
         b
     }
 
@@ -431,6 +434,10 @@ impl SectorPackage {
             return None;
         }
         let coll_parts: Vec<(u32, u64)> = cp_inst.into_iter().zip(cp_tok).collect();
+        let instance_items: Vec<u64> = r.pods()?;
+        if instance_items.len() != instances.len() {
+            return None;
+        }
         if !curve_coll.whole() {
             return None;
         }
@@ -446,6 +453,7 @@ impl SectorPackage {
             mesh_classes,
             materials,
             instances,
+            instance_items,
             free,
             free_mass,
             bodiless,
@@ -867,6 +875,7 @@ impl SectorBuilder {
             });
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(DVec3::from(w.instance.position)), basis: w.instance.basis });
+            pkg.instance_items.push(w.item);
             pkg.coll_parts.extend(w.parts.iter().filter(|&&t| wts_formats::token_text(t).starts_with("_col")).map(|&t| (instance, t)));
             match w.body {
                 crate::build::Body::Static => body_open = false,
@@ -916,6 +925,7 @@ impl SectorBuilder {
         for (b, cooked) in g.builds.iter().zip(cooked) {
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(b.anchor), basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] });
+            pkg.instance_items.push(b.item);
             let mesh_id = first_generated + pkg.meshes.len() as u32;
             // The material name of each submesh, in submesh order.
             let (stored, names): (StoredMesh, Vec<String>) = match cooked {
@@ -996,6 +1006,7 @@ mod tests {
             mesh_classes: vec![MeshClass::Terrain, MeshClass::Road],
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
+            instance_items: vec![0x1234],
             free: vec![0],
             free_mass: vec![150.0],
             bodiless: vec![0],
@@ -1016,6 +1027,7 @@ mod tests {
         assert_eq!(q.coll_parts, p.coll_parts);
         assert_eq!(q.free_mass, p.free_mass);
         assert_eq!(q.bodiless, p.bodiless);
+        assert_eq!(q.instance_items, p.instance_items);
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
         assert_eq!((q.mesh_count(), q.bytes(), &q.mesh_classes), (2, p.bytes(), &p.mesh_classes));
         assert_eq!((q.generated_index(0), q.generated_index(1), q.generated_index(2), q.generated_index(3)), (None, Some(0), Some(1), None));
