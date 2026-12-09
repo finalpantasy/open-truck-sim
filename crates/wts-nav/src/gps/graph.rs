@@ -451,11 +451,12 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
         first[i + 1] += first[i];
     }
     let node_by_uid = nodes.iter().enumerate().map(|(i, n)| ((n.uid, n.vnode), i as u32)).collect();
-    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: p, map_nodes, side_misses, snap: Default::default(), exits: HashMap::new(), navs: HashMap::new(), sides: Vec::new() };
+    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: p, map_nodes, side_misses, snap: Default::default(), exits: HashMap::new(), navs: HashMap::new(), sides: Vec::new(), company: Default::default() };
     g.exits = raw_exits(raw, defs, &g);
     g.navs = raw_navs(raw, defs, &g);
     g.sides = road_sides(raw, defs, &g);
     g.snap = super::snap::Index::build(&g);
+    g.company = super::company::Index::build(raw, defs, &g);
     g
 }
 
@@ -526,8 +527,14 @@ fn raw_exits(raw: &Raw, defs: &Defs, g: &GpsGraph) -> HashMap<u64, Vec<[f64; 3]>
         if def.exits.is_empty() || def.nodes.is_empty() {
             continue;
         }
-        let (rot, at) = placement(def.nodes[usize::from(p.origin) % def.nodes.len()], raw.nodes[r0].pos, raw.nodes[r0].rot);
-        out.insert(p.uid, def.exits.iter().map(|e| add(at, qrot(rot, e.map(f64::from)))).collect());
+        // 9.3c (pass 13): the exit is placed by the item placement of 14.1 in f32 and read as double cell x 512 + local.
+        let (opos, odir) = def.nodes[usize::from(p.origin) % def.nodes.len()];
+        let pl = place::placement(opos, odir, place::to_fixed(raw.nodes[r0].pos), raw.nodes[r0].rot);
+        let world = |e: &[f32; 3]| {
+            let w = place::cell_add(pl.at, place::split(place::rotate1(*e, pl.q_item)));
+            [f64::from(w.cx) * 512.0 + f64::from(w.x), f64::from(w.y), f64::from(w.cz) * 512.0 + f64::from(w.z)]
+        };
+        out.insert(p.uid, def.exits.iter().map(world).collect());
     }
     out
 }
@@ -680,6 +687,121 @@ mod tests {
         let lf = g.edges.iter().find(|e| e.kind == ekind::LAND_FERRY).unwrap();
         assert_eq!(lf.tc, 3.0, "tc of the port prefab's first node (slow), not 20");
         assert!((lf.cost - 0.36 * 30.6 * 3.0 * lf.l / 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn s2_6_land_ferry_states_follow_the_port_prefab_side() {
+        // Worked example: land node 0x48E15DA0474B0003, forward item = the port prefab -> enters backward.
+        assert_eq!(super::super::ferry::land_states(0x45DA_49E8_528D_1193, 0x45DA_49E8_528D_1193), (BACK, FWD));
+        assert_eq!(super::super::ferry::land_states(0x1234, 0x45DA_49E8_528D_1193), (FWD, BACK));
+        // In the graph: node 1 lists the port prefab 9 forward and the road 7 backward.
+        let mut raw = Raw::default();
+        raw.nodes = vec![rnode(1, 0.0, 0, 9), rnode(2, 50.0, 0, 0), rnode(3, 0.0, 0, 0)];
+        raw.nodes[0].back = 7;
+        raw.nodes[1].back = 0;
+        raw.nodes[1].fwd = 7;
+        raw.nodes[2].pos = [0.0, 0.0, 80.0];
+        raw.roads = vec![rroad(7, 2, 1, 0, 50.0)];
+        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
+        raw.ferries = vec![RawFerry { uid: 5, hflags: 0, port: 0, prefab: 9, node: 3 }];
+        let g = build_from(&raw, &test_defs());
+        let (land, f) = (g.find_node(1, u16::MAX).unwrap(), g.find_node(3, u16::MAX).unwrap());
+        let lf: Vec<_> = g.edges.iter().filter(|e| e.kind == ekind::LAND_FERRY).collect();
+        assert!(lf.iter().any(|e| e.from == f * 2 + FWD && e.to == land * 2 + BACK), "ferry -> land enters the state leaving along the road");
+        assert!(lf.iter().any(|e| e.from == land * 2 + FWD && e.to == f * 2 + FWD), "land -> ferry boards from the state heading into the port prefab");
+        // The entered state has a way on: the road out of node 1 (the old rule entered the U-turn-only state).
+        assert!(g.edges_from(land * 2 + BACK).iter().any(|e| e.kind == ekind::ROAD));
+    }
+
+    fn one_way_defs() -> Defs {
+        let mut d = test_defs();
+        d.looks.insert(2, load::LookLanes { right: vec!["lane.r".into()], left: vec![], ..Default::default() });
+        d
+    }
+
+    #[test]
+    fn s3_5_road_points_pass_by_lane_list_direction_or_through_the_other_item() {
+        // Road 7 (1 -> 2) one-way: point 0 has a forward lane list, point 1 has no backward one.
+        let mut raw = Raw::default();
+        raw.nodes = vec![rnode(1, 0.0, 0, 7), rnode(2, 50.0, 0, 0), rnode(3, 100.0, 0, 0)];
+        raw.nodes[1].back = 7;
+        raw.roads = vec![RawRoad { look: 2, ..rroad(7, 1, 2, 0, 50.0) }];
+        let g = build_from(&raw, &one_way_defs());
+        let it = &g.company.items[0];
+        assert_eq!(it.points.iter().map(|p| (p.own, p.pass)).collect::<Vec<_>>(), vec![(true, true), (false, false)]);
+        // A second road 8 (2 -> 3) with lanes both ways gives node 2 a way out: road 7's point 1 passes through it.
+        raw.nodes[1].fwd = 8;
+        raw.roads.push(rroad(8, 2, 3, 0, 50.0));
+        raw.nodes[2].back = 8;
+        let g = build_from(&raw, &one_way_defs());
+        assert_eq!(g.company.items[0].points[1].pass, true);
+        let n2 = g.find_node(2, u16::MAX).unwrap();
+        let q = g.company.query(super::super::company::p32([49.0, 0.0, 0.0])).unwrap();
+        assert_eq!(q.node, n2);
+    }
+
+    #[test]
+    fn s3_5_a_hidden_item_at_the_node_fails_it_and_a_truck_closed_item_is_skipped() {
+        // Node 2 joins road 7 and a hidden road 8 (dropped at 2.1): node 2 never counts.
+        let mut raw = Raw::default();
+        raw.nodes = vec![rnode(1, 0.0, 0, 7), rnode(2, 50.0, 0, 8), rnode(3, 100.0, 0, 0)];
+        raw.nodes[1].back = 7;
+        raw.nodes[2].back = 8;
+        raw.roads = vec![rroad(7, 1, 2, 0, 50.0), RawRoad { hflags: ROAD_HIDDEN, ..rroad(8, 2, 3, 0, 50.0) }];
+        let g = build_from(&raw, &test_defs());
+        let n1 = g.find_node(1, u16::MAX).unwrap();
+        assert_eq!(g.company.query(super::super::company::p32([49.0, 0.0, 0.0])).map(|q| q.node), Some(n1));
+        // Node 0's forward "closed to" bits (5-7) hold the truck bit: road 7 is skipped before its points.
+        raw.nodes[0].flags = 1 << 5;
+        let g = build_from(&raw, &test_defs());
+        assert!(g.company.items[0].skip);
+        assert_eq!(g.company.query(super::super::company::p32([49.0, 0.0, 0.0])), None);
+    }
+
+    fn two_node_prefab(conns: [usize; 2]) -> load::PrefabNav {
+        use super::super::ppdnav::{Connection, NavNode};
+        let rec = |i: u16, k: usize| NavNode { kind: 0, index: i, connections: (0..k).map(|_| Connection { to: 1 - i, length: 10.0, curves: vec![] }).collect() };
+        load::PrefabNav {
+            nodes: vec![([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]), ([0.0, 0.0, -10.0], [0.0, 0.0, -1.0])],
+            outputs: vec![vec![], vec![]],
+            curves: vec![],
+            nav: vec![rec(0, conns[0]), rec(1, conns[1])],
+            exits: vec![],
+            avoid: false,
+            special: false,
+        }
+    }
+
+    #[test]
+    fn s3_5_prefab_points_are_control_records_and_an_isolated_prefab_never_gives_a_node() {
+        let mut defs = test_defs();
+        defs.prefabs.insert(40, two_node_prefab([1, 0]));
+        let mut raw = Raw::default();
+        raw.nodes = vec![rnode(1, 0.0, 0, 9), rnode(2, 0.0, 0, 9)];
+        raw.nodes[1].pos = [0.0, 0.0, -10.0];
+        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 40, nodes: vec![1, 2], origin: 0, profile: 0 }];
+        let g = build_from(&raw, &defs);
+        let pi = g.items.iter().position(|it| it.uid == 9).unwrap();
+        assert!(g.company.items[pi].skip, "no neighbour on any node: isolated");
+        // A road joins node 2 from behind: no longer isolated. Record 0 has a connection, record 1 none.
+        raw.nodes.push(rnode(3, 0.0, 0, 0));
+        raw.nodes[2].pos = [0.0, 0.0, -60.0];
+        raw.nodes[1].back = 7;
+        raw.nodes[2].fwd = 0;
+        raw.nodes[2].back = 0;
+        raw.roads = vec![RawRoad { look: 2, ..rroad(7, 3, 2, 0, 50.0) }];
+        raw.nodes[2].fwd = 7;
+        let mut defs2 = one_way_defs();
+        defs2.prefabs.insert(40, two_node_prefab([1, 0]));
+        let g = build_from(&raw, &defs2);
+        let pi = g.items.iter().position(|it| it.uid == 9).unwrap();
+        let it = &g.company.items[pi];
+        assert!(!it.skip);
+        assert_eq!(it.points.iter().map(|p| p.own).collect::<Vec<_>>(), vec![true, false]);
+        // Record 1 (node 2) fails by itself and the road 3 -> 2 has no lane leaving node 2 (its point 1): node 2 fails.
+        assert_eq!(it.points[1].pass, false);
+        // The prefab point position is the placed control node: node 0 at the origin, node 1 10 m along -z.
+        assert_eq!(it.points[1].pos, [0.0, 0.0, -10.0]);
     }
 
     fn variant(token: u64, names: &[u64], right: &[&str], left: &[&str]) -> load::Variant {

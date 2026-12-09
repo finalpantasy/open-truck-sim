@@ -34,16 +34,16 @@ pub(crate) fn add(edges: &mut Vec<GEdge>, nodes: &[GNode], ferries: &[GItem], fi
             let tc = port_tc;
             let c = cost::land_ferry(p, l, tc);
             let dist = tc * l;
-            // Arriving from the ferry, the truck leaves along the land node's item; it boards from the
-            // node's empty side.
-            let item_side = if n.fwd != 0 { FWD } else { BACK };
-            let empty_side = 1 - item_side;
-            let mut e = blank(g * 2 + FWD, x * 2 + item_side, item, ekind::LAND_FERRY, l, c);
+            // 2.6 (pass 11): ferry -> land enters the state that leaves away from the port prefab (backward when
+            // the port prefab is the node's forward item, else forward); land -> ferry leaves from the state that
+            // heads into the port prefab.
+            let (arrive, board) = land_states(n.fwd, f.prefab);
+            let mut e = blank(g * 2 + FWD, x * 2 + arrive, item, ekind::LAND_FERRY, l, c);
             e.tc = tc;
             e.dist = f64::from(dist);
             e.time = f64::from(dist / cost::V_NO_ITEM);
             edges.push(e.clone());
-            e.from = x * 2 + empty_side;
+            e.from = x * 2 + board;
             e.to = g * 2 + FWD;
             edges.push(e);
         }
@@ -62,4 +62,10 @@ pub(crate) fn add(edges: &mut Vec<GEdge>, nodes: &[GNode], ferries: &[GItem], fi
             edges.push(blank(g * 2 + a, g * 2 + b, item, ekind::FERRY, 0.0, 0.0));
         }
     }
+}
+
+/// The land node's states of a land <-> ferry pair (2.6): (state entered from the ferry, state boarding from).
+/// `fwd`: the land node's forward item; `port`: the port prefab every land node of the ferry lists.
+pub fn land_states(fwd: u64, port: u64) -> (u32, u32) {
+    if fwd == port { (BACK, FWD) } else { (FWD, BACK) }
 }

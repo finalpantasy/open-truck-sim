@@ -36,7 +36,7 @@ fn graph(nodes: Vec<GNode>, items: Vec<GItem>, links: &[(u32, u32, u32)], navs: 
         first[i + 1] += first[i];
     }
     let node_by_uid = nodes.iter().enumerate().map(|(i, n)| ((n.uid, n.vnode), i as u32)).collect();
-    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: Default::default(), map_nodes, side_misses: 0, snap: Default::default(), exits, navs, sides };
+    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: Default::default(), map_nodes, side_misses: 0, snap: Default::default(), exits, navs, sides, company: Default::default() };
     g.snap = snap::Index::build(&g);
     g
 }
