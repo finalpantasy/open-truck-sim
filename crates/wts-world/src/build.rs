@@ -306,11 +306,14 @@ pub(crate) struct Built {
     /// Models bent along curves, kept as a recipe (see `bent.rs`). A mesh
     /// has batches or a recipe, not both.
     pub(crate) bent: BentBuilder,
+    /// Uid of the road or prefab map item this mesh is ground of (gps-complete.md 15.1: the item the truck stands on),
+    /// 0 for anything else.
+    pub(crate) item: u64,
 }
 
 impl Built {
     pub(crate) fn new(class: MeshClass, anchor: DVec3) -> Self {
-        Built { class, anchor, batches: BTreeMap::new(), bent: BentBuilder::default() }
+        Built { class, anchor, batches: BTreeMap::new(), bent: BentBuilder::default(), item: 0 }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1090,6 +1093,8 @@ pub(crate) struct ModelWant {
     /// What the physics world gets for this model (spec world-content-2 22.4).
     pub(crate) body: Body,
     pub(crate) instance: Instance,
+    /// Uid of the prefab map item this model is, 0 for anything else (see [`Built::item`]).
+    pub(crate) item: u64,
 }
 
 /// Mass of a dynamic sign whose unit gives none (spec world-content-2 22.4 item 1.2).
@@ -1159,6 +1164,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let curve_coll: crate::curve_coll::CurveColl;
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
+    // Uid of each road in `roads`, in step.
+    let mut road_uids: Vec<u64> = Vec::new();
     // Roads a neighbor sector builds that pass close by: they go into the road index only.
     let mut edge_roads = Vec::new();
     let mut terrains = Vec::new();
@@ -1205,7 +1212,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             }
                         }
                     }
-                    wants.push(ModelWant {
+                    wants.push(ModelWant { item: 0,
                         pmd: lods[0].1.clone(),
                         look: m.look.0,
                         variant: m.variant.0,
@@ -1263,6 +1270,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     };
                     item_flags.insert((r.node0_uid, r.node1_uid), item.header.flags);
                     roads.push((r.clone(), a.clone(), b.clone(), data));
+                    road_uids.push(item.header.uid);
                 }
                 ItemData::Terrain(t) => {
                     let (Some(a), Some(b)) = (map.node(t.node0_uid), map.node(t.node1_uid)) else { continue };
@@ -1319,12 +1327,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             };
             let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot, flags: *flags }) {
                 Some((built, hide)) => {
+                    let mut built = built;
+                    built.item = *uid;
                     stand_in_builds.push(built);
                     hide
                 }
                 None => Vec::new(),
             };
-            wants.push(ModelWant {
+            wants.push(ModelWant { item: *uid,
                 pmd: pmd.clone(),
                 look: *look,
                 variant: p.head.variant.0,
@@ -1349,7 +1359,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     if dynamic_gates() && profile.starts_with("crossing") {
                         continue;
                     }
-                    wants.push(ModelWant {
+                    wants.push(ModelWant { item: 0,
                         pmd: sem.to_string(),
                         look: 0,
                         variant: 0,
@@ -1373,7 +1383,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
         for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
-            wants.push(ModelWant {
+            wants.push(ModelWant { item: 0,
                 pmd: v.drawn_pmd().to_string(),
                 look: 0,
                 variant: 0,
@@ -1553,6 +1563,15 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             Some(((out, side_terrain, half), rails))
         })
     };
+    // 15.1: the road, its side terrain and its rails are the road item's ground.
+    let mut road_builds = road_builds;
+    for (built, &uid) in road_builds.iter_mut().zip(&road_uids) {
+        if let Some(((road, side, _), rails)) = built {
+            road.item = uid;
+            side.item = uid;
+            rails.item = uid;
+        }
+    }
     let (road_builds, rail_builds): (Vec<Option<(Built, Built, [f32; 2])>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
@@ -1685,7 +1704,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut plain: Vec<Built> = Vec::new();
     for b in &mut builds {
         if let Some(bent) = b.bent.split_plain(&|m| layer_streams(vfs, m), memo) {
-            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
+            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent, item: b.item });
         }
     }
     builds.extend(plain);

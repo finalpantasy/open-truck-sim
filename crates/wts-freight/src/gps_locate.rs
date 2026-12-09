@@ -23,8 +23,8 @@ pub const CURVE_SAMPLES: usize = 25;
 /// Half-size of the box in which a ferry item is looked for when the player is on a ferry or train (7.8 step 3).
 pub const FERRY_BOX_M: f64 = 3.1;
 
-/// The map item under the truck (uid; road or prefab). Where it comes from is the app's: our map data has no item
-/// footprints, so the app's source is the one stand-in left (see the report of this change).
+/// The map item under the truck (uid; road or prefab). The app reads it by gps-complete.md 15.1: the drive's downward
+/// ray against item-tagged ground, else the invisible-item fallback (wts-app `ground_item.rs`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Under {
     pub uid: u64,

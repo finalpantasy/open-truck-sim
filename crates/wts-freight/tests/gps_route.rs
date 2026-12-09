@@ -294,7 +294,7 @@ fn s7_3_off_route_with_no_location_drops_the_route() {
 
 /// 7.3, 7.8 step 4, 12 item 26: Barstow job 3 (`ots play --city barstow --job 3 --seed 1`), planned from its source
 /// yard (3.3) with the truck at its start (-96,452.2; 20.1; 11,877.7), 39 m from any lane, so no item is under it
-/// (the app names the item under the truck from the lane graph, `UNDER_M` in wts-app freight.rs; our map data has no item footprints, so the spec's "item the truck stands on" in the yard, which 7.8 says is the planning prefab, is not known here). With no current map item the route is kept
+/// (this test gives no item, as the old lane stand-in did 39 m from a lane; the app now reads the item by 15.1, the drive's downward ray, which in the yard can name the planning prefab 7.8 expects: not checked here). With no current map item the route is kept
 /// on the first frame and while the truck stands; before this rule our app dropped it and re-searched (77.50 km ->
 /// 78.76 km).
 #[test]

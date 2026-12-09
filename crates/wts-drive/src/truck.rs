@@ -45,6 +45,13 @@ pub const MAX_STEPS_PER_FRAME: u32 = 7;
 /// Seconds the starter cranks before the engine catches: an estimate (the engine def has no cranking time).
 pub const CRANK_SECONDS: f32 = 1.2;
 const REBASE_AT: f32 = 256.0;
+/// The ground-item test runs each time this much simulated time has passed, seconds (gps-complete.md 15.1, read from
+/// game memory and the executable).
+pub const GROUND_PERIOD: f32 = 0.1;
+/// Length of the ground-item ray, metres (15.1).
+pub const GROUND_RAY_M: f32 = 4.0;
+/// The ground-item ray starts this far above the truck origin along its own up axis, metres (15.1 pass 15).
+pub const GROUND_RAY_UP_M: f32 = 1.0;
 /// Most entries of a steering table: -70 to 70 degrees.
 const STEER_TABLE: usize = 141;
 
@@ -405,6 +412,11 @@ pub struct Truck {
     sub: u32,
     tick: u64,
     hash: ReplayHash,
+    /// Time since the last ground-item test, seconds ([`GROUND_PERIOD`]).
+    ground_clock: f32,
+    ground_checks: u32,
+    ground_item: u64,
+    ground_hit: bool,
     /// Fifth-wheel point, chassis frame (8.3).
     fifth_wheel: Vec3,
     trailer: Option<Trailer>,
@@ -713,6 +725,11 @@ impl Truck {
             body_touched: false,
             tick: 0,
             hash: ReplayHash::default(),
+            // Due at once: placement runs the test (gps-complete.md 15.1).
+            ground_clock: GROUND_PERIOD,
+            ground_checks: 0,
+            ground_item: 0,
+            ground_hit: false,
         }
     }
 
@@ -1368,12 +1385,33 @@ impl Truck {
             }
         }
         self.tick += 1;
+        self.ground_test(view);
         let state = self.state(&input);
         self.hash.push(&state);
         if let Some(t) = &self.trailer {
             self.hash.push_trailer(&t.state(&self.frame_origin, self.rot, self.pos + self.rot * self.fifth_wheel));
         }
         state
+    }
+
+    /// gps-complete.md 15.1: every [`GROUND_PERIOD`] of simulated time (and at once after placement) one ray against the
+    /// static ground of map items. Pass 15: it starts [`GROUND_RAY_UP_M`] above the origin along the truck's own up axis
+    /// and runs [`GROUND_RAY_M`] along its own down axis, so it tilts with the truck. The hit's road or prefab item is
+    /// [`TruckState::ground_item`] (0 for other ground), [`TruckState::ground_hit`] says whether anything was hit.
+    /// Vehicles are never in `view`, as stock's filter leaves them out.
+    fn ground_test(&mut self, view: &CollisionView) {
+        self.ground_clock += DT;
+        if self.ground_clock < GROUND_PERIOD {
+            return;
+        }
+        self.ground_clock -= GROUND_PERIOD;
+        self.ground_checks = self.ground_checks.wrapping_add(1);
+        let up = self.rot * Vec3::new(0.0, 1.0, 0.0);
+        let o = self.position();
+        let start = [o[0] + f64::from(up.x * GROUND_RAY_UP_M), o[1] + f64::from(up.y * GROUND_RAY_UP_M), o[2] + f64::from(up.z * GROUND_RAY_UP_M)];
+        let hit = view.cast(start, [-up.x, -up.y, -up.z], GROUND_RAY_M);
+        self.ground_hit = hit.is_some();
+        self.ground_item = hit.map_or(0, |h| h.item);
     }
 
     /// Spec 3.3: the fifth wheel is a hard lock solved once a step, after the sub-steps.
@@ -1686,6 +1724,9 @@ impl Truck {
             steer_angle: (self.steer * (self.c.lock_deg - 0.001)).to_radians(),
             clutch_torque: self.drive_torque,
             flags: u32::from(self.phase != Phase::Steady) | u32::from(input.parking_brake) << 1 | u32::from(self.body_touched) << 2,
+            ground_checks: self.ground_checks,
+            ground_item: self.ground_item,
+            ground_hit: self.ground_hit,
             ..TruckState::default()
         };
         for (i, w) in self.wheels[..self.wheel_count].iter().enumerate() {
@@ -1794,6 +1835,30 @@ mod tests {
             cabin_joint: [0.0, 1.2, -1.8],
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn s15_1_the_ray_starts_a_metre_above_the_origin_and_hits_the_ground_the_truck_rests_on() {
+        // Our origin settles about 1 cm under its ground (15.1 pass 15): a ray from the origin itself would miss.
+        let view = flat_view();
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        let mut s = TruckState::default();
+        for _ in 0..300 {
+            s = truck.tick(Controls { parking_brake: true, ..Controls::default() }, &view);
+        }
+        assert!(s.position[1] < 0.0, "origin rests under the ground: {}", s.position[1]);
+        assert!(s.ground_hit, "the ray from 1.0 m above the origin hits the ground");
+        assert_eq!(s.ground_item, 0, "plain test ground has no item");
+    }
+
+    #[test]
+    fn s15_1_ground_test_runs_on_placement_then_every_tenth_of_a_second() {
+        let view = flat_view();
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        let checks: Vec<u32> = (0..13).map(|_| truck.tick(Controls::default(), &view).ground_checks).collect();
+        // Placement: the first tick tests. Then each time 0.1 s of 1/60 s steps has added up in f32: every 6 steps.
+        assert_eq!(checks, [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3]);
+        assert_eq!(truck.tick(Controls::default(), &view).ground_item, 0, "plain test ground has no item");
     }
 
     fn flat_view() -> CollisionView {

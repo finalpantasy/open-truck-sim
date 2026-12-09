@@ -44,6 +44,16 @@ pub struct TruckState {
     pub clutch_torque: f32,
     /// Bit 0: a shift is in progress. Bit 1: parking brake. Bit 2: the body touched the ground.
     pub flags: u32,
+    /// Ground-item tests made so far ([`TruckState::ground_item`]); a reader redoes its own part of the test when this
+    /// changes. Not in the replay hash: nothing in the physics reads it.
+    pub ground_checks: u32,
+    /// The map item under the truck by the downward ray of gps-complete.md 15.1, as of the last test (every 0.1 s and
+    /// on placement): the uid of the road or prefab whose ground the ray hit, 0 when it hit other ground or nothing.
+    /// Not in the replay hash.
+    pub ground_item: u64,
+    /// Whether the last ground-item ray hit anything ([`TruckState::ground_item`]). On a miss stock writes nothing and
+    /// keeps the item it had (15.1 pass 15). Not in the replay hash.
+    pub ground_hit: bool,
 }
 
 impl TruckState {
