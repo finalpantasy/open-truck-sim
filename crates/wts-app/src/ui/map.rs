@@ -135,12 +135,16 @@ fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mu
 /// (hud-complete.md 4.8, "CLOSED 2026-12-09"): `n x 4.5 + s` over the item's `n` lanes (both lane
 /// lists), with `s` the look's `ui_map_median_width` and, only while that is negative or unset,
 /// its `road_offset` (0 when the file sets neither). `us_tmpla33`: 4 x 4.5 + 4.5 = 22.5.
+/// The result is at least 9, and under two lanes it is then times 0.75 (the n < 2 answer in 4.8,
+/// 2026-12-09): `us_tmpl52`, one lane, gives 6.75.
 ///
-/// Roads of fewer than two lanes take a different branch of the rule whose exact form is a
-/// question to the spec's reader; until it is answered they keep the same formula.
+/// TODO(hud-complete.md 4.8, end merge): at each end whose node joins another road item the rule
+/// takes the larger lane count and the larger `s` of the two items, so a band can taper along its
+/// item. Not built: the spec's live check (RUN G2) is still open, and the coordinator holds it.
 pub fn road_half_width(lanes: u32, median: Option<f32>, offset: Option<f32>) -> f32 {
     let s = median.filter(|m| *m >= 0.0).or(offset).unwrap_or(0.0);
-    lanes as f32 * LANE + s
+    let w = (lanes as f32 * LANE + s).max(9.0);
+    if lanes < 2 { w * 0.75 } else { w }
 }
 
 /// What the map reads from one road look (`def/world/road_look*.sii`).
@@ -341,6 +345,13 @@ pub fn turned(o: &mut Overlay, img: &Img, at: [f32; 2], size: [f32; 2], turn: f3
 pub const MINI_STEPS: usize = 4;
 /// The level a new game shows (4.7: default 1).
 pub const MINI_START: usize = 1;
+/// The levels F5 reaches for now: 0 and 1, so the key goes 1, 0, 1.
+///
+/// TODO(hud-complete.md 4.8, levels 2/3 orientation): the flat camera ignores the truck's heading
+/// and turns by a fixed table value. One picture shows north-up, but the value is not confirmed
+/// (the spec's RUN G3 is still open). Raise this to [`MINI_STEPS`] once the spec states the turn;
+/// [`mini_camera`] already places the flat eye.
+pub const MINI_BUILT: usize = 2;
 /// The map widget's frustum (4.8 "Projection" [code], confirmed by the live projection dump):
 /// tan of 40 degrees is the horizontal half angle while the widget is narrower than 4:3, and
 /// 3/4 of it the vertical half angle once it is 4:3 or wider.
@@ -621,6 +632,20 @@ mod minimap_tests {
         assert_eq!(road_half_width(4, None, Some(1.5)), 19.5);
         // Neither set: road_offset is 0 (us_tmpl33).
         assert_eq!(road_half_width(4, None, None), 18.0);
+    }
+
+    #[test]
+    fn s4_8_width_rule_floor_9_and_under_two_lanes() {
+        // w = max(n x 4.5 + s, 9), then x 0.75 when n < 2. us_tmpl52 (one lane, neither field): 6.75,
+        // full width 13.5, at level 1 (S 0.85) 11.475.
+        assert_eq!(road_half_width(1, None, None), 6.75);
+        assert!((2.0 * road_half_width(1, None, None) * mini_camera(&stock(), 1, [108.0, 76.0]).road_scale - 11.475).abs() < 1e-4);
+        // n = 1: 6.75 while s <= 4.5, else (4.5 + s) x 0.75. n = 0: 6.75 while s <= 9.
+        assert_eq!(road_half_width(1, Some(4.5), None), 6.75);
+        assert_eq!(road_half_width(1, Some(6.0), None), 7.875);
+        assert_eq!(road_half_width(0, None, Some(9.0)), 6.75);
+        // Two lanes with no median: the floor, 9.
+        assert_eq!(road_half_width(2, None, None), 9.0);
     }
 
     #[test]
