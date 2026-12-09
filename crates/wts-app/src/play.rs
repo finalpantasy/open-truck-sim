@@ -118,6 +118,7 @@ mod stock_job; // save hook (stock_job.rs): a stock save's job as a freight job
 mod stock_jobs; // job-offers hook (stock_jobs.rs): the stock generator's job list behind OTS_STOCK_OFFERS=1
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
+mod play_bus; // bus hook 1 of 3 (play_bus.rs, gps-complete.md 8.5): the navigation channel behind --bus
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 mod egui_menus; // egui menus hook (egui_menus.rs): --ui
 #[path = "teaser.rs"]
@@ -974,6 +975,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::intro_hook::want(flag(&mut args, "--intro")); // intro boxes hook (intro_hook.rs): the game intro boxes after the load
     let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
     let menu_args = job_menu::Args::take(&mut args)?;
+    let mut play_bus = play_bus::PlayBus::take(&mut args)?; // bus hook 2 of 3: --bus
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
     let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
     let loop_part = take(&mut args, "--loop-part"); // test map loop hook: FROM:LEGS, a part of the loop
@@ -2054,6 +2056,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         n += 1;
         dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
         time_s += dt;
+        if let Some(b) = play_bus.as_mut() { b.frame(n, time_s); } // bus hook 3 of 3: the navigation record of this frame
         wts_trace::threads::frame();
 
         // ---- between frames: the title four times a second, pictures
