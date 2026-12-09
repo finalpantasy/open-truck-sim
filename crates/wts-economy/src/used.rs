@@ -52,6 +52,8 @@ pub struct Config {
     /// Component wear (min, max): fixable, unfixable; stock 0/0 and 0/0.4.
     pub wear: (f64, f64),
     pub wear_unfixable: (f64, f64),
+    /// Entries in `/def/car_colors.sii` (stock 20); 0 = list not loaded, no draw.
+    pub color_count: u64,
 }
 
 impl Config {
@@ -73,6 +75,7 @@ impl Config {
             fuel: (0.1, 0.9),
             wear: (0.0, 0.0),
             wear_unfixable: (0.0, 0.4),
+            color_count: 20,
         }
     }
 }
@@ -104,6 +107,10 @@ pub struct Candidate {
     pub model: String,
     pub template_odometer: u64,
     pub parts: Vec<Part>,
+    /// Sum of the part prices plus the hookup prices of addon parts (truck-dealer 2.5 step 2 sort key).
+    pub list_price: u64,
+    /// The paint-job part has `base_color_locked: false` (step 4). A file that leaves the field out counts as locked: the compiled default was not read.
+    pub paint_unlocked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +121,8 @@ pub struct Offer {
     /// Fixable then unfixable wear of chassis, wheels, engine, transmission, cabin.
     pub wear: [f64; 5],
     pub wear_unfixable: [f64; 5],
+    /// Index into the color list drawn for the paint (step 4); `None` when locked or no list.
+    pub color: Option<usize>,
     pub fuel_relative: f64,
     pub value: u64,
     pub price: u64,
@@ -170,7 +179,9 @@ pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &
         (((1.0 - cfg.range_coef) * b).trunc() as u64, cfg.odometer_cap.min(((1.0 + cfg.range_coef) * b).trunc() as u64))
     };
     let odometer = rng.range(lo, hi);
-    // 5 wear scalar and ten draws (step 4, the paint color, changes no number here)
+    // 4 paint color: one draw, only when the paint part is unlocked and the list is loaded; with no draw every later draw moves up by one
+    let color = if c.paint_unlocked && cfg.color_count > 0 { Some(((cfg.color_count * u64::from(rng.next_u32())) >> 32) as usize) } else { None };
+    // 5 wear scalar and ten draws (step 4 above)
     let s = rng.unit() * (2e-6 * odometer as f64).min(cfg.unfixable_limit);
     let mut draw = |min: f64, max: f64| {
         let v = rng.unit();
@@ -193,7 +204,7 @@ pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &
     let price = rng.range(((1.0 - cfg.price_range_coef) * v as f64).trunc() as u64, ((1.0 + cfg.price_range_coef) * v as f64).trunc() as u64);
     // 9 expiry
     let expiration = now + rng.range(cfg.expiration_min, cfg.expiration_max);
-    Some(Offer { dealer: is_dealer, candidate: pick, odometer, wear, wear_unfixable, fuel_relative, value: v, price, expiration })
+    Some(Offer { dealer: is_dealer, candidate: pick, odometer, color, wear, wear_unfixable, fuel_relative, value: v, price, expiration })
 }
 
 /// The game's truck brand order for the top-up (truck-dealer.md 2.5 "Assortment and refresh", measured on a 13-offer save;
@@ -257,8 +268,8 @@ mod tests {
 
     fn pools() -> (Vec<Candidate>, Vec<Candidate>) {
         let parts = vec![Part { price: 60_000, component: Component::Engine }, Part { price: 50_000, component: Component::Other }, Part { price: 20_000, component: Component::Wheels }];
-        let d = Candidate { name: "d".into(), brand: "b".into(), model: "m".into(), template_odometer: 0, parts: parts.clone() };
-        let u = Candidate { name: "u".into(), brand: "b".into(), model: "m".into(), template_odometer: 500_000, parts };
+        let d = Candidate { name: "d".into(), brand: "b".into(), model: "m".into(), template_odometer: 0, parts: parts.clone(), list_price: 0, paint_unlocked: false };
+        let u = Candidate { name: "u".into(), brand: "b".into(), model: "m".into(), template_odometer: 500_000, parts, list_price: 0, paint_unlocked: false };
         (vec![d.clone(), d], vec![u])
     }
 
@@ -290,6 +301,38 @@ mod tests {
         assert_eq!(value(&p, 100_000, &[0.0; 5], &[0.0; 5]), 1000 - 80);
         let e = [Part { price: 1000, component: Component::Engine }];
         assert_eq!(value(&e, 0, &[0.0; 5], &[0.0, 0.0, 0.1, 0.0, 0.0]), 1000 - 200);
+    }
+
+    /// Step 4: an unlocked paint draws one color index (`floor(count x r / 2^32)`); a locked one does not, and every later draw moves up by one.
+    #[test]
+    fn paint_draw_and_shift() {
+        let cfg = Config::stock_low_level();
+        let (mut d, _) = pools();
+        d.truncate(1);
+        d[0].paint_unlocked = true;
+        let free = generate_offer(&cfg, &mut Rng::new(5), &d, &[], 0).unwrap();
+        d[0].paint_unlocked = false;
+        let locked = generate_offer(&cfg, &mut Rng::new(5), &d, &[], 0).unwrap();
+        assert!(free.color.is_some_and(|i| i < 20) && locked.color.is_none());
+        // the same r as the draw: kind, pick, odometer, then the color
+        let mut r = Rng::new(5);
+        for _ in 0..3 {
+            r.next_u32();
+        }
+        assert_eq!(free.color, Some(((20 * u64::from(r.next_u32())) >> 32) as usize));
+        // later draws move up by one: locked uses 17 draws (kind, pick, odometer, scalar, ten wears, fuel, price, expiry), unlocked 18
+        let seq: Vec<u32> = { let mut s = Rng::new(5); (0..20).map(|_| s.next_u32()).collect() };
+        let (mut lr, mut fr) = (Rng::new(5), Rng::new(5));
+        d[0].paint_unlocked = false;
+        generate_offer(&cfg, &mut lr, &d, &[], 0).unwrap();
+        d[0].paint_unlocked = true;
+        generate_offer(&cfg, &mut fr, &d, &[], 0).unwrap();
+        assert_eq!((lr.next_u32(), fr.next_u32()), (seq[17], seq[18]));
+        assert_ne!(free.fuel_relative, locked.fuel_relative);
+        // no color list: no draw even when unlocked
+        d[0].paint_unlocked = true;
+        let none = generate_offer(&Config { color_count: 0, ..cfg }, &mut Rng::new(5), &d, &[], 0).unwrap();
+        assert!(none.color.is_none());
     }
 
     /// Both pools empty: no offer; one empty: the other is used.
