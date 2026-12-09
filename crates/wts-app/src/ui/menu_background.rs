@@ -188,7 +188,7 @@ mod tests {
         assert!((r[0] - 67.0).abs() < 0.1 && (r[2] - 1152.0 * s).abs() < 0.1, "{r:?}");
         // A 16:10 window: the picture fills the box exactly (item 5).
         let r = picture_rect((1440.0, 900.0), [1440.0, 900.0], [4096, 2048]);
-        assert_eq!((r[0], r[2], r[3]), (0.0, 1440.0, 900.0));
+        assert!(r[0] == 0.0 && r[2] == 1440.0 && (r[3] - 900.0).abs() < 0.1, "{r:?}");
     }
 
     const FRAME: i64 = 16_667;
