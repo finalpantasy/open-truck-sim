@@ -100,6 +100,8 @@ struct Flow {
     card: Option<crate::ui::route::JobCard>,
     card_gen: u64,
     level: u32,
+    /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
+    placing: Option<Instant>,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
@@ -121,7 +123,7 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0 };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -138,8 +140,22 @@ pub fn wants() -> bool {
 }
 
 /// Escape in the world opens the desktop (spec R12): asked here, opened on the next frame.
-pub fn open_desktop() {
-    WANT_DESKTOP.store(true, Ordering::Relaxed);
+pub fn open_desktop() -> bool {
+    if !WANT.load(Ordering::Relaxed) {
+        return false;
+    }
+    if active() {
+        // A screen is up already (a scripted Escape reaches the controls, not the window handler): it is the screen's key.
+        if let Ok(mut i) = INPUT.lock() {
+            i.keys.push(KeyCode::Escape);
+        }
+        return true;
+    }
+    let free = STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Done)));
+    if free {
+        WANT_DESKTOP.store(true, Ordering::Relaxed);
+    }
+    free
 }
 
 /// A screen of the flow is up: the driving keys do not reach the truck.
@@ -505,6 +521,10 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
     let step = f.step;
     let mut next_step = step;
     let mut then = Then::Stay;
+    if matches!(f.phase, Phase::Desktop(_)) {
+        // desktop-jobs-complete.md R2: the desktop and Quick Job stand alone; the world HUD (dash, map, job card, boxes) is not drawn under them.
+        o.begin(window.0 as f32, window.1 as f32);
+    }
     match &mut f.phase {
         Phase::Driving | Phase::Done => {}
         Phase::Results(res, b) => {
@@ -585,11 +605,12 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                 out = desktop_script(d, t, step, &mut next_step, out);
             }
             if let Some(ok) = menu_quick_job::take_answer() {
-                if ok {
-                    VEHICLE.store(true, Ordering::Relaxed);
-                }
                 println!("career: desktop: Quick Job take answered {ok}");
-                if auto && !ok && (8..13).contains(&step) {
+                if ok {
+                    // desktop-jobs-complete.md R25-R26: the world makes the company truck at the trailer; the desktop closes when it stands.
+                    VEHICLE.store(true, Ordering::Relaxed);
+                    f.placing = Some(Instant::now());
+                } else if auto && (8..13).contains(&step) {
                     // The scripted run: the stock refusal (a vehicle in the trailer box) leaves the offer listed; try the next row.
                     d.dismiss_box();
                     d.quick.select((step - 7) as usize);
@@ -598,6 +619,13 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                 } else {
                     out = d.taken(ok);
                 }
+            }
+            if let Some(since) = f.placing
+                && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
+            {
+                f.placing = None;
+                println!("career: desktop: the truck stands coupled at the pick-up after {:.1} s", since.elapsed().as_secs_f64());
+                out = d.taken(true);
             }
             match out {
                 menu_desktop::Out::None => {}
