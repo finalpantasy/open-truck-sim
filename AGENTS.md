@@ -97,4 +97,6 @@ spec states it, stop and send the question to the coordinator.
 - Coordinator: run `just inbox` at the start of every turn; land or answer anything waiting over
   20 minutes first; delete a done note once its branch is landed; read what landed and revert a
   landing that makes a slice step worse; name every worker's files in the brief (Gemini's too);
+  give each subagent implementer a worktree made with `git worktree add -b <branch> <path> main` (never the Agent
+  tool's `isolation: worktree`, which branches from origin/main);
   publish once every two or three landed batches.
