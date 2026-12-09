@@ -140,7 +140,7 @@ fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mu
             }
             end += 1;
         }
-        out.push(MapSeg { a: scratch[anchor], b: scratch[end], half_width, color });
+        out.push(MapSeg { a: scratch[anchor], b: scratch[end], half_width, half_end: half_width, color });
         anchor = end;
     }
 }
@@ -305,8 +305,8 @@ pub fn build_segments(graph: &Graph, roads: &RoadMap, style: &MapStyle) -> (Vec<
 }
 
 /// Appends the thinned segments of the polyline `pts`, as it is, its half width running linearly
-/// from `half[0]` at the first point to `half[1]` at the last by length (each segment takes the
-/// width at its middle).
+/// from `half[0]` at the first point to `half[1]` at the last by length (each segment carries the
+/// width at both its ends, so there is no step).
 fn thin(pts: &[[f32; 2]], half: [f32; 2], color: [u8; 4], out: &mut Vec<MapSeg>) {
     let dist = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
     let total: f32 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
@@ -325,8 +325,8 @@ fn thin(pts: &[[f32; 2]], half: [f32; 2], color: [u8; 4], out: &mut Vec<MapSeg>)
             end += 1;
         }
         let len: f32 = pts[anchor..=end].windows(2).map(|w| dist(w[0], w[1])).sum();
-        let f = if total > 0.0 { (done + len * 0.5) / total } else { 0.0 };
-        out.push(MapSeg { a: pts[anchor], b: pts[end], half_width: half[0] + (half[1] - half[0]) * f, color });
+        let at = |d: f32| if total > 0.0 { half[0] + (half[1] - half[0]) * d / total } else { half[0] };
+        out.push(MapSeg { a: pts[anchor], b: pts[end], half_width: at(done), half_end: at(done + len), color });
         done += len;
         anchor = end;
     }
@@ -964,13 +964,15 @@ mod minimap_tests {
 
     #[test]
     fn s4_8_width_runs_linearly_between_the_end_widths() {
-        // 22.5 at the start, 28 at the end (4.8 end merge, linear along the item): each block takes
-        // the width at its middle, so the middle block of a 400 m item (n 10) is at 200 m, 25.25.
+        // 22.5 at the start, 28 at the end (4.8 end merge, linear along the item), at both edges of
+        // every block: no step. A 400 m item has n 10; its middle block runs 190 to 210 m.
         let (mut out, mut piece) = (Vec::new(), Vec::new());
         dashed(&[[0.0, 0.0], [400.0, 0.0]], true, [22.5, 28.0], [0; 4], &mut out, &mut piece);
         assert_eq!(out.len(), 11);
-        assert!((out[0].half_width - (22.5 + 5.5 * 5.0 / 400.0)).abs() < 1e-4, "{}", out[0].half_width);
-        assert!((out[5].half_width - 25.25).abs() < 1e-4, "{}", out[5].half_width);
-        assert!((out[10].half_width - (28.0 - 5.5 * 5.0 / 400.0)).abs() < 1e-4, "{}", out[10].half_width);
+        let w = |d: f32| 22.5 + 5.5 * d / 400.0;
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-3;
+        assert!(near(out[0].half_width, 22.5) && near(out[0].half_end, w(10.0)), "{:?}", out[0]);
+        assert!(near(out[5].half_width, w(190.0)) && near(out[5].half_end, w(210.0)), "{:?}", out[5]);
+        assert!(near(out[10].half_width, w(390.0)) && near(out[10].half_end, 28.0), "{:?}", out[10]);
     }
 }

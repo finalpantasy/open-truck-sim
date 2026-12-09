@@ -81,13 +81,14 @@ pub enum TexKind {
 
 /// One segment of the line set ([`Overlay::set_lines`]): ends in metres
 /// (x right, y down on screen before the view turns it), half its width in
-/// metres, and an sRGB colour.
+/// metres at `a` and at `b` (it runs linearly between), and an sRGB colour.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct MapSeg {
     pub a: [f32; 2],
     pub b: [f32; 2],
     pub half_width: f32,
+    pub half_end: f32,
     pub color: [u8; 4],
 }
 
@@ -782,8 +783,8 @@ impl Overlay {
             &[vk::VertexInputBindingDescription::default().binding(0).stride(size_of::<MapSeg>() as u32).input_rate(vk::VertexInputRate::INSTANCE)],
             &[
                 vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(0),
-                vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32_SFLOAT).offset(16),
-                vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(20),
+                vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32G32_SFLOAT).offset(16),
+                vk::VertexInputAttributeDescription::default().location(2).format(vk::Format::R8G8B8A8_UNORM).offset(24),
             ],
             self.line_layout,
         )?;
