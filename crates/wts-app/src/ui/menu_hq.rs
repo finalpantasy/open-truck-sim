@@ -26,8 +26,19 @@ use super::{Assets, Font};
 const AREA: [f32; 4] = [17.0, 1423.0, 847.0, 77.0];
 /// How far inside the widget a city must lie to be preselected (R36 step 1: 30 units a side).
 const MARGIN: f32 = 30.0;
-/// World metres per design unit: the western states (California to Colorado) fill the widget.
-const SCALE: f64 = 95.0;
+/// R52 HQ view transform in design units (y up), from the 1280 x 720 measurement
+/// px_x = 0.010885 x + 1618.7, px_y = 0.010879 z + 316.3 through `Fit` (u 0.8, ox 64, oy 0):
+/// 0.013606 and 0.013599 design units per metre (about 73.5 m per unit).
+const DESIGN_PER_M_X: f64 = 0.013606;
+const DESIGN_PER_M_Z: f64 = 0.013599;
+const VIEW_X0: f64 = 1943.4;
+const VIEW_Y0: f64 = 504.6;
+const SCALE: f64 = 1.0 / DESIGN_PER_M_X;
+
+/// World (x, z) to design units (y up) in the fixed HQ view, moved by `pan` metres (right mouse button).
+pub fn world_to_design(x: f64, z: f64, pan: [f64; 2]) -> [f32; 2] {
+    [((x - pan[0]) * DESIGN_PER_M_X + VIEW_X0) as f32, (VIEW_Y0 - (z - pan[1]) * DESIGN_PER_M_Z) as f32]
+}
 /// A click or hover reaches a pin this far away, design units.
 const REACH: f32 = 13.0;
 /// `def/map_data.sii` `ui_map_center` and `ui_map_size`, km of real distance (R52).
@@ -136,8 +147,8 @@ impl HqMap {
         }
         // R52: the whole-extent picture (borders and coast are part of it).
         let mut load = |name: &str, max: u32| vfs.texture(&format!("/material/ui/map/{name}.tobj"), max).ok().and_then(|t| super::menu_faces::decode(&t)).and_then(|(px, w, h)| o.add_atlas(r, &px, w, h).ok());
-        let land: Vec<Option<AtlasId>> = (0..4).map(|i| load(&format!("map{i}"), 2048)).collect();
-        let land = if land.iter().all(Option::is_some) { land } else { vec![load("map", 2048)] };
+        // R52 layers: `map` over the whole rectangle, then the quarters `map0..3` above it (index 0 is `map`).
+        let land: Vec<Option<AtlasId>> = std::iter::once("map".to_string()).chain((0..4).map(|i| format!("map{i}"))).map(|n| load(&n, 2048)).collect();
         HqMap { found, names, states, pins: Vec::new(), clickable: clickable.iter().filter(|c| super::garage_cities::GARAGE_CITIES.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), land, loaded: false }
     }
 
@@ -152,8 +163,7 @@ impl HqMap {
     }
 
     fn to_design(&self, x: f32, z: f32) -> [f32; 2] {
-        let (cx, cy) = ((AREA[0] + AREA[1]) * 0.5, (AREA[2] + AREA[3]) * 0.5);
-        [cx + ((f64::from(x) - self.center[0]) / SCALE) as f32, cy - ((f64::from(z) - self.center[1]) / SCALE) as f32]
+        world_to_design(f64::from(x), f64::from(z), self.center)
     }
 
     fn inside(p: [f32; 2], margin: f32) -> bool {
@@ -183,12 +193,6 @@ impl HqMap {
                 })
                 .collect();
             self.loaded = true;
-            // The start view is centered on the clickable cities of California, Nevada and Utah's side of the map.
-            let mid: Vec<&Pin> = self.pins.iter().filter(|p| self.clickable.contains(&p.token) && matches!(p.state.as_str(), "california" | "nevada" | "utah" | "arizona")).collect();
-            if !mid.is_empty() {
-                let n = mid.len() as f64;
-                self.center = [mid.iter().map(|p| f64::from(p.x)).sum::<f64>() / n, mid.iter().map(|p| f64::from(p.z)).sum::<f64>() / n];
-            }
         }
         self.center[0] -= f64::from(drag[0]) * SCALE;
         self.center[1] += f64::from(drag[1]) * SCALE;
@@ -231,7 +235,8 @@ impl HqMap {
         if let Some(p) = self.pins.iter().find(|p| p.token == token)
             && !Self::inside(self.to_design(p.x, p.z), MARGIN)
         {
-            self.center = [f64::from(p.x), f64::from(p.z)];
+            let (mx, my) = ((AREA[0] + AREA[1]) * 0.5, (AREA[2] + AREA[3]) * 0.5);
+            self.center = [f64::from(p.x) - (f64::from(mx) - VIEW_X0) * SCALE, f64::from(p.z) - (VIEW_Y0 - f64::from(my)) / DESIGN_PER_M_Z];
         }
     }
 
@@ -249,22 +254,26 @@ impl HqMap {
         let half = MAP_SIZE_KM * 0.5 * M_PER_KM;
         let (cx, cz) = (MAP_CENTER_KM[0] * M_PER_KM, MAP_CENTER_KM[1] * M_PER_KM);
         let white = [255, 255, 255, 255];
-        if self.land.len() == 4 {
-            for (i, l) in self.land.iter().enumerate() {
-                let (col, row) = (i / 2, i % 2);
-                let (x0, z0) = (cx - half + col as f64 * half, cz - half + row as f64 * half);
-                let (nw, se) = (self.to_design_f64(x0, z0), self.to_design_f64(x0 + half, z0 + half));
-                let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
-                if let Some(a) = l {
-                    o.image(*a, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
-                }
-            }
-        } else if let Some(Some(land)) = self.land.first() {
+        let mut drew = false;
+        if let Some(Some(base)) = self.land.first() {
             let nw = self.to_design_f64(cx - half, cz - half);
             let se = self.to_design_f64(cx + half, cz + half);
             let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
-            o.image(*land, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
-        } else {
+            o.image(*base, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+            drew = true;
+        }
+        for (i, l) in self.land.iter().skip(1).enumerate() {
+            // Tile index = 2 x column + row: column 0 west (x low), row 0 north (z low).
+            let (col, row) = (i / 2, i % 2);
+            let (x0, z0) = (cx - half + col as f64 * half, cz - half + row as f64 * half);
+            let (nw, se) = (self.to_design_f64(x0, z0), self.to_design_f64(x0 + half, z0 + half));
+            let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
+            if let Some(a) = l {
+                o.image(*a, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+                drew = true;
+            }
+        }
+        if !drew {
             o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]);
         }
         let font = self.font.map(|f| assets.font(f));
@@ -275,7 +284,8 @@ impl HqMap {
                 if Self::inside(d, 0.0) {
                     let text = state_name(&s.key);
                     let [x, y, _, _] = fit.rect([d[0], d[0], d[1], d[1]]);
-                    font.draw(o, x - font.width(px, &text) * 0.5, y, px, [190, 190, 190, 255], &text);
+                    // The label is centered on its `pos` (R52: "text centered at"), so the line starts half a line above it.
+                    font.draw(o, x - font.width(px, &text) * 0.5, y - font.vert_span * px * 0.5, px, [190, 190, 190, 255], &text);
                 }
             }
         }
@@ -363,6 +373,33 @@ mod tests {
         // Worked example 6: count 50, r = 0x80000000 -> 25.
         assert_eq!(((0x8000_0000u64 * 50) >> 32) as usize, 25);
         assert_eq!(default_city(1, &[]), None);
+    }
+
+    /// R52 worked examples at 1280 x 720 (Fit u 0.8, ox 64, oy 0): the five measured screen points, within 1 px.
+    /// Reno and San Diego come from the pin rects (left, top in UI units) through the spec's own fit
+    /// left = 0.013606 x + 1928.4, top = -0.013599 z + 487.4, which gives their world positions.
+    #[test]
+    fn world_to_screen_matches_the_worked_examples() {
+        let fit = Fit::new((1280.0, 720.0));
+        let px = |x: f64, z: f64| {
+            let d = world_to_design(x, z, [0.0, 0.0]);
+            let r = fit.rect([d[0], d[0], d[1], d[1]]);
+            [r[0], r[1]]
+        };
+        let world = |left: f64, top: f64| ((left - 1928.4) / 0.013606, (top - 487.4) / -0.013599);
+        let (rx, rz) = world(530.7, 709.6);
+        let (sx, sz) = world(581.7, 167.5);
+        for (name, at, want) in [
+            ("Nevada", px(-90_000.0, -14_000.0), [639.0, 164.0]),
+            ("Arizona", px(-72_000.0, 22_000.0), [835.0, 556.0]),
+            ("Utah", px(-67_000.0, -9_000.0), [889.0, 218.0]),
+            ("Reno", px(rx, rz), [501.0, 139.0]),
+            ("San Diego", px(sx, sz), [541.0, 572.0]),
+        ] {
+            let err = ((at[0] - want[0]).abs()).max((at[1] - want[1]).abs());
+            println!("{name}: {at:?} want {want:?} err {err:.2}");
+            assert!(err <= 1.0, "{name}: {at:?} vs {want:?}");
+        }
     }
 
     #[test]
