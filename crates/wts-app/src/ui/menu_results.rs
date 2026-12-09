@@ -152,7 +152,8 @@ pub fn xp_cell(n: i64, xp_word: &str) -> String {
 
 /// "10 h. 45 min." from the locale's short suffixes.
 pub fn time_text(hours: &str, minutes: &str, total_min: u32) -> String {
-    format!("{} {hours}. {} {minutes}.", total_min / 60, total_min % 60)
+    // firstjob-complete E R7: the hours only when not 0.
+    if total_min < 60 { format!("{} {minutes}.", total_min) } else { format!("{} {hours}. {} {minutes}.", total_min / 60, total_min % 60) }
 }
 
 /// Where Continue goes (`economy-complete.md` C 2.7 steps 7 and 8). The caller adds the XP first.
@@ -259,6 +260,12 @@ impl Results {
     }
 
     /// Draws the screen over a dimmed picture; `selected` is the button under the pointer.
+    /// The first delivery (bit 3 still clear): the second button "view_current_spedition_offer" stays hidden
+    /// (firstjob-complete E R17).
+    pub fn hide_offers(&mut self) {
+        self.screen.show(OFFERS, false);
+    }
+
     pub fn draw(&self, o: &mut Overlay, window: (u32, u32), selected: Option<Action>) {
         let (w, h) = (window.0 as f32, window.1 as f32);
         o.rect(0.0, 0.0, w, h, [0, 0, 0, 150]);
@@ -504,5 +511,7 @@ mod tests {
         assert_eq!(money_cell(0), "");
         assert_eq!(xp_cell(88, "XP"), "88 XP");
         assert_eq!(time_text("h", "min", 645), "10 h. 45 min.");
+        assert_eq!(time_text("h", "min", 65), "1 h. 5 min.");
+        assert_eq!(time_text("h", "min", 7), "7 min.");
     }
 }

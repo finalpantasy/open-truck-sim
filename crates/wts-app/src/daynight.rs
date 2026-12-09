@@ -153,6 +153,14 @@ impl DayNight {
         self.clock.as_ref().map_or(self.rate, |c| if c.rate != 0.0 { c.rate } else { self.rate })
     }
 
+    /// Sets the running clock's rate, game hours per real second (the career clock: the game time scale / 3600,
+    /// 0 while stopped). Nothing without a clock.
+    pub fn set_running_rate(&mut self, rate: f32) {
+        if let Some(c) = &mut self.clock {
+            c.rate = rate;
+        }
+    }
+
     /// Restores saved clock hours and rate.
     pub fn set_clock(&mut self, hours: Option<f32>, rate: f32) {
         self.rate = rate;
