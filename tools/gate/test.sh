@@ -116,5 +116,16 @@ done
 # 12. one way in: only the gate merges to main, so no justfile recipe may (it would skip the spec check)
 check "justfile: no recipe merges or moves main itself" '! grep -qE "^[[:space:]].*git( -C [^ ]+)? (merge|update-ref|branch -f)( |$)" "$here/../../justfile"'
 
+# 13. a dirty main checkout: line endings only are restored and the landing goes on; a real edit stops it, named
+C="$T/clean"; git init -q -b main "$C"; git -C "$C" config core.autocrlf false
+printf 'a\r\nb\r\n' > "$C/Cargo.lock"; printf 'x\n' > "$C/f.rs"
+git -C "$C" add . && git -C "$C" -c user.name=t -c user.email=t@t commit -q -m base
+printf 'a\nb\n' > "$C/Cargo.lock"
+out=$(main_clean "$C"); rc=$?
+check "main_clean: line endings only, restored, exit 0" '[ $rc -eq 0 ] && echo "$out" | grep -q "restored Cargo.lock" && git -C "$C" diff --quiet'
+printf 'y\n' > "$C/f.rs"
+out=$(main_clean "$C"); rc=$?
+check "main_clean: a real edit stops the landing and is named" '[ $rc -eq 1 ] && echo "$out" | grep -q "f.rs  last written"'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1

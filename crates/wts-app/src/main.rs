@@ -57,6 +57,7 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)

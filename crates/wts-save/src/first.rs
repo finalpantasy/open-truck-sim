@@ -37,6 +37,8 @@ pub struct CareerStart {
     /// Trailer definition name without `trailer_def.`, pose, coupled.
     pub trailer: Option<(String, Placement, bool)>,
     pub job: Option<FirstJob>,
+    /// The profile's `face` (0 for `empty`): the player driver unit is `driver.<face>` (firstjob-complete C 2.5 step 4).
+    pub face: u32,
 }
 
 fn place(p: &Placement) -> String {
@@ -104,11 +106,12 @@ pub fn game_text(s: &CareerStart) -> String {
     t.push_str(&unit("economy", &econ, &e));
     t.push_str(&unit("bank", &bank, &format!(" money_account: {}\n", s.money)));
 
+    let driver = format!("driver.{}", s.face);
     let current = if s.job.is_some() { job.as_str() } else { "null" };
     let mut p = format!(" hq_city: {hq}\n flags: 0\n assigned_vehicles: {driven}\n assigned_vehicles_mode: truck\n");
     p.push_str(&array("my_vehicles", std::slice::from_ref(&own)));
     p.push_str(" trucks: 0\n truck_profit_logs: 0\n trailers: 0\n");
-    p.push_str(&array("drivers", &["driver.0".to_string()]));
+    p.push_str(&array("drivers", std::slice::from_ref(&driver)));
     p.push_str(&format!(" current_job: {current}\n selected_job: null\n free_roam_distance: 0\n"));
     t.push_str(&unit("player", &player, &p));
 
@@ -147,9 +150,9 @@ pub fn game_text(s: &CareerStart) -> String {
         let short = c.split('.').nth(2).unwrap_or_default();
         t.push_str(&unit("company", c, &format!(" permanent_data: company.permanent.{short}\n delivered_trailer: null\n delivered_pos: 0\n job_offer: 0\n discovered: true\n")));
     }
-    let garage = format!("{} vehicles: 0\n trailers: 0\n status: 6\n profit_log: {garage_log}\n", array("drivers", &["driver.0".to_string()]));
+    let garage = format!("{} vehicles: 0\n trailers: 0\n status: 6\n profit_log: {garage_log}\n", array("drivers", std::slice::from_ref(&driver)));
     t.push_str(&unit("garage", &format!("garage.{hq}"), &garage));
-    t.push_str(&unit("driver_player", "driver.0", &format!(" profit_log: {driver_log}\n")));
+    t.push_str(&unit("driver_player", &driver, &format!(" profit_log: {driver_log}\n")));
     for l in [&garage_log, &driver_log] {
         t.push_str(&unit("profit_log", l, " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n"));
     }
@@ -179,4 +182,25 @@ pub fn initial_values(game_sii: &str, locked_screens_sui: &str) -> (Option<i64>,
     let money = game_sii.lines().find_map(|l| value(l, "money_account")?.parse().ok());
     let screens = locked_screens_sui.lines().filter_map(|l| value(l, "screen_access_list")).map(|v| v.trim_matches('"').to_string()).collect();
     (money, screens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Placement;
+
+    /// firstjob-complete C 2.4: the first save holds flags 0; the career flow ORs its bits in (12 at Continue).
+    #[test]
+    fn first_save_flags_take_the_career_bits() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10 };
+        let mut g = game(&start).unwrap();
+        assert_eq!(g.player_flags(), Some(0));
+        g.or_player_flags(4).unwrap();
+        g.or_player_flags(8).unwrap();
+        assert_eq!(g.player_flags(), Some(12));
+        // C 2.5 step 4: the player driver is named from the face (M0 face 10 -> driver.10).
+        let text = game_text(&start);
+        assert!(text.contains("driver_player : driver.10 {") && !text.contains("driver.0"));
+    }
 }

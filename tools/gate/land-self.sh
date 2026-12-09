@@ -201,7 +201,7 @@ after_land() {
     else
         echo "$(date '+%F %H:%M') FAIL $h" >> "$M/run/main-watch.log"
         { echo "BLOCKED $h main watch: the window drive check fails on main."; echo "Last pass: $(grep PASS "$M/run/main-watch.log" | tail -1)"; echo "$out"; tail -n 20 "$shots/err.txt"; echo "Landings since the last pass:"; git -C "$M" log --first-parent --format='%h %s' -12; } > "$M/run/done/MAIN-WATCH-FAILED.md"
-        echo "MAIN WATCH FAILED on $h. Your landing stays. Message the coordinator now with this line and run/done/MAIN-WATCH-FAILED.md."
+        echo "MAIN WATCH FAILED on $h. Your landing stays. Message the coordinator now with this line and run/done/MAIN-WATCH-FAILED.md. To re-check, build $h itself in a throwaway worktree (no uncommitted edits) and run the check alone in the GPU queue."
     fi
 }
 
@@ -267,7 +267,7 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     step=spec
     spec_gate "$(spec_exe)" . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1
     step=merge
-    test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean: tell the coordinator"; exit 1; }
+    main_clean "$M" || exit 1
     git -C "$M" merge --no-ff "$b" -m "$msg" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
     land_log "$M/run/land.log" "$(git -C "$M" log -1 --format=%h)" "$b" "$SPEC_NOTE"
     git -C "$M" log --oneline -1
@@ -280,7 +280,7 @@ fi
 step=checks
 [ $# -ge 1 ] || { echo "usage: just land-batch <branch>[=message] <branch>[=message] ..."; exit 1; }
 test "$(git -C "$M" branch --show-current)" = main || { echo "the main checkout is not on main: tell the coordinator"; exit 1; }
-test -z "$(git -C "$M" status --porcelain --untracked-files=no)" || { echo "main checkout is not clean"; exit 1; }
+main_clean "$M" || exit 1
 names=(); msgs=(); dropped=()
 for a in "$@"; do
     n=${a%%=*}; m=""; [ "$n" = "$a" ] || m=${a#*=}

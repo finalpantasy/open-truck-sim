@@ -763,7 +763,7 @@ pub fn company_id(c: &CompanyIn) -> String {
     format!("{}.{}", c.token, c.city)
 }
 
-/// The first job of a new career (`first-job.md` 2.2): of the live offers of the companies in
+/// The first job of a new career (`first-job.md` 2.2 step 1): of the unexpired offers of every company in
 /// `hq_city`, the one whose destination company stands nearest in a straight line
 /// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
 /// `trs_whs` scored 1,000,000 m further (P3.1); ties go
@@ -771,13 +771,13 @@ pub fn company_id(c: &CompanyIn) -> String {
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
-        if co.city != hq_city || !co.live || market.state[c] == 2 || co.nodes.is_empty() {
+        if co.city != hq_city || market.state[c] == 2 {
             continue;
         }
         for (s, slot) in market.slots[c].iter().enumerate() {
             let Some(o) = &slot.offer else { continue };
             let to = &world.companies[o.target];
-            if o.expiry <= market.now || !to.live || market.state[o.target] == 2 || to.nodes.is_empty() {
+            if o.expiry <= market.now || market.state[o.target] == 2 {
                 continue;
             }
             let (a, b) = (co.position, to.position);
@@ -1029,6 +1029,28 @@ mod tests {
         cos[c].state = 0;
         cos[t].state = 2;
         assert!(pick(&cos).is_none_or(|(_, t2)| t2 != t));
+    }
+
+    #[test]
+    fn first_job_keeps_companies_our_data_calls_dead_or_nodeless() {
+        // first-job.md 2.2 step 1: stock filters only on existence and state 2, not on live defs or load nodes.
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        let first = first_job(&w, &m, "hq").unwrap();
+        let t = m.slots[first.0][first.1].offer.as_ref().unwrap().target;
+        let mut cos2 = cos.clone();
+        cos2[first.0].live = false;
+        cos2[t].live = false;
+        cos2[t].nodes.clear();
+        let w2 = World { companies: &cos2, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        assert_eq!(first_job(&w2, &m, "hq"), Some(first));
     }
 
     #[test]

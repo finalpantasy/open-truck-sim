@@ -426,13 +426,21 @@ impl FrontEnd {
         if let Some(p) = &self.wizard.created {
             args.extend(["--profile".to_string(), p.dir.display().to_string(), "--econ".to_string()]);
         }
-        if !career.truck.is_empty() {
+        // career hook (career_hook.rs, first-job.md 9.8): the desktop preset of the picked truck when the install has one.
+        if let Some((truck, preset)) = crate::career_hook::desktop_truck(&self.vfs, &career.truck) {
+            args.extend(["--truck".to_string(), truck, "--truck-preset".to_string(), preset]);
+        } else if !career.truck.is_empty() {
             args.extend(["--truck".to_string(), career.truck.replacen('_', ".", 1)]);
         }
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
             args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
+            // career hook (career_hook.rs, first-job.md 9.7): the screens after the first delivery.
+            args.extend(["--career".to_string(), career.hq_city.clone(), "--rules".to_string()]); // --rules: the fuel burnt and the game time scale (rules.md 1.3) for the clock and the results
+            if let Some(p) = self.wizard.created.as_ref().or(self.current.as_ref()) {
+                args.extend(["--career-profile".to_string(), p.dir.display().to_string()]);
+            }
         }
         self.career = Some(career);
         self.outcome = Some(Outcome::Drive(None, args));

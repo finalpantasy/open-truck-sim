@@ -42,13 +42,12 @@ pub fn active() -> bool {
 }
 
 /// The boxes have been taken or skipped: the save writer sets `player.flags` bit 2.
-#[allow(dead_code)]
 pub fn finished() -> bool {
     FINISHED.load(Ordering::Relaxed)
 }
 
 /// The cargo's shown name from `/def/cargo/<token>.sii` (`name: "Bitumen"`), the token's words without it.
-fn cargo_name(vfs: &Vfs, token: &str) -> String {
+pub(crate) fn cargo_name(vfs: &Vfs, token: &str) -> String {
     let text = vfs.read(&format!("/def/cargo/{token}.sii")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("name:"))

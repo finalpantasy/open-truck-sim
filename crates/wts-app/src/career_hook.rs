@@ -1,0 +1,659 @@
+//! A new career after its first delivery, behind `--career HQ_CITY` (spec `first-job.md` 4, 9.7, 9.8):
+//! the results screen (`ui/menu_results.rs`), Continue sets `player.flags` bit 3, then Company Branding
+//! (`ui/menu_branding.rs`) writes `company_name` and `logo` to `--career-profile DIR`, then a loading screen
+//! while the world streams around the HQ city's garage item, then the garage intro (`ui/menu_garage_intro.rs`,
+//! its camera about the garage item), and at its end `player.flags` bit 5 and the Garage and Driver Managers
+//! unlock ([`flags`], [`access`] for the save writer).
+//!
+//! `--career-auto` clicks through every screen (for hidden test runs) and takes pictures into `--shots`;
+//! `--career-deliver-at S` (tests only) books the taken job as delivered after S seconds, without the yard driver.
+//!
+//! Hooks in `play.rs`: `take` (arguments), `begin` (the garage lookup), `frame` (with the HUD overlay), `key`
+//! and `event` (window events), `camera` (the cutscene camera), `shot` (pictures), `holding` (keeps a scripted
+//! run going after the delivery). `econ_hook::frame` calls [`delivered`].
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use glam::{DVec3, Quat, Vec3};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use wts_economy::access::{self, Access};
+use wts_economy::delivery::{Delivered, DeliveryResult};
+use wts_economy::newgame::{self, Start};
+use wts_economy::pay::Skills;
+use wts_economy::EconomyDefs;
+use wts_formats::map::ItemData;
+use wts_formats::vfs::Vfs;
+use wts_jobs::Jobs;
+use wts_render::overlay::Overlay;
+use wts_render::Renderer;
+use wts_world::map::{self, MapIndex};
+
+use crate::ui::menu_branding::{self, Branding};
+use crate::ui::menu_garage_intro::{self, GarageIntro, Shot};
+use crate::ui::menu_results::{self, Action, Results, View};
+
+static WANT: AtomicBool = AtomicBool::new(false);
+static AUTO: AtomicBool = AtomicBool::new(false);
+/// Test only (`--career-deliver-at S`): the taken job counts as delivered at this many seconds of play.
+static DELIVER_AT: Mutex<Option<f64>> = Mutex::new(None);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static STATE: Mutex<Option<Flow>> = Mutex::new(None);
+static INPUT: Mutex<Input> = Mutex::new(Input { cursor: [0.0; 2], click: false, keys: Vec::new(), text: String::new() });
+/// The HQ garage item's node: map position and rotation (scalar first), once the lookup is done.
+static GARAGE: Mutex<Option<Option<([f64; 3], [f32; 4])>>> = Mutex::new(None);
+static SHOT: Mutex<Option<String>> = Mutex::new(None);
+
+struct Input {
+    cursor: [f32; 2],
+    click: bool,
+    keys: Vec<KeyCode>,
+    text: String,
+}
+
+/// What the delivery booked, kept until the results screen is built.
+struct Booked {
+    defs: EconomyDefs,
+    delivered: Delivered,
+    result: DeliveryResult,
+    levels: (u32, u32),
+    xp: u64,
+    skills: Skills,
+    minute: u32,
+}
+
+enum Phase {
+    Driving,
+    Results(Box<Results>, Box<Booked>),
+    Branding(Box<Branding>),
+    Loading,
+    Intro(Box<GarageIntro>),
+    Done,
+}
+
+struct Flow {
+    hq: String,
+    profile: Option<PathBuf>,
+    flags: u32,
+    access: Access,
+    phase: Phase,
+    since: Instant,
+    shots: Vec<Shot>,
+    /// Auto clicks done on the current phase.
+    step: u32,
+    /// The last intro text was pictured.
+    marked: bool,
+    /// The job card while driving (the delivery clears it before the results screen opens).
+    card: Option<crate::ui::route::JobCard>,
+    card_gen: u64,
+}
+
+/// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
+pub fn take(args: &mut Vec<String>) {
+    let mut value = |name: &str| args.iter().position(|a| a == name).map(|i| {
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i))
+    });
+    let hq = value("--career").flatten();
+    let profile = value("--career-profile").flatten().map(PathBuf::from);
+    if let Some(s) = value("--career-deliver-at").flatten().and_then(|s| s.parse().ok()) && let Ok(mut d) = DELIVER_AT.lock() {
+        *d = Some(s);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--career-auto") {
+        args.remove(i);
+        AUTO.store(true, Ordering::Relaxed);
+    }
+    let Some(hq) = hq else { return };
+    WANT.store(true, Ordering::Relaxed);
+    // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0 };
+    if let Ok(mut s) = STATE.lock() {
+        *s = Some(flow);
+    }
+}
+
+/// A screen of the flow is up: the driving keys do not reach the truck.
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Test only: `--career-deliver-at S` has passed (the screens are checked without the yard driver).
+pub fn deliver_now(time_s: f64) -> bool {
+    DELIVER_AT.lock().ok().and_then(|d| *d).is_some_and(|s| time_s >= s)
+}
+
+/// The career's game clock rate in game hours per real second (firstjob-complete C 2.9): stopped (0) until the
+/// first control (the intro boxes are up), in the pause menu and on the screens after the delivery; else the game
+/// time scale of rules.md 1.3 (3 standing or in a city, 20 moving on open road) over 3600. `None` without `--career`
+/// or without `--rules` (no time scale): the clock keeps its own rate.
+pub fn clock_rate(menu_open: bool) -> Option<f32> {
+    if !WANT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let scale = crate::fly::play::rules_hook::time_scale()?;
+    let stopped = menu_open || crate::intro_hook::active() || holding() || cinematic();
+    Some(if stopped { 0.0 } else { scale / 3600.0 })
+}
+
+/// The results header distance (firstjob-complete E R6), imperial units: the driven km clamped to at least 1 (R4),
+/// below 1610 m in yards (m x 1.0936133, grouped digits), else miles.
+pub fn distance_text(driven_km: f32) -> String {
+    let m = f64::from(driven_km.max(1.0)) * 1000.0;
+    if m < 1610.0 { format!("{} yd", menu_results::grouped((m * 1.093_613_3) as i64)) } else { format!("{:.1} mi", m / 1000.0 * 0.621_371) }
+}
+
+/// The results header fuel (E R8), US gallons (unit setting 1: litres x 0.26417205), one decimal truncated. Below
+/// 0.1 l stock shows the planned km times the truck's per-km use; that fallback is not built, so it shows nothing.
+pub fn fuel_text(liters: f32) -> String {
+    if liters < 0.1 {
+        return String::new();
+    }
+    let g = f64::from(liters) * 0.264_172_05;
+    format!("{}.{} gal", g.trunc() as i64, (g.fract() * 10.0).trunc() as i64)
+}
+
+/// A scripted run keeps going after the delivery until the flow is done (a run that never delivers ends as before).
+pub fn holding() -> bool {
+    WANT.load(Ordering::Relaxed) && (PENDING.lock().ok().is_some_and(|p| p.is_some()) || STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| !matches!(f.phase, Phase::Driving | Phase::Done))))
+}
+
+/// The garage intro (or its loading screen) is on: stock refuses saves while a cinematic plays (firstjob-complete E R41).
+pub fn cinematic() -> bool {
+    WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading | Phase::Intro(_))))
+}
+
+/// `player.flags` bits the flow has set (2, 3, 5, 6), for the save writer; `None` without `--career`. Bit 2 only
+/// once the intro boxes are done (C 2.4: 0 at minute 600, 4 after the intro), or once bit 3 is set (it follows them).
+pub fn flags() -> Option<u32> {
+    let f = STATE.lock().ok()?.as_ref().map(|f| f.flags)?;
+    Some(saved_flags(f, crate::intro_hook::finished()))
+}
+
+fn saved_flags(flow: u32, intro_finished: bool) -> u32 {
+    let intro = intro_finished || flow & access::FLAG_FIRST_JOB_PAST != 0;
+    if intro { flow } else { flow & !access::FLAG_INTRO_DONE }
+}
+
+/// `economy.screen_access_list` as the flow leaves it, for the save writer.
+#[allow(dead_code)]
+pub fn access() -> Option<Vec<String>> {
+    STATE.lock().ok()?.as_ref().map(|f| f.access.saved().to_vec())
+}
+
+/// A picture the flow asks for this frame (a file name under `--shots`).
+pub fn shot() -> Option<String> {
+    SHOT.lock().ok()?.take()
+}
+
+fn ask_shot(name: &str) {
+    if AUTO.load(Ordering::Relaxed) && let Ok(mut s) = SHOT.lock() {
+        *s = Some(name.to_string());
+    }
+}
+
+/// The HQ garage lookup, on a worker: the `Garage` map items of the sectors around the HQ city.
+pub fn begin(vfs: &Arc<Vfs>, jobs: &Jobs, map_name: &str, city_at: impl Fn(&str) -> Option<[f64; 3]>) {
+    let Some(hq) = STATE.lock().ok().and_then(|s| s.as_ref().map(|f| f.hq.clone())) else { return };
+    let city_at = city_at(&hq);
+    let (vfs, jobs, map_name) = (vfs.clone(), jobs.clone(), map_name.to_string());
+    let shots = vfs.read(menu_garage_intro::CAMERA_FILE).map(|b| menu_garage_intro::parse_shots(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    if shots.is_empty() {
+        eprintln!("career: {} has no camera shots", menu_garage_intro::CAMERA_FILE);
+    }
+    if let Ok(mut s) = STATE.lock()
+        && let Some(f) = s.as_mut()
+    {
+        f.shots = shots;
+    }
+    std::thread::Builder::new()
+        .name("career garage".into())
+        .spawn(move || {
+            let found = find_garage(&vfs, &jobs, &map_name, &hq, city_at);
+            match found {
+                Some((p, _)) => println!("career: HQ garage of {hq} at {:.1} {:.1} {:.1}", p[0], p[1], p[2]),
+                None => eprintln!("Unable to find garage item for city '{hq}'"),
+            }
+            if let Ok(mut g) = GARAGE.lock() {
+                *g = Some(found);
+            }
+        })
+        .ok();
+}
+
+fn find_garage(vfs: &Vfs, jobs: &Jobs, map_name: &str, hq: &str, city_at: Option<[f64; 3]>) -> Option<([f64; 3], [f32; 4])> {
+    let index = MapIndex::open(vfs, map_name);
+    // The city's sectors first (the city item's place, 8 km about it); the whole map when that finds none.
+    let near: Vec<&map::SectorName> = city_at.map(|c| index.sectors_in([c[0] - 8000.0, c[2] - 8000.0, c[0] + 8000.0, c[2] + 8000.0])).unwrap_or_default();
+    let all: Vec<&map::SectorName> = index.sectors.iter().collect();
+    for set in [near, all] {
+        if set.is_empty() {
+            continue;
+        }
+        let loaded = map::load(vfs, jobs, map_name, &set).ok()?;
+        for item in &loaded.items {
+            if let ItemData::Garage(g) = &item.data
+                && g.city.to_string() == hq
+                && let Some(n) = loaded.node(g.node_uid)
+            {
+                return Some((n.position.map(|c| c.to_f64()), n.rotation));
+            }
+        }
+    }
+    None
+}
+
+/// `econ_hook::frame`: a delivery was booked. The first one opens the results screen.
+pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: (u32, u32), xp: u64, skills: Skills, minute: u32) {
+    if !WANT.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut s) = STATE.lock() else { return };
+    let Some(f) = s.as_mut() else { return };
+    if matches!(f.phase, Phase::Driving) && f.flags & access::FLAG_FIRST_JOB_PAST == 0 {
+        PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).ok();
+    }
+}
+
+static PENDING: Mutex<Option<Booked>> = Mutex::new(None);
+
+fn city_name(vfs: &Vfs, token: &str) -> String {
+    let text = vfs.read(&format!("/def/city/{token}.sui")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.lines().filter_map(|l| l.trim().strip_prefix("city_name:")).map(|v| v.trim().trim_matches('"').to_string()).find(|v| !v.is_empty()).unwrap_or_else(|| token.replace('_', " "))
+}
+
+fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booked) -> Option<Phase> {
+    let card = f.card.clone();
+    let cargo = card.as_ref().map(|c| crate::intro_hook::cargo_name(vfs, &c.cargo)).unwrap_or_default();
+    let dest = card.as_ref().map(|c| city_name(vfs, &c.city)).unwrap_or_default();
+    let origin = city_name(vfs, &f.hq);
+    let view = View {
+        defs: &b.defs,
+        delivered: &b.delivered,
+        result: &b.result,
+        level: b.levels.0,
+        xp: b.xp,
+        cargo: &cargo,
+        origin: &origin,
+        destination: &dest,
+        distance: distance_text(b.delivered.distance_xp_km),
+        fuel: crate::fly::play::rules_hook::used_liters().map(fuel_text).unwrap_or_default(),
+        minutes_taken: b.minute.saturating_sub(newgame::START_MINUTE),
+        late: b.result.late,
+        level_name: "",
+        next_level_name: "",
+        skills: b.skills,
+    };
+    match Results::new(vfs, o, r, &view) {
+        Ok(mut res) => {
+            res.hide_offers(); // the flow runs only on the first delivery (bit 3 clear)
+            Some(Phase::Results(Box::new(res), Box::new(b)))
+        }
+        Err(e) => {
+            eprintln!("career: results screen: {e:#}");
+            None
+        }
+    }
+}
+
+/// The start router's view of the flow (the profile's name and logo from `--career-profile`).
+fn router(f: &Flow) -> Start {
+    let p = f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok());
+    let seen = newgame::Profile {
+        hq_city: f.hq.clone(),
+        brand: p.as_ref().map_or_else(|| "picked".to_string(), |p| if p.brand.is_empty() { "picked".into() } else { p.brand.clone() }),
+        flags: f.flags,
+        company_name: p.as_ref().map(|p| p.company_name.clone()).unwrap_or_default(),
+        company_logo: p.as_ref().map(|p| p.logo.clone()).unwrap_or_default(),
+    };
+    newgame::start_router(&seen)
+}
+
+fn go(f: &mut Flow, phase: Phase) {
+    f.phase = phase;
+    f.since = Instant::now();
+    f.step = 0;
+}
+
+/// Results Continue (spec 4.3, 9.7 steps 1-2): bit 3, then Company Branding when the profile still lacks a name or
+/// logo, else straight to the garage intro.
+fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
+    f.flags = f.access.continue_results(f.flags);
+    // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
+    // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).
+    let next = menu_results::next_screen(levels.0, levels.1, 0, 1, router(f));
+    println!("career: results Continue: flags {} -> {:?}", f.flags, next);
+    if next == menu_results::Next::Skills {
+        // No skills screen in ots yet; Branding opens on top of it in stock ([inferred], spec 9.7 step 2).
+        println!("career: level up: the skills screen is not built; Company Branding opens on top");
+    }
+    match router(f) {
+        Start::CompanyBranding => match Branding::new(vfs, o, r, &profile_name(f)) {
+            Ok(b) => go(f, Phase::Branding(Box::new(b))),
+            Err(e) => {
+                eprintln!("career: Company Branding: {e:#}");
+                go(f, Phase::Done);
+            }
+        },
+        Start::GarageIntro => go(f, Phase::Loading),
+        _ => go(f, Phase::Done),
+    }
+}
+
+/// The profile name, the Branding name field's first text (firstjob-complete E 2.11, measured); empty without a profile.
+fn profile_name(f: &Flow) -> String {
+    f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok()).map(|p| p.name).unwrap_or_default()
+}
+
+fn branding_done(f: &mut Flow, name: &str, logo: &str) {
+    match f.profile.as_deref().map(|d| wts_save::profile::Profile::open(d).and_then(|p| p.set_company(name, logo))) {
+        Some(Ok(())) => println!("career: Company Branding: company_name \"{name}\", logo {logo} written to the profile"),
+        Some(Err(e)) => eprintln!("career: Company Branding not saved: {e}"),
+        None => println!("career: Company Branding: \"{name}\", {logo} (no --career-profile, not written)"),
+    }
+    go(f, Phase::Loading);
+}
+
+fn intro_done(f: &mut Flow) {
+    // R29 phase 1: bit 5, the two managers unlocked.
+    f.flags |= newgame::FLAG_BRANDING_DONE;
+    f.access.garage_intro_done();
+    let open = !f.access.saved().iter().any(|s| s == "screen.garageman" || s == "screen.driverman");
+    // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
+    f.flags |= newgame::FLAG_AFTER_INTRO;
+    println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; home screen (screen.index) not built", f.flags);
+    go(f, Phase::Done);
+}
+
+/// One frame: opens, draws and drives the flow's screens. `streamed`: the world around the camera is drawn.
+pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), streamed: bool) {
+    if !WANT.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut state) = STATE.lock() else { return };
+    let Some(f) = state.as_mut() else { return };
+    if matches!(f.phase, Phase::Driving) && crate::ui::route::job_generation() != f.card_gen {
+        f.card_gen = crate::ui::route::job_generation();
+        if let Some(c) = crate::ui::route::job() {
+            f.card = Some(c);
+        }
+    }
+    if matches!(f.phase, Phase::Driving)
+        && let Some(b) = PENDING.lock().ok().and_then(|mut p| p.take())
+        && let Some(p) = open_results(vfs, o, r, f, b)
+    {
+        go(f, p);
+        ask_shot("career-1-results.png");
+    }
+    let (cursor, click, keys, text) = {
+        let Ok(mut i) = INPUT.lock() else { return };
+        (i.cursor, std::mem::take(&mut i.click), std::mem::take(&mut i.keys), std::mem::take(&mut i.text))
+    };
+    let auto = AUTO.load(Ordering::Relaxed);
+    let t = f.since.elapsed().as_secs_f64();
+    let enter = keys.iter().any(|k| matches!(k, KeyCode::Enter | KeyCode::NumpadEnter));
+    let black = pose(f).map_or(0.0, |p| p.black);
+    let step = f.step;
+    let mut next_step = step;
+    let mut then = Then::Stay;
+    match &mut f.phase {
+        Phase::Driving | Phase::Done => {}
+        Phase::Results(res, b) => {
+            res.draw(o, window, Some(Action::Continue));
+            let pressed = (click && res.action_at(window, cursor) == Some(Action::Continue)) || enter || (auto && t > 2.0);
+            if pressed {
+                then = Then::ResultsContinue(b.levels);
+            }
+        }
+        Phase::Branding(b) => {
+            for k in &keys {
+                match k {
+                    KeyCode::Backspace => b.backspace(),
+                    KeyCode::Escape => b.escape(),
+                    _ => {}
+                }
+            }
+            b.type_text(&text);
+            let mut event = menu_branding::Event::None;
+            if click {
+                event = b.click(window, cursor);
+            } else if enter {
+                event = b.confirm();
+            }
+            // The scripted clicks: Confirm with nothing (the logo warning), close it, a logo, a padded name, Confirm.
+            if auto && t > 1.5 + f64::from(step) {
+                match step {
+                    0 => ask_shot("career-2-branding.png"),
+                    1 => event = b.confirm(),
+                    2 => ask_shot("career-3-branding-warning.png"),
+                    3 => b.escape(),
+                    4 => {
+                        b.pick(0);
+                        while !b.name.is_empty() {
+                            b.backspace();
+                        }
+                        b.type_text(" Open Freight ");
+                    }
+                    5 => ask_shot("career-4-branding-filled.png"),
+                    _ => event = b.confirm(),
+                }
+                next_step = step + 1;
+            }
+            b.draw(o, window);
+            if let menu_branding::Event::Done { name, logo } = event {
+                then = Then::Branded(name, logo);
+            }
+        }
+        Phase::Loading => {
+            let (w, h) = (window.0 as f32, window.1 as f32);
+            o.rect(0.0, 0.0, w, h, [0, 0, 0, 255]);
+            o.text(0, w * 0.5 - 40.0, h * 0.5, [200, 200, 200, 255], "Loading");
+            let garage = GARAGE.lock().ok().and_then(|g| *g);
+            if step == 0 && t > 0.5 {
+                ask_shot("career-5-loading.png");
+                next_step = 1;
+            }
+            // The world is drawn about the garage (the camera is there already), or the lookup failed.
+            let ready = match garage {
+                Some(Some(_)) => streamed && t > 1.0,
+                Some(None) => true,
+                None => false,
+            };
+            if ready {
+                then = match GarageIntro::new(vfs, o, r) {
+                    Ok(g) => Then::Go(Phase::Intro(Box::new(g))),
+                    Err(e) => {
+                        eprintln!("career: garage intro box: {e:#}");
+                        Then::IntroDone
+                    }
+                };
+            }
+        }
+        Phase::Intro(g) => {
+            g.tick(t);
+            let mut end = false;
+            if click {
+                end |= g.click(window, cursor, t);
+            }
+            if enter {
+                end |= g.cont(t);
+            }
+            // The scripted run: pictures at the first and second text, then Continue once a second; a picture of
+            // the last text before the Continue that ends the box.
+            let due = match step {
+                0 => 4.0,
+                1 => 9.0,
+                s => 9.0 + f64::from(s),
+            };
+            if auto && t > due {
+                match step {
+                    0 => ask_shot("career-6-intro-1.png"),
+                    1 => ask_shot("career-7-intro-2.png"),
+                    _ if g.messages.at + 1 == menu_garage_intro::TEXTS.len() && !f.marked => {
+                        ask_shot("career-8-intro-last.png");
+                        f.marked = true;
+                    }
+                    _ => end |= g.cont(t),
+                }
+                next_step = step + 1;
+            }
+            g.draw(o, window, t, black);
+            if end {
+                then = Then::IntroDone;
+            }
+        }
+    }
+    f.step = next_step;
+    match then {
+        Then::Stay => {}
+        Then::ResultsContinue(levels) => results_continue(vfs, o, r, f, levels),
+        Then::Branded(name, logo) => branding_done(f, &name, &logo),
+        Then::Go(p) => go(f, p),
+        Then::IntroDone => {
+            intro_done(f);
+            ask_shot("career-9-after.png");
+        }
+    }
+    ACTIVE.store(!matches!(f.phase, Phase::Driving | Phase::Done), Ordering::Relaxed);
+}
+
+/// What a frame's input asks of the flow, done after the screen is drawn.
+enum Then {
+    Stay,
+    ResultsContinue((u32, u32)),
+    Branded(String, String),
+    Go(Phase),
+    IntroDone,
+}
+
+fn pose(f: &Flow) -> Option<menu_garage_intro::Pose> {
+    match f.phase {
+        Phase::Intro(_) => menu_garage_intro::pose(&f.shots, f.since.elapsed().as_secs_f64()),
+        // While loading, the first shot's start: the world streams about where the cutscene begins.
+        Phase::Loading => menu_garage_intro::pose(&f.shots, 0.0),
+        _ => None,
+    }
+}
+
+/// The cutscene camera about the HQ garage (loading and intro), in map coordinates.
+pub fn camera() -> Option<wts_render::Camera> {
+    if !active() {
+        return None;
+    }
+    let (at, rot) = GARAGE.lock().ok().and_then(|g| *g)??;
+    let p = pose(STATE.lock().ok()?.as_ref()?)?;
+    Some(world_camera(at, rot, p))
+}
+
+/// Garage-local pose to a world camera: rotated by the item node's rotation (scalar first), moved to its place.
+pub fn world_camera(at: [f64; 3], rot: [f32; 4], p: menu_garage_intro::Pose) -> wts_render::Camera {
+    let q = Quat::from_xyzw(rot[1], rot[2], rot[3], rot[0]).normalize();
+    let to_world = |v: [f32; 3]| DVec3::from(at) + (q * Vec3::from(v)).as_dvec3();
+    let (eye, aim) = (to_world(p.position), to_world(p.aim));
+    let d = (aim - eye).normalize_or(DVec3::NEG_Z);
+    let yaw = d.x.atan2(-d.z).to_degrees();
+    let pitch = (-d.y).clamp(-1.0, 1.0).asin().to_degrees();
+    wts_render::Camera { position: eye.to_array(), yaw, pitch, fov_y: p.fov, near: 0.2 }
+}
+
+/// A key while a flow screen is up (the caller then keeps it from the truck).
+pub fn key(event: &KeyEvent) {
+    if event.state != ElementState::Pressed {
+        return;
+    }
+    let Ok(mut i) = INPUT.lock() else { return };
+    if let PhysicalKey::Code(k) = event.physical_key {
+        i.keys.push(k);
+        if matches!(k, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Backspace | KeyCode::Escape) {
+            return;
+        }
+    }
+    if let Some(t) = &event.text {
+        i.text.push_str(t);
+    }
+}
+
+/// The mouse.
+pub fn event(e: &WindowEvent) {
+    if !active() {
+        return;
+    }
+    let Ok(mut p) = INPUT.lock() else { return };
+    match e {
+        WindowEvent::CursorMoved { position, .. } => p.cursor = [position.x as f32, position.y as f32],
+        WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => p.click = true,
+        _ => {}
+    }
+}
+
+/// The first job's truck of a Truck Preference pick (`/def/vehicle/truck_desktop/<stem>.sii`, spec 9.8 gap 1):
+/// the truck folder its accessories name (`/def/vehicle/truck/<truck>/...`) and the file to pass as the preset.
+pub fn desktop_truck(vfs: &Vfs, stem: &str) -> Option<(String, String)> {
+    let file = format!("def/vehicle/truck_desktop/{stem}.sii");
+    let text = String::from_utf8_lossy(&vfs.read(&file).ok()?).into_owned();
+    let truck = truck_of(&text)?;
+    Some((truck, file))
+}
+
+/// The truck folder named by the first `data_path` under `/def/vehicle/truck/`.
+pub fn truck_of(text: &str) -> Option<String> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("data_path:")).find_map(|v| {
+        let v = v.trim().trim_matches('"');
+        let rest = v.trim_start_matches('/').strip_prefix("def/vehicle/truck/")?;
+        rest.split('/').next().filter(|s| !s.is_empty()).map(str::to_string)
+    })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// C 2.4 / E 2.11 measured: 0 before the intro ends, 4 after it, 12 at Continue, 108 after the garage intro.
+    #[test]
+    fn saved_flags_hold_bit_2_only_after_the_intro() {
+        assert_eq!(saved_flags(4, false), 0);
+        assert_eq!(saved_flags(4, true), 4);
+        assert_eq!(saved_flags(12, false), 12);
+        assert_eq!(saved_flags(4 | 8 | 32 | 64, true), 108);
+    }
+
+    /// firstjob-complete E R6 / E 4.1: a sub-1 km drive shows 1,093 yd (clamped to 1 km).
+    #[test]
+    fn results_distance_is_yards_below_1610_m_and_clamped_to_1_km() {
+        assert_eq!(distance_text(0.3), "1,093 yd");
+        assert_eq!(distance_text(1.2), "1,312 yd");
+        assert_eq!(distance_text(24.0), "14.9 mi");
+    }
+
+    /// E R8: US gallons, one decimal truncated; "1.5 gal" measured on the first job; below 0.1 l nothing.
+    #[test]
+    fn results_fuel_is_us_gallons_truncated_to_one_decimal() {
+        assert_eq!(fuel_text(5.9), "1.5 gal");
+        assert_eq!(fuel_text(5.67), "1.4 gal");
+        assert_eq!(fuel_text(0.05), "");
+    }
+
+    #[test]
+    fn the_desktop_file_names_the_truck_folder() {
+        let text = "SiiNunit\n{\nvehicle : x.v\n{\n accessories[]: x.a\n}\naccessory_chassis_data : x.a\n{\n data_path: \"/def/vehicle/truck/volvo.vnl2014/chassis/4x2.sii\"\n}\n}";
+        assert_eq!(truck_of(text).as_deref(), Some("volvo.vnl2014"));
+        assert_eq!(truck_of("data_path: \"/def/vehicle/trailer/x/y.sii\""), None);
+    }
+
+    #[test]
+    fn a_garage_local_pose_turns_with_the_item() {
+        let p = menu_garage_intro::Pose { position: [0.0, 2.0, 10.0], aim: [0.0, 2.0, 0.0], fov: 50.0, black: 0.0 };
+        // No rotation: 10 m south of the item, looking north.
+        let c = world_camera([100.0, 0.0, 100.0], [1.0, 0.0, 0.0, 0.0], p);
+        assert_eq!(c.position, [100.0, 2.0, 110.0]);
+        assert!(c.yaw.abs() < 1e-9 && c.pitch.abs() < 1e-9);
+        // A quarter turn about +Y: local +Z becomes +X, so the camera stands east and looks west.
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let c = world_camera([0.0; 3], [h, 0.0, h, 0.0], p);
+        assert!((c.position[0] - 10.0).abs() < 1e-5 && c.position[2].abs() < 1e-5);
+        assert!((c.yaw + 90.0).abs() < 1e-4, "yaw {}", c.yaw);
+    }
+}
