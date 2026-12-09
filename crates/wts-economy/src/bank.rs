@@ -60,7 +60,7 @@ impl Loan {
         if self.interest_rate <= 0.001 {
             return self.principal_week() as i64;
         }
-        let r = self.interest_rate / 52.0;
+        let r = self.interest_rate * (1.0 / 52.0);
         let g = (1.0 + r).powi(self.weeks as i32);
         (a * r * g / (g - 1.0)).ceil() as i64
     }
@@ -75,21 +75,45 @@ impl Loan {
         (self.principal_week() / 7.0).ceil() as i64
     }
 
-    /// One day's payment; `None` once the loan is paid off.
-    fn pay_day(&mut self) -> Option<i64> {
-        if self.remaining <= 0 {
-            return None;
-        }
+    /// One day's payment against this loan's own amount (D 3.5): the money paid, and whether the loan goes.
+    /// A loan paid down to exactly 0 stays listed; the next run pays 0 and removes it.
+    fn pay_day(&mut self) -> (i64, bool) {
         let (q, qp) = (self.daily(), self.daily_principal());
-        if qp < self.remaining {
+        if qp <= self.remaining {
             self.remaining -= qp;
-            Some(q)
+            (q, false)
         } else {
-            let last = (self.remaining as f32 / qp as f32 * q as f32).trunc() as i64;
+            let last = (self.remaining.max(0) as f32 / qp as f32 * q as f32).trunc() as i64;
             self.remaining = 0;
-            Some(last)
+            (last, true)
         }
     }
+}
+
+/// What can still be borrowed (D 3.3): the limit less the amounts owed.
+pub fn available(loan_limit: i64, loans: &[Loan]) -> i64 {
+    (loan_limit - loans.iter().map(|l| l.remaining).sum::<i64>()).max(0)
+}
+
+/// The bank screen's "You can borrow" (D 3.3): the largest sum of base offer amounts, repeats allowed, that is
+/// at most `available`. A base amount is one no other offer amount divides (stock: only 10,000).
+pub fn borrow_shown(offers: &[LoanOffer], available: i64) -> i64 {
+    let amounts: Vec<i64> = offers.iter().map(|o| o.amount).filter(|&a| a > 0).collect();
+    let base: Vec<i64> = amounts.iter().copied().filter(|&a| !amounts.iter().any(|&b| b != a && a % b == 0)).collect();
+    fn gcd(a: i64, b: i64) -> i64 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let step = base.iter().copied().fold(0, gcd);
+    if step <= 0 || available < step {
+        return 0;
+    }
+    let top = (available / step).min(1 << 20) as usize;
+    let mut reach = vec![false; top + 1];
+    reach[0] = true;
+    for i in 1..=top {
+        reach[i] = base.iter().any(|&b| (b / step) as usize <= i && reach[i - (b / step) as usize]);
+    }
+    (0..=top).rev().find(|&i| reach[i]).map_or(0, |i| i as i64 * step)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,6 +124,11 @@ pub struct Bank {
     /// Game minute of the next noon payment run (`game_time` + `payment_timer`, spec 7.5);
     /// `None` until a loan is taken or a save sets it.
     pub next_run_min: Option<u32>,
+    /// The balance is below zero (D 3.6): set by the withdrawal that crosses zero.
+    pub overdraft: bool,
+    /// Seconds in overdraft and warnings sent; both start from 0 (D 3.2, correction 2).
+    pub overdraft_timer_s: f32,
+    pub overdraft_warn_count: u32,
 }
 
 /// The next minute 720 of a day (12:00, `G` = 0 with stock data) after `now_min` (spec 7.5).
@@ -110,14 +139,24 @@ pub fn next_noon(now_min: u32) -> u32 {
 
 impl Bank {
     pub fn new(balance: i64) -> Self {
-        Bank { balance, loans: Vec::new(), history: Vec::with_capacity(256), next_run_min: None }
+        Bank { balance, history: Vec::with_capacity(256), ..Default::default() }
+    }
+
+    /// Money in or out with the overdraft flag (D 3.2).
+    fn money_moves(&mut self, amount: i64) {
+        self.balance += amount;
+        if amount < 0 && !self.overdraft && self.balance < 0 {
+            (self.overdraft, self.overdraft_timer_s, self.overdraft_warn_count) = (true, 0.0, 0);
+        } else if amount > 0 && self.overdraft && self.balance >= 0 {
+            self.overdraft = false;
+        }
     }
 
     pub fn book(&mut self, game_min: u32, amount: i64, reason: Reason) {
         if amount == 0 {
             return;
         }
-        self.balance += amount;
+        self.money_moves(amount);
         self.history.push(Entry { game_min, amount, reason });
     }
 
@@ -143,13 +182,15 @@ impl Bank {
         let Some(mut t) = self.next_run_min else { return };
         while t <= now_min {
             let mut paid = 0;
-            for l in &mut self.loans {
-                if t > l.time_stamp && t - l.time_stamp >= DAY_MIN {
-                    paid += l.pay_day().unwrap_or(0);
+            self.loans.retain_mut(|l| {
+                if !(t > l.time_stamp && t - l.time_stamp >= DAY_MIN) {
+                    return true;
                 }
-            }
+                let (money, gone) = l.pay_day();
+                paid += money;
+                !gone
+            });
             self.book(t, -paid, Reason::LoanPayment);
-            self.loans.retain(|l| l.remaining > 0);
             t += DAY_MIN;
         }
         self.next_run_min = Some(t);
@@ -197,6 +238,57 @@ mod tests {
         assert_eq!(b.balance, 10000);
         b.advance(720 + 2 * DAY_MIN);
         assert_eq!(b.balance, 10000 - 362);
+    }
+
+    /// D 3.4, the four stock offers: Q = 362, 1207, 1814 and 5788 (D-R1), Qp 358, 1191, 1786, 5715.
+    #[test]
+    fn d3_4_the_four_stock_loans_cost_362_1207_1814_and_5788_a_day() {
+        let d = defs();
+        let got: Vec<(i64, i64, i64)> = d.loans.iter().map(|o| { let l = Loan::new(o, 0); (l.weekly(), l.daily(), l.daily_principal()) }).collect();
+        assert_eq!(got, [(2528, 362, 358), (8446, 1207, 1191), (12696, 1814, 1786), (40511, 5788, 5715)]);
+    }
+
+    /// D 3.5 and D-R3: a loan whose amount equals Qp pays Q, stays listed at 0, and the next run pays 0 and
+    /// removes it.
+    #[test]
+    fn d3_5_a_loan_paid_to_exactly_zero_stays_one_more_day() {
+        let d = defs();
+        let mut b = Bank::new(10_000);
+        b.loans = vec![Loan { remaining: 358, ..Loan::new(&d.loans[0], 0) }];
+        b.next_run_min = Some(DAY_MIN + 720);
+        b.advance(DAY_MIN + 720);
+        assert_eq!((b.balance, b.loans.len(), b.loans[0].remaining), (10_000 - 362, 1, 0));
+        b.advance(2 * DAY_MIN + 720);
+        assert_eq!((b.balance, b.loans.len()), (10_000 - 362, 0));
+    }
+
+    /// D 3.2: the withdrawal that crosses zero starts the overdraft with timer and warn count at 0; a deposit
+    /// back to zero or more ends it.
+    #[test]
+    fn d3_2_overdraft_start_zeroes_timer_and_warn_count() {
+        let mut b = Bank::new(100);
+        (b.overdraft_timer_s, b.overdraft_warn_count) = (55.0, 2);
+        b.book(0, -100, Reason::LoanPayment);
+        assert!(!b.overdraft, "zero is not an overdraft");
+        b.book(0, -1, Reason::LoanPayment);
+        assert_eq!((b.overdraft, b.overdraft_timer_s, b.overdraft_warn_count), (true, 0.0, 0));
+        b.overdraft_warn_count = 1;
+        b.book(0, -5, Reason::LoanPayment);
+        assert_eq!(b.overdraft_warn_count, 1, "already in overdraft: nothing is reset");
+        b.book(0, 6, Reason::JobPay);
+        assert!(!b.overdraft);
+    }
+
+    /// D 3.3 and D-R5: 700,000 less 580,234 owed leaves 119,766, shown as $110,000; 130,000 shows as it is.
+    #[test]
+    fn d3_3_you_can_borrow_rounds_down_to_the_base_amounts() {
+        let d = defs();
+        let loans = [Loan { remaining: 580_234, ..Loan::new(&d.loans[3], 0) }];
+        assert_eq!(available(700_000, &loans), 119_766);
+        assert_eq!(borrow_shown(&d.loans, 119_766), 110_000);
+        assert_eq!(borrow_shown(&d.loans, 130_000), 130_000);
+        assert_eq!(borrow_shown(&d.loans, 9_999), 0);
+        assert_eq!(available(100, &loans), 0);
     }
 
     #[test]
