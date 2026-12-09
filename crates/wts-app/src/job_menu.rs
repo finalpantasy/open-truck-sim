@@ -290,6 +290,8 @@ pub(super) struct Menu {
     building: Option<JoinHandle<Built>>,
     built: Option<(TrailerDraw, Hitch)>,
     placed: bool,
+    /// The take came from the career desktop: the truck is made at the trailer, coupled, engine off (desktop-jobs-complete.md R25, R26).
+    career: bool,
     /// Texts of the taken job, for the prompts and the delivered panel.
     from_name: TextBuf<40>,
     to_name: TextBuf<40>,
@@ -396,6 +398,13 @@ fn grouped(out: &mut impl Write, v: f64) {
     }
 }
 
+/// The desktop take is done: the truck stands coupled at the pick-up (career_hook.rs closes the desktop on it).
+static CAREER_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn career_placed() -> bool {
+    CAREER_PLACED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn yaw_quat(heading: [f64; 2]) -> [f32; 4] {
     Quat::from_rotation_y((-heading[0] as f32).atan2(-heading[1] as f32)).to_array()
 }
@@ -432,6 +441,7 @@ impl Menu {
             building: None,
             built: None,
             placed: false,
+            career: false,
             from_name: TextBuf::new(),
             to_name: TextBuf::new(),
             cargo_name: TextBuf::new(),
@@ -660,14 +670,14 @@ impl Menu {
         self.body = (c.spec.body_min[2], c.spec.body_max[2]);
         let (stand, kingpin_y) = job.stand;
         let near = (c.truck.position[0] - stand[0]).hypot(c.truck.position[2] - stand[2]);
-        if self.built.is_none() || near > PLACE_M || c.settle.is_some() {
+        if self.built.is_none() || (!self.career && (near > PLACE_M || c.settle.is_some())) {
             return Ok(());
         }
         let heading = job.start.1;
         let view = c.sim.state.lock().ok().and_then(|b| b.view.clone());
         let ground = match view.as_ref().and_then(|v| standing_height(v, stand, heading)) {
             Some(y) => y,
-            None if near < 60.0 => stand[1],
+            None if near < 60.0 || self.career => stand[1],
             None => return Ok(()),
         };
         let Some((mut draw, mut hitch)) = self.built.take() else { return Ok(()) };
@@ -677,8 +687,12 @@ impl Menu {
         draw.moved_to(first as usize);
         c.renderer.remove_dynamic();
         c.renderer.add_dynamic(chunk)?;
-        hitch.set_saved(false, at, yaw_quat(heading));
+        hitch.set_saved(self.career, at, yaw_quat(heading));
         if let Ok(mut b) = c.sim.state.lock() {
+            if self.career {
+                // desktop-jobs-complete.md R25-R26: the truck is made at the pick-up, in front of the trailer, coupled.
+                b.reset = Some(job.start);
+            }
             b.new_hitch = Some(hitch);
         }
         c.sim.wake.notify_one();
@@ -759,6 +773,8 @@ impl Menu {
         if let Some(id) = crate::ui::menu_quick_job::take_request() {
             let ok = match self.rows.iter().position(|r| r.offer == id) {
                 Some(row) => {
+                    self.career = true; // desktop-jobs-complete.md R25: the desktop take makes the company truck at the trailer
+                    CAREER_PLACED.store(false, std::sync::atomic::Ordering::Relaxed);
                     self.take(row, c)?;
                     self.phase == Phase::ToTrailer
                 }
@@ -857,7 +873,16 @@ impl Menu {
         if !self.placed {
             self.place(c)?;
         }
-        if self.placed && c.coupled {
+        if self.placed && c.coupled && (!self.career || c.sim.state.lock().is_ok_and(|b| b.reset.is_none() && b.new_hitch.is_none() && b.coupled)) {
+            if self.career {
+                // desktop-jobs-complete.md R26: in the cab, interior camera, engine off, no time or money change.
+                if crate::brakes::engine_running() {
+                    crate::brakes::engine_key();
+                }
+                crate::controls::inject(crate::controls::Act::View(1));
+                CAREER_PLACED.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.career = false;
+            }
             // Coupled: the job runs from here (its own route replaces the line to the pick-up).
             *c.job = self.staged.take();
             (self.line, self.gps, self.phase) = (None, None, Phase::Hauling);
