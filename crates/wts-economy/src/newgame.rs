@@ -13,6 +13,9 @@ pub const START_MINUTE: u32 = 600;
 /// `player.flags` bit 5 (value 32): set at the end of the garage intro after Company Branding (`new-game.md` 4.1).
 pub const FLAG_BRANDING_DONE: u32 = 32;
 
+/// `player.flags` bit 6 (value 64): set by the after-intro event that opens the home screen (firstjob-complete E R30).
+pub const FLAG_AFTER_INTRO: u32 = 64;
+
 /// The first value of `field` in a text save (`bank.money_account: 1500`), as a whole number.
 pub fn text_field(text: &str, field: &str) -> Option<i64> {
     text.lines().find_map(|l| {

@@ -2,8 +2,8 @@
 //! 20 characters and one of the player logos, none chosen at first.
 //!
 //! Spec `first-job.md` 9.7 (section 12): the logos are every file of `/material/ui/player_logo` in listing order,
-//! skipping names that end in `empty.mat` (8 in stock, `logo_0` .. `logo_7`); the name box starts empty with the
-//! grey "Type..." placeholder; Confirm checks the logo first ("Choose a logo for your company!"), then the name
+//! skipping names that end in `empty.mat` (8 in stock, `logo_0` .. `logo_7`); the name box starts with the profile
+//! name (grey "Type..." when empty); Confirm checks the logo first ("Choose a logo for your company!"), then the name
 //! trimmed of outer whitespace ("You need to name your company!"); a valid Confirm writes `company_name` and
 //! `logo` to the profile and closes the screen. Back / Escape does nothing while the profile has no name or logo.
 
@@ -70,7 +70,8 @@ pub fn confirm(logo: Option<usize>, name: &str) -> Result<String, Refusal> {
     if logo.is_none() {
         return Err(Refusal::NoLogo);
     }
-    let name = name.trim();
+    // R32: space, tab, newlines and form feed only.
+    let name = name.trim_matches(|c: char| matches!(c as u32, 9 | 10 | 12 | 13 | 32)); // tab, LF, FF, CR, space
     if name.is_empty() { Err(Refusal::NoName) } else { Ok(name.to_string()) }
 }
 
@@ -103,7 +104,8 @@ pub struct Branding {
 }
 
 impl Branding {
-    pub fn new(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Branding> {
+    /// `name`: the profile name, the name field's first text (measured, firstjob-complete E 2.11).
+    pub fn new(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, name: &str) -> anyhow::Result<Branding> {
         let mut assets = Assets::new(vfs)?;
         super::screen::fix_text_templates(vfs, &mut assets);
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
@@ -133,7 +135,7 @@ impl Branding {
         let mut boxes = Screen::load(vfs, "/ui/message_box.sii", &mut assets, &locale, &templates, o, r)?;
         boxes.add_text(vfs, &mut assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
         boxes.add_button(vfs, &mut assets, &locale, &templates, o, r, BOX_OK, "btn.normal", "@@ok@@", [585.0, 855.0, 372.0, 342.0], 30);
-        let mut b = Branding { assets, screen, boxes, locale, logos, marks, logo: None, name: String::new(), warning: None };
+        let mut b = Branding { assets, screen, boxes, locale, logos, marks, logo: None, name: name.chars().take(NAME_LIMIT).collect(), warning: None };
         b.sync();
         Ok(b)
     }
@@ -252,6 +254,9 @@ mod tests {
         assert_eq!(confirm(None, "Acme"), Err(Refusal::NoLogo));
         assert_eq!(confirm(Some(0), "   "), Err(Refusal::NoName));
         assert_eq!(confirm(Some(0), " Acme "), Ok("Acme".to_string()));
+        // R32: tab, newlines and form feed are trimmed; a no-break space (not in the set) stays.
+        assert_eq!(confirm(Some(1), &format!("{}{}Acme{}", char::from(9), char::from(12), char::from(10))), Ok("Acme".to_string()));
+        assert_eq!(confirm(Some(1), &format!("{}Acme", char::from(0xa0))), Ok(format!("{}Acme", char::from(0xa0))));
     }
 
     #[test]

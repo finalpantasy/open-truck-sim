@@ -130,7 +130,12 @@ pub fn holding() -> bool {
     WANT.load(Ordering::Relaxed) && (PENDING.lock().ok().is_some_and(|p| p.is_some()) || STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| !matches!(f.phase, Phase::Driving | Phase::Done))))
 }
 
-/// `player.flags` as the flow leaves them (bits 2, 3, 5), for the save writer; `None` without `--career`.
+/// The garage intro (or its loading screen) is on: stock refuses saves while a cinematic plays (firstjob-complete E R41).
+pub fn cinematic() -> bool {
+    WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading | Phase::Intro(_))))
+}
+
+/// `player.flags` as the flow leaves them (bits 2, 3, 5, 6), for the save writer; `None` without `--career`.
 #[allow(dead_code)]
 pub fn flags() -> Option<u32> {
     STATE.lock().ok()?.as_ref().map(|f| f.flags)
@@ -287,7 +292,7 @@ fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, 
         println!("career: level up: the skills screen is not built; Company Branding opens on top");
     }
     match router(f) {
-        Start::CompanyBranding => match Branding::new(vfs, o, r) {
+        Start::CompanyBranding => match Branding::new(vfs, o, r, &profile_name(f)) {
             Ok(b) => go(f, Phase::Branding(Box::new(b))),
             Err(e) => {
                 eprintln!("career: Company Branding: {e:#}");
@@ -297,6 +302,11 @@ fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, 
         Start::GarageIntro => go(f, Phase::Loading),
         _ => go(f, Phase::Done),
     }
+}
+
+/// The profile name, the Branding name field's first text (firstjob-complete E 2.11, measured); empty without a profile.
+fn profile_name(f: &Flow) -> String {
+    f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok()).map(|p| p.name).unwrap_or_default()
 }
 
 fn branding_done(f: &mut Flow, name: &str, logo: &str) {
@@ -309,10 +319,13 @@ fn branding_done(f: &mut Flow, name: &str, logo: &str) {
 }
 
 fn intro_done(f: &mut Flow) {
+    // R29 phase 1: bit 5, the two managers unlocked.
     f.flags |= newgame::FLAG_BRANDING_DONE;
     f.access.garage_intro_done();
     let open = !f.access.saved().iter().any(|s| s == "screen.garageman" || s == "screen.driverman");
-    println!("career: garage intro done: flags {} (bit 5 set), Garage and Driver Managers unlocked: {open}", f.flags);
+    // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
+    f.flags |= newgame::FLAG_AFTER_INTRO;
+    println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; home screen (screen.index) not built", f.flags);
     go(f, Phase::Done);
 }
 

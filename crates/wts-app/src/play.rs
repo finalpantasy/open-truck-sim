@@ -1799,7 +1799,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         last = cur;
         last_resume = rs;
         (last_tcur, last_coupled) = (tcur, coupled);
-        if std::mem::take(&mut app.quick_save) {
+        if crate::career_hook::cinematic() { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
+            app.quick_save = false;
+        } else if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
         } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
