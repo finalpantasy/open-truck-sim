@@ -21,6 +21,8 @@ pub enum MainAction {
     Options,
     Mods,
     Quit,
+    /// Button 1032: dismiss the offline notice for this profile name.
+    Dismiss,
     /// A button whose screen is not built yet (academy, DLC browser, mod manager, extras).
     Unbuilt(&'static str),
 }
@@ -45,7 +47,6 @@ impl MainMenu {
         screen.show_under("_nameless._.news", false);
         screen.show_under("_nameless._.latest.news", false);
         screen.show(1030, false);
-        screen.show(1032, false);
         // A profile that has not driven yet reads "Start Career" where the script's text says "Continue Career".
         if fresh_profile && let Some(t) = locale.get("start_career") {
             screen.set_label(CONTINUE, t);
@@ -60,6 +61,8 @@ impl MainMenu {
             LOAD => MainAction::Load,
             OPTIONS => MainAction::Options,
             QUIT => MainAction::Quit,
+            1088 => MainAction::Careers,
+            1032 => MainAction::Dismiss,
             1040 => MainAction::Unbuilt("Driving Academy"),
             1027 => MainAction::Unbuilt("DLC Browser"),
             MODS => MainAction::Mods,
