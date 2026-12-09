@@ -84,7 +84,9 @@ fn main() -> Result<()> {
                 pkgs.push(pkg);
             }
         }
-        if why && let Some(h) = CollisionView::of(&sectors).cast(p, [0.0, -1.0, 0.0], wts_drive::truck::GROUND_RAY_M).filter(|h| h.item >> 60 == 1) {
+        // 15.1 pass 15: the ray starts 1.0 m above the origin (the probe takes the truck level).
+        let s = [p[0], p[1] + f64::from(wts_drive::truck::GROUND_RAY_UP_M), p[2]];
+        if why && let Some(h) = CollisionView::of(&sectors).cast(s, [0.0, -1.0, 0.0], wts_drive::truck::GROUND_RAY_M).filter(|h| h.item >> 60 == 1) {
             let (pkg, inst) = (&pkgs[(h.item >> 40 & 0xFFFFF) as usize], (h.item & 0xFF_FFFF_FFFF) as u32);
             for d in pkg.draws.iter().filter(|d| d.instance == inst).take(4) {
                 let what = match pkg.models.get(d.mesh as usize) {
@@ -94,7 +96,7 @@ fn main() -> Result<()> {
                 println!("  untagged hit: instance {inst} at {:?}: {what}", pkg.instances[inst as usize].local);
             }
         }
-        let hit = CollisionView::of(&sectors).cast(p, [0.0, -1.0, 0.0], wts_drive::truck::GROUND_RAY_M);
+        let hit = CollisionView::of(&sectors).cast(s, [0.0, -1.0, 0.0], wts_drive::truck::GROUND_RAY_M);
         if why {
             // The layers under the point: rays from 1 m above it, each starting just under the last hit.
             let mut y = p[1] + 1.0;

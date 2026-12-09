@@ -51,6 +51,9 @@ pub struct TruckState {
     /// on placement): the uid of the road or prefab whose ground the ray hit, 0 when it hit other ground or nothing.
     /// Not in the replay hash.
     pub ground_item: u64,
+    /// Whether the last ground-item ray hit anything ([`TruckState::ground_item`]). On a miss stock writes nothing and
+    /// keeps the item it had (15.1 pass 15). Not in the replay hash.
+    pub ground_hit: bool,
 }
 
 impl TruckState {

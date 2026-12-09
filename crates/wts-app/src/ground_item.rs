@@ -1,15 +1,20 @@
 //! The map item the truck stands on, as stock's GPS reads it (gps-complete.md 15.1).
 //!
-//! Stock keeps the item on the vehicle and refreshes it on a timer (every 0.1 s and on placement): one ray straight
-//! down from the vehicle's transform, 4.0 m, against the static collision of map items. The drive runs that ray
-//! (`wts_drive::Truck`, [`TruckState::ground_item`]): it names the road or prefab whose ground it hit. Here, on each
+//! Stock keeps the item on the vehicle and refreshes it on a timer (every 0.1 s and on placement): one ray from 1.0 m
+//! above the vehicle origin, 4.0 m along the vehicle's own down axis, against the static collision of map items. The
+//! drive runs that ray (`wts_drive::Truck`, [`TruckState::ground_item`], [`TruckState::ground_hit`]). Here, on each
 //! new test:
+//! - no hit: the item stays as it was (pass 15: stock writes nothing);
 //! - a hit road or prefab that is not hidden on the UI map (road item flag bit 25, prefab item flag bit 17) is the item;
-//! - else a nearest-item query around the truck over the items that pass the same check, with stock's
-//!   nearest-lane-point visitor (nearest lane point, kept below 4.0 m squared distance), gives the item, kept only
-//!   when its road look or prefab model has `invisible: true` (`def/world/road_look*.sii`, `def/world/prefab*.sii`);
+//! - else (other ground, or a hidden road or prefab) a nearest-item query around the physics body origin over the items
+//!   that pass the same check, with stock's nearest-lane-point visitor (nearest lane point, kept below 4.0 m squared
+//!   distance), gives the item, kept only when its road look or prefab model has `invisible: true`
+//!   (`def/world/road_look*.sii`, `def/world/prefab*.sii`);
 //! - else there is none.
 //!
+//! Ours, noted: the query is centered on our physics body origin, which is the truck origin (stock's body offset C for
+//! the player truck is not read). Our collision tags only road and prefab ground with an item, so an untagged hit
+//! stands for "another map item" and goes to the query; stock's rare hit on a body with no map item keeps the item.
 //! Not built (no spec number for them): the visitor's other branch ("or under a slope limit") and whether the 3.0 m
 //! query size is the box's full edge or half of it; the 2 m distance limit lies inside either box.
 
@@ -100,6 +105,9 @@ impl GroundItem {
             return self.under;
         }
         self.checks = Some(truck.ground_checks);
+        if !truck.ground_hit {
+            return self.under;
+        }
         let infos = self.infos.get_or_insert_with(|| infos(graph));
         let hit = infos.get(&truck.ground_item).filter(|i| truck.ground_item != 0 && !i.hidden);
         self.under = match hit {
@@ -129,12 +137,16 @@ mod tests {
         // No lane graph and no item: none, and the answer stays until the drive tests again.
         let g = Graph::default();
         let mut gi = GroundItem::default();
-        let mut t = TruckState { ground_checks: 1, ground_item: 0x60372D312A0B0015, ..TruckState::default() };
+        let mut t = TruckState { ground_checks: 1, ground_item: 0x60372D312A0B0015, ground_hit: true, ..TruckState::default() };
         assert!(gi.under(&g, &t).is_none(), "an item the lane graph does not have is not the item");
         t.ground_checks = 1;
         gi.under = Some(Under { uid: 7, prefab: false });
         assert_eq!(gi.under(&g, &t).map(|u| u.uid), Some(7), "same test, same answer");
         t.ground_checks = 2;
-        assert!(gi.under(&g, &t).is_none(), "a new test answers again");
+        t.ground_hit = false;
+        assert_eq!(gi.under(&g, &t).map(|u| u.uid), Some(7), "a miss keeps the item (pass 15)");
+        t.ground_checks = 3;
+        t.ground_hit = true;
+        assert!(gi.under(&g, &t).is_none(), "a new hit answers again");
     }
 }
