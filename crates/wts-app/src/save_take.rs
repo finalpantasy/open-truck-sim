@@ -1118,6 +1118,42 @@ mod tests {
         }
     }
 
+    /// Writes OTS_TAKE_OUT (a copy of OTS_TEST_OWNPROF, a stock profile that owns a truck, slot 7)
+    /// whose `quicksave` has the own truck pulling the first `trailer.scs_flat_2` offer (a double),
+    /// coupled, as a Freight Market take. For a real-game check of a chain written by ots.
+    #[test]
+    #[ignore]
+    fn double_on_own_truck_check_profile() {
+        let (Ok(dir), Ok(out)) = (std::env::var("OTS_TEST_OWNPROF"), std::env::var("OTS_TAKE_OUT")) else { return };
+        let vfs = Vfs::open(std::path::Path::new(GAME)).unwrap();
+        let mut g = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("7").unwrap();
+        let all = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
+        let one = |u: &TextUnit, k: &str| u.get(k).and_then(|v| v.first()).cloned().unwrap_or_default();
+        let offer_ok = |n: &String| {
+            all.iter().find(|u| &u.name == n).is_some_and(|o| one(o, "trailer_variant") == "trailer.scs_flat_2" && !one(o, "target").trim_matches('"').is_empty())
+        };
+        let (company, slot): (String, usize) = all
+            .iter()
+            .filter(|u| u.kind == "company")
+            .find_map(|c| c.get("job_offer").unwrap_or_default().iter().position(offer_ok).map(|s| (c.name.clone(), s)))
+            .expect("a scs_flat_2 offer");
+        let truck = g.summary().unwrap().truck.expect("a truck pose");
+        // The hitch pose of a single trailer; stock re-seats an attached trailer on the hitch (save-dealer.md 8c).
+        // R * (0, 0, 5.03) is 5.03 x the third column of the rotation matrix.
+        let [w, x, y, z] = truck.rot.map(f64::from);
+        let back = [2.0 * (x * z + w * y) * 5.03, 2.0 * (y * z - w * x) * 5.03, (1.0 - 2.0 * (x * x + y * y)) * 5.03];
+        let trailer_pose = Placement { pos: [truck.pos[0] + back[0], truck.pos[1] + back[1], truck.pos[2] + back[2]], rot: truck.rot };
+        let now = g.game_time().unwrap();
+        let t = TakeIn { company: &company, slot, now, first_job_truck: None, targets: [None, None, None], truck_pose: None, trailer_pose, trailer_attached: true, tank_liters: 800.0, freight_market: true };
+        let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
+        println!("double: {company} slot {slot}, {} trailer units, articulated {}", take.trailer.len(), take.is_articulated);
+        g.take_job(&take).unwrap();
+        let w = std::path::PathBuf::from(out);
+        let _ = std::fs::remove_dir_all(&w);
+        copy_dir(std::path::Path::new(&dir), &w);
+        Profile::open(&w).unwrap().write_game("quicksave", "7", &g, "ots double take", 1796700000).unwrap();
+    }
+
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
         std::fs::create_dir_all(b).unwrap();
         for e in std::fs::read_dir(a).unwrap() {
