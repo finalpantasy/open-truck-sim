@@ -15,6 +15,82 @@ pub const NO_CANCEL_TEXT: &str = "You cannot cancel your first job. Nobody would
 pub const TUTORIAL_LOCK_TEXT: &str = "To access Quick Jobs you need to complete the current tutorial.";
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+static MENU: AtomicBool = AtomicBool::new(false);
+
+/// D R22: J while the first job is open toggles the locked jobs menu; false when nothing is locked.
+pub fn toggle_locked_menu() -> bool {
+    if !open() {
+        return false;
+    }
+    MENU.fetch_xor(true, Ordering::Relaxed);
+    true
+}
+
+pub fn locked_menu_shown() -> bool {
+    open() && MENU.load(Ordering::Relaxed)
+}
+
+/// The menu rows: both job screens are locked until the first delivery (`jobs.company` and `jobs.quick`, first-job.md 1.2).
+pub const LOCKED_ITEMS: [&str; 2] = ["Freight Market", "Quick Jobs"];
+
+/// D R22: the jobs menu, items grey, the tutorial tooltip under them. Drawn while [`locked_menu_shown`].
+pub fn draw_locked_menu(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
+    const PANEL: [u8; 4] = [8, 10, 14, 255];
+    const GREY: [u8; 4] = [0x78, 0x78, 0x78, 255]; // disabled draws grey `787878` (firstjob-complete A 2.4)
+    const TEXT: [u8; 4] = [240, 242, 245, 255];
+    const AMBER: [u8; 4] = [255, 176, 0, 255];
+    let (w, h) = (window.0 as f32, window.1 as f32);
+    if w < 1.0 || h < 1.0 {
+        return;
+    }
+    let u = h / 900.0;
+    let (medium, small) = (o.line_height(1), o.line_height(0));
+    let tip_w = o.text_width(0, TUTORIAL_LOCK_TEXT);
+    let pw = (tip_w + 48.0 * u).max(320.0 * u).round();
+    let ph = (24.0 * u + LOCKED_ITEMS.len() as f32 * (medium + 12.0 * u) + small + 36.0 * u).round();
+    let (x, y) = (((w - pw) * 0.5).round(), ((h - ph) * 0.4).round());
+    o.rect(x, y, pw, ph, PANEL);
+    o.rect(x, y, pw, (5.0 * u).round(), AMBER);
+    let mut ly = y + 20.0 * u;
+    for item in LOCKED_ITEMS {
+        o.text(1, x + 24.0 * u, ly, GREY, item);
+        ly += medium + 12.0 * u;
+    }
+    o.text(0, x + 24.0 * u, ly + 6.0 * u, TEXT, TUTORIAL_LOCK_TEXT);
+}
+
+/// D R2 every step: the event as the game runs it, one [`step`] per frame on the live facts. Once removed or run it never
+/// asks again (it left the list).
+pub struct Watch {
+    base: Facts,
+    done: bool,
+}
+
+impl Watch {
+    pub fn new(base: Facts) -> Self {
+        Self { base, done: false }
+    }
+
+    /// One frame. `job_exists`: a truck job is live now; `deliveries`: deliveries counted since the profile was read.
+    pub fn tick(&mut self, job_exists: bool, deliveries: u64) -> Step {
+        if self.done {
+            return Step::Remove;
+        }
+        let mut f = self.base.clone();
+        f.truck_job |= job_exists;
+        f.transports += deliveries;
+        let s = step(&f);
+        if s != Step::Wait {
+            self.done = true;
+        }
+        s
+    }
+
+    /// The facts the event waits on changed (economy up, HQ or brand set).
+    pub fn set_facts(&mut self, f: Facts) {
+        self.base = f;
+    }
+}
 
 /// The first job is taken and `player.flags` bit 3 is still clear: the 11 refusing sites apply.
 pub fn open() -> bool {
@@ -118,6 +194,28 @@ pub fn placement_ok(truck: [f64; 3], trailer: [f64; 3], yaw_truck: f64, yaw_trai
     (6.7..=9.0).contains(&gap) && d.abs() < 1e-4
 }
 
+/// D 2.9: the load node box is 2.7 m wide, 4.0 m tall and L long along the node forward axis, L = length code + 14 m (code 15 = any
+/// length, drawn as 29 m); length code = (flags >> 4) & 15.
+pub fn node_box_len(flags: u32) -> f64 {
+    match (flags >> 4) & 15 {
+        15 => 29.0,
+        c => f64::from(c) + 14.0,
+    }
+}
+
+/// D 2.9 "our check": the trailer origin within 0.1 m laterally of the node forward axis, 0 to L forward, heading within 0.001 rad.
+/// `node`, `forward` (unit, x z), `origin` and the headings are in the world, x z plane.
+pub fn in_node_box(node: [f64; 2], forward: [f64; 2], origin: [f64; 2], yaw_node: f64, yaw_trailer: f64, flags: u32) -> bool {
+    let (dx, dz) = (origin[0] - node[0], origin[1] - node[1]);
+    let along = dx * forward[0] + dz * forward[1];
+    let lateral = (dx * forward[1] - dz * forward[0]).abs();
+    let mut d = (yaw_trailer - yaw_node).rem_euclid(std::f64::consts::TAU);
+    if d > std::f64::consts::PI {
+        d -= std::f64::consts::TAU;
+    }
+    lateral <= 0.1 && (0.0..=node_box_len(flags)).contains(&along) && d.abs() <= 0.001
+}
+
 /// D R35: the journey-event (detour) timer arms only at level >= `minimal_level` (2, `journey_detour_master.sii`).
 pub fn journey_armed(level: u32, minimal_level: u32) -> bool {
     level >= minimal_level
@@ -177,6 +275,51 @@ mod tests {
         assert_eq!(step(&f), Step::Run);
     }
 
+    /// D R2 every step: waits while not ready, runs on the frame it is ready, then never asks again.
+    #[test]
+    fn watch_checks_every_frame() {
+        let mut f = new_career();
+        f.economy = false;
+        let mut w = Watch::new(f.clone());
+        assert_eq!(w.tick(false, 0), Step::Wait);
+        assert_eq!(w.tick(false, 0), Step::Wait);
+        f.economy = true;
+        w.set_facts(f);
+        assert_eq!(w.tick(false, 0), Step::Run);
+        assert_eq!(w.tick(false, 0), Step::Remove, "the event ran once");
+    }
+
+    /// D R4 every step: a job that appears, or a counted delivery, takes the event off the list for good.
+    #[test]
+    fn watch_removed_by_a_job_or_a_delivery() {
+        let mut w = Watch::new(new_career());
+        assert_eq!(w.tick(true, 0), Step::Remove);
+        assert_eq!(w.tick(false, 0), Step::Remove);
+        assert_eq!(Watch::new(new_career()).tick(false, 1), Step::Remove);
+    }
+
+    /// D R7a: a save loaded with no job and bit 3 clear runs on the first frame; with bit 3 set it never does.
+    #[test]
+    fn watch_on_a_loaded_save() {
+        let load = Facts { career_game: true, economy: true, hq_city: "bakersfield".into(), brand: "kenworth_w900".into(), ..Facts::default() };
+        assert_eq!(Watch::new(load.clone()).tick(false, 0), Step::Run);
+        assert_eq!(Watch::new(Facts { bit3: true, ..load }).tick(false, 0), Step::Remove);
+    }
+
+    /// D R22: J toggles the locked menu only while the first job is open.
+    #[test]
+    fn locked_menu_toggles_only_while_open() {
+        set_open(false);
+        assert!(!toggle_locked_menu());
+        assert!(!locked_menu_shown());
+        set_open(true);
+        assert!(toggle_locked_menu());
+        assert!(locked_menu_shown());
+        assert!(toggle_locked_menu());
+        assert!(!locked_menu_shown());
+        set_open(false);
+    }
+
     /// D R25-R26: the guard order, and the cancel sites.
     #[test]
     fn no_cancel_first_job_guard() {
@@ -204,6 +347,18 @@ mod tests {
         assert!(!placement_ok([0.0, 0.0, 9.5], a, 1.0, 1.0), "too far");
         assert!(!placement_ok([0.0, 0.0, 8.0], a, 1.0, 1.01), "not the same heading");
         assert!(placement_ok([0.0, 0.0, 8.0], a, 0.0, std::f64::consts::TAU), "wraps");
+    }
+
+    /// D 2.9, measured (trailer-parking C1): origin 7.40 m forward, 0.003 m lateral; box length from the flags.
+    #[test]
+    fn node_box() {
+        assert_eq!(node_box_len(0x30), 17.0);
+        assert_eq!(node_box_len(0xf0), 29.0);
+        assert!(in_node_box([0.0, 0.0], [0.0, 1.0], [0.003, 7.4], 0.0, 0.0001, 0x30));
+        assert!(!in_node_box([0.0, 0.0], [0.0, 1.0], [0.3, 7.4], 0.0, 0.0, 0x30), "lateral");
+        assert!(!in_node_box([0.0, 0.0], [0.0, 1.0], [0.0, 18.0], 0.0, 0.0, 0x30), "past L");
+        assert!(!in_node_box([0.0, 0.0], [0.0, 1.0], [0.0, -1.0], 0.0, 0.0, 0x30), "behind");
+        assert!(!in_node_box([0.0, 0.0], [0.0, 1.0], [0.0, 7.4], 0.0, 0.01, 0x30), "heading");
     }
 
     /// D R35: a new career has 0 XP, level 0, so the journey timer stays off; it arms from level 2.

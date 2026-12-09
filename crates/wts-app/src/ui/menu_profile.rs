@@ -104,8 +104,8 @@ const PAGES: [&str; 3] = ["_nameless._.avatar.selection", "_nameless._.additiona
 const FACE_LEFT: f32 = 61.0;
 const FACE_TOP: f32 = 653.0;
 const FACE_SIZE: f32 = 170.0;
-const FACE_STEP: f32 = 190.0;
-const FACE_COLUMNS: usize = 7;
+/// B R8: used only when the layout files cannot be read (the stock layout gives these numbers).
+const FACE_GAP: f32 = 4.0;
 const FACE_ROWS: usize = 3;
 /// The face on the profile card of the settings page.
 const CARD_FACE: [f32; 3] = [635.0, 544.0, 170.0];
@@ -140,6 +140,13 @@ pub struct Wizard {
     brands: Vec<(String, usize)>,
     brand_open: bool,
     fade: prefs::Fade,
+    /// B R8: columns and tile pitch of the face strip, from the layout files.
+    columns: usize,
+    face_step: f32,
+    vfs: std::sync::Arc<Vfs>,
+    /// R58: the description rows of the shown truck (the 8 values of widget 110) and which truck they are for.
+    rows_for: String,
+    last_tick: Option<std::time::Instant>,
     /// R7: the Steam Cloud box (2201), checked at the start.
     cloud: bool,
     /// R12: the maps of the install (`/map/*.mbd`), `usa.mbd` selected.
@@ -197,7 +204,7 @@ impl Wizard {
         cities.sort();
         // The 19 trucks of Truck Preference are the files of `/def/vehicle/truck_desktop/` (spec 4.3).
         let (files, _) = vfs.list("/def/vehicle/truck_desktop");
-        let trucks: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).map(str::to_string).collect();
+        let trucks: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).filter(|t| info::package_available(vfs, t)).map(str::to_string).collect();
         // R41, R53, R54: the list sorted by brand key then value, the main list apart from the extra group.
         let sorted = prefs::sort(trucks.iter().map(|t| (t.clone(), truck_value(vfs, t))).collect());
         let (main_trucks, extra_trucks) = prefs::split(sorted);
@@ -215,6 +222,7 @@ impl Wizard {
             truck.show(711 + i as i32, false);
         }
         let faces = Faces::load(vfs, o, r);
+        let (face_columns, face_step) = info::face_grid(vfs);
 
         // Every add above re-sorts the items, so the indices are taken last.
         let page_items: Vec<(usize, usize)> = create
@@ -249,6 +257,11 @@ impl Wizard {
             brands,
             brand_open: false,
             fade: prefs::Fade::open(),
+            columns: face_columns,
+            face_step,
+            vfs: vfs.clone(),
+            rows_for: String::new(),
+            last_tick: None,
             cloud: true,
             maps,
             prefilled: false,
@@ -361,7 +374,7 @@ impl Wizard {
 
     pub fn wheel(&mut self, rows: i32) {
         if self.step == Step::Driver {
-            let last = self.strip.len().div_ceil(FACE_COLUMNS).saturating_sub(FACE_ROWS);
+            let last = self.strip.len().div_ceil(self.columns).saturating_sub(FACE_ROWS);
             self.scroll = (self.scroll as i32 + rows).clamp(0, last as i32) as usize;
         }
     }
@@ -376,7 +389,11 @@ impl Wizard {
                     self.hq_map.choose(&t);
                 }
             }
-            Step::Truck => self.truck_at = step(self.truck_at, self.trucks.len()),
+            Step::Truck if self.fade.idle() => {
+                self.truck_at = step(self.truck_at, self.trucks.len());
+                self.fade.change();
+            }
+            Step::Truck => {}
             _ => {}
         }
         self.sync();
@@ -392,7 +409,11 @@ impl Wizard {
 
     /// Per frame on the HQ page: the map's drag (design units), hover and the first random pick.
     pub fn tick(&mut self, at: [f32; 2], drag: [f32; 2]) {
-        self.fade.step(true); // R55: no 3D model yet, so it is loaded at once
+        if self.step == Step::Truck {
+            let now = std::time::Instant::now();
+            let dt = self.last_tick.replace(now).map_or(0, |t| now.duration_since(t).as_micros() as i64);
+            self.fade.step(dt, true); // R55: no 3D model yet, so it is loaded at once
+        }
         if self.step == Step::Hq
             && let Some(t) = self.hq_map.tick(at, drag)
         {
@@ -420,9 +441,9 @@ impl Wizard {
             return false;
         }
         for row in 0..FACE_ROWS {
-            for col in 0..FACE_COLUMNS {
-                let (x, y) = (FACE_LEFT + col as f32 * FACE_STEP, FACE_TOP - row as f32 * FACE_STEP);
-                let index = (self.scroll + row) * FACE_COLUMNS + col;
+            for col in 0..self.columns {
+                let (x, y) = (FACE_LEFT + col as f32 * self.face_step, FACE_TOP - row as f32 * self.face_step);
+                let index = (self.scroll + row) * self.columns + col;
                 if at[0] >= x && at[0] < x + FACE_SIZE && at[1] <= y && at[1] > y - FACE_SIZE && index < self.strip.len() {
                     self.choices.face = Some(self.faces.ids[self.strip[index]]);
                     return true;
@@ -441,11 +462,11 @@ impl Wizard {
                 let on = if self.choices.male { [610.0, 715.0] } else { [725.0, 830.0] };
                 frame(o, fit.rect([on[0], on[1], 700.0, 665.0]), t, [255, 168, 0, 255]);
                 for row in 0..FACE_ROWS {
-                    for col in 0..FACE_COLUMNS {
-                        let index = (self.scroll + row) * FACE_COLUMNS + col;
+                    for col in 0..self.columns {
+                        let index = (self.scroll + row) * self.columns + col;
                         let Some(&pos) = self.strip.get(index) else { return };
                         let id = self.faces.ids[pos];
-                        let (x, y) = (FACE_LEFT + col as f32 * FACE_STEP, FACE_TOP - row as f32 * FACE_STEP);
+                        let (x, y) = (FACE_LEFT + col as f32 * self.face_step, FACE_TOP - row as f32 * self.face_step);
                         let rect = fit.rect([x, x + FACE_SIZE, y, y - FACE_SIZE]);
                         o.rect(rect[0], rect[1], rect[2], rect[3], [58, 58, 58, 255]);
                         self.faces.draw(o, pos, rect);
@@ -479,14 +500,13 @@ impl Wizard {
 
     fn sync(&mut self) {
         let city = self.cities.get(self.city).map(|c| self.locale.get(c).map_or_else(|| title_case(c), str::to_string)).unwrap_or_default();
-        let truck = self.trucks.get(self.truck_at).map(|t| title_case(t)).unwrap_or_default();
         self.choices.hq_city = self.cities.get(self.city).cloned().unwrap_or_default();
         self.choices.truck = self.trucks.get(self.truck_at).cloned().unwrap_or_default();
         let name = if self.choices.name.is_empty() { self.text("enter_name_default", "Type...") } else { format!("{}_", self.choices.name) };
         self.create.set_label(NAME_TEXT, &name);
         self.create.set_label(CARD_NAME, &self.choices.name);
         self.hq.set_label(HQ_TEXT, &city);
-        self.truck.set_label(TRUCK_TEXT, &truck);
+        self.sync_truck_rows();
         let brand = self.trucks.get(self.truck_at).map(|t| t.split('_').next().unwrap_or("")).unwrap_or("");
         self.truck.set_label(TRUCK_BRAND, &title_case(brand));
         let (yes_no, text, title) = match self.step {
@@ -499,6 +519,18 @@ impl Wizard {
         self.boxes.show(YES, yes_no);
         self.boxes.show(NO, yes_no);
         self.boxes.show(OK, !yes_no);
+    }
+
+    /// R58: the eight description rows (widget 110) of the shown truck, read from its accessory files.
+    fn sync_truck_rows(&mut self) {
+        let Some(stem) = self.trucks.get(self.truck_at).cloned() else { return };
+        if self.rows_for == stem {
+            return;
+        }
+        let gallon = self.created.as_ref().and_then(|p| p.cvar("g_gallon")).and_then(|v| v.parse().ok()).unwrap_or(1);
+        let rows = info::rows(&self.vfs, &self.locale, &stem, gallon);
+        self.truck.set_args(TRUCK_TEXT, &rows.iter().map(String::as_str).collect::<Vec<_>>());
+        self.rows_for = stem;
     }
 
     /// R44: 610 opens the brand list, 710 and the jumps close it.
@@ -517,6 +549,7 @@ impl Wizard {
         let drawn = self.rng.index(self.main_trucks.len());
         (self.trucks, self.truck_at) = prefs::shown(&self.main_trucks, &self.extra_trucks, drawn);
         self.fade = prefs::Fade::open();
+        self.last_tick = None;
         self.brands = prefs::brands(&self.trucks);
         for (i, b) in self.brands.clone().iter().enumerate() {
             self.truck.set_label(711 + i as i32, &title_case(&b.0));
@@ -664,7 +697,7 @@ impl Wizard {
             }
             (Step::Truck, TRUCK_LEFT) => self.arrow(-1),
             (Step::Truck, TRUCK_RIGHT) => self.arrow(1),
-            (Step::Truck, TRUCK_RANDOM) if self.brand_open => {}
+            (Step::Truck, TRUCK_RANDOM) if self.brand_open || !self.fade.idle() => {}
             (Step::Truck, TRUCK_RANDOM) => {
                 // R44: redraw (R42) until the index differs from the current truck.
                 let n = self.main_trucks.len();
@@ -683,13 +716,13 @@ impl Wizard {
             (Step::Truck, b) if (711..711 + self.brands.len() as i32).contains(&b) => {
                 // R44: jump to the brand's first truck; no-op on the current brand.
                 let first = self.brands[(b - 711) as usize].1;
-                if first != self.truck_at {
+                if first != self.truck_at && self.fade.idle() {
                     self.truck_at = first;
                     self.fade.change();
                 }
                 self.brand_list(false);
             }
-            (Step::Truck, TRUCK_CONFIRM) => self.go(Step::Ready),
+            (Step::Truck, TRUCK_CONFIRM) if self.fade.idle() => self.go(Step::Ready),
             (Step::Ready, YES) => {
                 // Confirming Truck Preference stores the brand in the profile (new-game.md 4.3).
                 if let Some(p) = &self.created
@@ -828,31 +861,54 @@ pub mod prefs {
         if n == 0 { 0 } else { (index as i32 + dir).rem_euclid(n as i32) as usize }
     }
 
+    /// R55: each fade lasts 0.3 s; the wait lasts at least 0.4 s and then until the model is loaded.
+    pub const FADE_US: i64 = 300_000;
+    pub const WAIT_US: i64 = 400_000;
+
     /// R55: the fade state machine. 0 idle, 1 fading out, 2 waiting for the model then fading in, 3 fading in.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct Fade(pub u8);
+    pub struct Fade {
+        pub state: u8,
+        timer: i64,
+    }
 
     impl Fade {
         /// Opening starts in state 2.
         pub fn open() -> Fade {
-            Fade(2)
+            Fade { state: 2, timer: 0 }
         }
         /// Every model change fades out first.
         pub fn change(&mut self) {
-            self.0 = 1;
+            *self = Fade { state: 1, timer: 0 };
         }
-        /// One update: out -> (swap at alpha 0) wait -> in -> idle. `loaded`: the new model is ready.
-        pub fn step(&mut self, loaded: bool) {
-            self.0 = match self.0 {
-                1 => 2,
-                2 if loaded => 3,
-                3 => 0,
+        /// One update of `dt` microseconds: out -> (swap at alpha 0) wait -> in -> idle. `loaded`: the model is ready.
+        pub fn step(&mut self, dt: i64, loaded: bool) {
+            self.timer += dt;
+            let next = match self.state {
+                1 if self.timer >= FADE_US => 2,
+                2 if self.timer >= WAIT_US && loaded => 3,
+                3 if self.timer >= FADE_US => 0,
                 s => s,
             };
+            if next != self.state {
+                self.state = next;
+                self.timer = 0;
+            }
+        }
+        #[allow(dead_code)] // drawn once a 3D model view exists (R55)
+        /// The alpha of the black fader (widget 500): the timer progress, clamped to [0, 1].
+        pub fn alpha(self) -> f32 {
+            let p = (self.timer as f32 / FADE_US as f32).clamp(0.0, 1.0);
+            match self.state {
+                1 => p,
+                2 => 1.0,
+                3 => 1.0 - p,
+                _ => 0.0,
+            }
         }
         /// Arrows, Random and Confirm work only when idle.
         pub fn idle(self) -> bool {
-            self.0 == 0
+            self.state == 0
         }
     }
 
@@ -903,16 +959,25 @@ pub mod prefs {
         }
 
         #[test]
-        fn fade_gates_until_the_model_is_in() {
+        fn fade_runs_0_3_s_out_0_4_s_wait_0_3_s_in() {
             let mut f = Fade::open();
-            assert!(!f.idle());
-            f.step(false);
-            assert_eq!(f.0, 2);
-            f.step(true);
-            f.step(true);
+            assert_eq!((f.state, f.alpha()), (2, 1.0));
+            f.step(399_999, true);
+            assert_eq!(f.state, 2, "the wait lasts at least 0.4 s");
+            f.step(1, false);
+            assert_eq!(f.state, 2, "and until the model is loaded");
+            f.step(0, true);
+            assert_eq!(f.state, 3);
+            f.step(150_000, true);
+            assert!((f.alpha() - 0.5).abs() < 1e-6);
+            f.step(150_000, true);
             assert!(f.idle());
             f.change();
-            assert!(!f.idle());
+            assert_eq!(f.state, 1);
+            f.step(299_999, true);
+            assert_eq!(f.state, 1);
+            f.step(1, true);
+            assert_eq!(f.state, 2);
         }
     }
 }
@@ -970,5 +1035,181 @@ mod tests {
     fn gender_formula() {
         assert_eq!(40000u32 * 1 >> 15, 1); // rand 20000 -> female
         assert_eq!(32766u32 >> 15, 0);
+    }
+}
+
+/// Layout and data numbers read from the game files: the face strip grid (R8), the truck package filter (R54)
+/// and the description rows of Truck Preference (R58).
+pub mod info {
+    use super::{FACE_GAP, Vfs};
+    use crate::ui::screen::Locale;
+
+    /// R8: columns = floor((strip width + gap) / (tile width + gap)).
+    pub fn columns(strip_width: f32, gap: f32, tile_width: f32) -> usize {
+        (((strip_width + gap) / (tile_width + gap)).floor() as usize).max(1)
+    }
+
+    fn number(block: &str, key: &str) -> Option<f32> {
+        block.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
+    }
+
+    /// The columns and the tile pitch of the face strip: the width of portal 1300 of `profile_create.sii` and the
+    /// width of the template `btn.profile.avatar` (the stock layout gives 1326 and 186, so 7 columns).
+    pub fn face_grid(vfs: &Vfs) -> (usize, f32) {
+        let read = |p: &str| vfs.read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let layout = read("/ui/profile_create.sii");
+        let strip = layout.split("\n}").find(|b| b.contains("\n id: 1300\n")).and_then(|b| Some(number(b, "coords_r")? - number(b, "coords_l")?));
+        let template = read("/ui/template/button.sii");
+        let tile = template.split_once("btn.profile.avatar").and_then(|(_, rest)| number(rest.split("\n}").next()?, "width"));
+        match (strip, tile) {
+            (Some(s), Some(t)) => (columns(s, FACE_GAP, t), t + FACE_GAP),
+            _ => (7, 190.0),
+        }
+    }
+
+    /// R54: the package a truck file lives in: `dlc_<file name>.scs`, the International files spelled
+    /// `international_*` in the package name.
+    pub fn package_name(stem: &str) -> String {
+        format!("dlc_{}.scs", stem.replacen("intnational", "international", 1))
+    }
+
+    /// R54: a truck is listed exactly when its own package is mounted; there is no brand rule. (A truck file that
+    /// sits in a base archive or a mounted folder counts as available.)
+    pub fn package_available(vfs: &Vfs, stem: &str) -> bool {
+        let want = package_name(stem);
+        if vfs.archive_names().iter().any(|a| a.eq_ignore_ascii_case(&want)) {
+            return true;
+        }
+        vfs.archive_of(&format!("/def/vehicle/truck_desktop/{stem}.sii")).is_some_and(|a| !a.to_ascii_lowercase().starts_with("dlc_"))
+    }
+
+    /// R58: the fuel tank text: litres `n` by `g_gallon` (1 US, 2 imperial, else litres), truncated to an integer.
+    pub fn tank_value(litres: f64, gallon: u32) -> (i64, &'static str) {
+        match gallon {
+            1 => ((litres * 0.264_172_05) as i64, "@@gal@@"),
+            2 => ((litres * 0.219_969_15) as i64, "@@gal@@"),
+            _ => (litres as i64, "@@unit_l@@"),
+        }
+    }
+
+    pub fn tank_text(litres: f64, gallon: u32, locale: &Locale) -> String {
+        let (n, unit) = tank_value(litres, gallon);
+        locale.expand(&format!("{n} {unit}"))
+    }
+
+    /// The `data_path` of each accessory unit of a `truck_desktop` file, by class (the unit name after the dot).
+    fn accessories(text: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut class = String::new();
+        for l in text.lines() {
+            let l = l.trim();
+            if let Some((head, name)) = l.split_once(" : .") {
+                if head.starts_with("vehicle") {
+                    class = name.trim_end_matches('{').trim().to_string();
+                }
+            } else if let Some(p) = l.strip_prefix("data_path:") {
+                out.push((class.clone(), p.trim().trim_matches('"').to_string()));
+            }
+        }
+        out
+    }
+
+    /// `@@key@@` of the accessory strings (`/locale/en_us/accessories.sui`, which the shared locale does not load).
+    fn accessory_text(vfs: &Vfs, s: &str) -> String {
+        let Ok(bytes) = vfs.read("locale/en_us/accessories.sui") else { return s.to_string() };
+        let text = String::from_utf8_lossy(&bytes);
+        let quoted = |l: &str, k: &str| Some(l.trim().strip_prefix(k)?.strip_prefix(':')?.trim().trim_matches('"').to_string());
+        let (mut keys, mut vals) = (Vec::new(), Vec::new());
+        for l in text.lines() {
+            if let Some(k) = quoted(l, "key[]") {
+                keys.push(k);
+            } else if let Some(v) = quoted(l, "val[]") {
+                vals.push(v);
+            }
+        }
+        let mut out = s.to_string();
+        for (k, v) in keys.iter().zip(vals.iter()) {
+            let tag = format!("@@{k}@@");
+            let v = &v.replace("\\\"", "\"");
+            if out.contains(&tag) {
+                out = out.replace(&tag, v);
+            }
+        }
+        out
+    }
+
+    fn value(text: &str, key: &str) -> Option<String> {
+        text.lines().find_map(|l| Some(l.trim().strip_prefix(key)?.strip_prefix(':')?.split('#').next()?.trim().trim_matches('"').to_string()))
+    }
+
+    fn list(text: &str, key: &str) -> Vec<String> {
+        let k = format!("{key}[]");
+        text.lines().filter_map(|l| Some(l.trim().strip_prefix(&k)?.strip_prefix(':')?.trim().trim_matches('"').to_string())).collect()
+    }
+
+    /// R58: the eight values `%0`..`%7` of widget 110, from the accessory files the unit names. Every stock screen
+    /// measured shows Left-hand (the file field behind the steering side was not identified).
+    pub fn rows(vfs: &Vfs, locale: &Locale, stem: &str, gallon: u32) -> Vec<String> {
+        let Ok(bytes) = vfs.read(&format!("def/vehicle/truck_desktop/{stem}.sii")) else { return vec![String::new(); 8] };
+        let files: Vec<(String, String)> = accessories(&String::from_utf8_lossy(&bytes))
+            .into_iter()
+            .filter_map(|(c, p)| Some((c, String::from_utf8_lossy(&vfs.read(p.trim_start_matches('/')).ok()?).into_owned())))
+            .collect();
+        let of = |class: &str| files.iter().find(|(c, _)| c == class).map(|(_, t)| t.as_str()).unwrap_or("");
+        let nth = |v: Vec<String>, i: usize| v.get(i).cloned().unwrap_or_default();
+        let engine = of("engine");
+        let torque = [nth(list(engine, "info"), 1), nth(list(engine, "info"), 2)].join(" / ");
+        // The chassis tank_size, replaced by the sum of fuel_tank_size over the fuel-tank accessories when that is > 0.
+        let mut litres: f64 = value(of("chassis"), "tank_size").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let sum: f64 = files.iter().filter_map(|(_, t)| value(t, "fuel_tank_size")?.parse::<f64>().ok()).sum();
+        if sum > 0.0 {
+            litres = sum;
+        }
+        vec![
+            nth(list(of("data"), "info"), 1),
+            nth(list(of("chassis"), "info"), 0),
+            value(of("cabin"), "name").unwrap_or_default(),
+            "@@td_info_steering_left@@".to_string(),
+            nth(list(engine, "info"), 0),
+            torque,
+            value(of("transmission"), "name").unwrap_or_default(),
+            tank_text(litres, gallon, locale),
+        ]
+        .into_iter()
+        .map(|s| locale.expand(&accessory_text(vfs, &s)))
+        .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn face_columns_follow_the_layout_widths() {
+            assert_eq!(columns(1326.0, 4.0, 186.0), 7); // floor(1330 / 190)
+            assert_eq!(columns(1326.0, 4.0, 200.0), 6);
+            assert_eq!(columns(10.0, 4.0, 186.0), 1);
+        }
+
+        #[test]
+        fn tank_1041_litres_is_275_gal() {
+            assert_eq!(tank_value(1041.0, 1).0, 275);
+            assert_eq!(tank_value(1041.0, 0).0, 1041);
+            assert_eq!(tank_value(1041.0, 2).0, 228);
+        }
+
+        #[test]
+        fn packages_are_per_truck() {
+            assert_eq!(package_name("kenworth_w900"), "dlc_kenworth_w900.scs");
+            assert_eq!(package_name("intnational_lonestar"), "dlc_international_lonestar.scs");
+        }
+
+        #[test]
+        fn accessory_classes_and_fields_parse() {
+            let t = "SiiNunit\n{\nvehicle : .truck\n{\n\taccessories[]: .data\n}\n\nvehicle_accessory : .data {\n\tdata_path: \"/def/a/data.sii\"\n}\n\nvehicle_addon_accessory : .tank {\n\tdata_path: \"/def/a/tank.sii\"\n}\n}\n";
+            assert_eq!(accessories(t), vec![("data".to_string(), "/def/a/data.sii".to_string()), ("tank".to_string(), "/def/a/tank.sii".to_string())]);
+            assert_eq!(value("\tfuel_tank_size: 1041.0\n", "fuel_tank_size").as_deref(), Some("1041.0"));
+            assert_eq!(list("\tinfo[]: \"a\"\n\tinfo[]: \"b\"\n", "info"), vec!["a", "b"]);
+        }
     }
 }

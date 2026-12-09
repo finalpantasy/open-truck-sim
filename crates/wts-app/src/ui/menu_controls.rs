@@ -57,6 +57,18 @@ const HIDDEN: [&str; 6] = [
     "_nameless._.controller.api.selection",
 ];
 
+/// R31: the stock default layout name.
+const DEFAULT_LAYOUT: &str = "splitter";
+
+/// R25: page 40000 buttons to the layout names.
+fn layout_name(id: i32) -> &'static str {
+    match id {
+        LAYOUT_RANGE => "range",
+        LAYOUT_RANGE_SPLITTER => "range_splitter",
+        _ => DEFAULT_LAYOUT,
+    }
+}
+
 /// R26, R28: the page a method button or the gearbox choice leads to (a keyboard career: method, gearbox, summary).
 #[cfg_attr(not(test), allow(dead_code))]
 fn page_after(page: Page, id: i32) -> Option<Page> {
@@ -94,6 +106,7 @@ pub struct Controls {
     asking: bool,
     mode: u32,
     gearbox: u32,
+    layout: &'static str,
     locale: Locale,
 }
 
@@ -105,7 +118,7 @@ impl Controls {
         boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
-        let mut c = Controls { screen, boxes, page: Page::Method, asking: false, mode: MODE_KEYBOARD, gearbox: 3, locale };
+        let mut c = Controls { screen, boxes, page: Page::Method, asking: false, mode: MODE_KEYBOARD, gearbox: 3, layout: DEFAULT_LAYOUT, locale };
         c.begin();
         Ok(c)
     }
@@ -115,7 +128,13 @@ impl Controls {
         self.asking = false;
         self.mode = MODE_KEYBOARD;
         self.gearbox = 3;
+        self.layout = DEFAULT_LAYOUT;
         self.show(Page::Method);
+    }
+
+    /// R31: the H-shifter layout name Apply writes.
+    pub fn layout(&self) -> &str {
+        if self.gearbox == 2 { self.layout } else { DEFAULT_LAYOUT }
     }
 
     pub fn screen(&self) -> &Screen {
@@ -205,7 +224,10 @@ impl Controls {
                 self.gearbox = 2;
                 self.show(Page::Layout);
             }
-            (Page::Layout, LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER) => self.show(Page::Done),
+            (Page::Layout, id @ (LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER)) => {
+                self.layout = layout_name(id);
+                self.show(Page::Done);
+            }
             (Page::Done, FINISH | ADVANCED) => return self.finish(),
             (_, BACK) => match self.page {
                 Page::Done if self.mode == MODE_CONTROLLER => self.show(Page::Gearbox),

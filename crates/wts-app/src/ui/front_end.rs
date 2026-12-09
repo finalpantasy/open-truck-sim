@@ -490,7 +490,7 @@ impl FrontEnd {
                         self.log.push(format!("settings not saved: {e}"));
                     }
                     if let Some(p) = &self.current {
-                        if let Err(e) = p.set_input_configured() {
+                        if let Err(e) = p.apply_input(gearbox, self.controls.layout()) {
                             self.log.push(format!("input flag not saved: {e}"));
                         }
                     }
