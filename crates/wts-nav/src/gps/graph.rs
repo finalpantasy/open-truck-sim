@@ -451,10 +451,68 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
         first[i + 1] += first[i];
     }
     let node_by_uid = nodes.iter().enumerate().map(|(i, n)| ((n.uid, n.vnode), i as u32)).collect();
-    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: p, map_nodes, side_misses, snap: Default::default(), exits: HashMap::new() };
+    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: p, map_nodes, side_misses, snap: Default::default(), exits: HashMap::new(), navs: HashMap::new(), sides: Vec::new() };
     g.exits = raw_exits(raw, defs, &g);
+    g.navs = raw_navs(raw, defs, &g);
+    g.sides = road_sides(raw, defs, &g);
     g.snap = super::snap::Index::build(&g);
     g
+}
+
+/// Lane sides of every road item (7.8 step 2c), parallel to the items.
+fn road_sides(raw: &Raw, defs: &Defs, g: &GpsGraph) -> Vec<Option<super::RoadSides>> {
+    g.items
+        .iter()
+        .map(|it| {
+            if it.kind != ikind::ROAD {
+                return None;
+            }
+            let r = &raw.roads[it.raw as usize];
+            let look = defs.looks.get(&r.look)?;
+            let vars = ItemVariants { rvar: r.rvar, lvar: r.lvar, rtv: r.rtv, ltv: r.ltv };
+            let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
+            Some(super::RoadSides { left_hand, fwd_lanes: !side_lanes(look, vars, !left_hand).is_empty(), back_lanes: !side_lanes(look, vars, left_hand).is_empty() })
+        })
+        .collect()
+}
+
+/// The navigation curves of every kept prefab in world space with their target navigation nodes (7.8 step 3): the
+/// curve's own vnode (the nav node of type 1 that indexes it), else the map node of the descriptor node the curve runs into.
+fn raw_navs(raw: &Raw, defs: &Defs, g: &GpsGraph) -> HashMap<u64, Vec<super::GeoCurve>> {
+    let raw_node: HashMap<u64, usize> = raw.nodes.iter().enumerate().rev().map(|(i, n)| (n.uid, i)).collect();
+    let mut out = HashMap::new();
+    for it in g.items.iter().filter(|it| it.kind == ikind::PREFAB) {
+        let p = &raw.prefabs[it.raw as usize];
+        let Some(def) = defs.prefabs.get(&p.model) else { continue };
+        let Some(&r0) = p.nodes.first().and_then(|u| raw_node.get(u)) else { continue };
+        let n = def.nodes.len();
+        if n == 0 || def.curves.is_empty() {
+            continue;
+        }
+        let origin = usize::from(p.origin) % n;
+        let (rot, at) = placement(def.nodes[origin], raw.nodes[r0].pos, raw.nodes[r0].rot);
+        let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let vote: f64 = def.curves.iter().map(|c| dot(qrot(q64(c.start_rot), raw_build::FORWARD), sub(c.end.map(f64::from), c.start.map(f64::from)))).sum();
+        let facing = if vote < 0.0 { -1.0 } else { 1.0 };
+        let curves = def
+            .curves
+            .iter()
+            .enumerate()
+            .map(|(ci, c)| {
+                let (p0, p1) = (add(at, qrot(rot, c.start.map(f64::from))), add(at, qrot(rot, c.end.map(f64::from))));
+                let dir = |q: [f32; 4]| qrot(rot, qrot(q64(q), raw_build::FORWARD.map(|v| v * facing)));
+                let vnode = def.nav.iter().position(|nn| nn.kind != 0 && usize::from(nn.index) == ci).and_then(|vi| g.node_by_uid.get(&(p.uid, vi as u16)).copied());
+                let map = || {
+                    let ni = def.outputs.iter().position(|o| o.contains(&(ci as u32)))?;
+                    let uid = p.nodes.get((ni + n - origin) % n)?;
+                    g.node_by_uid.get(&(*uid, u16::MAX)).copied()
+                };
+                super::GeoCurve { p0, p1, d0: dir(c.start_rot), d1: dir(c.end_rot), target: vnode.or_else(map).unwrap_or(NONE) }
+            })
+            .collect();
+        out.insert(p.uid, curves);
+    }
+    out
 }
 
 /// Prefab exit points (map points with nav flag 0x400) in world space, per prefab uid.
@@ -503,7 +561,7 @@ mod tests {
 
     #[test]
     fn s12_3_chain_events_or_over_curves() {
-        let c = |flags, semaphore, stop| load::Curve { end: [0.0; 3], flags, semaphore, stop };
+        let c = |flags, semaphore, stop| load::Curve { start: [0.0; 3], end: [0.0; 3], start_rot: [1.0, 0.0, 0.0, 0.0], end_rot: [1.0, 0.0, 0.0, 0.0], flags, semaphore, stop };
         let curves = vec![c(CURVE_RIGHT_BLINKER, -1, false), c(0, 2, false), c(CURVE_LEFT_BLINKER, -1, true)];
         assert_eq!(chain_events(&curves, &[0], 0), flag::OWN_TURN);
         assert_eq!(chain_events(&curves, &[1], 0), 0, "semaphore needs prefab bit 19");
