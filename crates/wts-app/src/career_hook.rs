@@ -32,6 +32,8 @@ use wts_render::overlay::Overlay;
 use wts_render::Renderer;
 use wts_world::map::{self, MapIndex};
 
+use crate::ui::menu_desktop::{self, Desktop};
+use crate::ui::menu_quick_job;
 use crate::ui::menu_branding::{self, Branding};
 use crate::ui::menu_garage_intro::{self, GarageIntro, Shot};
 use crate::ui::menu_results::{self, Action, Results, View};
@@ -46,6 +48,12 @@ static INPUT: Mutex<Input> = Mutex::new(Input { cursor: [0.0; 2], click: false, 
 /// The HQ garage item's node: map position and rotation (scalar first), once the lookup is done.
 static GARAGE: Mutex<Option<Option<([f64; 3], [f32; 4])>>> = Mutex::new(None);
 static SHOT: Mutex<Option<String>> = Mutex::new(None);
+/// The HQ city's name, set once by `--career` (the job menu lists its companies).
+static HQ: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+/// The player has a vehicle to drive (a taken job's company truck): Drive and Escape on the desktop go back to the cab.
+static VEHICLE: AtomicBool = AtomicBool::new(false);
+/// The desktop is asked for in the world (Escape, play.rs).
+static WANT_DESKTOP: AtomicBool = AtomicBool::new(false);
 
 struct Input {
     cursor: [f32; 2],
@@ -71,6 +79,8 @@ enum Phase {
     Branding(Box<Branding>),
     Loading,
     Intro(Box<GarageIntro>),
+    /// The career desktop (`ui/menu_desktop.rs`, spec desktop-jobs-complete.md 2).
+    Desktop(Box<Desktop>),
     Done,
 }
 
@@ -89,6 +99,7 @@ struct Flow {
     /// The job card while driving (the delivery clears it before the results screen opens).
     card: Option<crate::ui::route::JobCard>,
     card_gen: u64,
+    level: u32,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
@@ -107,12 +118,28 @@ pub fn take(args: &mut Vec<String>) {
         AUTO.store(true, Ordering::Relaxed);
     }
     let Some(hq) = hq else { return };
+    let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0 };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0 };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
+}
+
+/// The `--career` HQ city (a site city token), for the job menu.
+pub fn hq_city() -> Option<&'static str> {
+    HQ.get().copied()
+}
+
+/// `--career` is on: the job menu exists after the first delivery too (play.rs).
+pub fn wants() -> bool {
+    WANT.load(Ordering::Relaxed)
+}
+
+/// Escape in the world opens the desktop (spec R12): asked here, opened on the next frame.
+pub fn open_desktop() {
+    WANT_DESKTOP.store(true, Ordering::Relaxed);
 }
 
 /// A screen of the flow is up: the driving keys do not reach the truck.
@@ -346,6 +373,8 @@ fn go(f: &mut Flow, phase: Phase) {
 /// logo, else straight to the garage intro.
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
     f.flags = f.access.continue_results(f.flags);
+    f.level = levels.1;
+    crate::first_gate::set_open(false); // bit 3 is set: the first job is past, taking another offer is allowed (D R25)
     // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
     // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).
     let next = menu_results::next_screen(levels.0, levels.1, 0, 1, router(f));
@@ -381,6 +410,12 @@ fn branding_done(f: &mut Flow, name: &str, logo: &str) {
     go(f, Phase::Loading);
 }
 
+fn new_desktop(f: &Flow, first: bool) -> Desktop {
+    let top = format!("{} / Level {}", profile_name(f), f.level);
+    let bit3 = f.flags & access::FLAG_FIRST_JOB_PAST != 0;
+    Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top)
+}
+
 fn intro_done(f: &mut Flow) {
     // R29 phase 1: bit 5, the two managers unlocked.
     f.flags |= newgame::FLAG_BRANDING_DONE;
@@ -388,8 +423,51 @@ fn intro_done(f: &mut Flow) {
     let open = !f.access.saved().iter().any(|s| s == "screen.garageman" || s == "screen.driverman");
     // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
     f.flags |= newgame::FLAG_AFTER_INTRO;
-    println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; home screen (screen.index) not built", f.flags);
-    go(f, Phase::Done);
+    println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; the career desktop opens", f.flags);
+    let d = new_desktop(f, true);
+    go(f, Phase::Desktop(Box::new(d)));
+}
+
+/// `--career-auto` on the desktop: pictures of the desktop, the Jobs panel and the Quick Job list, row 1 selected, then Take Job.
+fn desktop_script(d: &mut Desktop, t: f64, step: u32, next: &mut u32, out: menu_desktop::Out) -> menu_desktop::Out {
+    match step {
+        0 if t > 1.5 => {
+            ask_shot("career-10-desktop.png");
+            *next = 1;
+        }
+        1 if t > 2.5 => {
+            d.dismiss_box();
+            d.open_category("jobs");
+            *next = 2;
+        }
+        2 if t > 3.5 => {
+            ask_shot("career-11-jobs.png");
+            *next = 3;
+        }
+        3 if t > 4.5 => {
+            d.open_quick_job();
+            *next = 4;
+        }
+        4 if !d.quick.offers().is_empty() || t > 150.0 => {
+            ask_shot("career-12-quickjob.png");
+            *next = 5;
+        }
+        5 => {
+            d.quick.select(0);
+            *next = 6;
+        }
+        6 => {
+            ask_shot("career-13-row.png");
+            *next = 7;
+        }
+        7 => {
+            println!("career: desktop script: Take Job on row 1");
+            *next = 8;
+            return d.take_selected();
+        }
+        _ => {}
+    }
+    out
 }
 
 /// One frame: opens, draws and drives the flow's screens. `streamed`: the world around the camera is drawn.
@@ -411,6 +489,10 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
     {
         go(f, p);
         ask_shot("career-1-results.png");
+    }
+    if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
+        let d = new_desktop(f, false);
+        go(f, Phase::Desktop(Box::new(d)));
     }
     let (cursor, click, keys, text) = {
         let Ok(mut i) = INPUT.lock() else { return };
@@ -496,6 +578,39 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                 };
             }
         }
+        Phase::Desktop(d) => {
+            let input = menu_desktop::Input { cursor, click, escape: keys.contains(&KeyCode::Escape), enter };
+            let mut out = d.frame(o, window, input);
+            if auto {
+                out = desktop_script(d, t, step, &mut next_step, out);
+            }
+            if let Some(ok) = menu_quick_job::take_answer() {
+                if ok {
+                    VEHICLE.store(true, Ordering::Relaxed);
+                }
+                println!("career: desktop: Quick Job take answered {ok}");
+                if auto && !ok && (8..13).contains(&step) {
+                    // The scripted run: the stock refusal (a vehicle in the trailer box) leaves the offer listed; try the next row.
+                    d.dismiss_box();
+                    d.quick.select((step - 7) as usize);
+                    next_step = step + 1;
+                    out = d.take_selected();
+                } else {
+                    out = d.taken(ok);
+                }
+            }
+            match out {
+                menu_desktop::Out::None => {}
+                menu_desktop::Out::Take(id) => {
+                    println!("career: desktop: Take Job, offer {id}");
+                    menu_quick_job::request_take(id);
+                }
+                menu_desktop::Out::Close => {
+                    println!("career: desktop: closed, driving (vehicle {})", d.has_vehicle);
+                    then = Then::Go(Phase::Done);
+                }
+            }
+        }
         Phase::Intro(g) => {
             g.tick(t);
             let mut end = false;
@@ -558,6 +673,7 @@ fn pose(f: &Flow) -> Option<menu_garage_intro::Pose> {
         Phase::Intro(_) => menu_garage_intro::pose(&f.shots, f.since.elapsed().as_secs_f64()),
         // While loading, the first shot's start: the world streams about where the cutscene begins.
         Phase::Loading => menu_garage_intro::pose(&f.shots, 0.0),
+        Phase::Desktop(_) => menu_garage_intro::pose(&f.shots, 2.0).map(|p| menu_garage_intro::Pose { black: 0.0, ..p }),
         _ => None,
     }
 }

@@ -265,9 +265,9 @@ pub(super) struct Menu {
     city: &'static str,
     seed: u64,
     play_script: bool,
-    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize)>)>>>,
+    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize, u32)>)>>>,
     /// Per offer: the company (`<token>.<city>`) and the index in its `job_offer[]` the offer sits in.
-    slots: Vec<(String, usize)>,
+    slots: Vec<(String, usize, u32)>,
     /// Cargo token to the game's own English name.
     names: HashMap<String, String>,
     /// Offers delivered in this run: not listed again.
@@ -411,7 +411,7 @@ impl Menu {
         }
         let (scale, metric) = freight::map_units(map);
         Some(Menu {
-            city: "barstow",
+            city: crate::career_hook::hq_city().unwrap_or("barstow"),
             seed: a.seed,
             play_script,
             loading: None,
@@ -478,7 +478,7 @@ impl Menu {
                     let mut market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
                     market.resume(&used, visited.len(), now);
                     let rows = market.quick_jobs(&graph, &l.sites, &visited);
-                    slots = rows.iter().map(|r| (r.company_id.clone(), r.slot)).collect();
+                    slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry)).collect();
                     l.offers = rows.into_iter().map(|r| r.row).collect();
                 }
                 super::econ_hook::price_list(&vfs, &l.defs, &mut l.offers);
@@ -492,6 +492,30 @@ impl Menu {
                 Ok((l, cargo_names(&vfs), slots))
             })
             .ok();
+    }
+
+    /// The offers to the Quick Job screen (ui/menu_quick_job.rs): the texts of the stock row, the game minute they expire.
+    fn publish_quick(&self) {
+        let Some(l) = self.loaded.as_ref() else { return };
+        let offers = l
+            .offers
+            .iter()
+            .enumerate()
+            .map(|(n, o)| crate::ui::menu_quick_job::Offer {
+                id: n,
+                cargo: self.names.get(&o.cargo).cloned().unwrap_or_else(|| o.cargo.clone()),
+                mass_kg: f64::from(o.cargo_kg),
+                from_company: freight::company_name(&l.defs, &l.sites[o.source]).to_string(),
+                from_city: crate::ui::menu_quick_job::city_title(&l.sites[o.source].city),
+                to_company: freight::company_name(&l.defs, &l.sites[o.dest]).to_string(),
+                to_city: crate::ui::menu_quick_job::city_title(&l.sites[o.dest].city),
+                km: o.map_km,
+                pay: o.pay,
+                urgency: o.urgency,
+                expiry: self.slots.get(n).map_or(0, |s| s.2),
+            })
+            .collect();
+        crate::ui::menu_quick_job::publish(offers);
     }
 
     /// The offers as the egui job market lists them (egui_menus.rs): none until the list is read.
@@ -594,6 +618,7 @@ impl Menu {
         let _ = self.to_name.write_str(freight::company_name(&l.defs, &l.sites[o.dest]));
         let _ = self.cargo_name.write_str(self.rows[row].cargo.as_str());
         self.taken = Some(n);
+        crate::save::want_job_save(); // the autosave_job of the take (spec R25: written before the job)
         // The trailer's model and data: file reads, so on a thread of its own.
         let files = job.trailer_choice().map(|t| (t.chassis.to_string(), t.definition.to_string(), t.body.to_string()));
         let (vfs, jobs, spec, cargo_kg, start) = (c.vfs.clone(), c.jobs.clone(), c.spec.clone(), job.cargo_kg, job.start);
@@ -620,7 +645,7 @@ impl Menu {
             g.search(wts_freight::route::GpsStart::Truck(c.truck.position));
         }
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
-        if let Some((company, slot)) = self.slots.get(n) {
+        if let Some((company, slot, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
             self.used.push((company.clone(), *slot, super::econ_hook::minute()));
         }
@@ -709,6 +734,7 @@ impl Menu {
                     println!("job menu: {} offers, {} cargo names from the game's English texts", l.offers.len(), names.len());
                     (self.loaded, self.names) = (Some(l), names);
                     self.rows();
+                    self.publish_quick();
                 }
                 other => {
                     self.load_failed = true;
@@ -726,6 +752,19 @@ impl Menu {
                     shown::set(None, [0.0; 2]);
                 }
             }
+        }
+        if crate::ui::menu_quick_job::take_want_list() {
+            self.load(c); // the career desktop's Quick Job screen (ui/menu_desktop.rs) wants the list
+        }
+        if let Some(id) = crate::ui::menu_quick_job::take_request() {
+            let ok = match self.rows.iter().position(|r| r.offer == id) {
+                Some(row) => {
+                    self.take(row, c)?;
+                    self.phase == Phase::ToTrailer
+                }
+                _ => false,
+            };
+            crate::ui::menu_quick_job::answer(ok);
         }
         self.keys(c)?;
         let before = self.phase;
@@ -751,6 +790,7 @@ impl Menu {
                                 }
                             }
                             self.loaded = None;
+                            crate::ui::menu_quick_job::forget();
                             self.slots.clear();
                             self.rows.clear();
                             self.gone.clear();
