@@ -16,7 +16,6 @@ pub enum Hint {
 }
 
 impl Hint {
-    #[allow(dead_code)] // the card in hud_notice.rs shows the ignition text only; the engine.a card is not wired (gap)
     /// The corner card's title (measured: "Start the engine", "Start the ignition").
     pub fn title(self) -> &'static str {
         match self {
@@ -26,6 +25,53 @@ impl Hint {
     }
 }
 
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// `cond.engine_ele.without` is the negation of "needs ignition" (D 2.7 R27: `g_engine_start_auto` != 0 AND NOT the model has one
+/// unidentified element). INTERIM PROXY (D 2.7 R27, accepted): the element is unknown, so an electric engine (`type: electric`) stands
+/// for "has the element" (no ignition step, engine hint) and every other engine needs the ignition. Replace when the element is read.
+pub fn needs_ignition(start_auto: bool, electric_engine: bool) -> bool {
+    start_auto && !electric_engine
+}
+
+static START_AUTO: AtomicBool = AtomicBool::new(true);
+static ELECTRIC: AtomicBool = AtomicBool::new(false);
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+/// Play hooks: `g_engine_start_auto` of the profile (default 1) and the player's engine type.
+pub fn set_start_auto(on: bool) {
+    START_AUTO.store(on, Ordering::Relaxed);
+}
+
+/// The player's engine is electric (also the fuel type of the results fallback).
+pub fn electric() -> bool {
+    ELECTRIC.load(Ordering::Relaxed)
+}
+
+pub fn set_truck(electric_engine: bool) {
+    ELECTRIC.store(electric_engine, Ordering::Relaxed);
+}
+
+/// `g_engine_start_auto` of the profile's `config.cfg` (default 1 when absent).
+pub fn start_auto_of(config_text: &str) -> bool {
+    crate::hud_stock::cvar(config_text, "g_engine_start_auto").is_none_or(|v| v != "0")
+}
+
+/// The hint the corner card shows for this truck.
+pub fn card_hint() -> Hint {
+    if needs_ignition(START_AUTO.load(Ordering::Relaxed), ELECTRIC.load(Ordering::Relaxed)) { Hint::Ignition } else { Hint::Engine }
+}
+
+impl Hint {
+    /// The card's body text with the key written as the default binding (`$KEY_engine$` is bound to E).
+    pub fn body(self) -> &'static str {
+        match self {
+            Hint::Engine => "Use E to start the engine.",
+            Hint::Ignition => "Use E to start the ignition.",
+        }
+    }
+}
 /// What the conditions read.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Inputs {
@@ -103,5 +149,25 @@ mod tests {
         assert_eq!(r.update(&off), Some(Hint::Ignition));
         assert_eq!(r.update(&Inputs { electrics_on: true, ..off }), None);
         assert_eq!(r.update(&off), None, "max_show_count 1");
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    /// D 2.7 R27 proxy: electric -> engine hint; diesel -> ignition; option off -> nobody needs ignition (engine hint).
+    #[test]
+    fn ignition_proxy() {
+        assert!(!needs_ignition(true, true), "Volvo VNR Electric: engine.a");
+        assert!(needs_ignition(true, false), "Kenworth T680, Volvo VNL: ignition.a");
+        assert!(!needs_ignition(false, false), "g_engine_start_auto 0: engine.a");
+        assert!(start_auto_of("") && !start_auto_of("uset g_engine_start_auto \"0\"\n"));
+        set_start_auto(true);
+        set_truck(true);
+        assert_eq!(card_hint(), Hint::Engine);
+        set_truck(false);
+        assert_eq!(card_hint(), Hint::Ignition);
+        assert_eq!(Hint::Engine.title(), "Start the engine");
     }
 }
