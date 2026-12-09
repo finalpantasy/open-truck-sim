@@ -71,6 +71,8 @@ pub struct StockJob {
     pub cargo_kg: f32,
     /// `planned_distance_km`: the distance the pay counts (economy.md `D`).
     pub planned_km: u32,
+    /// `time_upper_limit` less the save's game minute: negative when late, `None` without a limit.
+    pub minutes_left: Option<i64>,
 }
 
 fn company_city(token: &str) -> (String, String) {
@@ -676,6 +678,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             target: company_city(&j.target_company),
             cargo_kg: j.cargo_mass_kg,
             planned_km: j.planned_km,
+            minutes_left: Some(j.time_upper_limit).filter(|&t| t > 0).map(|t| i64::from(t) - i64::from(s.game_time_min)),
         }),
         real_s: 0.0,
         trailer_m: 0.0,

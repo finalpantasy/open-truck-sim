@@ -301,12 +301,15 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
 
 // ---- looking around in the cab ------------------------------------------------
 
-/// Degrees the head turns per count of raw mouse motion. Not measured against stock.
-const MOUSE_DEG: f64 = 0.08;
-/// Degrees a second at full right-stick deflection. Not measured against stock.
-const STICK_DEG_S: f64 = 110.0;
-const YAW_LIMIT: f64 = 150.0;
-const PITCH_LIMIT: (f64, f64) = (-50.0, 35.0);
+// Mouse degrees per count, the stick rate and the head limits come from the truck's interior camera unit (interior_cam.rs).
+use crate::fly::play::interior_cam;
+const STICK_DEG_S: f64 = interior_cam::STICK_DEG_S;
+
+/// Clamps a head turn to the interior camera's limits: the view edge, not its center, stops at the unit's numbers.
+fn clamp_look(yaw: f64, pitch: f64) -> (f64, f64) {
+    let (y0, y1, p0, p1) = interior_cam::limits();
+    (yaw.clamp(y0, y1), pitch.clamp(p0, p1))
+}
 
 /// A press shorter than this is a short press, seconds. Stock's own limit is not public.
 const LONG_PRESS: f32 = 0.4;
@@ -400,8 +403,9 @@ pub fn device_event(event: &DeviceEvent) {
     if let DeviceEvent::MouseMotion { delta } = event {
         let mut s = state();
         if s.looking {
-            s.yaw = (s.yaw + delta.0 * MOUSE_DEG).clamp(-YAW_LIMIT, YAW_LIMIT);
-            s.pitch = (s.pitch - delta.1 * MOUSE_DEG).clamp(PITCH_LIMIT.0, PITCH_LIMIT.1);
+            let deg = interior_cam::mouse_deg();
+            s.yaw = clamp_look(s.yaw + delta.0 * deg, 0.0).0;
+            s.pitch = clamp_look(0.0, s.pitch - delta.1 * deg).1;
         }
     }
 }
@@ -497,8 +501,8 @@ pub fn pad_frame(dt: f32) -> [Option<Act>; PAD_BUTTONS.len()] {
         (s.stick_up, s.stick_down) = (false, false);
         if s.looking {
             let dead = |v: f32| if v.abs() < LOOK_DEAD { 0.0 } else { f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum()) };
-            s.yaw = (s.yaw + dead(x) * STICK_DEG_S * f64::from(dt)).clamp(-YAW_LIMIT, YAW_LIMIT);
-            s.pitch = (s.pitch + dead(y) * STICK_DEG_S * f64::from(dt)).clamp(PITCH_LIMIT.0, PITCH_LIMIT.1);
+            s.yaw = clamp_look(s.yaw + dead(x) * STICK_DEG_S * f64::from(dt), 0.0).0;
+            s.pitch = clamp_look(0.0, s.pitch + dead(y) * STICK_DEG_S * f64::from(dt)).1;
         }
     }
     // The pause menu takes the gamepad while it is up: Start opens and closes it, the d-pad moves, A takes the row.
@@ -735,9 +739,9 @@ mod tests {
         assert_eq!(look(), (0.0, 0.0));
         set_looking(true);
         pad_frame(0.5);
-        assert!((look().0 - 55.0).abs() < 1e-6, "{:?}", look());
+        assert!((look().0 - 28.647_889_75).abs() < 1e-6, "{:?}", look()); // 1 rad/s for half a second
         device_event(&DeviceEvent::MouseMotion { delta: (100.0, -50.0) });
-        assert!((look().0 - 63.0).abs() < 1e-6 && (look().1 - 4.0).abs() < 1e-6, "{:?}", look());
+        assert!((look().0 - (28.647_889_75 + 9.9)).abs() < 1e-6 && (look().1 - 4.95).abs() < 1e-6, "{:?}", look()); // 0.3 x 0.33 degrees a count
         set_looking(false);
         assert_eq!(look(), (0.0, 0.0));
         // Stock keys.

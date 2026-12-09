@@ -258,6 +258,12 @@ fn main() -> Result<()> {
             let mut moving = 0u64;
             // Vehicle-steps within 150 m and 300 m of the player: how full the road near it looks.
             let (mut near150, mut near300, mut live) = (0u64, 0u64, 0u64);
+            // Once a second from the start, like the stock memwatch samples (traffic-complete.md, Acceptance numbers):
+            // (t, live, within 150 m, within 300 m); the first vehicle's time; made before the loop.
+            let per_second = (1.0 / STEP).round() as u64;
+            let mut samples: Vec<(f64, u32, u32, u32)> = Vec::with_capacity(seconds as usize + 2);
+            samples.push((0.0, 0, 0, 0));
+            let mut first_vehicle: Option<f64> = None;
             for step in 0..steps {
                 let t0 = Instant::now();
                 sim.step(STEP as f32, &player, &mut poses);
@@ -270,6 +276,14 @@ fn main() -> Result<()> {
                     let d = (p.position[0] - player.position[0]).hypot(p.position[2] - player.position[2]);
                     near150 += u64::from(d < 150.0);
                     near300 += u64::from(d < 300.0);
+                }
+                let alive_now = poses.iter().filter(|p| p.alive).count() as u32;
+                if first_vehicle.is_none() && alive_now > 0 {
+                    first_vehicle = Some((step + 1) as f64 * STEP);
+                }
+                if (step + 1) % per_second == 0 {
+                    let near = |r: f64| poses.iter().filter(|p| p.alive && (p.position[0] - player.position[0]).hypot(p.position[2] - player.position[2]) < r).count() as u32;
+                    samples.push(((step + 1) as f64 * STEP, alive_now, near(150.0), near(300.0)));
                 }
                 if queued_report && step % (2.0 / STEP) as u64 == 0 {
                     for line in sim.diagnose_near_player(&player) {
@@ -311,6 +325,26 @@ fn main() -> Result<()> {
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
             println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
+            // Acceptance windows (traffic-complete.md): mean over samples with lo <= t < hi, peak = largest sample.
+            for (lo, hi) in [(0.0, 120.0), (0.0, 240.0), (120.0, 240.0)] {
+                let w: Vec<_> = samples.iter().filter(|s| s.0.round() >= lo && s.0.round() < hi).collect();
+                if w.is_empty() || hi > seconds.round() {
+                    continue;
+                }
+                let k = w.len() as f64;
+                let mean = |f: fn(&&(f64, u32, u32, u32)) -> u32| w.iter().map(|s| f64::from(f(s))).sum::<f64>() / k;
+                println!("window {lo:.0}-{hi:.0} s ({} samples): live {:.2}, within 150 m {:.2}, within 300 m {:.2}, peak {}", w.len(), mean(|s| s.1), mean(|s| s.2), mean(|s| s.3), w.iter().map(|s| s.1).max().unwrap_or(0));
+            }
+            // Least-squares slope of live against t over 5 <= t < 40 s.
+            let fill: Vec<(f64, f64)> = samples.iter().filter(|s| s.0.round() >= 5.0 && s.0.round() < 40.0).map(|s| (s.0, f64::from(s.1))).collect();
+            let slope = if fill.len() >= 2 {
+                let k = fill.len() as f64;
+                let (mt, ml) = (fill.iter().map(|p| p.0).sum::<f64>() / k, fill.iter().map(|p| p.1).sum::<f64>() / k);
+                fill.iter().map(|p| (p.0 - mt) * (p.1 - ml)).sum::<f64>() / fill.iter().map(|p| (p.0 - mt).powi(2)).sum::<f64>()
+            } else {
+                f64::NAN
+            };
+            println!("first vehicle at {}; fill slope 5-40 s {slope:.3} per s", first_vehicle.map_or("never".to_string(), |t| format!("{t:.2} s")));
             for line in sim.rule_report() {
                 println!("rule {line}");
             }

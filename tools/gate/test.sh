@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Tests of the gate: stale locks are taken over and logged, live ones are not; the verdict line; the spec check; spec-lint.
+# Usage: bash tools/gate/test.sh   (just gate-test). Prints PASS or the failed case; exit 0 or 1.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export LOCK_LOG="$T/takeover.log"
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+boot=$(boot_time)
+bash -c 'exit 0' & dead=$!; wait $dead
+
+# 1. holder PID gone
+mkdir "$T/a.lock"; echo "$dead $(date +%s) $boot gone-lane" > "$T/a.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/a.lock' tester 1" >/dev/null
+check "dead PID: lock taken over" '[ "$(awk "{print \$4}" "$T/a.lock/owner")" = tester ]'
+check "dead PID: takeover logged" 'grep -q "took over $T/a.lock: holder PID $dead is gone" "$LOCK_LOG"'
+
+# 2. taken before a reboot (live PID: ours, which a reboot could have reused)
+mkdir "$T/b.lock"; echo "$$ $((boot - 3600)) $((boot - 3600)) pre-reboot-lane" > "$T/b.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/b.lock' tester 1" >/dev/null
+check "older boot: lock taken over" '[ "$(awk "{print \$4}" "$T/b.lock/owner")" = tester ]'
+check "older boot: takeover logged" 'grep -q "took over $T/b.lock: taken before the PC restarted" "$LOCK_LOG"'
+
+# 3. old-style lock (no owner file) made before this boot
+mkdir "$T/c.lock"; touch -d "@$((boot - 600))" "$T/c.lock"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/c.lock' tester 1" >/dev/null
+check "no owner, before boot: taken over" '[ -f "$T/c.lock/owner" ]'
+
+# 4. live holder in this boot: the waiter keeps waiting
+mkdir "$T/d.lock"; echo "$$ $(date +%s) $boot live-lane" > "$T/d.lock/owner"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/d.lock' tester 1" >/dev/null; rc=$?
+check "live holder: still waiting after 4 s" '[ $rc -eq 124 ] && grep -q live-lane "$T/d.lock/owner"'
+
+# 5. old-style lock made now (an old recipe landing in progress): not taken
+mkdir "$T/e.lock"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/e.lock' tester 1" >/dev/null; rc=$?
+check "no owner, this boot: still waiting" '[ $rc -eq 124 ] && [ ! -f "$T/e.lock/owner" ]'
+
+# 6. slots: slot 1 live, slot 2 stale -> slot 2
+mkdir "$T/s1.lock" "$T/s2.lock"; echo "$$ $(date +%s) $boot live" > "$T/s1.lock/owner"; echo "$dead $(date +%s) $boot gone" > "$T/s2.lock/owner"
+got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/s' 2 tester" 2>/dev/null)
+check "slots: the stale slot 2 is taken" '[ "$got" = 2 ] && grep -q live "$T/s1.lock/owner"'
+
+# 7. verdict: a run that "succeeded" but left the tip off main must fail (the GPS lane's silent exit 0)
+R="$T/repo"; git init -q -b main "$R"; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+git -C "$R" checkout -q -b lane; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; tip=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q main
+out=$(gate_verdict "$R" 0 merge land "$tip"); rc=$?
+check "verdict: rc 0 but tip not on main -> FAILED, non-zero" '[ $rc -ne 0 ] && echo "$out" | grep -q "^FAILED merge (not on main: $tip)"'
+out=$(gate_verdict "$R" 3 build land "$tip"); rc=$?
+check "verdict: keeps a killed run's exit 3" '[ $rc -eq 3 ] && echo "$out" | grep -q "^FAILED build"'
+git -C "$R" merge -q --no-ff -m land lane
+out=$(gate_verdict "$R" 0 main-watch land "$tip"); rc=$?
+check "verdict: tip on main -> LANDED <hash>, 0" '[ $rc -eq 0 ] && [ "$out" = "LANDED $(git -C "$R" rev-parse --short main)" ]'
+out=$(gate_verdict "$R" 0 merge land); rc=$?
+check "verdict: nothing to land -> non-zero" '[ $rc -ne 0 ] && echo "$out" | grep -q "^FAILED"'
+
+# 8. the first gate's owner format "<pid> <taken> <who>": a live one is kept, one taken before this boot is not
+mkdir "$T/f.lock"; echo "$$ $(date +%s) v1-live" > "$T/f.lock/owner"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/f.lock' tester 1" >/dev/null; rc=$?
+check "first-gate owner, live: still waiting" '[ $rc -eq 124 ] && grep -q v1-live "$T/f.lock/owner"'
+mkdir "$T/g.lock"; echo "$$ $((boot - 900)) v1-old" > "$T/g.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/g.lock' tester 1" >/dev/null
+check "first-gate owner, before boot: taken over" '[ "$(awk "{print \$4}" "$T/g.lock/owner")" = tester ]'
+# 9. the first gate reads field 2 as the time taken (takes over past 2700 s): a new owner must look fresh to it
+( . "$(dirname "$0")/lib.sh"; take_lock "$T/h.lock" tester 1 )
+t2=$(awk '{print $2}' "$T/h.lock/owner")
+check "new owner: field 2 is the time taken" '[ $(( $(date +%s) - t2 )) -lt 60 ]'
+
+# 10. the spec check: land only on a COMPLETE spec, read at land time (the real spec-lint, throwaway specs)
+here=$(cd "$(dirname "$0")" && pwd)
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-A:/dev/wts-targets/gate-test}
+if ! (cd "$here/../.." && cargo build -q --profile land -p wts-lint --bin spec-lint); then echo "FAIL spec-lint does not build"; exit 1; fi
+lint="$CARGO_TARGET_DIR/land/spec-lint.exe"
+mkdir "$T/specs"; export OTS_SPEC_DIR=$(cygpath -m "$T/specs")
+header='- **Coverage:** 1/1\n- **Open checks:** none\n- **Acceptance:** 3 m\n'
+printf -- "# a\n- **Status: COMPLETE (12-08).**\n$header" > "$T/specs/done.md"
+printf -- "# b\n- **Status: INCOMPLETE (reopened).** Before that: COMPLETE\n$header" > "$T/specs/open.md"
+g() { git -C "$R" -c user.name=t -c user.email=t@t "$@"; }
+branch() { g checkout -q main; g checkout -q -b "$1"; g commit -q --allow-empty -m "$2"; }
+branch plain "work"
+branch says-open "$(printf 'work\n\nSpec: open.md\n\nCo-Authored-By: t <t@t>')"
+branch says-done "$(printf 'work\n\nSpec: done.md')"
+g checkout -q main
+sg() { spec_gate "$lint" "$R" "main..$1" "${@:2}"; }
+out=$(sg says-open ""); rc=$?
+check "spec: INCOMPLETE trailer refused with the reason" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: spec open.md:2 is not COMPLETE"'
+check "spec: COMPLETE trailer passes" 'sg says-done "" >/dev/null && [ "$SPEC_NOTE" = "spec: done.md COMPLETE" ]'
+check "spec: --spec COMPLETE passes" 'sg plain "" done.md >/dev/null'
+check "spec: --spec INCOMPLETE refused" '! sg plain "" open.md >/dev/null'
+check "spec: one open spec among two refuses" '! sg says-done "" open.md >/dev/null'
+check "spec: --no-spec passes and its reason is the note" 'sg plain "gate tooling" >/dev/null && [ "$SPEC_NOTE" = "no-spec: gate tooling" ]'
+land_log "$T/land.log" abc123 plain "$SPEC_NOTE"
+check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate tooling$" "$T/land.log"'
+out=$(sg plain ""); rc=$?
+check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
+check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
+check "spec: a missing file is refused" '! sg plain "" nope.md >/dev/null'
+printf 'Status: COMPLETE\n' > "$T/outside.md"
+check "spec: a file outside the spec folder is refused" '! sg plain "" ../outside.md >/dev/null'
+check "spec: start of a run only checks the choice" 'spec_gate - "$R" main..says-open "" >/dev/null'
+sed -i 's/Status: COMPLETE/Status: INCOMPLETE/' "$T/specs/done.md"
+check "spec: reopened after the start is refused at land time" '! sg says-done "" >/dev/null'
+
+# 11. spec-lint: a clean spec passes, a bad one is named by file and line
+printf -- "# c\nStatus: COMPLETE\n$header\n## 1. Rules\n- reach 3 m [code]\n" > "$T/specs/clean.md"
+out=$("$lint" "$OTS_SPEC_DIR/clean.md"); rc=$?
+check "spec-lint: clean spec, exit 0" '[ $rc -eq 0 ]'
+printf -- "# d\nStatus: COMPLETE\n\n## 1. Rules\n- reach 3 m\n- we assume so\n- at 0x1400%s\n" 01000 > "$T/specs/bad.md"
+out=$("$lint" "$OTS_SPEC_DIR/bad.md"); rc=$?
+check "spec-lint: bad spec, exit 1" '[ $rc -eq 1 ]'
+for want in 'bad.md:1: \[header\]' 'bad.md:5: \[untagged\]' 'bad.md:6: \[inferred\]' 'bad.md:7: \[address\]'; do
+    check "spec-lint: $want" 'echo "$out" | grep -q "$want"'
+done
+
+# 12. one way in: only the gate merges to main, so no justfile recipe may (it would skip the spec check)
+check "justfile: no recipe merges or moves main itself" '! grep -qE "^[[:space:]].*git( -C [^ ]+)? (merge|update-ref|branch -f)( |$)" "$here/../../justfile"'
+
+[ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
+echo "$fails gate test(s) failed"; exit 1

@@ -180,4 +180,12 @@ impl HeadStart {
         self.chunks.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, e| matches!(e, Early::Wanted(_)));
         self.ground_ids.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+
+    /// Chunks still in the head start: (running or wanted, done, the done ones' mesh bytes).
+    #[cfg(feature = "mem-sites")]
+    pub(super) fn held(&self) -> (usize, usize, u64) {
+        let chunks = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
+        let done: Vec<u64> = chunks.values().filter_map(|e| if let Early::Done(c) = e { Some(c.cpu_bytes()) } else { None }).collect();
+        (chunks.len() - done.len(), done.len(), done.iter().sum())
+    }
 }

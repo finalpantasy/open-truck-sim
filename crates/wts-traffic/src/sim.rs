@@ -1320,7 +1320,7 @@ mod tests {
     fn more_kinds_than_pool_slots_never_index_past_the_pool() {
         // One straight 1 km main-network road lane through the player's spot.
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
-        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }], points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]], edges: vec![edge], ..Graph::default() };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
         let car = Kind::sized(2.3, 2.3, 1.0, false);
         let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; MAX_VEHICLES + 8], MAX_VEHICLES, None);
         let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };

@@ -22,17 +22,11 @@ use wts_render::overlay::TextBuf;
 
 /// The balance, whole units of the game's currency.
 static BALANCE: AtomicI64 = AtomicI64::new(0);
-/// What jobs paid since the run began: the money row's "/ 7d" figure. PLACEHOLDER (specs/hud-driving.md 2.1): the game sums a per-day profit log over seven days; ours keeps no log.
-static EARNED: AtomicI64 = AtomicI64::new(0);
-/// Whether any job has paid this run: with none the "/ 7d" figure reads "N / A" (no profit log yet).
-static HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Status hook (freight.rs): a delivered job's pay goes onto the balance. Any thread.
 pub fn earned(pay: f64) {
     if pay.is_finite() {
         BALANCE.fetch_add(pay.round() as i64, Ordering::Relaxed);
-        EARNED.fetch_add(pay.round() as i64, Ordering::Relaxed);
-        HISTORY.store(true, Ordering::Relaxed);
     }
 }
 
@@ -68,6 +62,7 @@ pub fn amount<W: std::fmt::Write>(out: &mut W, v: i64, sign: &str) {
 }
 
 /// The money row's text: the currency sign and the balance with its thousands grouped ("$12,340").
+#[cfg(test)] // the row draws the balance through `hud_stock::Finances` (hud-complete.md 6.1)
 pub fn money(out: &mut TextBuf<24>, metric: bool) {
     amount(out, BALANCE.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }
@@ -188,14 +183,43 @@ mod tests {
     }
 }
 
-/// The money row's right string after the profit icon (the icon is in the row's template, `adviser.rs`): "/ 7d: $2,841",
-/// or "/ 7d: N / A" (`compman_na`) with no profit history yet (coordinator 2026-12-08; the RE question is in
-/// run/lanes/re-questions.md).
-pub fn week<W: std::fmt::Write>(out: &mut W, metric: bool) {
+/// hud-complete.md 6.1 R11: the garages' 7-day profit sum (revenue - wage - maintenance - fuel over owned garages),
+/// handed in by the economy lane when the day changes; `i64::MIN` while nothing has.
+static WEEK_PROFIT: AtomicI64 = AtomicI64::new(i64::MIN);
+
+/// Economy hook: the 7-day sum of 6.1 (recomputed by the economy at each day change).
+#[allow(dead_code)] // called by the economy lane
+pub fn set_week_profit(v: i64) {
+    WEEK_PROFIT.store(v, Ordering::Relaxed);
+}
+
+/// The money row's right string after the profit icon (hud-complete.md 6.1): "/ 7d: " then `compman_na` ("N / A") on
+/// day 0 (day = game minutes / 1440), else the garages' sum, money format without the plus flag. Until the economy
+/// lane hands the sum in, later days also read "N / A".
+pub fn week<W: std::fmt::Write>(out: &mut W, day: u32, currency: &str) {
     let _ = out.write_str("/ 7d: ");
-    if !HISTORY.load(Ordering::Relaxed) {
-        let _ = out.write_str("N / A");
-        return;
+    match WEEK_PROFIT.load(Ordering::Relaxed) {
+        v if day > 0 && v != i64::MIN => amount(out, v, currency),
+        _ => {
+            let _ = out.write_str("N / A");
+        }
     }
-    amount(out, EARNED.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
+}
+
+#[cfg(test)]
+mod week_tests {
+    /// hud-complete.md 6.1: N / A on day 0; from day 1 the garages' sum ("$5,290" measured for 650 + 4640).
+    #[test]
+    fn s6_1_week_na_on_day_0_then_the_sum() {
+        let text = |day| {
+            let mut s = String::new();
+            super::week(&mut s, day, "$");
+            s
+        };
+        super::set_week_profit(5_290);
+        assert_eq!(text(0), "/ 7d: N / A");
+        assert_eq!(text(1), "/ 7d: $5,290");
+        super::WEEK_PROFIT.store(i64::MIN, super::Ordering::Relaxed);
+        assert_eq!(text(3), "/ 7d: N / A");
+    }
 }

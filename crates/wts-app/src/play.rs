@@ -94,6 +94,8 @@ mod trains; // trains hook 1 of 5 (trains.rs): moving trains and level crossing 
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
 pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
+#[path = "interior_cam.rs"]
+pub(crate) mod interior_cam; // interior camera hook (interior_cam.rs): fov speed and zoom terms, look sensitivity and limits
 #[path = "frame_trace.rs"]
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
@@ -116,6 +118,7 @@ mod stock_job; // save hook (stock_job.rs): a stock save's job as a freight job
 mod stock_jobs; // job-offers hook (stock_jobs.rs): the stock generator's job list behind OTS_STOCK_OFFERS=1
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
+mod play_bus; // bus hook 1 of 3 (play_bus.rs, gps-complete.md 8.5): the navigation channel behind --bus
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
 mod egui_menus; // egui menus hook (egui_menus.rs): --ui
 #[path = "teaser.rs"]
@@ -660,6 +663,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
         crate::controls::device_event(&event); // controls hook: mouse look in the cab
         chase_cam::device_event(&event); // chase camera hook
+        interior_cam::device_event(&event); // interior camera hook: middle button zooms
     }
 }
 
@@ -975,14 +979,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut phases = start::Phases::new();
     crate::intro_hook::want(flag(&mut args, "--intro")); // intro boxes hook (intro_hook.rs): the game intro boxes after the load
     crate::career_hook::take(&mut args); // career hook (career_hook.rs): --career HQ [--career-profile DIR] [--career-auto]
-    let new_career = flag(&mut args, "--new-career"); // career hook: --econ starts from the initial save, not --profile
     let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
     let menu_args = job_menu::Args::take(&mut args)?;
+    let mut play_bus = play_bus::PlayBus::take(&mut args)?; // bus hook 2 of 3: --bus
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
     let laps: usize = take(&mut args, "--laps").and_then(|a| a.parse().ok()).unwrap_or(1);
     let loop_part = take(&mut args, "--loop-part"); // test map loop hook: FROM:LEGS, a part of the loop
     let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
+    let first_job = args.iter().any(|a| a == "--first-job"); // econ hook: a new career's money is booked
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
@@ -1031,6 +1036,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let time_cli = day_args.iter().any(|a| a == "--time");
     day_args.extend(flag(&mut args, "--headlights").then(|| "--headlights".to_string()));
     let headlights_cli = day_args.iter().any(|a| a == "--headlights");
+    crate::hud_stock::feed::profile_units(&args); // HUD hook: g_mph of the profile's config.cfg
     let mut save_hook = crate::save::SaveHook::take(&mut args)?; // save hook: --save / --load
     if script { save_hook.script_start(); } // save hook: a scripted run drives off from a parked stock save
     let truck_name = truck_arg.unwrap_or_else(|| save_hook.loaded.as_ref().map_or_else(|| "kenworth.w900".into(), |s| s.truck.name.clone()));
@@ -1052,7 +1058,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
-    let econ_on = flag(&mut args, "--econ"); // econ hook
+    let econ_on = flag(&mut args, "--econ") || first_job; // econ hook
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }
@@ -1179,7 +1185,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if let Err(e) = wts_nav::cache::save(&g, &nav_path) {
                 eprintln!("lane graph not cached: {e:#}");
             }
-            g
+            wts_nav::cache::load(&nav_path).unwrap_or(g) // read back mapped: file-backed, not heap
         }
     };
     let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
@@ -1205,7 +1211,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             None => (None, false),
         },
     };
-    if econ_on && new_career { econ_hook::start_new_career(&vfs)?; } else if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced (career hook: a new career)
+    if econ_on { econ_hook::start(&vfs, save_hook.stock.as_ref())?; } // econ hook: before the first job is priced
     crate::career_hook::begin(&vfs, &jobs, &c.map, |hq| cities.iter().find(|x| x.name == hq).map(|x| x.position)); // career hook: the HQ garage lookup
     let mut job = job_args.map(|a| freight::Job::setup(a, c, &vfs, &jobs, &graph, &spec, script)).transpose()?;
     let (with_trailer, cargo_kg) = job.as_ref().map_or((with_trailer, cargo_kg), |j| (true, j.cargo_kg));
@@ -1616,6 +1622,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut drivable_told = false;
     // Private bytes, MiB: after the first minute, the highest and the latest of the 5 s samples.
     let (mut ram_minute, mut ram_high, mut ram_now) = (0.0f64, 0.0f64, 0.0f64);
+    let mut ram_start = 0.0f64; // 5 s in: the start-up payloads must be freed by then (build.rs segment heap)
     // Sectors held when each memory reading was taken: memory steps up with every sector that
     // comes into range, so the growth check compares memory per held sector.
     let (mut held_minute, mut held_now) = (0u64, 0u64);
@@ -1948,7 +1955,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
-            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
+            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32), // controls hook: mouse look; interior_cam hook: speed and zoom fov
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
@@ -2060,6 +2067,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         n += 1;
         dt = if fixed_step { 1.0 / 60.0 } else if crate::controls::paused() { 1e-6 } else { took.max(1e-6) }; // controls hook: the pause menu stops the clock
         time_s += dt;
+        if let Some(b) = play_bus.as_mut() { b.frame(n, time_s); } // bus hook 3 of 3: the navigation record of this frame
         wts_trace::threads::frame();
 
         // ---- between frames: the title four times a second, pictures
@@ -2095,6 +2103,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             ram_now = mib(private);
             ram_high = ram_high.max(ram_now);
             held_now = f.streamer.stats().loaded - f.streamer.stats().unloaded;
+            if ram_start == 0.0 && time_s >= 5.0 {
+                ram_start = ram_now;
+            }
             if ram_minute == 0.0 && time_s >= 60.0 {
                 ram_minute = ram_now;
                 held_minute = held_now;
@@ -2103,7 +2114,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  streamer counts {:.0} MiB  sectors needed {} held {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), mib(f.streamer.used_bytes()), f.need.len(), held_now, autopilot.at + 1, autopilot.route.len());
             }
             #[cfg(feature = "mem-sites")]
-            crate::mem_sites::tick(time_s); // mem-sites hook 1 of 2
+            crate::mem_sites::tick(time_s, &f.mem_holders()); // mem-sites hook 1 of 2
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
             skip_frame = true;
@@ -2228,6 +2239,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     #[cfg(feature = "mem-sites")]
     crate::mem_sites::report("end", 30); // mem-sites hook 2 of 2
+    #[cfg(all(feature = "mem-sites", windows))]
+    crate::mem_sites::regions("end");
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute ({held_minute} sectors held), {ram_now:.0} MiB at the end ({held_now} held), highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
@@ -2281,8 +2294,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if ram_minute > 0.0 && per_now > 1.25 * per_minute {
                 failures.push(format!("private memory per held sector grew from {per_minute:.0} MiB after the first minute ({held_minute} held) to {per_now:.0} MiB ({held_now} held)"));
             }
+            if ram_minute > 0.0 && ram_start > ram_minute + 2048.0 {
+                failures.push(format!("private memory 5 s in was {ram_start:.0} MiB, {:.0} MiB over the first minute: the start-up payloads were still being freed (the old process heap took 8 s)", ram_start - ram_minute));
+            }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
+            }
+            // The lane graph is read in place from the mapped cache file (wts-nav table.rs); it was 0.46 GB of heap.
+            if graph.heap_bytes() > 64 << 20 {
+                failures.push(format!("the lane graph holds {:.0} MiB in the heap (bound 64 MiB): its arrays are no longer read from the mapped cache", mib(graph.heap_bytes())));
             }
             // Uploaded world textures keep no CPU pixels (tex_reload.rs); they were 3.9 GB of heap on this drive.
             let cpu_tex = f.renderer.texture_stats().cpu_bytes;

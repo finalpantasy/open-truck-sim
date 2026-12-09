@@ -24,6 +24,32 @@ pub enum JobKind {
     HiredCargo,
 }
 
+/// The kind an offer row is priced with, by the list it stands in (economy-complete E rule 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    QuickJobs,
+    FreightMarket,
+    CargoMarket,
+}
+
+pub fn offer_kind(list: List) -> JobKind {
+    match list {
+        List::QuickJobs => JobKind::Quick,
+        List::FreightMarket => JobKind::FreightMarket,
+        List::CargoMarket => JobKind::CargoMarket,
+    }
+}
+
+/// The kind of a running job (E rule 3): the quick-job table unless the truck the job uses is the player's
+/// own; then freight market, or cargo market when the trailer is own too.
+pub fn running_kind(own_truck: bool, own_trailer: bool) -> JobKind {
+    match (own_truck, own_trailer) {
+        (false, _) => JobKind::Quick,
+        (true, false) => JobKind::FreightMarket,
+        (true, true) => JobKind::CargoMarket,
+    }
+}
+
 /// Skill ranks, 0 = not learned. ADR is stored by the game as a class bit set; any bit counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skills {
@@ -104,9 +130,8 @@ pub fn pay(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills) -> Pay
     let km = job.distance_km as f32;
     let base = trunc(job.units as f32 * f * job.cargo.unit_reward_per_km * km * c);
     let p1 = base as f32;
-    // No level bonus: stock's results screen has no such money row (first-job.md 11, check 11-2 measured it).
-    let _ = level;
-    let level_part = 0;
+    // The level part, the results screen's "Proficiency bonus" (E rule 1, economy-complete 0.3 item 2).
+    let level_part = trunc(p1 * (level as f32 * d.reward_bonus_level).clamp(0.0, 1.0));
     let j = long_distance_step(d, job.distance_km, skills.long_distance);
     let long_distance = if j > 0 { trunc(p1 * by_rank(&d.long_distance.revenue, j)) } else { 0 };
     let valuable = if job.cargo.valuable && skills.valuable > 0 { trunc(p1 * by_rank(&d.valuable.revenue, skills.valuable)) } else { 0 };
@@ -133,8 +158,22 @@ mod tests {
     #[test]
     fn spec_example_quick_cement() {
         let p = pay(&defs(), &cement(16, 500), 3, &Skills::default());
-        assert_eq!((p.fixed, p.base, p.level), (350, 3752, 0));
-        assert_eq!(p.total(), 4102);
+        assert_eq!((p.fixed, p.base, p.level), (350, 3752, 112));
+        assert_eq!(p.total(), 4214);
+    }
+
+    /// E rules 2 and 3, the Barstow example (E worked examples): kind 0 is $4,166, kind 1 would be $5,727.
+    #[test]
+    fn e2_e3_barstow_quick_job_pays_4166_not_the_freight_market_5727() {
+        let mut j = JobInputs { kind: running_kind(false, false), units: 52, distance_km: 328, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.334, ..Default::default() } };
+        assert_eq!(pay(&defs(), &j, 0, &Skills::default()).total(), 4166);
+        j.kind = offer_kind(List::FreightMarket);
+        assert_eq!(pay(&defs(), &j, 0, &Skills::default()).total(), 5727);
+        assert_eq!(offer_kind(List::QuickJobs), JobKind::Quick);
+        assert_eq!(offer_kind(List::CargoMarket), JobKind::CargoMarket);
+        assert_eq!(running_kind(true, false), JobKind::FreightMarket);
+        assert_eq!(running_kind(true, true), JobKind::CargoMarket);
+        assert_eq!(running_kind(false, true), JobKind::Quick);
     }
 
     #[test]
@@ -160,11 +199,14 @@ mod tests {
         assert_eq!(p.long_distance, (p.base as f32 * 0.05).trunc() as i64);
     }
 
+    /// E rule 1: trunc(P1 x min(level x 0.01, 1)).
     #[test]
-    fn the_level_adds_no_money() {
+    fn e1_level_part_is_one_percent_of_the_base_per_level_capped_at_the_base() {
+        let p = pay(&defs(), &cement(10, 100), 7, &Skills::default());
+        assert_eq!(p.level, (p.base as f32 * (7.0f32 * 0.01)).trunc() as i64);
+        assert_eq!(pay(&defs(), &cement(10, 100), 0, &Skills::default()).level, 0);
         let p = pay(&defs(), &cement(10, 100), 150, &Skills::default());
-        assert_eq!(p.level, 0);
-        assert_eq!(p.total(), pay(&defs(), &cement(10, 100), 0, &Skills::default()).total());
+        assert_eq!(p.level, p.base);
     }
 
     #[test]

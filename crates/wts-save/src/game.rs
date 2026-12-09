@@ -80,6 +80,8 @@ pub struct JobInfo {
     pub source_company: String,
     pub target_company: String,
     pub planned_km: u32,
+    /// The last game minute the delivery is on time; 0 when the save has none.
+    pub time_upper_limit: u32,
     pub cargo_mass_kg: f32,
     pub target: Placement,
 }
@@ -480,6 +482,7 @@ impl GameSave {
                     source_company: self.text(j, "source_company")?,
                     target_company: self.text(j, "target_company")?,
                     planned_km: self.int(j, "planned_distance_km")? as u32,
+                    time_upper_limit: self.int(j, "time_upper_limit").unwrap_or(0).max(0) as u32,
                     cargo_mass_kg: mass,
                     target: self.place(j, "target_placement")?,
                 })

@@ -259,7 +259,7 @@ impl Hud {
                 return Hud { inner: None };
             }
         };
-        let metric = game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck");
+        let metric = crate::hud_stock::feed::metric(game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck")); // HUD lane: g_mph of the profile, else the game's default
         let rpm_limit = spec.engine.rpm_limit.max(500.0);
         let adviser = match Adviser::new(vfs, game, &mut overlay, r, graph, rpm_limit, metric) {
             Ok(mut a) => {

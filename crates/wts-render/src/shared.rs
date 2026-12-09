@@ -215,7 +215,17 @@ pub struct SharedChunk {
     pub(crate) info: Option<crate::SceneInfo>,
 }
 
+/// The bytes of a mesh's CPU arrays (for memory reports).
+fn cpu_mesh_bytes(m: &CookedMesh) -> u64 {
+    (std::mem::size_of_val(&m.vertices[..]) + std::mem::size_of_val(&m.extras[..]) + std::mem::size_of_val(&m.indices[..]) + std::mem::size_of_val(&m.meshlets[..]) + std::mem::size_of_val(&m.meshlet_vertices[..]) + std::mem::size_of_val(&m.meshlet_triangles[..])) as u64
+}
+
 impl SharedChunk {
+    /// The CPU bytes of the meshes this chunk holds.
+    pub fn cpu_bytes(&self) -> u64 {
+        self.meshes.iter().map(|m| cpu_mesh_bytes(m.data.mesh())).sum()
+    }
+
     pub fn new(meshes: Vec<SharedMesh>, materials: Vec<SharedMaterial>, instances: usize, draws: usize) -> Self {
         let flat = Flat { instances: Vec::with_capacity(instances), draws: Vec::with_capacity(draws), missing_textures: materials.iter().filter(|m| !m.hidden && m.texture.is_none()).count(), ..Default::default() };
         SharedChunk {
@@ -632,6 +642,21 @@ impl Renderer {
     /// (vertices, indices, meshlets, meshlet vertices, meshlet triangles, draws, instances, materials).
     pub fn arena_usage_now(&self) -> [(u32, u32); 8] {
         std::array::from_fn(|a| (self.arenas[a].ranges.used(), self.arenas[a].ranges.high_water()))
+    }
+
+    /// Meshes whose CPU arrays the renderer still holds (waiting for upload), and their bytes.
+    pub fn mesh_cpu_held(&self) -> (usize, u64) {
+        let mut out = (0, 0);
+        for d in self.meshes.iter().flatten().filter_map(|e| e.data.as_ref()) {
+            out.0 += 1;
+            out.1 += cpu_mesh_bytes(d.mesh());
+        }
+        out
+    }
+
+    /// Chunks taken in but not yet placed, and the CPU bytes of their meshes.
+    pub fn incoming_cpu_held(&self) -> (usize, u64) {
+        (self.incoming.len(), self.incoming.iter().map(|i| i.payload.cpu_bytes()).sum())
     }
 
     /// Shared meshes and materials on the GPU.

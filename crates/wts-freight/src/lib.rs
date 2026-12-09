@@ -18,6 +18,7 @@ pub mod mode0;
 pub mod mt;
 pub mod offers;
 pub mod roadworks;
+pub mod gps_locate;
 pub mod route;
 pub mod sites;
 pub mod yard;

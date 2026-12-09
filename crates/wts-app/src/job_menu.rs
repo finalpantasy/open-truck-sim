@@ -265,11 +265,17 @@ pub(super) struct Menu {
     city: &'static str,
     seed: u64,
     play_script: bool,
-    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>)>>>,
+    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize)>)>>>,
+    /// Per offer: the company (`<token>.<city>`) and the index in its `job_offer[]` the offer sits in.
+    slots: Vec<(String, usize)>,
     /// Cargo token to the game's own English name.
     names: HashMap<String, String>,
     /// Offers delivered in this run: not listed again.
     gone: Vec<usize>,
+    /// The cities the career has been to, the start city first: Quick Jobs lists their companies.
+    visited: Vec<String>,
+    /// The slots taken so far (company id, slot, game minute).
+    used: Vec<(String, usize, u32)>,
     /// The offer of the job in hand.
     taken: Option<usize>,
     loaded: Option<Loaded>,
@@ -293,6 +299,8 @@ pub(super) struct Menu {
     pending: Option<Handle<Option<Route>>>,
     line: Option<Arc<Line>>,
     tracker: Tracker,
+    /// The GPS route to the trailer behind the strip's numbers (gps-complete.md 3.4, 8).
+    gps: Option<freight::GpsStrip>,
     /// Where the taken job's way starts on the lane graph: the pick-up yard's road.
     pickup: Option<Hit>,
     /// The lanes to the pick-up yard, for the scripted run's autopilot, and the metres of the line after its last lane.
@@ -309,6 +317,17 @@ pub(super) struct Menu {
     result: [TextBuf<24>; 2],
     panel: bool,
     script: Option<Script>,
+}
+
+/// The list comes from the stock slots unless `OTS_STOCK_OFFERS=0` asks for the old lane-graph list.
+fn from_slots() -> bool {
+    super::stock_jobs::stock_wanted() || std::env::var_os("OTS_STOCK_OFFERS").is_none()
+}
+
+/// The cargo definition's own name ("Utility Poles"). The texts are read once.
+pub(super) fn cargo_title(vfs: &Vfs, token: &str) -> String {
+    static NAMES: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| cargo_names(vfs)).get(token).cloned().unwrap_or_else(|| crate::ui::route::cargo_name(token))
 }
 
 /// Cargo token to display name. A `cargo_data` unit's `name` is `@@key@@`; the texts are the
@@ -392,8 +411,11 @@ impl Menu {
             seed: a.seed,
             play_script,
             loading: None,
+            slots: Vec::new(),
             names: HashMap::new(),
             gone: Vec::new(),
+            visited: Vec::new(),
+            used: Vec::new(),
             taken: None,
             loaded: None,
             load_failed: false,
@@ -413,6 +435,7 @@ impl Menu {
             pending: None,
             line: None,
             tracker: Tracker::default(),
+            gps: None,
             pickup: None,
             path: None,
             body: (-4.5, 5.0),
@@ -435,16 +458,34 @@ impl Menu {
         }
         let common = Common { game: c.common.game.clone(), cache: c.common.cache.clone(), map: c.common.map.clone(), jobs: c.common.jobs };
         let (vfs, jobs, graph, city, seed) = (c.vfs.clone(), c.jobs.clone(), c.graph.clone(), self.city, self.seed);
+        if self.visited.is_empty() {
+            self.visited.push(city.to_string());
+        }
+        let (visited, used, now) = (self.visited.clone(), self.used.clone(), super::econ_hook::minute());
         self.loading = std::thread::Builder::new()
             .name("job-list".into())
             .spawn(move || {
                 let mut l = freight::load(&common, &vfs, &jobs, Some(graph.clone()), city, seed)?;
-                // stock_jobs.rs hook: the stock generator's list (OTS_STOCK_OFFERS=1), already in the stock order.
-                if super::stock_jobs::stock_wanted() {
+                // The companies' job_offer[] slots are the one offer source, as in stock: the generator fills them
+                // (stock_jobs.rs), already in the stock order. `OTS_STOCK_OFFERS=0` is the old lane-graph list.
+                let mut slots = Vec::new();
+                if from_slots() {
                     let nav_path = wts_nav::cache::path_for(&common.game)?;
-                    l.offers = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, city, seed)?.into_iter().map(|o| o.0).collect();
+                    let mut market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
+                    market.resume(&used, visited.len(), now);
+                    let rows = market.quick_jobs(&graph, &l.sites, &visited);
+                    slots = rows.iter().map(|r| (r.company_id.clone(), r.slot)).collect();
+                    l.offers = rows.into_iter().map(|r| r.row).collect();
                 }
-                Ok((l, cargo_names(&vfs)))
+                super::econ_hook::price_list(&vfs, &l.defs, &mut l.offers);
+                if !slots.is_empty() {
+                    // By the price the player sees; a stable sort keeps the expiry order of equal rows.
+                    let mut both: Vec<_> = std::mem::take(&mut l.offers).into_iter().zip(slots).collect();
+                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| l.sites[a.0.dest].city.cmp(&l.sites[b.0.dest].city)));
+                    (l.offers, slots) = both.into_iter().unzip();
+                }
+                cargo_title(&vfs, ""); // read the texts here, not at the take
+                Ok((l, cargo_names(&vfs), slots))
             })
             .ok();
     }
@@ -478,7 +519,7 @@ impl Menu {
         self.avg_kph = l.defs.economy.avg_speed_kph.max(1.0);
         // Nearest deliveries first; a delivered offer is not listed again.
         let mut order: Vec<usize> = (0..l.offers.len()).filter(|n| !self.gone.contains(n)).collect();
-        if !super::stock_jobs::stock_wanted() {
+        if !from_slots() {
     order.sort_by(|a, b| l.offers[*a].map_km.total_cmp(&l.offers[*b].map_km));
         }
         self.rows = order
@@ -564,7 +605,16 @@ impl Menu {
             let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
             wts_freight::route::search_from(&graph, at, to, &mut scratch)
         }));
+        // 3.4: a trailer in a company yard is that company, without its unloading spot; the truck is a bare position.
+        self.gps = freight::GpsStrip::new(c.vfs, c.jobs, &l.sites[o.source], &l.sites[o.dest], wts_freight::route::GpsTarget::Site(0, false));
+        if let Some(g) = self.gps.as_mut() {
+            g.search(wts_freight::route::GpsStart::Truck(c.truck.position));
+        }
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
+        if let Some((company, slot)) = self.slots.get(n) {
+            println!("job menu: the offer is slot {slot} of company.volatile.{company}");
+            self.used.push((company.clone(), *slot, super::econ_hook::minute()));
+        }
         *c.job = None; // the delivered one
         (self.staged, self.built, self.placed, self.line, self.panel, self.open, self.phase, self.pickup) = (Some(job), None, false, None, false, false, Phase::ToTrailer, Some(to));
         Ok(())
@@ -614,10 +664,13 @@ impl Menu {
                 KeyCode::KeyJ if self.open => self.open = false,
                 KeyCode::KeyJ if matches!(self.phase, Phase::Free | Phase::Delivered) => {
                     self.load(c);
+                    if self.phase == Phase::Delivered {
+                        self.continue_delivered();
+                    }
                     (self.open, self.panel) = (true, false);
                 }
                 KeyCode::KeyJ => crate::hud::notice("Deliver the job you have first"),
-                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter if !self.open => self.panel = false,
+                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter if !self.open && self.panel => self.continue_delivered(),
                 KeyCode::Escape => self.open = false,
                 KeyCode::ArrowDown => self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1)),
                 KeyCode::ArrowUp => self.selected = self.selected.saturating_sub(1),
@@ -642,7 +695,8 @@ impl Menu {
         // ---- what the threads finished
         if self.loading.as_ref().is_some_and(JoinHandle::is_finished) {
             match self.loading.take().and_then(|h| h.join().ok()) {
-                Some(Ok((l, names))) => {
+                Some(Ok((l, names, slots))) => {
+                    self.slots = slots;
                     println!("job menu: {} offers, {} cargo names from the game's English texts", l.offers.len(), names.len());
                     (self.loaded, self.names) = (Some(l), names);
                     self.rows();
@@ -679,8 +733,22 @@ impl Menu {
                     crate::hud::clear_notices(); // the panel says it: no "Parked: uncouple" left on screen
                     (self.phase, self.panel) = (Phase::Delivered, true);
                     if let Some(n) = self.taken.take() {
-                        self.gone.push(n);
-                        self.rows();
+                        if from_slots() {
+                            // The next list is read again: the destination's city is visited now
+                            // (economy-complete A 7).
+                            if let Some(city) = self.loaded.as_ref().and_then(|l| l.offers.get(n).map(|o| l.sites[o.dest].city.clone())) {
+                                if !self.visited.contains(&city) {
+                                    self.visited.push(city);
+                                }
+                            }
+                            self.loaded = None;
+                            self.slots.clear();
+                            self.rows.clear();
+                            self.gone.clear();
+                        } else {
+                            self.gone.push(n);
+                            self.rows();
+                        }
                         (self.selected, self.top) = (0, 0);
                     }
                 }
@@ -720,8 +788,10 @@ impl Menu {
         if let Some(line) = self.line.as_deref() {
             self.tracker.update(line, c.truck.position[0], c.truck.position[2]);
             let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
-            let (distance, unit) = if self.metric { (left_km, "km") } else { (left_km / 1.609_344, "mi") };
-            shown::progress(self.tracker.segment, left_km / self.avg_kph, distance, unit, self.from_name.as_str());
+            // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
+            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck, false));
+            let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
+            shown::progress(self.tracker.segment, seconds, metres, !self.metric, self.from_name.as_str());
             self.off_s = if self.tracker.off > 60.0 { self.off_s + c.dt } else { 0.0 };
             again = self.off_s > 3.0 && self.pending.is_none() && c.settle.is_none();
         }
@@ -741,7 +811,7 @@ impl Menu {
         if self.placed && c.coupled {
             // Coupled: the job runs from here (its own route replaces the line to the pick-up).
             *c.job = self.staged.take();
-            (self.line, self.phase) = (None, Phase::Hauling);
+            (self.line, self.gps, self.phase) = (None, None, Phase::Hauling);
         }
         Ok(())
     }
@@ -775,6 +845,13 @@ impl Menu {
             },
             Phase::Delivered => drop(p.write_str("J: job list")),
         }
+    }
+
+    /// Continue on the delivered panel: the panel goes, and the advisor's job card with it.
+    fn continue_delivered(&mut self) {
+        self.panel = false;
+        crate::ui::route::set_job(None);
+        crate::hud_stock::feed::job_minutes(None);
     }
 
     /// Draws the prompt, the delivered panel and the list into the dashboard's overlay (after `Hud::frame`).
@@ -1365,5 +1442,18 @@ mod tests {
         assert!(takes(KeyCode::ArrowUp) && takes(KeyCode::ArrowLeft) && key(KeyCode::ArrowDown));
         assert!(!takes(KeyCode::KeyW) && !takes(KeyCode::KeyJ));
         *KEYS.lock().unwrap() = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+    }
+}
+
+#[cfg(test)]
+mod continue_tests {
+    #[test]
+    fn the_job_card_stays_until_continue() {
+        let mut m = super::Menu::new(super::Args { script: None, seed: 0 }, true, false, "usa").expect("a menu");
+        crate::ui::route::set_job(Some(crate::ui::route::JobCard { cargo: "util_pole".into(), ..Default::default() }));
+        m.panel = true;
+        assert!(crate::ui::route::job().is_some());
+        m.continue_delivered();
+        assert!(!m.panel && crate::ui::route::job().is_none());
     }
 }

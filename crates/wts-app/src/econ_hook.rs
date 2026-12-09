@@ -5,21 +5,26 @@
 //! delivery goes into the bank and XP (`Economy::deliver`, which books into the `Bank`), and
 //! every stock save `ots` writes carries both.
 //!
-//! What our jobs do not have yet, and so go in as nothing: urgency (all offers are the easy
-//! window), ferry price, deadline, cargo damage and the parking XP bonus. The first job of a
-//! new profile is paid as a Quick Job (company truck and trailer, spec `first-job.md` corrections), so every
-//! job under --econ is priced with the quick job table.
+//! Rules: `economy-complete.md`. Our jobs all use a company truck, so the running job is a Quick
+//! Job unless a loaded save says otherwise. What play does not measure yet, and so goes in as
+//! nothing: cargo damage and the parking XP bonus. Ours: the driving minutes are the clock
+//! minutes that pass while a job is under way (stock counts the driver's, rest taken off).
 
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use wts_economy::delivery::{Delivered, DeliveryResult};
 use wts_economy::save::EconomyState;
+use wts_economy::save::SavedJob;
 use wts_economy::{pay, CargoPay, Economy, EconomyDefs, JobInputs, JobKind};
 use wts_formats::vfs::Vfs;
 use wts_freight::defs::Cargo;
+use wts_freight::offers::Offer;
 use wts_save::bsii::Value;
 use wts_save::game::GameSave;
+
+/// `garage.profit_log.history_age`, days (save-delivery.md 11.1).
+const GARAGE_LOG_DAYS: u32 = 14;
 
 /// The player's money of this run; `None` without `--econ`.
 static ACCOUNT: Mutex<Option<Account>> = Mutex::new(None);
@@ -29,6 +34,15 @@ struct Account {
     money: Economy,
     /// The save's game minute at load, 0 without one.
     start_min: u32,
+    /// The game minute at the last frame.
+    now: u32,
+    /// Driving minutes since the last sleep or company truck, and the part of a minute not counted yet.
+    driving: u32,
+    driving_part: f32,
+    /// The job the save was written with.
+    saved_job: Option<SavedJob>,
+    /// The owned garages' (day, profit) entries.
+    garage_log: Vec<(u32, i64)>,
 }
 
 /// A job's price, kept on the job until its delivery is booked.
@@ -37,6 +51,61 @@ pub struct Ticket {
     pub pay: i64,
     job: Delivered,
     booked: bool,
+    window: Countdown,
+    /// The take has happened: the window is set (the first frame).
+    started: bool,
+    /// The job came from the save, with its window.
+    loaded: bool,
+    ferry_time: u32,
+    /// Map kilometres driven on the job.
+    driven_km: f32,
+}
+
+/// The delivery window of a job: minutes left at the take, counted down by the world clock.
+#[derive(Clone, Copy, Default)]
+struct Countdown {
+    left: f32,
+    hours: Option<f32>,
+}
+
+impl Countdown {
+    /// Whole minutes left at the clock's `hours`, negative when late.
+    fn step(&mut self, hours: Option<f32>) -> i32 {
+        if let (Some(was), Some(now)) = (self.hours, hours) {
+            let d = (now - was).rem_euclid(24.0);
+            // A step of half a day or more is the clock going back a little, not time passing.
+            if d < 12.0 {
+                self.left -= d * 60.0;
+            }
+        }
+        self.hours = hours.or(self.hours);
+        self.left.round() as i32
+    }
+}
+
+impl Ticket {
+    /// A stock save's job keeps the window it was taken with (`time_upper_limit` less the clock).
+    pub fn set_minutes_left(&mut self, minutes: i64) {
+        self.window = Countdown { left: minutes as f32, hours: None };
+        self.loaded = true;
+    }
+
+    /// The distance driven so far (freight.rs, each frame).
+    pub fn set_driven_km(&mut self, km: f32) {
+        self.driven_km = km;
+    }
+}
+
+/// `time_upper_limit` less the take minute (economy-complete B 3.2), after `driving` minutes.
+fn window_minutes(km: u32, ferry_time: u32, urgency: u32, driving: u32) -> i64 {
+    let rules = wts_freight::market::Rules::default();
+    let u = urgency.min(2) as u8;
+    wts_freight::market::earliest_start(&rules, 0, km, ferry_time, u, driving) + i64::from(rules.delivery_window[usize::from(u)])
+}
+
+/// The game minute, for the job lists; a new career's start without `--econ`.
+pub fn minute() -> u32 {
+    account().as_ref().map_or(wts_economy::newgame::START_MINUTE, |a| a.now.max(wts_economy::newgame::START_MINUTE))
 }
 
 fn account() -> std::sync::MutexGuard<'static, Option<Account>> {
@@ -50,16 +119,60 @@ fn cargo_pay(c: &Cargo) -> CargoPay {
 impl Account {
     fn new(defs: EconomyDefs, save: Option<&EconomyState>) -> Self {
         let money = save.map_or_else(Economy::default, Economy::from_save);
-        Account { defs, money, start_min: save.map_or(0, |s| s.game_time_min) }
+        let start_min = save.map_or(0, |s| s.game_time_min);
+        Account { defs, money, start_min, now: start_min, driving: save.map_or(0, |s| s.driving_time), driving_part: 0.0, saved_job: save.and_then(|s| s.job.clone()), garage_log: save.map_or_else(Vec::new, |s| s.garage_log.clone()) }
     }
 
-    fn ticket(&self, cargo: CargoPay, units: u32, map_km: f64) -> Ticket {
+    fn price(&self, job: &JobInputs) -> i64 {
+        pay(&self.defs, job, self.money.level(&self.defs), &self.money.skills).total()
+    }
+
+    fn ticket(&self, cargo: CargoPay, o: &Offer) -> Ticket {
         // Stock keeps a job's distance in whole kilometres.
-        let km = map_km.max(0.0) as u32;
-        let inputs = JobInputs { kind: JobKind::Quick, units, distance_km: km, urgency: 0, ferry_price: 0, cargo };
-        let total = pay(&self.defs, &inputs, self.money.level(&self.defs), &self.money.skills).total();
-        let job = Delivered { job: inputs, distance_xp_km: km as f32, minutes_late: 0.0, cargo_damage_pct: 0.0, parked: None, double_trailer: false, parked_at_load: false };
-        Ticket { pay: total, job, booked: false }
+        let km = o.map_km.max(0.0) as u32;
+        let kind = wts_economy::pay::running_kind(false, false);
+        let inputs = JobInputs { kind, units: o.units, distance_km: km, urgency: u32::from(o.urgency), ferry_price: i64::from(o.ferry_price), cargo };
+        let window = window_minutes(km, o.ferry_time, inputs.urgency, self.driving) as f32;
+        let total = self.price(&inputs);
+        let job = Delivered { job: inputs, distance_xp_km: 0.0, minutes_late: 0.0, cargo_damage_pct: 0.0, parked: None, double_trailer: false, parked_at_load: false };
+        Ticket { pay: total, job, booked: false, window: Countdown { left: window, hours: None }, started: false, loaded: false, ferry_time: o.ferry_time, driven_km: 0.0 }
+    }
+
+    /// The take, once: the limits read the driving minutes, then a company truck starts them again.
+    /// A job from the save keeps its window and takes its pay inputs from the saved job.
+    fn take(&mut self, t: &mut Ticket) {
+        if t.loaded {
+            if let Some(j) = &self.saved_job {
+                let job = &mut t.job.job;
+                (job.kind, job.units, job.distance_km, job.urgency, job.ferry_price) = (j.kind, j.units, j.distance_km, j.urgency, j.ferry_price);
+                t.pay = self.price(&t.job.job);
+            }
+            return;
+        }
+        t.window.left = window_minutes(t.job.job.distance_km, t.ferry_time, t.job.job.urgency, self.driving) as f32;
+        if t.job.job.kind == JobKind::Quick {
+            (self.driving, self.driving_part) = (0, 0.0);
+        }
+    }
+
+    fn drive(&mut self, minutes: f32) {
+        self.driving_part += minutes.max(0.0);
+        let whole = self.driving_part as u32;
+        self.driving += whole;
+        self.driving_part -= whole as f32;
+    }
+
+    /// The HUD's 7-day figure: what the garage profit logs hold.
+    fn week_profit(&self) -> i64 {
+        self.garage_log.iter().map(|e| e.1).sum()
+    }
+
+    /// A delivery's profit entry: appended, then the entries 14 days old go (save-delivery.md 11.1).
+    fn log_profit(&mut self, day: u32, revenue: i64) {
+        self.garage_log.push((day, revenue));
+        if day >= GARAGE_LOG_DAYS {
+            self.garage_log.retain(|e| e.0 > day - GARAGE_LOG_DAYS);
+        }
     }
 
     /// Books a ticket's delivery; `None` when it is booked already.
@@ -67,7 +180,10 @@ impl Account {
         if std::mem::replace(&mut t.booked, true) {
             return None;
         }
-        Some(self.money.deliver(&self.defs, &t.job, game_min))
+        t.job.distance_xp_km = t.driven_km;
+        let r = self.money.deliver(&self.defs, &t.job, game_min);
+        self.log_profit(game_min / 1440, r.payout);
+        Some(r)
     }
 
     /// The world clock's hour as a game minute at or after the save's.
@@ -120,6 +236,7 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
         a.start_min = wts_economy::newgame::START_MINUTE;
         crate::save::set_initial(money, locked);
     }
+    crate::ui::status::set_week_profit(a.week_profit());
     let m = &a.money;
     println!("econ: bank {} | xp {} level {} | skills {:?}", m.bank.balance, m.xp, m.level(&a.defs), m.skills);
     crate::ui::status::set_balance(m.bank.balance);
@@ -127,32 +244,56 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
     Ok(())
 }
 
-/// `--econ --new-career`: a new career's account (`first-job.md` 9.8): the money of the install's
-/// `/def/initial_save/normal/game.sii` (`money_account`, 1500 in stock), XP 0, skills 0, the clock at minute 600.
-pub fn start_new_career(vfs: &Vfs) -> Result<()> {
-    let defs = EconomyDefs::load(vfs);
-    let text = vfs.read("/def/initial_save/normal/game.sii").map(|b| String::from_utf8_lossy(&b).into_owned()).context("econ: /def/initial_save/normal/game.sii")?;
-    let money = wts_economy::newgame::text_field(&text, "money_account").context("econ: the initial save has no money_account")?;
-    let (econ, _) = wts_economy::newgame::new_career(money);
-    let a = Account { defs, money: econ, start_min: wts_economy::newgame::START_MINUTE };
-    println!("econ: new career: bank {} | xp {} | minute {}", a.money.bank.balance, a.money.xp, a.start_min);
-    crate::ui::status::set_balance(a.money.bank.balance);
-    *account() = Some(a);
-    Ok(())
-}
-
-/// The price of a job being set up; `None` without `--econ`.
-pub fn quote(cargo: Option<&Cargo>, units: u32, map_km: f64) -> Option<Ticket> {
-    let t = account().as_ref().zip(cargo).map(|(a, c)| a.ticket(cargo_pay(c), units, map_km))?;
+/// The stock price of a job being set up; `None` for a cargo the install does not define.
+/// Without `--econ` it is priced at level 0 and nothing books it.
+pub fn quote(vfs: &Vfs, cargo: Option<&Cargo>, offer: &Offer) -> Option<Ticket> {
+    let c = cargo_pay(cargo?);
+    let held = account().as_ref().map(|a| a.ticket(c, offer));
+    let t = held.unwrap_or_else(|| Account::new(EconomyDefs::load(vfs), None).ticket(c, offer));
     let j = &t.job.job;
     println!("econ: job priced at ${} ({} units, {} km, unit reward {} per km, {:?})", t.pay, j.units, j.distance_km, j.cargo.unit_reward_per_km, j.kind);
     Some(t)
 }
 
-/// Once a frame: a delivered job's pay and XP go into the account, once.
+/// The Quick Job list's pay column: the price each job would be taken at.
+pub fn price_list(vfs: &Vfs, defs: &wts_freight::defs::Defs, offers: &mut [wts_freight::offers::Offer]) {
+    let fresh = Account::new(EconomyDefs::load(vfs), None);
+    let held = account();
+    let a = held.as_ref().unwrap_or(&fresh);
+    for o in offers {
+        if let Some(c) = defs.cargoes.get(&o.cargo) {
+            o.pay = a.ticket(cargo_pay(c), o).pay as f64;
+        }
+    }
+}
+
+/// Once a frame: the job's time left goes to the HUD; a delivered job's pay and XP go into the account, once.
 pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
-    let Some(t) = ticket.filter(|t| delivered && !t.booked) else { return };
     let mut guard = account();
+    if let Some(a) = guard.as_mut() {
+        let now = a.game_min(hours);
+        // The HUD's 7-day figure is worked out again at each day change.
+        if now / 1440 != a.now / 1440 {
+            crate::ui::status::set_week_profit(a.week_profit());
+        }
+        a.now = now;
+    }
+    let Some(t) = ticket.filter(|t| !t.booked) else { return };
+    if !std::mem::replace(&mut t.started, true) {
+        if let Some(a) = guard.as_mut() {
+            a.take(t);
+        }
+    }
+    let was = t.window.left;
+    let left = t.window.step(hours);
+    crate::hud_stock::feed::job_minutes(Some(left));
+    if let Some(a) = guard.as_mut() {
+        a.drive(was - t.window.left);
+    }
+    if !delivered {
+        return;
+    }
+    t.job.minutes_late = (-left).max(0) as _;
     let Some(a) = guard.as_mut() else { return };
     let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
     let level_before = a.money.level(&a.defs);
@@ -160,6 +301,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute); // career hook: the results screen
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
+    crate::ui::status::set_week_profit(a.week_profit());
     // The save's delivery_log and profit_log take this at the next stock write (save-delivery.md 2).
     let parking = match t.job.parked {
         Some(wts_economy::delivery::Parked::Hard) => 3,
@@ -204,13 +346,91 @@ mod tests {
     }
 
     fn save() -> EconomyState {
-        EconomyState { money: 1000, xp: 450, skills: Default::default(), game_time_min: 2 * 1440 + 600, loans: Vec::new(), loan_limit: 0, payment_timer_s: None, screen_access: Vec::new(), flags: 0, job: None, offers: Vec::new() }
+        EconomyState { money: 1000, xp: 450, skills: Default::default(), game_time_min: 2 * 1440 + 600, loans: Vec::new(), loan_limit: 0, payment_timer_s: None, overdraft: false, overdraft_timer_s: 0.0, overdraft_warn_count: 0, screen_access: Vec::new(), flags: 0, job: None, offers: Vec::new(), driving_time: 0, garage_log: Vec::new() }
+    }
+
+    /// A job row of `units` over `km`: no urgency, no ferry.
+    fn offer(units: u32, km: f64) -> Offer {
+        let hit = wts_nav::query::Hit { edge: 0, s: 0.0, distance: 0.0, position: [0.0; 3] };
+        Offer { cargo: String::new(), source: 0, dest: 0, trailer: 0, units, cargo_kg: 0.0, road_m: 0.0, map_km: km, pay: 0.0, urgency: 0, ferry_time: 0, ferry_price: 0, drawn: true, from: hit, to: hit, pickup: None, unload: None }
+    }
+
+    /// The stock numbers the worked examples of economy-complete use.
+    fn stock() -> EconomyDefs {
+        EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, reward_bonus_level: 0.01, cargo_damage_cost: 5.0, cargo_damage_cost_factor: 0.04, exp_cargo_delivery: 1.0, exp_damaged_cargo: 5.0, exp_damaged_cargo_factor: 0.04, exp_park_bonus: [15.0, 40.0, 90.0], level_xp: vec![200], ..Default::default() }
+    }
+
+    #[test]
+    fn acceptance_first_job_san_diego_pays_564_and_0_xp() {
+        // C 6.1: fruit_juic_t 0.88, 21 units, 24 km, driven 1.0 km, damage 2.7 %, parking skipped.
+        let mut a = Account::new(stock(), None);
+        let mut t = a.ticket(CargoPay { unit_reward_per_km: 0.88, fragility: 0.5, ..Default::default() }, &offer(21, 24.0));
+        assert_eq!(t.pay, 647);
+        t.set_driven_km(1.0);
+        t.job.cargo_damage_pct = 2.7;
+        let r = a.book(&mut t, 665).unwrap();
+        assert_eq!((r.payout, r.damage_deduction, r.xp.gained(), a.money.xp), (564, 83, 0, 0));
+    }
+
+    #[test]
+    fn acceptance_bakersfield_pays_494_and_88_xp() {
+        // C 6.2: stones 0.75, 7 units, 41 km, driven 48 km, medium parking.
+        let mut a = Account::new(stock(), None);
+        let mut t = a.ticket(CargoPay { unit_reward_per_km: 0.75, ..Default::default() }, &offer(7, 41.0));
+        t.set_driven_km(48.0);
+        t.job.parked = Some(wts_economy::delivery::Parked::Medium);
+        let r = a.book(&mut t, 665).unwrap();
+        assert_eq!((r.payout, r.xp.gained()), (494, 88));
+    }
+
+    #[test]
+    fn acceptance_barstow_pays_4166_and_shows_9_h_51_min_at_815() {
+        // Utility Poles, 52 units, 0.334, 328 km, taken at minute 789 (B 3.5: upper 1406).
+        let a = Account::new(stock(), None);
+        let t = a.ticket(CargoPay { unit_reward_per_km: 0.334, ..Default::default() }, &offer(52, 328.0));
+        assert_eq!(t.pay, 4166);
+        let upper = 789 + window_minutes(328, 0, 0, 0);
+        assert_eq!(upper, 1406);
+        let mut line = String::new();
+        crate::hud_stock::write_job_time(&mut line, upper - 815);
+        assert_eq!(line, "9 h 51 min");
+    }
+
+    #[test]
+    fn acceptance_deadlines_s1_939_and_the_houma_ferry_1038_1438() {
+        assert_eq!(600 + window_minutes(41, 0, 0, 0), 939);
+        // Houma to Lake Charles: minute 831, 292 km, ferry 25 min, easy, 42 driving minutes.
+        let rules = wts_freight::market::Rules::default();
+        assert_eq!(wts_freight::market::earliest_start(&rules, 831, 292, 25, 0, 42), 1038);
+        assert_eq!(831 + window_minutes(292, 25, 0, 42), 1438);
+    }
+
+    #[test]
+    fn b3_the_window_reads_the_driving_minutes_then_a_company_truck_resets_them() {
+        let mut a = Account::new(stock(), Some(&EconomyState { driving_time: 708, ..save() }));
+        let mut t = a.ticket(cargo(), &offer(10, 538.0));
+        a.take(&mut t);
+        // B 3.5 `autosave_job_3`: P = 708 before the reset gives one sleep.
+        assert_eq!(7966 + t.window.left as i64, 9386);
+        assert_eq!(a.driving, 0);
+        a.drive(0.6);
+        a.drive(0.6);
+        assert_eq!(a.driving, 1);
+    }
+
+    #[test]
+    fn r11_the_week_figure_is_the_garage_log_pruned_at_14_days() {
+        // hud-complete 6.1 R11, measured: 650 + 4640 = 5290.
+        let mut a = Account::new(stock(), Some(&EconomyState { garage_log: vec![(0, 650), (1, 4640)], ..save() }));
+        assert_eq!(a.week_profit(), 5290);
+        a.log_profit(14, 100);
+        assert_eq!(a.week_profit(), 4740);
     }
 
     #[test]
     fn delivery_books_the_quoted_pay_once() {
         let mut a = Account::new(defs(), Some(&save()));
-        let mut t = a.ticket(cargo(), 10, 100.9);
+        let mut t = a.ticket(cargo(), &offer(10, 100.9));
         let inputs = JobInputs { kind: JobKind::Quick, units: 10, distance_km: 100, urgency: 0, ferry_price: 0, cargo: cargo() };
         assert_eq!(t.pay, pay(&a.defs, &inputs, a.money.level(&a.defs), &a.money.skills).total());
         let r = a.book(&mut t, 700).unwrap();
@@ -226,6 +446,23 @@ mod tests {
     fn without_a_save_the_account_starts_empty() {
         let a = Account::new(defs(), None);
         assert_eq!((a.money.bank.balance, a.money.xp, a.game_min(None)), (0, 0, 0));
+    }
+
+    #[test]
+    fn utility_poles_barstow_to_san_diego_pays_as_stock() {
+        // The pay row of the same Barstow job is the quick price, not the freight market's $5,727.
+        let a = Account::new(EconomyDefs { fixed_revenue: 600.0, revenue_coef_per_km: 0.9, ..stock() }, None);
+        assert_eq!(a.ticket(CargoPay { unit_reward_per_km: 0.334, ..Default::default() }, &offer(52, 328.0)).pay, 4166);
+    }
+
+    #[test]
+    fn the_job_time_counts_down_past_midnight_and_goes_negative() {
+        assert_eq!(window_minutes(41, 0, 0, 0), 339); // measured take: minute 600, window to 939
+        let mut c = Countdown { left: 90.0, hours: None };
+        assert_eq!(c.step(Some(23.5)), 90);
+        assert_eq!(c.step(Some(0.5)), 30);
+        assert_eq!(c.step(Some(0.49)), 30);
+        assert_eq!(c.step(Some(1.49)), -30);
     }
 
     #[test]

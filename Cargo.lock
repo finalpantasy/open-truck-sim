@@ -13557,7 +13557,7 @@ name = "wts-freight"
 version = "0.0.1"
 dependencies = [
  "anyhow",
- "bytemuck",
+ "wts-economy",
  "wts-formats",
  "wts-jobs",
  "wts-nav",
@@ -13611,6 +13611,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "memmap2",
  "wts-formats",
  "wts-jobs",
  "wts-trace",
@@ -13668,6 +13669,16 @@ dependencies = [
  "cbc",
  "flate2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wts-stock"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "wts-nav",
+ "wts-save",
 ]
 
 [[package]]

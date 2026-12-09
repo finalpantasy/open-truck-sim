@@ -56,7 +56,7 @@ mod tests {
         // Road 7: two lanes east, one lane west; road 9: one lane east.
         let points = vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, -4.0], [0.0, 0.0, -4.0], [0.0, 0.0, 50.0], [100.0, 0.0, 50.0]];
         let edges = vec![edge(0, 7, 0), edge(2, 7, 1), edge(4, 7, 0), edge(6, 9, 0)];
-        let g = Graph { sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }], points, edges, ..Graph::default() };
+        let g = Graph { sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), ..Graph::default() };
         assert_eq!(lane_slots(&g), vec![(1, 2), (2, 2), (1, 1), (1, 1)]);
     }
 }

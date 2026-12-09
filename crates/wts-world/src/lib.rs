@@ -17,6 +17,7 @@ pub(crate) mod legacy_road;
 pub mod loader;
 pub mod rail;
 mod road_posts;
+pub mod curve_coll;
 pub mod map;
 pub mod sector;
 pub mod sidewalk;

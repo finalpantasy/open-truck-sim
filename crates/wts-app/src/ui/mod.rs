@@ -25,6 +25,7 @@ pub mod screen;
 pub mod menu_controls;
 pub mod menu_faces;
 pub mod garage_cities;
+pub mod menu_background;
 pub mod menu_hq;
 pub mod menu_intro;
 pub mod menu_main;

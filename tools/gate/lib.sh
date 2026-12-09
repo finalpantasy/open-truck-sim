@@ -1,0 +1,122 @@
+# Lock folders for the gate (sourced by tools/gate/land-self.sh; tested by tools/gate/test.sh).
+# A lock is a folder made with mkdir (atomic); its `owner` file says "<pid> <taken> <boot> <who>": the bash PID
+# of the holder, the PC's boot time (epoch seconds) and when it took the lock. A waiter takes a lock over when
+# its holder is gone: the boot time is older than this boot (the PC restarted; 2026-12-08 a lock left by a
+# reboot stalled 12 landings for 2 h), or the PID is dead, or (no owner file, an old-style lock) the folder is
+# older than this boot. Every takeover is logged to $LOCK_LOG.
+
+# This boot's time in epoch seconds, rounded to a minute so two reads agree.
+boot_time() { local up; up=$(cut -d. -f1 /proc/uptime); echo $(( ( $(date +%s) - up ) / 60 * 60 )); }
+
+# 0 when the lock folder $1 is stale; prints why.
+lock_stale() {
+    local dir=$1 o pid taken boot now_boot mt
+    now_boot=$(boot_time)
+    if [ ! -f "$dir/owner" ]; then
+        mt=$(stat -c %Y "$dir" 2>/dev/null) || return 1
+        [ "$mt" -lt "$now_boot" ] && { echo "no owner, made before this boot"; return 0; }
+        return 1
+    fi
+    read -r pid taken boot _ < "$dir/owner" || true
+    # The first gate (12-08, owner "<pid> <taken> <who>") reads field 2 as the time taken: keep that order.
+    case "$boot" in ""|*[!0-9]*) boot=""; case "$taken" in ""|*[!0-9]*) ;; *) if [ "$taken" -lt "$now_boot" ]; then boot=$taken; fi ;; esac ;; esac
+    if [ -n "$boot" ] && [ "$boot" -lt $((now_boot - 60)) ]; then echo "taken before the PC restarted (boot $boot, now $now_boot)"; return 0; fi
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then echo "holder PID $pid is gone"; return 0; fi
+    return 1
+}
+
+# Take lock folder $1 for "$2" (who); wait while a live holder has it. $3: seconds between tries (default 10).
+take_lock() {
+    local dir=$1 who=$2 wait=${3:-10} why o
+    while :; do
+        if mkdir "$dir" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$dir/owner"; return 0; fi
+        test -f "$dir" && { echo "$dir is a file, not a lock folder: tell the coordinator"; return 1; }
+        if why=$(lock_stale "$dir"); then
+            o=$(cat "$dir/owner" 2>/dev/null || echo "-")
+            # Move the stale folder aside (only one waiter's mv succeeds); if what moved is not the lock we judged
+            # stale, someone took it meanwhile: put it back.
+            if mv "$dir" "$dir.stale.$$" 2>/dev/null; then
+                if [ "$(cat "$dir.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
+                    rm -rf "$dir.stale.$$"
+                    echo "$(date '+%F %H:%M:%S') $who took over $dir: $why (owner was: $o)" | tee -a "${LOCK_LOG:-/dev/null}"
+                    continue
+                fi
+                mv "$dir.stale.$$" "$dir" 2>/dev/null || true
+            fi
+        fi
+        sleep "$wait"
+    done
+}
+
+# Take the first free lock among $1.lock..$N: prints the slot number. Same takeover rules.
+take_any_lock() {
+    local base=$1 n=$2 who=$3 i why o
+    while :; do
+        for i in $(seq 1 "$n"); do
+            if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; echo "$i"; return 0; fi
+            if why=$(lock_stale "$base$i.lock"); then
+                o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
+                if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
+                    if [ "$(cat "$base$i.lock.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
+                        rm -rf "$base$i.lock.stale.$$"
+                        echo "$(date '+%F %H:%M:%S') $who took over $base$i.lock: $why (owner was: $o)" >> "${LOCK_LOG:-/dev/null}"
+                        echo "gate slot $i: took over a stale lock: $why" >&2
+                    else
+                        mv "$base$i.lock.stale.$$" "$base$i.lock" 2>/dev/null || true
+                    fi
+                fi
+            fi
+        done
+        sleep 10
+    done
+}
+
+# The last line of every gate run (2026-12-08: a land-self exited 0 with no output and its commit was not on
+# main). gate_verdict <repo> <rc> <step> <mode> <tip>...: prints LANDED <main hash> when main in <repo> contains
+# every tip, else FAILED <step>; returns 0 only for LANDED (or a dry run that passed). <mode>: land or dry.
+gate_verdict() {
+    local repo=$1 rc=$2 step=$3 mode=$4 t missing=""
+    shift 4
+    if [ "$mode" = dry ]; then
+        [ "$rc" -eq 0 ] && { echo "PASSED (dry run, nothing landed) $*"; return 0; }
+        echo "FAILED $step"; return "$rc"
+    fi
+    [ $# -gt 0 ] || { echo "FAILED $step (nothing to land)"; [ "$rc" -eq 0 ] && return 1; return "$rc"; }
+    for t in "$@"; do git -C "$repo" merge-base --is-ancestor "$t" main 2>/dev/null || missing="$missing $t"; done
+    if [ -z "$missing" ]; then echo "LANDED $(git -C "$repo" rev-parse --short main)"; return 0; fi
+    echo "FAILED $step (not on main:$missing)"
+    [ "$rc" -eq 0 ] && return 1
+    return "$rc"
+}
+
+# No landing without a COMPLETE spec (docs/reverse-engineering.md section 5).
+# spec_gate <spec-lint exe|-> <repo> <range> <no-spec reason> [spec...]
+# Specs: the ones given plus every "Spec: <file>" line in the range's commit messages. A branch with no system
+# spec gives a reason instead (--no-spec, or a "No-Spec: <reason>" line). With "-" for the exe only that
+# choice is checked (the start of a run); with the exe each spec's header is read now. Prints why it refuses.
+# Sets SPEC_NOTE, the land log's text.
+spec_gate() {
+    local lint=$1 repo=$2 range=$3 why=$4 body specs s out rc=0
+    shift 4
+    SPEC_NOTE=""
+    body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
+    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | sed -n 's/^Spec:[[:space:]]*\([^[:space:]]\{1,\}\).*/\1/p'; } | sort -u | sed '/^$/d')
+    [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
+    if [ -n "$specs" ] && [ -n "$why" ]; then
+        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one"; return 1
+    fi
+    if [ -z "$specs" ]; then
+        [ -n "${why// /}" ] || { echo "REFUSED: name the spec this implements (--spec <file under A:/dev/wts-re/specs>, or a \"Spec: <file>\" line in a commit), or --no-spec \"<why none applies>\""; return 1; }
+        SPEC_NOTE="no-spec: $why"; return 0
+    fi
+    [ "$lint" != - ] || return 0
+    while IFS= read -r s; do
+        out=$("$lint" status "$s") || { echo "REFUSED: ${out:-spec $s: the status check did not run}"; rc=1; continue; }
+        echo "$out"
+    done <<< "$specs"
+    SPEC_NOTE="spec: $(echo $specs) COMPLETE"
+    return $rc
+}
+
+# One line per landing: when, main's hash, the branch, the spec or the reason there is none.
+land_log() { mkdir -p "$(dirname "$1")"; echo "$(date '+%F %H:%M:%S') $2 $3 $4" >> "$1"; }

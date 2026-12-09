@@ -1143,6 +1143,8 @@ pub(crate) struct Gathered {
     pub(crate) missing: HashSet<String>,
     /// The small plants of a sector build (see `detail.rs`); empty for a whole-area build.
     pub(crate) detail: crate::detail::DetailSet,
+    /// Collision of the curve items (`curve_coll.rs`).
+    pub(crate) curve_coll: crate::curve_coll::CurveColl,
 }
 
 /// Box of a cooked model (`min`, `max`), by `.pmd` path.
@@ -1154,6 +1156,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut stats = Stats::default();
     let mut missing: HashSet<String> = HashSet::new();
     let mut wants: Vec<ModelWant> = Vec::new();
+    let curve_coll: crate::curve_coll::CurveColl;
     let mut prefabs = Vec::new();
     let mut roads = Vec::new();
     // Roads a neighbor sector builds that pass close by: they go into the road index only.
@@ -1387,6 +1390,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let item_builds = {
         let it = crate::items::collect(vfs, jobs, sizes, defs, map, region, memo);
         wants.extend(it.wants);
+        curve_coll = it.coll;
         missing.extend(it.missing);
         stats.drawn = it.counts;
         // Parked vehicles and models at hookups (see content.rs).
@@ -1685,7 +1689,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
     }
     builds.extend(plain);
-    Gathered { wants, builds, stats, missing, detail }
+    Gathered { wants, builds, stats, missing, detail, curve_coll }
 }
 
 /// Builds the scene for `area` from loaded sectors.

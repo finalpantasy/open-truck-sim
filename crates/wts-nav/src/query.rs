@@ -399,10 +399,10 @@ mod tests {
         let lane = |first_point: u32, succ_start: u32, succ_count: u8, length: f32| Edge { first_point, succ_start, succ_count, length, point_count: 2, ..bytemuck::Zeroable::zeroed() };
         let loop_len = (100.0f32 * 100.0 + 16.0).sqrt();
         Graph {
-            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }],
-            points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0]],
-            edges: vec![lane(0, 0, 2, 100.0), lane(2, 2, 1, 100.0), lane(4, 3, 1, loop_len)],
-            succ: vec![2, link::CHANGE_LEFT << link::SHIFT | 1, link::CHANGE_RIGHT << link::SHIFT, 1],
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }].into(),
+            points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0]].into(),
+            edges: vec![lane(0, 0, 2, 100.0), lane(2, 2, 1, 100.0), lane(4, 3, 1, loop_len)].into(),
+            succ: vec![2, link::CHANGE_LEFT << link::SHIFT | 1, link::CHANGE_RIGHT << link::SHIFT, 1].into(),
             ..Graph::default()
         }
     }

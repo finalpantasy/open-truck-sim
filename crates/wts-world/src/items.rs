@@ -51,6 +51,8 @@ pub(crate) struct Items {
     /// Counts by item kind that produced something drawable.
     pub counts: BTreeMap<&'static str, usize>,
     pub missing: HashSet<String>,
+    /// Collision of the curve items (see `curve_coll.rs`).
+    pub coll: crate::curve_coll::CurveColl,
 }
 
 /// Curve item flag: the item runs straight from node to node, whatever the nodes' directions.
@@ -125,28 +127,57 @@ fn parse_parts(s: &str) -> Vec<u64> {
 
 struct CurveDef {
     model: Model,
+    /// The definition's `model_desc`.
+    pmd: String,
     variations: Vec<(String, Vec<(Vec<u64>, f32)>)>,
-    /// Every part a list of the definition names (centre groups, `start_part`, `end_part`). The two end lists
-    /// only say what the editor offers (spec world-content-2 21.1): the map picks each end piece.
-    listed: HashSet<u64>,
+    /// Per variation, `fixed_inner_start[k]` and `fixed_inner_end[k]` (0: empty): the end pieces a `fixed_step`
+    /// sub-curve draws where it runs on into the same model (spec world-content-2 21.4 item 5, see [`fixed_ends`]).
+    inner: Vec<(u64, u64)>,
     /// Definition flag `no_geometry_stretch` (spec world-content-2 21.2).
     no_stretch: bool,
+    /// `no_stretch_start` / `no_stretch_end`: end pieces that keep their length (spec world-content-2 21.6).
+    keep_start: HashSet<u64>,
+    keep_end: HashSet<u64>,
     /// The model ships a `.pmc` collision file.
     has_pmc: bool,
+    /// Collision part of each part that has one (see `curve_coll.rs`).
+    twins: HashMap<u64, u64>,
+    /// Per look, per material: substance `invis` (spec item-collision-and-curves 11.2). Only materials of
+    /// collision parts are read; the rest are false.
+    invis: Vec<Vec<bool>>,
 }
 
 impl CurveDef {
-    /// Index of the variation an item's centre token names, else the first that is
-    /// not a start or end list.
+    /// Index of the variation an item's centre token names. None when it names none: an empty name or one
+    /// no `variation[]` has (spec world-content-2 21.5: the group list stays empty).
     fn variation(&self, center: u64) -> Option<usize> {
-        self.variations.iter().position(|v| center != 0 && wts_formats::token(&v.0) == center).or_else(|| self.variations.iter().position(|v| v.0 != "start" && v.0 != "end"))
+        (center != 0).then(|| self.variations.iter().position(|v| wts_formats::token(&v.0) == center)).flatten()
     }
+}
 
-    /// Parts of the model no list names and this sub-curve does not use as an end piece. The specs do not
-    /// say how stock treats them; they are drawn with every centre piece.
-    fn unlisted(&self, first: u64, last: u64) -> HashSet<u64> {
-        self.model.part_names.iter().copied().filter(|p| !self.listed.contains(p) && *p != first && *p != last).collect()
-    }
+/// The end pieces of a `fixed_step` sub-curve (spec world-content-2 21.4 items 2 and 5). Where the sub-curve runs
+/// on into the same model (the 21.1 joined test) the map's name is replaced by the variation's
+/// `fixed_inner_start[k]` / `fixed_inner_end[k]`; an empty one is no piece. Otherwise the start is `first_part`
+/// (none when empty) and the end `last_part`, or when that is empty the first part of a fresh group draw.
+fn fixed_ends(first: u64, last: u64, joined_back: bool, joined_fwd: bool, inner: Option<(u64, u64)>) -> (Option<u64>, End) {
+    let (inner_start, inner_end) = inner.unwrap_or((0, 0));
+    let start = if joined_back { inner_start } else { first };
+    let end = match (joined_fwd, last) {
+        (true, _) if inner_end != 0 => End::Named(inner_end),
+        (true, _) => End::None,
+        (false, 0) => End::Draw,
+        (false, l) => End::Named(l),
+    };
+    ((start != 0).then_some(start), end)
+}
+
+/// The end piece of a `fixed_step` layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Named(u64),
+    None,
+    /// The first part of the group one more draw picks.
+    Draw,
 }
 
 /// The weighted centre groups of one sub-curve: one MT19937 stream seeded with `random_seed`, one draw per
@@ -194,80 +225,132 @@ fn slot(c: &CurveMulti, k: u32) -> Option<&Subcurve> {
 /// One piece laid on a sub-curve, from `from` to `to` metres along the item.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Piece {
-    /// 0: the model whole (a definition without variations).
     part: u64,
     from: f64,
     to: f64,
-    centre: bool,
 }
 
-/// Lays one sub-curve whose `fixed_step` is 0 (spec world-content-2 21.2): the start piece, whole centre
-/// groups until the length is used up, the end piece, the centre pieces stretched so all of them fill the item.
+/// Lays one sub-curve whose `fixed_step` is 0 (spec world-content-2 21.2, 21.5, 21.6): the start piece, whole
+/// centre groups until the length is used up, the end piece; then every piece but the ones `no_stretch_*` exempts
+/// is stretched by one factor so all of them fill the item.
 ///
 /// `start` and `end` are the map's `first_part` and `last_part` where an end piece belongs (not empty, not
-/// joined). `part_len` is a part's extent along the curve, `None` when the model has no such part. `step` is
-/// what a group that adds no length takes up.
+/// joined). `part_len` is a part's extent along the curve, `None` when the model has no such part (no piece).
+/// `fallback` is the part a pass that adds no length lays: the first model part longer than 0.01 m (21.5).
+/// `keep` says whether the start and the end piece keep their length (`no_stretch_start` / `no_stretch_end`).
 #[allow(clippy::too_many_arguments)]
-fn lay(len: f64, start: Option<u64>, end: Option<u64>, groups: &[(Vec<u64>, f32)], seed: u32, part_len: &dyn Fn(u64) -> Option<f64>, step: f64, no_stretch: bool) -> Vec<Piece> {
+fn lay(len: f64, start: Option<u64>, end: Option<u64>, groups: &[(Vec<u64>, f32)], seed: u32, part_len: &dyn Fn(u64) -> Option<f64>, fallback: Option<u64>, no_stretch: bool, keep: (bool, bool)) -> Vec<Piece> {
     let named = |p: Option<u64>| p.and_then(|p| part_len(p).map(|l| (p, l)));
     let start = named(start);
     let mut left = len - start.map_or(0.0, |s| s.1);
     let end = named(end).filter(|_| left > 0.0);
     left -= end.map_or(0.0, |e| e.1);
-    let room = left;
-    let mut centre: Vec<(Option<u64>, f64)> = Vec::new();
+    let fallback = named(fallback).filter(|f| f.1 > 0.01);
+    let mut centre: Vec<(u64, f64)> = Vec::new();
     let mut picker = Picker::new(groups, seed);
     'fill: while left > 0.0 && centre.len() < MAX_PIECES {
-        let group = picker.group();
-        let mut added = false;
+        let group = if groups.is_empty() { &[][..] } else { picker.group() };
+        let mut added = 0.0;
         for &part in group {
-            let Some(l) = part_len(part).filter(|l| *l > 0.0) else { continue };
+            let Some(l) = part_len(part) else { continue };
             if no_stretch && l > 1.05 * left {
                 left = 0.0;
                 break 'fill;
             }
-            centre.push((Some(part), l));
-            added = true;
+            centre.push((part, l));
+            added += l;
             left -= l;
             if left <= 0.0 {
                 break 'fill;
             }
         }
-        if !added {
-            // A part without length (a flat card) stands one step apart; an empty group leaves a step open.
-            centre.push((group.iter().copied().find(|p| part_len(*p).is_some()), step));
-            left -= step;
+        if added <= 0.0 {
+            // No progress (an empty or unmatched group list, or parts without length): the fallback part (21.2
+            // step 6, 21.5). None: nothing more between the ends.
+            let Some((p, l)) = fallback else { break };
+            if no_stretch && l > 1.05 * left {
+                left = 0.0;
+                break;
+            }
+            centre.push((p, l));
+            left -= l;
         }
     }
-    let mut f = if room - left.min(0.0) > 0.0 { room / (room - left.min(0.0)) } else { 1.0 };
+    // Stretch over the pieces that are not exempt (21.6 correction to 21.2 step 3).
+    let r = left.min(0.0);
+    let kept = start.filter(|_| keep.0).map_or(0.0, |s| s.1) + end.filter(|_| keep.1).map_or(0.0, |e| e.1);
+    let lc = len - kept;
+    let mut f = if lc - r > 0.0 { lc / (lc - r) } else { 1.0 };
     if no_stretch {
         f = f.clamp(0.95, 1.05);
     }
     let mut out = Vec::with_capacity(centre.len() + 2);
     let mut at = 0.0;
-    let mut put = |part: Option<u64>, l: f64, centre: bool| {
+    let mut put = |part: u64, l: f64| {
         let to = (at + l).min(len);
-        if let Some(part) = part.filter(|_| to > at) {
-            out.push(Piece { part, from: at, to, centre });
+        if to > at {
+            out.push(Piece { part, from: at, to });
         }
         at = to;
     };
     if let Some((p, l)) = start {
-        put(Some(p), l, false);
+        put(p, if keep.0 { l } else { l * f });
     }
     for (p, l) in centre {
-        put(p, l * f, true);
+        put(p, l * f);
     }
     if let Some((p, l)) = end {
-        put(Some(p), l, false);
+        put(p, if keep.1 { l } else { l * f });
     }
     out
 }
 
-const MAX_PIECES: usize = 4000;
+/// Lays one sub-curve whose `fixed_step` is above 0 (spec world-content-2 21.4): every piece is `step` long; the
+/// start piece, centre groups until the length is used up (also mid-group), then the end piece. All pieces are
+/// scaled by `len / (len - R)` so the start and centre pieces fill the item. Returns each start or centre piece's
+/// part and its start parameter `t0`, and the end piece, which starts at t = 1.0 (21.4 item 7: at the item end).
+fn lay_fixed(len: f64, step: f64, start: Option<u64>, end: End, groups: &[(Vec<u64>, f32)], seed: u32, fallback: Option<u64>) -> (Vec<(u64, f64)>, Option<u64>) {
+    let mut list: Vec<u64> = Vec::new();
+    let mut left = len;
+    if let Some(s) = start {
+        list.push(s);
+        left -= step;
+    }
+    let mut picker = Picker::new(groups, seed);
+    'fill: while left > 0.0 && list.len() < MAX_PIECES {
+        let group = if groups.is_empty() { &[][..] } else { picker.group() };
+        if group.is_empty() {
+            // No progress: the fallback part, charged one step (21.4 item 6).
+            let Some(p) = fallback else { break };
+            list.push(p);
+            left -= step;
+            continue;
+        }
+        for &part in group {
+            list.push(part);
+            left -= step;
+            if left <= 0.0 {
+                break 'fill;
+            }
+        }
+    }
+    let r = left.min(0.0);
+    let f = if len - r > 0.0 { len / (len - r) } else { 1.0 };
+    let end = match end {
+        End::Named(p) => Some(p),
+        End::None => None,
+        End::Draw => (!groups.is_empty()).then(|| picker.group().first().copied()).flatten(),
+    };
+    let mut out = Vec::with_capacity(list.len());
+    let mut at = 0.0;
+    for p in list {
+        out.push((p, at / len));
+        at += step * f;
+    }
+    (out, end)
+}
 
-/// A definition without variations: the model is repeated whole (part 0).
-static WHOLE: std::sync::LazyLock<[(Vec<u64>, f32); 1]> = std::sync::LazyLock::new(|| [(vec![0], 1.0)]);
+const MAX_PIECES: usize = 4000;
 
 /// How [`BendParams`] shows the stretch `s0..s1` of a curve: `copies`, the copy number `k`, the part of the
 /// curve one copy covers, and the Z values to bend with in place of the piece's `lo..hi`.
@@ -292,56 +375,40 @@ fn cell(s0: f64, s1: f64, lo: f32, hi: f32) -> (u32, u32, f64, f32, f32) {
     (n, k as u32, cover, hi + ((s0 - t0) / w * d) as f32, (d * cover / w) as f32)
 }
 
+/// Where a sub-curve meets its neighbours, and what it adds besides drawing.
+struct Ends<'a> {
+    /// The 21.1 joined test against the item before the start node and after the end node.
+    joined_back: bool,
+    joined_fwd: bool,
+    /// Rigid pieces (a `fixed_step` end piece past the curve's end).
+    wants: &'a mut Vec<ModelWant>,
+    /// The item's collision shapes (solid, `invis`) when this sub-curve builds them (`curve_coll.rs`).
+    coll: Option<&'a mut [crate::curve_coll::Shape; 2]>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bend_curve(
     a: &Node,
     b: &Node,
     curve: CurveRec,
-    len: f64,
+    _len: f64,
     def: &CurveDef,
     look: u64,
     sub: &Subcurve,
     // The length the map stores for the item.
     layout_len: f64,
-    // The end pieces this sub-curve draws (spec world-content-2 21.1).
-    start: Option<u64>,
-    end: Option<u64>,
+    ends: Ends<'_>,
     memo: &PieceMemo,
     cells: &mut HashMap<(i32, i32, bool), Built>,
 ) {
+    let Ends { joined_back, joined_fwd, wants, mut coll } = ends;
     let model = &def.model;
-    let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
-    // One copy is as long as the parts this item's variation can show. A model that
-    // holds variations of different lengths (1 m and 6 m lines in one file) must not
-    // be measured over all of them, or the short ones leave gaps.
-    let groups: &[(Vec<u64>, f32)] = match def.variation(sub.center_part_variation.0) {
-        Some(vi) => &def.variations[vi].1,
-        None => &WHOLE[..],
-    };
-    let unlisted = def.unlisted(sub.first_part.0, sub.last_part.0);
-    let middle: HashSet<u64> = unlisted.iter().copied().chain(groups.iter().flat_map(|g| g.0.iter().copied())).chain(start).chain(end).collect();
-    let extent = |only: Option<&HashSet<u64>>| {
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for p in model.pieces.iter().filter(|p| only.is_none_or(|s| s.contains(&model.part_names[p.part]))).flat_map(|p| &p.positions) {
-            lo = lo.min(p[2]);
-            hi = hi.max(p[2]);
-        }
-        (lo, hi)
-    };
-    let (mut z_lo, mut z_hi) = extent(Some(&middle));
-    if z_lo >= z_hi {
-        (z_lo, z_hi) = extent(None);
-    }
-    if z_lo >= z_hi {
-        return;
-    }
-    let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
-    // Length of one copy. A model file may lay its centre parts one after another
-    // along z (a wall with `center1`, `center2`, `center3`; a concrete barrier with
-    // 26 of them): then one copy is as long as one part, and a variation group
-    // that lists several parts ("center13,center1,center2") is that many copies
-    // in a row. Our own rule, read from the layout of the model files and their
-    // definitions; the wiki does not spell it out.
+    let look_index = model.look_index(look);
+    let Some(mats) = model.desc.materials.get(look_index) else { return };
+    let invis = def.invis.get(look_index);
+    // The centre groups of the variation the sub-curve names; none when it names none (spec world-content-2 21.5).
+    let variation = def.variation(sub.center_part_variation.0);
+    let groups: &[(Vec<u64>, f32)] = variation.map_or(&[][..], |vi| &def.variations[vi].1);
     let part_extent = |part: u64| {
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for p in model.pieces.iter().filter(|p| model.part_names[p.part] == part).flat_map(|p| &p.positions) {
@@ -350,27 +417,13 @@ fn bend_curve(
         }
         (lo <= hi).then_some((lo, hi))
     };
-    let singles: Vec<f64> = groups.iter().flat_map(|g| g.0.iter()).filter_map(|p| part_extent(*p)).map(|(lo, hi)| f64::from(hi - lo)).collect();
-    let union = f64::from(z_hi - z_lo);
-    let longest = singles.iter().copied().fold(0.0, f64::max);
-    // Parts that share one place in the file keep the old measure.
-    let apart = longest > 0.25 && longest < union * 0.7;
-    let span = if apart { longest } else { union };
+    // A part's length is its extent along Z (spec world-content-2 21.2 step 5); None when the model has no
+    // part of that name.
+    let part_len = |part: u64| model.part_names.contains(&part).then(|| part_extent(part).map_or(0.0, |(lo, hi)| f64::from(hi - lo)));
+    // The part a pass that adds no length lays: the first model part, in part order, longer than 0.01 m (21.5).
+    let fallback = model.part_names.iter().copied().find(|p| part_len(*p).is_some_and(|l| l > 0.01));
+    let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
     let fixed = f64::from(sub.fixed_step);
-    // The unlisted parts' own Z range: what a definition without variations repeats.
-    let beside = {
-        let (lo, hi) = extent(Some(&unlisted));
-        (lo < hi).then_some((lo, hi))
-    };
-    let whole = beside.unwrap_or((z_lo, z_hi));
-    let part_len = |part: u64| {
-        if part == 0 {
-            return Some(f64::from(whole.1 - whole.0));
-        }
-        model.part_names.contains(&part).then(|| part_extent(part).map_or(0.0, |(lo, hi)| f64::from(hi - lo)))
-    };
-    // What a group without length takes up: the item's step, else the shortest part of the model.
-    let step = if fixed > 0.0 { fixed } else { model.part_names.iter().filter_map(|p| part_len(*p)).filter(|l| *l > 0.01).fold(f64::MAX, f64::min).min(union) };
     let mid = (dpos(a) + dpos(b)) * 0.5;
     // Bridge bottoms (`/bridge/*_bottom_*` models) dress the deck from below and are no obstacle: their pier
     // caps are laid at the scale of the item and can hang over a ramp that the map routes under the bridge
@@ -414,7 +467,7 @@ fn bend_curve(
     // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
     // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
     let back = curve.reversed();
-    let mut params_of: HashMap<[u32; 5], u32> = HashMap::new();
+    let mut params_of: HashMap<[u32; 5], (u32, BendParams)> = HashMap::new();
     // Sub-curve flag bit 0 puts the model on the other side of the curve (spec item-collision-and-curves 2.1: the side
     // vector times minus one, offsets included). Done on a mirrored copy of the model, so the bend and the GPU path
     // stay as they are: x and the normals' x negated, winding turned back, own key in the piece memo.
@@ -435,14 +488,23 @@ fn bend_curve(
     };
     let (start_off_x, end_off_x) = if mirror { (-sub.start_offset[0], -sub.end_offset[0]) } else { (sub.start_offset[0], sub.end_offset[0]) };
     let pieces: Vec<Arc<SourcePiece>> = (0..src.pieces.len()).map(|i| memo.get(src, i)).collect();
-    // Lays the parts `show` takes over the stretch `f0..f1` of the item (0 at the start node), their Z range
-    // `lo..hi` filling it.
-    let mut put = |show: &dyn Fn(u64) -> bool, (f0, f1): (f64, f64), (lo, hi): (f32, f32)| {
+    // The collision part's pieces of `part` (spec item-collision-and-curves 11.4), each vertex placed by `place`.
+    let add_coll = |coll: &mut Option<&mut [crate::curve_coll::Shape; 2]>, part: u64, place: &dyn Fn([f32; 3], [f32; 3]) -> DVec3| {
+        let (Some(shapes), Some(twin)) = (coll.as_deref_mut(), def.twins.get(&part)) else { return };
+        for piece in src.pieces.iter().filter(|p| model.part_names[p.part] == *twin) {
+            let is_invis = invis.and_then(|v| v.get(piece.material)).copied().unwrap_or(false);
+            let normal = |i: usize| piece.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+            shapes[usize::from(is_invis)].add(piece.positions.iter().enumerate().map(|(i, v)| place(*v, normal(i))), &piece.indices);
+        }
+    };
+    // Lays part `part` over the stretch `f0..f1` of the item (0 at the start node), its Z range `lo..hi`
+    // filling it; its collision part goes the same way.
+    let mut put = |part: u64, (f0, f1): (f64, f64), (lo, hi): (f32, f32)| {
         // A flat card has no length of its own.
         let lo = lo.min(hi - 1e-3);
         let (copies, k, cover, z_hi, div) = cell(1.0 - f1, 1.0 - f0, lo, hi);
         let at = if profiled { (f0 * 1e6) as u32 } else { 0 };
-        let params = *params_of.entry([copies, (cover as f32).to_bits(), z_hi.to_bits(), div.to_bits(), at]).or_insert_with(|| {
+        let (index, params) = *params_of.entry([copies, (cover as f32).to_bits(), z_hi.to_bits(), div.to_bits(), at]).or_insert_with(|| {
             // The up offset is linear along the whole curve, so a copy with its own heights gets its own
             // line: through the profile at the copy's two ends, carried out to the curve's ends.
             let (mut start_off, mut end_off) = ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]);
@@ -452,67 +514,50 @@ fn bend_curve(
                 start_off[1] += (y0 - slope * f0) as f32;
                 end_off[1] += (y0 + slope * (1.0 - f0)) as f32;
             }
-            out.bent.add_params(BendParams { kind: KIND_CURVE, copies, z_hi, div, scale, start_off: end_off, end_off: start_off, cover, curve: back, ..Default::default() })
+            let params = BendParams { kind: KIND_CURVE, copies, z_hi, div, scale, start_off: end_off, end_off: start_off, cover, curve: back, ..Default::default() };
+            (out.bent.add_params(params), params)
         });
         for (i, piece) in model.pieces.iter().enumerate() {
-            if show(model.part_names[piece.part]) {
+            if model.part_names[piece.part] == part {
                 let Some(mat) = mats.get(piece.material) else { continue };
-                out.bent.add(mat, params, &pieces[i], k);
+                out.bent.add(mat, index, &pieces[i], k);
             }
         }
+        add_coll(&mut coll, part, &|v, n| params.bend(k, v, n).0);
     };
-    if fixed <= 0.1 {
-        for p in lay(layout_len, start, end, groups, sub.random_seed, &part_len, step, def.no_stretch) {
-            let over = (p.from / layout_len, p.to / layout_len);
-            if p.part == 0 {
-                put(&|n| unlisted.contains(&n), over, whole);
-                continue;
-            }
+    if fixed <= 0.0 {
+        let start = Some(sub.first_part.0).filter(|p| *p != 0 && !joined_back);
+        let end = Some(sub.last_part.0).filter(|p| *p != 0 && !joined_fwd);
+        let keep = (start.is_some_and(|p| def.keep_start.contains(&p)), end.is_some_and(|p| def.keep_end.contains(&p)));
+        for p in lay(layout_len, start, end, groups, sub.random_seed, &part_len, fallback, def.no_stretch, keep) {
+            // Only the parts the layout appends are drawn (spec world-content-2 21.5).
             let Some(own) = part_extent(p.part) else { continue };
-            put(&|n| n == p.part, over, own);
-            // Unlisted parts keep their place beside the centre piece in the model file.
-            if let Some(b) = beside.filter(|_| p.centre) {
-                put(&|n| unlisted.contains(&n), over, (own.0.min(b.0), own.1.max(b.1)));
-            }
+            put(p.part, (p.from / layout_len, p.to / layout_len), own);
         }
         return;
     }
-    // `fixed_step` above 0: a piece every step, the start piece first and the end piece last (spec billboard 4).
-    let copies = (len / fixed).round().clamp(1.0, MAX_PIECES as f64) as usize;
-    let cover = (span / len).min(1.0 / copies as f64);
-    let stretch_of = |at: usize| {
-        let t0 = at.min(copies - 1) as f64 / copies as f64;
-        (t0, t0 + cover)
-    };
-    let mut picker = Picker::new(groups, sub.random_seed);
-    let mut k = 0usize;
-    while k < copies {
-        let chosen: Vec<u64> = match (k, start, end) {
-            (0, Some(s), _) => vec![s],
-            (_, _, Some(e)) if k + 1 == copies => vec![e],
-            _ => picker.group().to_vec(),
-        };
-        put(&|n| unlisted.contains(&n) || !apart && chosen.contains(&n), stretch_of(k), (z_lo, z_hi));
-        let mut used = 0usize;
-        if apart {
-            let mut last = (z_lo, z_hi);
-            for part in &chosen {
-                let own = part_extent(*part).filter(|(lo, hi)| f64::from(hi - lo) > span * 0.5);
-                // A short part rides on the copy before it in its group.
-                let Some(own) = own else {
-                    put(&|n| n == *part, stretch_of(k + used.saturating_sub(1)), last);
-                    continue;
-                };
-                // The last place is kept for the end piece.
-                if k + used >= copies || (end.is_some() && used > 0 && k + used + 1 == copies) {
-                    break;
-                }
-                put(&|n| n == *part, stretch_of(k + used), own);
-                last = own;
-                used += 1;
-            }
-        }
-        k += used.max(1);
+    // `fixed_step` above 0 (spec world-content-2 21.4): one piece per step, each standing at its start parameter
+    // with its own length (not stretched by the layout's scale: [inferred] in 21.4 item 7).
+    let inner = variation.and_then(|vi| def.inner.get(vi).copied());
+    let (start, end) = fixed_ends(sub.first_part.0, sub.last_part.0, joined_back, joined_fwd, inner);
+    let (laid, end_part) = lay_fixed(layout_len, fixed, start, end, groups, sub.random_seed, fallback);
+    for &(part, t0) in &laid {
+        let Some(own) = part_extent(part) else { continue };
+        let f1 = (t0 + f64::from(own.1 - own.0) / layout_len).min(1.0);
+        put(part, (t0.min(f1 - 1e-6), f1), own);
+    }
+    if let Some((part, own)) = end_part.and_then(|p| part_extent(p).map(|own| (p, own))) {
+        // The end piece starts at the item end (21.4 item 7) and reaches past it, where the bend cannot go: a
+        // rigid copy in the curve's frame at t = 1, its low Z on the end node. Mirroring (sub-curve flag bit 0)
+        // only moves its offset here; the piece itself is not mirrored.
+        let (p, right, up, fwd) = curve.frame(1.0);
+        let y = f64::from(sub.end_offset[1]) + if profiled { height_at(1.0) } else { 0.0 };
+        let (x_axis, y_axis, z_axis) = (-right, up, fwd);
+        let origin = p + x_axis * f64::from(end_off_x) + y_axis * y - z_axis * f64::from(own.0);
+        let s = f64::from(scale);
+        let cols = [(x_axis * s).as_vec3().to_array(), (y_axis * s).as_vec3().to_array(), z_axis.as_vec3().to_array()];
+        wants.push(ModelWant { pmd: def.pmd.clone(), look, variant: ONLY_PARTS, parts: vec![part], tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: origin.to_array(), basis: cols } });
+        add_coll(&mut coll, part, &|v, _| origin + x_axis * (f64::from(v[0]) * s) + y_axis * (f64::from(v[1]) * s) + z_axis * f64::from(v[2]));
     }
 }
 
@@ -605,6 +650,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         d: &'a Node,
         /// Item flag bit 21: the item is a straight line between its nodes.
         straight: bool,
+        /// Item header flags (the collision gate, `curve_coll::solid`).
+        flags: u32,
     }
     let mut buildings: Vec<Bld<'_>> = Vec::new();
     let mut curves: Vec<Crv<'_>> = Vec::new();
@@ -625,7 +672,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         eprintln!("curve nodes {:?} mask {:#x} subs {}", m.node_uids, m.subcurve_mask, m.subcurves.len());
                     }
                     if area.holds_curve(node_position(a), node_position(d)) {
-                        curves.push(Crv { c: m, a, d, straight: item.header.flags & STRAIGHT != 0 });
+                        curves.push(Crv { c: m, a, d, straight: item.header.flags & STRAIGHT != 0, flags: item.header.flags });
                     }
                 }
                 wts_formats::map::items::Curve::Single(s) => single_curves.push(s),
@@ -844,12 +891,19 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         .collect();
     let loaded: Vec<Option<CurveDef>> = jobs.map(&curve_tokens, 1, &|t| {
         let u = defs.curve_models.get(t)?;
-        let model = Model::load(vfs, u.get("model_desc")?).ok()?;
+        let pmd = u.get("model_desc")?.to_string();
+        let model = Model::load(vfs, &pmd).ok()?;
         let has_pmc = vfs.contains(&format!("{}.pmc", model.path.trim_start_matches('/').trim_end_matches(".pmd")));
         let variations: Vec<(String, Vec<(Vec<u64>, f32)>)> = entries(u, "variation").map(parse_variation).collect();
-        let listed = variations.iter().flat_map(|v| v.1.iter().flat_map(|g| g.0.iter().copied())).chain(entries(u, "start_part").chain(entries(u, "end_part")).flat_map(parse_parts)).collect();
+        let one = |s: &str| parse_parts(s).first().copied().unwrap_or(0);
+        let inner = entries(u, "fixed_inner_start").zip(entries(u, "fixed_inner_end")).map(|(s, e)| (one(s), one(e))).collect();
+        let keep = |key: &str| u.all(key).flat_map(parse_parts).collect::<HashSet<u64>>();
+        let twins = crate::curve_coll::twins(&model);
+        // Substance of the collision parts' materials, per look (spec item-collision-and-curves 11.2).
+        let coll_mats: HashSet<usize> = model.pieces.iter().filter(|p| twins.values().any(|t| *t == model.part_names[p.part])).map(|p| p.material).collect();
+        let invis = model.desc.materials.iter().map(|look| look.iter().enumerate().map(|(i, m)| coll_mats.contains(&i) && wts_formats::material::Material::load(vfs, m).is_ok_and(|m| m.substance.as_deref() == Some("invis"))).collect()).collect();
         let no_stretch = u.get("no_geometry_stretch").is_some_and(|v| v.trim() == "true");
-        Some(CurveDef { model, variations, listed, no_stretch, has_pmc })
+        Some(CurveDef { model, pmd, variations, inner, no_stretch, keep_start: keep("no_stretch_start"), keep_end: keep("no_stretch_end"), has_pmc, twins, invis })
     });
     // Cook every piece of the curve models on the jobs; the bends below then only look them up.
     let all_pieces: Vec<(&Model, usize)> = loaded.iter().flatten().flat_map(|d| (0..d.model.pieces.len()).map(move |i| (&d.model, i))).collect();
@@ -878,11 +932,13 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             continue;
         }
         let mut any = false;
+        // Collision for the first sub-curve in use only (spec item-collision-and-curves 11.4 gate).
+        let mut coll = crate::curve_coll::solid(c.flags).then(|| [crate::curve_coll::Shape::default(), crate::curve_coll::Shape { invis: true, ..Default::default() }]);
+        let mut first = true;
         let slots = (0..4u32).filter(|k| c.c.subcurve_mask & (1 << k) != 0);
         for (k, s) in slots.zip(&c.c.subcurves) {
             let token = s.model.to_string();
-            let start = Some(s.first_part.0).filter(|p| *p != 0 && !joined(before, Some(c.c), k));
-            let end = Some(s.last_part.0).filter(|p| *p != 0 && !joined(Some(c.c), after, k));
+            let (joined_back, joined_fwd) = (joined(before, Some(c.c), k), joined(Some(c.c), after, k));
             let stored = f64::from(c.c.length);
             let Some(def) = defs_by_token.get(&token) else {
                 if defs.curve_models.get(&token).is_some_and(|u| u.get("model_desc").is_none()) {
@@ -897,8 +953,12 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             if debug {
                 eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {} flags {:#x} stretch {} first {} last {} centre {} start_off {:?} end_off {:?} h0 {} heights {:?} end {:.1} {:.1} {:.1}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale, s.flags, s.stretch_coef, s.first_part, s.last_part, s.center_part_variation, s.start_offset, s.end_offset, s.initial_height_offset, s.height_offsets, dpos(c.d).x, dpos(c.d).y, dpos(c.d).z);
             }
-            bend_curve(c.a, c.d, curve, len, def, s.look.0, s, if stored > 0.5 { stored } else { len }, start, end, memo, &mut cells);
+            bend_curve(c.a, c.d, curve, len, def, s.look.0, s, if stored > 0.5 { stored } else { len }, Ends { joined_back, joined_fwd, wants: &mut out.wants, coll: coll.as_mut().filter(|_| first) }, memo, &mut cells);
+            first = false;
             any = true;
+        }
+        if let Some(shapes) = coll {
+            out.coll.shapes.extend(shapes.into_iter().filter(|s| !s.tris.is_empty()));
         }
         if any {
             *out.counts.entry("Curve").or_default() += 1;
@@ -946,7 +1006,7 @@ mod tests {
     fn laid(len: f64, start: Option<u64>, end: Option<u64>, no_stretch: bool) -> Vec<(u64, f64, f64)> {
         let groups = [(vec![MID], 1.0)];
         let r = |x: f64| (x * 1e6).round() / 1e6;
-        lay(len, start, end, &groups, 7, &len_of, 1.0, no_stretch).iter().map(|p| (p.part, r(p.from), r(p.to))).collect()
+        lay(len, start, end, &groups, 7, &len_of, None, no_stretch, (false, false)).iter().map(|p| (p.part, r(p.from), r(p.to))).collect()
     }
 
     #[test]
@@ -969,13 +1029,50 @@ mod tests {
     }
 
     #[test]
-    fn end_pieces_keep_their_length_and_the_centre_fills_the_rest() {
-        // 11 m: start 2, end 1, 8 m for centres of 3 m: three of them, each shrunk to 8/3 m.
+    fn every_piece_scales_unless_no_stretch_lists_it() {
+        // 11 m: start 2, end 1, 8 m for centres of 3 m: three of them, 12 m in all; every piece times 11/12
+        // (spec world-content-2 21.6 correction to 21.2 step 3).
         let got = laid(11.0, Some(START), Some(END), false);
         assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), [START, MID, MID, MID, END]);
-        assert_eq!((got[0].1, got[0].2), (0.0, 2.0));
-        assert_eq!((got[4].1, got[4].2), (10.0, 11.0));
-        assert!((got[1].2 - got[1].1 - 8.0 / 3.0).abs() < 1e-5);
+        assert!((got[0].2 - 2.0 * 11.0 / 12.0).abs() < 1e-5);
+        assert!((got[1].2 - got[1].1 - 3.0 * 11.0 / 12.0).abs() < 1e-5);
+        assert!((got[4].1 - (11.0 - 11.0 / 12.0)).abs() < 1e-5 && got[4].2 == 11.0);
+        // `no_stretch_start` and `no_stretch_end` list both: they keep their length, the centres fill 8 m.
+        let groups = [(vec![MID], 1.0)];
+        let kept = lay(11.0, Some(START), Some(END), &groups, 7, &len_of, None, false, (true, true));
+        assert!((kept[0].to - 2.0).abs() < 1e-9 && (kept[4].to - kept[4].from - 1.0).abs() < 1e-9);
+        assert!((kept[1].to - kept[1].from - 8.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_unmatched_variation_lays_the_fallback_part_and_nothing_else() {
+        // No groups (the item names no variation of the def): the fallback part, repeated (21.5).
+        let got = lay(7.0, None, None, &[], 7, &len_of, Some(MID), false, (false, false));
+        assert_eq!(got.iter().map(|p| p.part).collect::<Vec<_>>(), [MID, MID, MID]);
+        assert!((got[2].to - 7.0).abs() < 1e-9);
+        // No fallback either: only the ends.
+        assert_eq!(lay(7.0, Some(START), None, &[], 7, &len_of, None, false, (false, false)).len(), 1);
+    }
+
+    #[test]
+    fn fixed_step_pieces_are_one_step_long_and_the_end_stands_at_the_item_end() {
+        let groups = [(vec![MID], 1.0)];
+        // 160 m, step 75: start + 2 centres = 225 m, R = -65, f = 160 / 225; the end is extra, at t = 1.
+        let (got, end) = lay_fixed(160.0, 75.0, Some(START), End::Named(END), &groups, 7, None);
+        assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), [START, MID, MID]);
+        let step = 75.0 * 160.0 / 225.0 / 160.0;
+        for (i, p) in got.iter().enumerate() {
+            assert!((p.1 - i as f64 * step).abs() < 1e-9);
+        }
+        assert_eq!(end, Some(END));
+        // An empty `last_part`: the first part of one more group draw.
+        assert_eq!(lay_fixed(160.0, 75.0, None, End::Draw, &groups, 7, None).1, Some(MID));
+        assert_eq!(lay_fixed(160.0, 75.0, None, End::None, &groups, 7, None).1, None);
+        // Joined at both ends: the variation's fixed_inner names; an empty one is no piece.
+        assert_eq!(fixed_ends(START, END, true, true, Some((0, 9))), (None, End::Named(9)));
+        assert_eq!(fixed_ends(START, END, true, true, None), (None, End::None));
+        assert_eq!(fixed_ends(START, 0, false, false, Some((8, 9))), (Some(START), End::Draw));
+        assert_eq!(fixed_ends(0, END, false, false, None), (None, End::Named(END)));
     }
 
     #[test]
@@ -1007,7 +1104,7 @@ mod tests {
         }
         // A group is laid in its written order and cut as soon as the length is used up.
         let both = [(vec![MID, END], 1.0)];
-        let got = lay(7.0, None, None, &both, 0, &len_of, 1.0, false);
+        let got = lay(7.0, None, None, &both, 0, &len_of, None, false, (false, false));
         assert_eq!(got.iter().map(|p| p.part).collect::<Vec<_>>(), [MID, END, MID]);
     }
 

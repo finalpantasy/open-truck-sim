@@ -854,15 +854,15 @@ mod tests {
             cells[slot] = Cell { key, start: 0, count: 2 };
         }
         Graph {
-            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }],
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }].into(),
             edges: vec![
                 Edge { first_point: 0, succ_start: 0, length: 20.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 1, kind: kind::ROAD, speed_kph: 80, semaphore: -1, truck_kph: 80, country: 0, reserved: [0; 2] },
                 Edge { first_point: 2, succ_start: 1, length: 20.0, item: 1, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 80, semaphore: -1, truck_kph: 80, country: 0, reserved: [0; 2] },
-            ],
-            succ: vec![1 | (link::CONTINUE << link::SHIFT)],
-            points: vec![p0, p1, p1, p2],
-            cells,
-            segs,
+            ].into(),
+            succ: vec![1 | (link::CONTINUE << link::SHIFT)].into(),
+            points: vec![p0, p1, p1, p2].into(),
+            cells: cells.into(),
+            segs: segs.into(),
             ..Graph::default()
         }
     }

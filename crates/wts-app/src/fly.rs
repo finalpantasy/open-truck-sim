@@ -1088,6 +1088,18 @@ impl Flight {
         self.streamer.set_route(&pts);
     }
 
+    /// Who holds decoded meshes on the CPU right now (the `mem-sites` report).
+    #[cfg(feature = "mem-sites")]
+    pub(crate) fn mem_holders(&self) -> String {
+        let m = |b: u64| b as f64 / 1048576.0;
+        let (rm, rb) = self.renderer.mesh_cpu_held();
+        let (ic, ib) = self.renderer.incoming_cpu_held();
+        let (pc, pb) = self.prepared.list.lock().map(|l| (l.len(), l.iter().map(|p| p.chunk.cpu_bytes()).sum::<u64>())).unwrap_or_default();
+        let trash = self.trash.list.lock().map(|l| l.len()).unwrap_or_default();
+        let (er, ed, eb) = self.early.as_ref().map(|e| e.held()).unwrap_or_default();
+        format!("renderer meshes waiting {rm} ({:.0} MiB), incoming chunks {ic} ({:.0} MiB), prepared {pc} ({:.0} MiB), trash {trash}, garbage {}, head start running {er} done {ed} ({:.0} MiB), tracked {}", m(rb), m(ib), m(pb), self.garbage.len(), m(eb), self.tracked.len())
+    }
+
     fn empty_garbage(&mut self) {
         self.renderer.take_garbage(&mut self.garbage);
         if self.garbage.is_empty() {

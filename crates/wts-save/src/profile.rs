@@ -73,6 +73,8 @@ pub struct Profile {
     /// `usa` or `europe`, from `map_path`.
     pub map: String,
     pub brand: String,
+    /// Face picture number (`/material/ui/driver/<face>`).
+    pub face: String,
     pub experience: u64,
     pub distance_km: u64,
 }
@@ -114,6 +116,7 @@ impl Profile {
             company_name: unquote(get("company_name")),
             logo: unquote(get("logo")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
+            face: unquote(get("face")),
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),

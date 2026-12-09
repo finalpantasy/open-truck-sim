@@ -219,6 +219,7 @@ fn run() -> Result<()> {
                 print!("{}", svg::listing(&g, [center[0], center[2]], radius));
             }
         }
+        "gps" => gps_command(&game, jobs, &mut args)?,
         "probe" => {
             let vfs = Vfs::open(&game)?;
             let pool = Jobs::new(jobs);
@@ -315,4 +316,94 @@ fn main() {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
+}
+
+/// `wts-nav gps navtable --prefab TOKEN`: the prefab's nav-node table, parsed and raw.
+fn gps_command(game: &Path, _jobs: usize, args: &mut Vec<String>) -> Result<()> {
+    let what = if args.is_empty() { String::new() } else { args.remove(0) };
+    let vfs = Vfs::open(game)?;
+    match what.as_str() {
+        "navtable" => {
+            let token = take(args, "--prefab").context("--prefab TOKEN")?;
+            let defs = wts_formats::defs::definitions(&vfs, "def/world", "prefab");
+            let path = defs.get(&token).and_then(|u| u.get("prefab_desc")).context("no such prefab")?.trim().trim_matches('"').to_string();
+            let bytes = vfs.read(&path)?;
+            let desc = wts_formats::ppd::parse(&bytes).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let extras = wts_formats::ppd::curve_extras(&bytes).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            println!("{path}: {} nodes, {} curves, header {:?}", desc.nodes.len(), desc.curves.len(), wts_nav::gps::ppdnav::header(&bytes));
+            for (i, n) in desc.nodes.iter().enumerate() {
+                println!("node {i} pos {:?} dir {:?} in {:?} out {:?}", n.position, n.direction, n.input_lanes, n.output_lanes);
+            }
+            for (i, c) in desc.curves.iter().enumerate() {
+                let x = &extras[i];
+                println!("curve {i} flags {:#x} leads {:#x} start {:?} end {:?} len {} next {:?} prev {:?} sem {} rule '{}' navidx {}", c.flags, x.leads_to_nodes, c.start, c.end, c.length, c.next, c.previous, x.semaphore_id, x.traffic_rule, x.nav_node_index);
+            }
+            let (n, _) = wts_nav::gps::ppdnav::header(&bytes).context("header")?;
+            for i in 0..n {
+                let r = wts_nav::gps::ppdnav::record(&bytes, i).context("record")?;
+                println!("nav {i} {:?}", wts_nav::gps::ppdnav::parse_record(r));
+                let hex: Vec<String> = r.iter().map(|b| format!("{b:02x}")).collect();
+                println!("  raw {}", hex.join(""));
+            }
+        }
+        "item" => {
+            let pool = Jobs::new(_jobs);
+            let u = u64::from_str_radix(take(args, "--uid").context("--uid")?.trim_start_matches("0x"), 16)?;
+            print!("{}", wts_nav::gps::graph::describe_item(&vfs, &pool, u)?);
+            pool.shutdown();
+        }
+        "compare" | "node" | "route" | "km" => {
+            let pool = Jobs::new(_jobs);
+            let t = Instant::now();
+            let g = wts_nav::gps::GpsGraph::build(&vfs, &pool)?;
+            pool.shutdown();
+            println!("gps graph: {} nodes ({} map), {} states, {} edges, {} items, built in {:.0} ms, {:.1} MB, {} item ends on no node side", g.nodes.len(), g.map_nodes, g.states(), g.edges.len(), g.items.len(), ms(t), g.bytes() as f64 / 1e6, g.side_misses);
+            let uid = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).context("uid");
+            match what.as_str() {
+                "compare" => {
+                    let log = PathBuf::from(take(args, "--log").context("--log FILE")?);
+                    let examples = take(args, "--examples").and_then(|v| v.parse().ok()).unwrap_or(5);
+                    let t = Instant::now();
+                    let dump = wts_nav::gps::check::parse_navgen(&log)?;
+                    println!("{} dump connections read in {:.0} ms", dump.len(), ms(t));
+                    print!("{}", wts_nav::gps::check::compare(&g, &dump, examples).text);
+                }
+                "node" => {
+                    let u = uid(&take(args, "--uid").context("--uid X")?)?;
+                    let v = take(args, "--vnode").and_then(|v| v.parse().ok()).unwrap_or(u16::MAX);
+                    let n = g.find_node(u, v).context("no such node")?;
+                    println!("{:?}", g.nodes[n as usize]);
+                    for s in wts_nav::gps::GpsGraph::states_of(n) {
+                        for e in g.edges_from(s) {
+                            let to = g.node_uid(wts_nav::gps::GpsGraph::node_of(e.to));
+                            println!("  state {s} → {:#x}/{} ({}) item {:#x} {:?}", to.0, to.1, e.to, g.item_uid(e.item), e);
+                        }
+                    }
+                }
+                "route" => {
+                    let a = g.find_node(uid(&take(args, "--from").context("--from")?)?, u16::MAX).context("from")?;
+                    let b = g.find_node(uid(&take(args, "--to").context("--to")?)?, u16::MAX).context("to")?;
+                    let mut sc = wts_nav::gps::SearchScratch::new(g.states());
+                    let t = Instant::now();
+                    let p = g.search(&wts_nav::gps::GpsGraph::states_of(a), &wts_nav::gps::GpsGraph::states_of(b), &mut sc).context("no route")?;
+                    println!("route: {} edges, cost {:.3}, pops {}, distance {:.3}, time {:.3}, {:.1} ms", p.edges.len(), p.cost, p.pops, p.distance(), p.time(), ms(t));
+                    if has(args, "--list") {
+                        for (i, e) in p.edges.iter().enumerate() {
+                            let (f, to) = (g.node_uid(e.from >> 1), g.node_uid(e.to >> 1));
+                            println!("{}\t{:#x}/{}\t{:#x}/{}\t{:#x}\t{}\t{:.6}\t{:.6}\t{:.4}\t{:.4}\t{:.4}\t{:#x}", i + 1, f.0, f.1, to.0, to.1, g.item_uid(e.item), e.kind, e.l, e.cost, e.s, e.dist, e.time, e.flags);
+                        }
+                    }
+                }
+                _ => {
+                    let a = g.find_node(uid(&take(args, "--from").context("--from")?)?, u16::MAX).context("from")?;
+                    let b = g.find_node(uid(&take(args, "--to").context("--to")?)?, u16::MAX).context("to")?;
+                    let mut sc = wts_nav::gps::SearchScratch::new(g.states());
+                    let d = wts_nav::gps::search::flood(&g, &[a], &[b], &mut sc);
+                    println!("flood: {d:?}");
+                }
+            }
+        }
+        _ => bail!("usage: wts-nav gps navtable --prefab TOKEN | compare --log FILE | node --uid X [--vnode N] | route --from X --to Y [--list] | km --from X --to Y"),
+    }
+    Ok(())
 }

@@ -280,6 +280,11 @@ impl Wizard {
         }
     }
 
+    /// The HQ map and Truck Preference draw their own full-screen look: no picture behind them.
+    pub fn solid(&self) -> bool {
+        matches!(self.step, Step::Hq | Step::Truck)
+    }
+
     pub fn type_text(&mut self, text: &str) {
         if self.step != Step::Driver {
             return;

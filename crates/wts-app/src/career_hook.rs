@@ -278,7 +278,9 @@ fn go(f: &mut Flow, phase: Phase) {
 /// logo, else straight to the garage intro.
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
     f.flags = f.access.continue_results(f.flags);
-    let next = menu_results::next_screen(levels.0, levels.1, router(f));
+    // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
+    // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).
+    let next = menu_results::next_screen(levels.0, levels.1, 0, 1, router(f));
     println!("career: results Continue: flags {} -> {:?}", f.flags, next);
     if next == menu_results::Next::Skills {
         // No skills screen in ots yet; Branding opens on top of it in stock ([inferred], spec 9.7 step 2).

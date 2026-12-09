@@ -14,6 +14,7 @@ pub mod defs;
 pub mod enforcement;
 pub mod events;
 pub mod fatigue;
+pub mod ferry;
 pub mod fines;
 pub mod fuel;
 pub mod input;

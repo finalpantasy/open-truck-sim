@@ -57,12 +57,20 @@ pub struct EconomyState {
     pub loan_limit: i64,
     /// `bank.payment_timer`, game seconds to the next daily loan payment; `None` if absent.
     pub payment_timer_s: Option<f32>,
+    /// `bank.overdraft`, `overdraft_timer` (seconds) and `overdraft_warn_count` (economy-complete D 3.9).
+    pub overdraft: bool,
+    pub overdraft_timer_s: f32,
+    pub overdraft_warn_count: u32,
     /// `economy.screen_access_list`: the locked screen ids (spec `job-offers.md` 5a); empty when the save has none.
     pub screen_access: Vec<String>,
     /// `player.flags`; bit 3 (8) is set once the first job is past.
     pub flags: u32,
     pub job: Option<SavedJob>,
     pub offers: Vec<SavedOffer>,
+    /// `player.driving_time`: the driving minutes the delivery window counts (economy-complete B 3.1).
+    pub driving_time: u32,
+    /// (`timestamp_day`, revenue - wage - maintenance - fuel) of the owned garages' profit logs.
+    pub garage_log: Vec<(u32, i64)>,
 }
 
 /// One `bank_loan` unit (spec `economy.md` 7.6).
@@ -284,11 +292,28 @@ fn read(s: &dyn Src) -> R<EconomyState> {
             .collect::<R<_>>()?,
         loan_limit: s.int(bank, "loan_limit").unwrap_or(0),
         payment_timer_s: s.flt(bank, "payment_timer").ok(),
+        overdraft: s.field(bank, "overdraft").as_deref() == Some("true"),
+        overdraft_timer_s: s.flt(bank, "overdraft_timer").unwrap_or(0.0),
+        overdraft_warn_count: s.int(bank, "overdraft_warn_count").unwrap_or(0).max(0) as u32,
         screen_access: s.strs(econ, "screen_access_list"),
         flags: s.int(player, "flags").unwrap_or(0).max(0) as u32,
         job,
         offers,
+        driving_time: s.int(player, "driving_time").unwrap_or(0).max(0) as u32,
+        garage_log: garage_log(s),
     })
+}
+
+/// The profit entries of the owned garages (`status` bit 1; hud-complete 6.1 R11).
+fn garage_log(s: &dyn Src) -> Vec<(u32, i64)> {
+    let int = |u, f| s.int(u, f).unwrap_or(0);
+    s.all("garage")
+        .into_iter()
+        .filter(|&g| int(g, "status") & 2 != 0)
+        .filter_map(|g| s.id(g, "profit_log"))
+        .flat_map(|log| s.ids(log, "stats_data"))
+        .map(|e| (int(e, "timestamp_day").max(0) as u32, int(e, "revenue") - int(e, "wage") - int(e, "maintenance") - int(e, "fuel")))
+        .collect()
 }
 
 impl EconomyState {

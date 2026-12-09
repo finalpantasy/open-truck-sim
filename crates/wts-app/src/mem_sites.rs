@@ -183,16 +183,110 @@ pub fn report(label: &str, top: usize) {
     INSIDE.set(false);
 }
 
-static NEXT_FULL: AtomicI64 = AtomicI64::new(60);
+static NEXT_FULL: AtomicI64 = AtomicI64::new(0);
 
 /// Called on each 5 s log line: the live heap every time, the site table every 60 s.
-pub fn tick(time_s: f64) {
+pub fn tick(time_s: f64, holders: &str) {
     let (all, big) = live();
     let (_, private) = crate::fly::play::start::memory_bytes();
     let mib = |b: i64| b as f64 / 1048576.0;
     println!("  mem-sites t {time_s:5.1} s private {:.0} MiB = heap live {:.0} MiB (big {:.0}) + not heap {:.0} MiB", mib(private as i64), mib(all), mib(big), mib(private as i64 - all));
+    println!("  mem-sites holders: {holders}");
     if time_s as i64 >= NEXT_FULL.load(Ordering::Relaxed) {
         NEXT_FULL.fetch_add(60, Ordering::Relaxed);
         report(&format!("t {time_s:.0} s"), 20);
+        #[cfg(windows)]
+        regions(&format!("t {time_s:.0} s"));
     }
+}
+
+/// Private committed memory of the whole process by allocation (VirtualQuery over the address
+/// space): thread stacks (an allocation with a guard page), and the rest by page protection, with
+/// the largest allocations. Names the private bytes the heap counter does not see (driver memory,
+/// mapped GPU memory, stacks). Windows only.
+#[cfg(windows)]
+pub fn regions(label: &str) {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition: u16,
+        size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualQuery(address: *const c_void, info: *mut Info, len: usize) -> usize;
+    }
+    const COMMIT: u32 = 0x1000;
+    const PRIVATE: u32 = 0x20000;
+    const GUARD: u32 = 0x100;
+    INSIDE.set(true);
+    // allocation base -> (committed private bytes, protections seen, has a guard page, reserved span)
+    let mut by_base: HashMap<usize, (u64, u32, bool, u64)> = HashMap::new();
+    let mut at = 0usize;
+    loop {
+        let mut m = Info::default();
+        // SAFETY: VirtualQuery reads no memory at `at`; `m` is a valid out-pointer of the stated size.
+        if unsafe { VirtualQuery(at as *const c_void, &mut m, std::mem::size_of::<Info>()) } == 0 {
+            break;
+        }
+        if m.kind == PRIVATE {
+            let e = by_base.entry(m.allocation_base).or_default();
+            e.3 += m.size as u64;
+            if m.state == COMMIT {
+                e.0 += m.size as u64;
+                e.1 |= m.protect & !GUARD;
+                e.2 |= m.protect & GUARD != 0;
+            }
+        }
+        match m.base.checked_add(m.size) {
+            Some(next) if next > at => at = next,
+            _ => break,
+        }
+    }
+    let mib = |b: u64| b as f64 / 1048576.0;
+    let mut classes: HashMap<String, (u64, u32)> = HashMap::new();
+    let mut rows: Vec<(u64, u64, String, usize)> = Vec::new();
+    for (base, (commit, protect, guard, span)) in &by_base {
+        if *commit == 0 {
+            continue;
+        }
+        let class = if *guard { "thread stack".to_string() } else { format!("protect {protect:#x}") };
+        let c = classes.entry(class.clone()).or_default();
+        c.0 += commit;
+        c.1 += 1;
+        rows.push((*commit, *span, class, *base));
+    }
+    let total: u64 = rows.iter().map(|r| r.0).sum();
+    let (heap, _) = live();
+    println!("mem-sites regions {label}: private committed {:.0} MiB in {} allocations; Rust heap live {:.0} MiB", mib(total), rows.len(), heap as f64 / 1048576.0);
+    let mut classes: Vec<_> = classes.into_iter().collect();
+    classes.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    for (class, (bytes, n)) in classes {
+        println!("  {:9.1} MiB in {n:6} allocations  {class}", mib(bytes));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    // Sizes of the allocations: how many of each committed size, the largest first.
+    let mut sizes: HashMap<u64, (u32, u64)> = HashMap::new();
+    for r in &rows {
+        let bucket = r.0.next_power_of_two();
+        let s = sizes.entry(bucket).or_default();
+        s.0 += 1;
+        s.1 += r.0;
+    }
+    let mut sizes: Vec<_> = sizes.into_iter().collect();
+    sizes.sort_by(|a, b| b.0.cmp(&a.0));
+    for (bucket, (n, bytes)) in sizes.iter().take(12) {
+        println!("  committed up to {:9.2} MiB: {n:6} allocations, {:9.1} MiB", mib(*bucket), mib(*bytes));
+    }
+    for (commit, span, class, base) in rows.iter().take(15) {
+        println!("  {:9.1} MiB committed of {:9.1} MiB at {base:#x}  {class}", mib(*commit), mib(*span));
+    }
+    INSIDE.set(false);
 }

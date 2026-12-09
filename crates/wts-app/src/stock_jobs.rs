@@ -49,11 +49,17 @@ pub(super) struct StockMarket<'d> {
 impl<'d> StockMarket<'d> {
     /// A new career at minute 600 (one visited city, skills at rank 0, `seed` low 32 bits seeding the
     /// shared generator): road-works states (`roadworks::assign`), then every company's slots filled
-    /// (job-offers.md 1.3). Destination km is the yard km table (`market_km`, mode-0 cost).
+    /// (job-offers.md 1.3). Destination km is the yard km table (`market_km`, the GPS offer flood).
     #[allow(clippy::too_many_arguments)]
     pub fn new_career(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &'d Defs, fsites: &[sites::Site], nav_path: &Path, seed: u64) -> anyhow::Result<Self> {
-        let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
-        let table = market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?;
+        // gps-complete 12 item 17: km from the stock GPS item graph; the lane-graph table only when that graph fails.
+        let table = match wts_freight::route::gps_graph(vfs, jobs) {
+            Some(gps) => market_km::load_or_build_gps(&gps, fsites, jobs, &nav_path.with_extension("yardkmg"))?,
+            None => {
+                let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
+                market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?
+            }
+        };
         let cargoes = market_input::cargoes(fdefs);
         let mut companies = market_input::companies(fdefs, fsites, &|a, b| table.get(a, b));
         wts_freight::roadworks::assign(&mut companies, wts_freight::roadworks::START_MINUTE);
@@ -73,36 +79,48 @@ impl<'d> StockMarket<'d> {
         Ok(StockMarket { companies, cargoes, market: m, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs) })
     }
 
+    /// A career under way: the slots taken so far (company id, slot, minute of the take), the number
+    /// of visited cities, and the minute now.
+    pub fn resume(&mut self, taken: &[(String, usize, u32)], visited: usize, now: u32) {
+        for (id, slot, minute) in taken {
+            self.advance(*minute);
+            if let Some(c) = self.companies.iter().position(|c| market::company_id(c) == *id) {
+                self.take(c, *slot);
+            }
+        }
+        self.market.visited_cities = visited as u32;
+        self.advance(now.max(self.market.now));
+    }
+
     /// The generator's view of the inputs.
     pub fn world(&self) -> market::World<'_> {
         market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: market::Skills::default() }
     }
 
     /// Run the economy to game minute `minute`: slot refills and road-works flips due by then.
-    #[allow(dead_code)] // the job menu (economy lane) calls it; tested by stock_slots_env
     pub fn advance(&mut self, minute: u32) {
         let world = market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: market::Skills::default() };
         self.market.advance(&world, minute);
     }
 
-    #[allow(dead_code)] // the job menu (economy lane) calls it
-    /// The player takes slot `slot` of company `company`: the slot empties and refills at the current
-    /// minute, on the next `market.advance`. The save is not touched here (GameSave::take_job does that).
+    /// The player takes slot `slot` of company `company`: the slot empties and its own event refills
+    /// it later. The save is not touched here (GameSave::take_job does that).
     pub fn take(&mut self, company: usize, slot: usize) -> Option<market::Offer> {
         self.market.take(company, slot)
     }
 
-    /// The live offers of `city`'s companies as the job list shows them (job-offers-answers.md: company
-    /// order then slot order, sorted by pay high to low, then destination city A-Z, then the soonest
-    /// expiry), with the quick-job pay of `wts_economy::pay` at level 0. Expired offers and road-works
-    /// sites in state 2, as source or target, are left out (12.2, 14.2). Ours, not stock: the drive
-    /// starts from the source's first load place a 53 ft trailer fits (`offers::leave`, draw 0).
-    pub fn city_slots(&self, graph: &wts_nav::Graph, fsites: &[sites::Site], city: &str) -> Vec<SlotRow> {
+    /// The live offers of the companies in the `visited` cities, as Quick Jobs lists them
+    /// (economy-complete A 5.1 and 7; sorted by pay high to low, then destination city A-Z, then the
+    /// soonest expiry), priced at level 0. Expired offers and road-works sites in state 2, as source
+    /// or target, are left out (12.2, 14.2). Ours, not stock: the drive starts from the source's first
+    /// load place a 53 ft trailer fits (`offers::leave`, draw 0).
+    pub fn quick_jobs(&self, graph: &wts_nav::Graph, fsites: &[sites::Site], visited: &[String]) -> Vec<SlotRow> {
         let world = self.world();
         let (m, fdefs, companies, cargoes) = (&self.market, self.fdefs, &self.companies, &self.cargoes);
-        let first = market::first_job(&world, m, city);
+        // The first job is looked for in the city the career starts in.
+        let first = visited.first().and_then(|city| market::first_job(&world, m, city));
         let mut rows: Vec<(i64, String, u32, SlotRow)> = Vec::new();
-        for (c, comp) in companies.iter().enumerate().filter(|&(c, co)| co.city == city && m.state[c] != 2) {
+        for (c, comp) in companies.iter().enumerate().filter(|&(c, co)| visited.contains(&co.city) && m.state[c] != 2) {
             for (s, slot) in m.slots[c].iter().enumerate() {
                 let Some(o) = &slot.offer else { continue };
                 let target = &companies[o.target];
@@ -137,7 +155,7 @@ impl<'d> StockMarket<'d> {
                     o.expiry,
                     pay(wts_economy::JobKind::FreightMarket)
                 );
-                let row = offers::Offer { cargo: cg.token.clone(), source: c, dest: o.target, trailer, units: o.units, cargo_kg: o.units as f32 * fc.mass, road_m, map_km: f64::from(o.km), pay: quick as f64, drawn: fdefs.drawable(trailer), from, to, pickup, unload };
+                let row = offers::Offer { cargo: cg.token.clone(), source: c, dest: o.target, trailer, units: o.units, cargo_kg: o.units as f32 * fc.mass, road_m, map_km: f64::from(o.km), pay: quick as f64, urgency: o.urgency, ferry_time: o.ferry_time, ferry_price: o.ferry_price, drawn: fdefs.drawable(trailer), from, to, pickup, unload };
                 rows.push((quick, target.city.clone(), o.expiry, SlotRow { company: c, slot: s, company_id: market::company_id(comp), offer: o.clone(), row, line, first_job: is_first }));
             }
         }
@@ -146,9 +164,9 @@ impl<'d> StockMarket<'d> {
     }
 }
 
-/// [`StockMarket::new_career`] and [`StockMarket::city_slots`] of `city`, as (drive view, line, first job).
+/// [`StockMarket::new_career`] and [`StockMarket::quick_jobs`] of `city`, as (drive view, line, first job).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &Defs, fsites: &[sites::Site], nav_path: &Path, city: &str, seed: u64) -> anyhow::Result<Vec<(offers::Offer, String, bool)>> {
     let s = StockMarket::new_career(vfs, jobs, graph, fdefs, fsites, nav_path, seed)?;
-    Ok(s.city_slots(graph, fsites, city).into_iter().map(|r| (r.row, r.line, r.first_job)).collect())
+    Ok(s.quick_jobs(graph, fsites, &[city.to_string()]).into_iter().map(|r| (r.row, r.line, r.first_job)).collect())
 }

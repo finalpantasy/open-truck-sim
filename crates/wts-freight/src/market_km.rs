@@ -275,14 +275,48 @@ pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) ->
     KmTable { n: sites.len(), km: rows.concat() }
 }
 
-/// The table cached at `path` (next to the lane graph's file), else built and saved.
-pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
-    if let Ok(t) = load(path, sites.len()) {
+/// Bump the last byte when the GPS offer flood changes (gps-complete 12 item 17: a new key for the item-graph km).
+const GPS_MAGIC: &[u8; 8] = b"OTSKMG\0\x01";
+
+/// The table for every yard from the stock GPS item graph (gps-complete 3.5, 5 navcache, 9): one mode-0 Dijkstra a
+/// source over the item graph, closed-to edges skipped, from the source's company rule node (unloading spot yes) to
+/// the node nearest each target company item; km = trunc((Σ entry distance - ferry) / 1000), at least 1.
+pub fn build_gps(gps: &wts_nav::gps::GpsGraph, sites: &[Site], jobs: &Jobs) -> KmTable {
+    use wts_nav::gps::{SearchScratch, search};
+    let ids: Vec<usize> = (0..sites.len()).collect();
+    let sources: Vec<Option<u32>> = sites.iter().map(|s| crate::route::company_node(gps, s, true).map(|n| n.0)).collect();
+    let targets: Vec<Option<u32>> = sites.iter().map(|s| gps.snap(s.position, crate::route::SNAP_ITEM_M, wts_nav::gps::vehicle::TRUCK).map(|n| n.0)).collect();
+    let (slots, nodes): (Vec<usize>, Vec<u32>) = targets.iter().enumerate().filter_map(|(i, t)| t.map(|n| (i, n))).unzip();
+    thread_local! {
+        static GPS_SCRATCH: RefCell<SearchScratch> = RefCell::new(SearchScratch::default());
+    }
+    let rows = jobs.map(&ids, 1, &|&a: &usize| {
+        let mut row = vec![NONE; sites.len()];
+        let Some(src) = sources[a] else { return row };
+        let got = GPS_SCRATCH.with(|sc| search::flood(gps, &[src], &nodes, &mut sc.borrow_mut()));
+        for (k, m) in got.into_iter().enumerate() {
+            if let Some(m) = m {
+                row[slots[k]] = KmTable::km_of(m);
+            }
+        }
+        row
+    });
+    KmTable { n: sites.len(), km: rows.concat() }
+}
+
+/// [`build_gps`] cached at `path` under its own key, else built and saved.
+pub fn load_or_build_gps(gps: &wts_nav::gps::GpsGraph, sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+    if let Ok(t) = load_magic(path, sites.len(), GPS_MAGIC) {
         return Ok(t);
     }
-    let t = build(graph, cost, sites, jobs);
+    let t = build_gps(gps, sites, jobs);
+    save(&t, path, GPS_MAGIC);
+    Ok(t)
+}
+
+fn save(t: &KmTable, path: &Path, magic: &[u8; 8]) {
     let mut bytes = Vec::with_capacity(16 + t.km.len() * 4);
-    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(magic);
     bytes.extend_from_slice(&(t.n as u64).to_le_bytes());
     for k in &t.km {
         bytes.extend_from_slice(&k.to_le_bytes());
@@ -291,12 +325,21 @@ pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &
     if std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, path)).is_err() {
         eprintln!("yard km table not cached at {}", path.display());
     }
+}
+
+/// The table cached at `path` (next to the lane graph's file), else built and saved.
+pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+    if let Ok(t) = load_magic(path, sites.len(), MAGIC) {
+        return Ok(t);
+    }
+    let t = build(graph, cost, sites, jobs);
+    save(&t, path, MAGIC);
     Ok(t)
 }
 
-fn load(path: &Path, n: usize) -> Result<KmTable> {
+fn load_magic(path: &Path, n: usize, magic: &[u8; 8]) -> Result<KmTable> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
-    ensure!(b.len() >= 16 && &b[..8] == MAGIC, "not a yard km table");
+    ensure!(b.len() >= 16 && &b[..8] == magic, "not a yard km table");
     let stored = u64::from_le_bytes(b[8..16].try_into()?) as usize;
     ensure!(stored == n && b.len() == 16 + n * n * 4, "yard km table for {stored} yards, the map has {n}");
     let km = b[16..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();

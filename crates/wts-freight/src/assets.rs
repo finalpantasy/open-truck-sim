@@ -129,7 +129,7 @@ mod tests {
     }
 
     fn def(chassis_mass: f32, axles: u32) -> TrailerDef {
-        TrailerDef { name: "x.y.single_48_3.z".into(), file: "x".into(), body_type: "flatbed".into(), chain_type: "single".into(), volume: 0.0, chassis_mass, body_mass: 0.0, gross_limit: 0.0, axles, length: 14.0, mass_ratios: 1 }
+        TrailerDef { name: "x.y.single_48_3.z".into(), file: "x".into(), body_type: "flatbed".into(), chain_type: "single".into(), volume: 0.0, chassis_mass, body_mass: 0.0, gross_limit: 0.0, axles, length: 14.0, mass_ratios: 1, countries: Vec::new() }
     }
 
     #[test]
