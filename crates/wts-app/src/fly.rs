@@ -71,8 +71,12 @@ use crate::gputimes;
 use crate::shot::write_png;
 use crate::{Common, floats, take};
 
-const WIDTH: u32 = 1920;
-const HEIGHT: u32 = 1080;
+/// The picture size: 1920x1080 unless `ots play --hidden --size WxH` names another ([`set_frame`], before the renderer is made).
+static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new((1920 << 32) | 1080);
+pub(crate) fn set_frame(w: u32, h: u32) { FRAME.store((u64::from(w) << 32) | u64::from(h), std::sync::atomic::Ordering::Relaxed); }
+pub(crate) fn frame() -> (u32, u32) { let v = FRAME.load(std::sync::atomic::Ordering::Relaxed); ((v >> 32) as u32, v as u32) }
+pub(crate) fn frame_w() -> u32 { frame().0 }
+pub(crate) fn frame_h() -> u32 { frame().1 }
 const FOV: f32 = 55.0;
 /// Barstow junction, view B (docs/bench.md).
 const VIEW_B: ([f64; 3], [f64; 2]) = ([-95859.92, 28.33, 12559.27], [66.5, 19.9]);
@@ -1123,10 +1127,10 @@ fn mib(bytes: u64) -> f64 {
 fn save_shot(jobs: &Jobs, renderer: &mut Renderer, path: PathBuf, wait: bool) -> Result<()> {
     let rgba = renderer.read_rgba()?;
     if wait {
-        write_png(&path, WIDTH, HEIGHT, &rgba)?;
+        write_png(&path, frame_w(), frame_h(), &rgba)?;
         println!("shot {}", path.display());
     } else {
-        jobs.spawn_at(Priority::Background, "fly shot", move || match write_png(&path, WIDTH, HEIGHT, &rgba) {
+        jobs.spawn_at(Priority::Background, "fly shot", move || match write_png(&path, frame_w(), frame_h(), &rgba) {
             Ok(()) => println!("shot {}", path.display()),
             Err(e) => eprintln!("shot {}: {e:#}", path.display()),
         });
@@ -1242,7 +1246,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         materials: d.materials,
     };
     let config = RenderConfig { view, upload_bytes_per_frame: upload_mib << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
-    let renderer = Renderer::with_config(Options { width: WIDTH, height: HEIGHT, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
+    let renderer = Renderer::with_config(Options { width: frame_w(), height: frame_h(), supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config)?;
     let renderer_s = since_start(Instant::now());
     wts_trace::load::mark("renderer ready");
     println!(
@@ -1253,8 +1257,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         route.speed_scale,
         view_step,
         view.name(),
-        WIDTH,
-        HEIGHT,
+        frame_w(),
+        frame_h(),
         renderer.device_name(),
         if renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
         cfg.load_radius,
@@ -1365,9 +1369,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- measuring at parked spots instead of the flight
     if let (Some(path), false) = (&gpu_times, gpu_spots.is_empty()) {
         let mut out = format!(
-            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {gpu_frames} frames per config\n",
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{}x{}, view step {view_step}, {gpu_frames} frames per config\n",
             f.renderer.device_name(),
-            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" }
+            if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+            frame_w(),
+            frame_h(),
         );
         for &at in &gpu_spots {
             let (mut c0, mut c1) = (0usize, 0usize);
@@ -1391,7 +1397,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
             let scope = format!("spot {at:.0} m");
             out += &format!("info\t{scope}\tcamera\teye {eye:?} yaw {yaw:.2} pitch {pitch:.2} fov {FOV}\n");
             out += &format!("info\t{scope}\tsettled\t{} after {frames} frames, {:.1} s; {} sectors in the load radius, {} not drawn\n", if calm >= 64 { "calm" } else { "NOT calm" }, t.elapsed().as_secs_f64(), f.need.len(), f.not_drawn(pos));
-            out += &gputimes::measure_spot(&mut f.renderer, &cam, &scope, gpu_frames, gpu_shots.as_deref(), (WIDTH, HEIGHT))?;
+            out += &gputimes::measure_spot(&mut f.renderer, &cam, &scope, gpu_frames, gpu_shots.as_deref(), (frame_w(), frame_h()))?;
             println!("measured {scope} ({:.1} s since start)", since_start(Instant::now()));
             gputimes::save(path, &out)?;
         }
@@ -1484,7 +1490,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         let stamp = wts_bus::Stamp { tick: n, time_ns: (time_s * 1e9) as u64 };
         let q = Quat::from_rotation_y(-yaw as f32) * Quat::from_rotation_x(pitch as f32);
-        let _ = pub_camera.publish(stamp, &wts_bus::Camera { position: eye, orientation: q.to_array(), fov_y: FOV.to_radians(), aspect: WIDTH as f32 / HEIGHT as f32 });
+        let _ = pub_camera.publish(stamp, &wts_bus::Camera { position: eye, orientation: q.to_array(), fov_y: FOV.to_radians(), aspect: frame_w() as f32 / frame_h() as f32 });
         let _ = pub_stream.publish(stamp, &wts_bus::StreamState { sectors_loaded: loaded as u32, sectors_loading: loading as u32, sectors_queued: 0, camera_sector: [cam_pos.sector().x, cam_pos.sector().z] });
         drop(frame_zone);
         if let Some(client) = wts_trace::tracy_client::Client::running() {
@@ -1527,9 +1533,11 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(r) = &mut recorder {
         let rows = r.finish(&mut f.renderer, length);
         let head = format!(
-            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{WIDTH}x{HEIGHT}, view step {view_step}, {n} frames in {flight_wall_s:.1} s{}\n",
+            "info\trun\tdevice\t{} ({})\ninfo\trun\tpicture\t{}x{}, view step {view_step}, {n} frames in {flight_wall_s:.1} s{}\n",
             f.renderer.device_name(),
             if f.renderer.mesh_shaders() { "mesh shaders" } else { "indexed draws" },
+            frame_w(),
+            frame_h(),
             if gpu_bands { ", one band and class per frame in turn" } else { "" }
         );
         r.save(&(head + &rows))?;
@@ -1772,7 +1780,7 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
     );
     // Poses every 2 m, as the flight camera looks; backwards: the same eyes in
     // reverse order, looking the other way.
-    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let aspect = frame_w() as f32 / frame_h() as f32;
     let planes = |fwd: DVec3| {
         let view = glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, fwd.as_vec3(), glam::Vec3::Y);
         let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(FOV.to_radians(), aspect, 0.1);
@@ -1794,7 +1802,7 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
         m += 2.0;
     }
     backwards.reverse();
-    let proj_scale = HEIGHT as f32 / (2.0 * (FOV.to_radians() * 0.5).tan());
+    let proj_scale = frame_h() as f32 / (2.0 * (FOV.to_radians() * 0.5).tan());
     // The six replays at once, one thread each; printed in order.
     let mut jobs = Vec::new();
     for step in [0usize, 2, 4] {

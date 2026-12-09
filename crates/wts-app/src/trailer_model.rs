@@ -113,6 +113,23 @@ pub(super) static CARGO: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mu
 /// the pick-up company (the spec reads "source" as the natural choice, not proven). Env `OTS_TRAILER_LOOK` names a look directly.
 pub(super) static COMPANY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// The destination company: its look is used when the source's is `plain` (firstjob-complete D R33a, economy-complete 4.5, C4).
+pub(super) static DEST_COMPANY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A company's `trailer_look` (`def/company/<base>[.<pack>].sui`), or its own name token when unset (economy-complete 4.5).
+fn company_look(vfs: &Vfs, base: &str) -> String {
+    let (files, _) = vfs.list("def/company");
+    let mut names: Vec<&String> = files.iter().filter(|f| f.strip_prefix(base).is_some_and(|r| r == ".sui" || (r.starts_with('.') && r.ends_with(".sui")))).collect();
+    names.sort_by_key(|f| f.len());
+    names
+        .into_iter()
+        .find_map(|f| {
+            let text = String::from_utf8_lossy(&vfs.read(&format!("def/company/{f}")).ok()?).into_owned();
+            text.lines().find_map(|l| l.trim().strip_prefix("trailer_look:").map(|v| v.trim().trim_matches('"').to_string()))
+        })
+        .unwrap_or_else(|| base.to_string())
+}
+
 /// The livery of a company on a trailer family (`def/company/<id>.sui` `trailer_look`, then
 /// `def/vehicle/trailer/<family>/company_paint_job/<look>.sii`): its look and mask, `None` when the family has no file for the look
 /// (the empty `default.sii`: the flat paint stays).
@@ -121,8 +138,11 @@ fn livery(vfs: &Vfs, chassis: &str) -> Option<(String, super::paint_job::PaintMa
         Ok(l) if !l.trim().is_empty() => l.trim().to_string(),
         _ => {
             let company = COMPANY.lock().ok()?.clone()?;
-            let text = String::from_utf8_lossy(&vfs.read(&format!("def/company/{company}.sui")).ok()?).into_owned();
-            text.lines().find_map(|l| l.trim().strip_prefix("trailer_look:").map(|v| v.trim().trim_matches('"').to_string()))?
+            let mut look = company_look(vfs, &company);
+            if look == "plain" {
+                look = company_look(vfs, &DEST_COMPANY.lock().ok()?.clone()?); // R33a: the destination's look when the source's is plain
+            }
+            look
         }
     };
     // `def/vehicle/trailer_owned/scs.box/chassis/ch_53.sii` -> family `scs_box`

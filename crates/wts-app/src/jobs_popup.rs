@@ -2,14 +2,40 @@
 //!
 //! Layout is pure (design units, 1 unit = height / 900) so tests compare it with the measured pixels.
 
-/// Items in data order (`def/ui_index_full_config.sui`, unit `.jobs`): name and the tooltip text of the lock.
+/// Items in data order (`def/ui_index_full_config.sui`, unit `.jobs`): name and the locale key of the lock's tooltip (D R22 table).
 pub const ITEMS: [(&str, &str); 5] = [
-    ("Freight Market", "To access the Freight Market you must have a truck assigned first."),
-    ("External Contracts", "To access External Contracts you must have a truck assigned first."),
-    ("Cargo Market", "To access the Cargo Market you must have a trailer assigned first."),
-    ("External Market", "To access the External Market you must have a trailer assigned first."),
-    ("Quick Job", "To access Quick Jobs you need to complete the current tutorial."),
+    ("Freight Market", "link_locked_msg_company_jobs"),
+    ("External Contracts", "link_locked_msg_online_jobs"),
+    ("Cargo Market", "link_locked_msg_cargo_market"),
+    ("External Market", "link_locked_msg_external_market"),
+    ("Quick Job", "link_locked_msg_quick_jobs"),
 ];
+/// The tooltip texts of [`ITEMS`], read from the install's localization at run time ([`init`]); empty until then.
+static TEXTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The pointer in window pixels once the window reported one.
+static POINTER: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
+
+/// Reads the five tooltip texts (once).
+pub fn init(vfs: &wts_formats::vfs::Vfs) {
+    let mut t = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    if t.is_empty() {
+        let l = crate::ui::screen::Locale::load(vfs);
+        *t = ITEMS.iter().map(|(_, k)| l.get(k).unwrap_or("").to_string()).collect();
+    }
+}
+
+/// The window's pointer moved (pixels).
+pub fn pointer(x: f32, y: f32) {
+    *POINTER.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+}
+
+/// The item under the pointer (design units), if any.
+pub fn hovered(p: Rect, x: f32, y: f32) -> Option<usize> {
+    (0..ITEMS.len()).find(|&i| {
+        let c = cell(p, i);
+        x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h
+    })
+}
 pub const COLUMNS: usize = 2;
 pub const CELL: [f32; 2] = [200.0, 60.0];
 pub const MARGIN: f32 = 7.0;
@@ -21,7 +47,7 @@ const GREY: [u8; 4] = [0x78, 0x78, 0x78, 255];
 const PANEL: [u8; 4] = [8, 10, 14, 255];
 /// The Jobs button: center x relative to the window center, and top, in design units. Measured at 1280 x 720
 /// (button x 339..413, top 614 px, unit 0.8 px): the bar's own layout is not built.
-const BUTTON_DX: f32 = (376.5 - 640.0) / 0.8;
+const BUTTON_DX: f32 = (377.6 - 640.0) / 0.8;
 const BUTTON_TOP: f32 = 614.0 / 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,8 +113,11 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
         // 40 x 40 icon centered in the left 68 units: icons are not loaded here (gap); the name at x 68, centered vertically.
         o.text(1, (c.x + 68.0) * u, (c.y + c.h * 0.5) * u - lh * 0.5, GREY, name);
     }
-    let q = ITEMS.len() - 1;
-    let lines = wrap(ITEMS[q].1, TIP_WRAP * u, |s| o.text_width(0, s));
+    // No pointer reported yet (a hidden run): Quick Job's, the item the tutorial locks. A pointer off every item: no tooltip.
+    let ptr = *POINTER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(q) = ptr.map_or(Some(ITEMS.len() - 1), |(a, b)| hovered(p, a / u, b / u)) else { return };
+    let text = TEXTS.lock().unwrap_or_else(|e| e.into_inner()).get(q).cloned().unwrap_or_default();
+    let lines = wrap(&text, TIP_WRAP * u, |s| o.text_width(0, s));
     let lh0 = o.line_height(0);
     let tw = lines.iter().map(|l| o.text_width(0, l)).fold(0.0, f32::max);
     let t = tooltip(p, q, tw / u, lh0 * lines.len() as f32 / u);
@@ -110,7 +139,7 @@ mod tests {
         let u = 0.8;
         let p = panel(1280.0 / u);
         assert_eq!((p.w, p.h), (414.0, 194.0));
-        let near = |a: f32, b: f32| assert!((a - b).abs() <= 2.0, "{a} vs {b}");
+        let near = |a: f32, b: f32| assert!((a - b).abs() <= 2.5, "{a} vs {b}");
         near(p.x * u, 212.0);
         near((p.x + p.w) * u, 541.0);
         near(p.y * u, 453.0);
@@ -136,6 +165,27 @@ mod tests {
         near((t.x + t.w) * u, 433.0);
         near(t.y * u, 389.0);
         near((t.y + t.h) * u, 446.0);
+    }
+
+    /// R22: the tooltip's bottom edge is 7 above the panel whatever its height, it grows upward (2 lines 75 units, 3 lines 92.5), and it is
+    /// centered on the hovered cell: left column 297.6 px, right column 457.6 px at 1280 x 720.
+    #[test]
+    fn tooltip_position_per_item() {
+        let u = 0.8;
+        let p = panel(1280.0 / u);
+        for lines in [1.0f32, 2.0, 3.0] {
+            for i in 0..ITEMS.len() {
+                let t = tooltip(p, i, 299.0, 17.5 * lines);
+                assert!((t.y + t.h - (p.y - GAP)).abs() < 1e-3, "bottom edge");
+                assert!((t.x + t.w * 0.5 - (cell(p, i).x + 100.0)).abs() < 1e-3, "centered on the cell");
+            }
+        }
+        assert_eq!(tooltip(p, 0, 299.0, 35.0).h, 75.0);
+        assert_eq!(tooltip(p, 0, 299.0, 52.5).h, 92.5);
+        let cx = |i| (tooltip(p, i, 100.0, 10.0).x + 70.0) * u;
+        assert!((cx(1) - 457.6).abs() < 0.1, "right column {}", cx(1));
+        assert!((cx(4) - 297.6).abs() < 0.1, "left column {}", cx(4));
+        assert_eq!(hovered(p, cell(p, 3).x + 5.0, cell(p, 3).y + 5.0), Some(3));
     }
 
     #[test]

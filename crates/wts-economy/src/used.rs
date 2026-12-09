@@ -99,6 +99,9 @@ pub struct Part {
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub name: String,
+    /// Brand and model tokens of the truck (`<brand>.<model>` of its `/def/vehicle/truck/` data folder).
+    pub brand: String,
+    pub model: String,
     pub template_odometer: u64,
     pub parts: Vec<Part>,
 }
@@ -193,19 +196,59 @@ pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &
     Some(Offer { dealer: is_dealer, candidate: pick, odometer, wear, wear_unfixable, fuel_relative, value: v, price, expiration })
 }
 
+/// The game's truck brand order for the top-up (truck-dealer.md 2.5 "Assortment and refresh", measured on a 13-offer save;
+/// once every brand has an offer, offers are made with no brand filter). Gap: the list itself is only measured, not read from a def.
+pub const BRAND_ORDER: [&str; 7] = ["volvo", "freightliner", "mack", "kenworth", "westernstar", "intnational", "peterbilt"];
+
+/// `generate_offer` over the candidates of one brand (and model, when named). `None` when none is eligible.
+fn generate_filtered(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64, brand: &str, model: Option<&str>) -> Option<Offer> {
+    let keep = |c: &Candidate| c.brand == brand && model.is_none_or(|m| c.model == m);
+    let pick = |pool: &[Candidate]| -> (Vec<Candidate>, Vec<usize>) {
+        let idx: Vec<usize> = (0..pool.len()).filter(|&i| keep(&pool[i])).collect();
+        (idx.iter().map(|&i| pool[i].clone()).collect(), idx)
+    };
+    let (d, di) = pick(dealer);
+    let (u, ui) = pick(used);
+    let o = generate_offer(cfg, rng, &d, &u, now)?;
+    let original = if o.dealer { di[o.candidate] } else { ui[o.candidate] };
+    Some(Offer { candidate: original, ..o })
+}
+
 /// The stock built at Yes (C 2.8 steps 2-5): N offers (one traffic side) and the next top-up time.
 pub struct Stock {
     pub target: u64,
     pub offers: Vec<Offer>,
     pub next_generation: u64,
+    /// Slots that made no offer (each one is a lost slot, logged "Failed to generate used truck offer").
+    pub failures: u64,
+    /// The preferred model had no eligible candidate ("... for preferred truck model").
+    pub preferred_failed: bool,
 }
 
-/// Target N = 12 + floor(7 x r / 2^32); fills N offers (the preferred model's slot, when `preferred` is `Some(i)` into `dealer`, goes first).
-pub fn build_at_yes(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64) -> Stock {
+/// Target N = 12 + floor(7 x r / 2^32); fills N slots. With a `preferred` (brand, model) its slot goes first, then each slot goes to the next brand of
+/// [`BRAND_ORDER`] with no offer yet, then to any brand (C 2.8 step 3, truck-dealer.md 2.5). A slot that finds no candidate is lost.
+pub fn build_at_yes(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64, preferred: Option<(&str, &str)>) -> Stock {
     let target = cfg.count_min + (((cfg.count_max - cfg.count_min + 1) * u64::from(rng.next_u32())) >> 32);
-    let offers: Vec<Offer> = (0..target).filter_map(|_| generate_offer(cfg, rng, dealer, used, now)).collect();
+    let mut offers: Vec<Offer> = Vec::new();
+    let (mut failures, mut preferred_failed) = (0, false);
+    let brand_of = |o: &Offer| if o.dealer { dealer[o.candidate].brand.clone() } else { used[o.candidate].brand.clone() };
+    for slot in 0..target {
+        let made = if let (0, Some((brand, model))) = (slot, preferred) {
+            let o = generate_filtered(cfg, rng, dealer, used, now, brand, Some(model));
+            preferred_failed = o.is_none();
+            o
+        } else if let Some(brand) = BRAND_ORDER.iter().find(|b| dealer.iter().chain(used).any(|c| c.brand == **b) && !offers.iter().any(|o| brand_of(o) == **b)) {
+            generate_filtered(cfg, rng, dealer, used, now, brand, None)
+        } else {
+            generate_offer(cfg, rng, dealer, used, now)
+        };
+        match made {
+            Some(o) => offers.push(o),
+            None => failures += 1,
+        }
+    }
     let next_generation = now + cfg.generation_min + (((cfg.generation_max - cfg.generation_min) * u64::from(rng.next_u32())) >> 32);
-    Stock { target, offers, next_generation }
+    Stock { target, offers, next_generation, failures, preferred_failed }
 }
 
 #[cfg(test)]
@@ -214,8 +257,8 @@ mod tests {
 
     fn pools() -> (Vec<Candidate>, Vec<Candidate>) {
         let parts = vec![Part { price: 60_000, component: Component::Engine }, Part { price: 50_000, component: Component::Other }, Part { price: 20_000, component: Component::Wheels }];
-        let d = Candidate { name: "d".into(), template_odometer: 0, parts: parts.clone() };
-        let u = Candidate { name: "u".into(), template_odometer: 500_000, parts };
+        let d = Candidate { name: "d".into(), brand: "b".into(), model: "m".into(), template_odometer: 0, parts: parts.clone() };
+        let u = Candidate { name: "u".into(), brand: "b".into(), model: "m".into(), template_odometer: 500_000, parts };
         (vec![d.clone(), d], vec![u])
     }
 
@@ -226,9 +269,9 @@ mod tests {
         let (d, u) = pools();
         for seed in 1..200u32 {
             let mut rng = Rng::new(seed);
-            let s = build_at_yes(&cfg, &mut rng, &d, &u, 600);
+            let s = build_at_yes(&cfg, &mut rng, &d, &u, 600, None);
             assert!((12..=18).contains(&s.target), "N {}", s.target);
-            assert_eq!(s.offers.len() as u64, s.target);
+            assert_eq!(s.offers.len() as u64 + s.failures, s.target);
             assert!((600 + 1440..600 + 2160).contains(&s.next_generation));
             for o in &s.offers {
                 assert!((o.value as f64 * 0.8).trunc() as u64 <= o.price && o.price <= (o.value as f64 * 1.2).trunc() as u64);
