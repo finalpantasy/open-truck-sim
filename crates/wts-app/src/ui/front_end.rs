@@ -44,6 +44,9 @@ use super::screen::{Fit, Locale, Templates};
 use super::Assets;
 use crate::{Common, take};
 
+/// Line pitch of the offline notice text, design units (A 2.4).
+const NOTICE_PITCH: f32 = 18.0;
+
 /// How the front end ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -171,6 +174,9 @@ impl FrontEnd {
         };
         self.main.screen.show(1088, true);
         self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
+        // Notice 1032 (A 2.4): the text in a 250-unit word-wrapped box (margins 60 and 15 in 325), an 18-unit line pitch; `%1` is the dismiss hint.
+        let notice = "@@online_content_connect_offline_profile@@|@@online_content_connect_offline_profile_dismiss_hint@@";
+        self.main.screen.set_card_pitch(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1032, "btn.reminder.widget.launcher", notice, NOTICE_PITCH);
         self.notice();
     }
 
@@ -293,10 +299,22 @@ impl FrontEnd {
         }
     }
 
+    /// A 2.3: buttons 1002 and 1003 share the continue path, which writes `g_last_played_hours` = floor(now / 3600) at once.
+    fn touch_last_played(&mut self) {
+        let Some(p) = self.current.clone() else { return };
+        let hours = super::profile_rules::hours_now(super::profile_rules::now_us());
+        if let Err(e) = p.set_cvar("g_last_played_hours", &hours.to_string()) {
+            self.log.push(format!("g_last_played_hours not saved: {e}"));
+        }
+    }
+
     fn resume(&mut self, then: Resume, o: &mut Overlay, r: &mut Renderer) {
         match then {
             Resume::Drive => self.drive(),
-            Resume::Load => self.open_load(o, r),
+            Resume::Load => {
+                self.touch_last_played();
+                self.open_load(o, r);
+            }
         }
     }
 
@@ -322,11 +340,7 @@ impl FrontEnd {
             self.new_career();
             return;
         };
-        // A 2.3: the continue path writes `g_last_played_hours` = floor(now / 3600) at once.
-        let hours = super::profile_rules::hours_now(super::profile_rules::now_us());
-        if let Err(e) = p.set_cvar("g_last_played_hours", &hours.to_string()) {
-            self.log.push(format!("g_last_played_hours not saved: {e}"));
-        }
+        self.touch_last_played();
         match p.saves().first() {
             Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
             None if !p.input_configured() => {
