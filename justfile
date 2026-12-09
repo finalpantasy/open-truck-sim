@@ -144,6 +144,17 @@ replay-record name="drive1":
     CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
     A:/dev/wts-targets/replay/release/wts-replay.exe record {{name}}
 
+# Replay matrix: `just replay-set HOME NAME 3,1,2 [SAVE_DIR]` records one stock session (one recording per g_trans mode, each with the truck
+# configuration in its header) into run/replay/mx; `just replay run/replay/mx/NAME-m3.rec.jsonl` replays one against the same configuration
+# and prints every configuration difference; `just replay-matrix [--full]` prints one summary row per recording (max difference per channel).
+replay-set home name modes save="":
+    CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
+    A:/dev/wts-targets/replay/release/wts-replay.exe record-set {{home}} {{name}} {{modes}} {{save}}
+
+replay-matrix *flags:
+    CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
+    A:/dev/wts-targets/replay/release/wts-replay.exe matrix {{flags}}
+
 # Parity scoreboard (crates/wts-parity): per COMPLETE spec, rules cited in code and in tests. Specs outside the repo
 # (`$OTS_SPECS`, default A:/dev/wts-re/specs); a clone without them prints "specs not found, skipped".
 # Extra args pass through: `just parity --missing gps`, `just parity --update`, `just parity --unresolved`.
