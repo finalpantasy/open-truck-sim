@@ -4,6 +4,8 @@
 //! ```text
 //! ots-stock import <src> [--home NAME] [--slot N|LABEL] [--launch]   fresh run home with that profile
 //! ots-stock up [--home NAME]                                         launch, Continue, wait for the world
+//!   --drive-enter (any command that starts the game, or env OTS_STOCK_DRIVE_ENTER=1): press Enter 5 s after
+//!   Drive. Off by default: on a new profile that Enter advances page 1 of the HQ intro box.
 //! ots-stock teleport "x;y;z[;yaw]" [--home NAME] [--settle S] [--road-m M] [--quit]
 //!   --exact: no road check, no retry; reports the offset between the target and the pose read back
 //! ots-stock fps [--home NAME] [--secs S]                              frame rate over S s (default 10); `up` sets t_limit_fps=30 (MEASURED: the game stays at about 60 fps anyway, see run/done/claude-stockkit2.md)
@@ -105,7 +107,7 @@ struct Args {
 
 impl Args {
     fn parse(raw: &[String]) -> Self {
-        const FLAGS: [&str; 10] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact", "--rule", "--stop", "--lazy"];
+        const FLAGS: [&str; 11] = ["--drive-enter", "--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact", "--rule", "--stop", "--lazy"];
         let (mut pos, mut opts) = (vec![], vec![]);
         let mut i = 0;
         while i < raw.len() {
@@ -224,6 +226,9 @@ fn slot_of_label(m: &Value, label: &str) -> Option<String> {
 
 // ---------- driving rw-run ----------
 
+/// Set by `--drive-enter` on the command line; see [`Game::drive_enter`].
+static DRIVE_ENTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct Game {
     home: PathBuf,
     rw: PathBuf,
@@ -231,6 +236,9 @@ struct Game {
     launch_extra: Vec<String>,
     /// Console lines run at the menu before Continue, env `OTS_STOCK_MENU_CONSOLE` (`|` between lines).
     menu_console: Vec<String>,
+    /// Press Enter 5 s after Drive (`--drive-enter` or env `OTS_STOCK_DRIVE_ENTER=1`). Off by default:
+    /// on a new profile that Enter advances page 1 of the HQ intro box.
+    drive_enter: bool,
 }
 
 impl Game {
@@ -238,7 +246,8 @@ impl Game {
         let rw = std::env::var_os("OTS_STOCK_RW_RUN").map_or_else(|| run_root().join("ots-control/bin/rw-run.exe"), PathBuf::from);
         let launch_extra = std::env::var("OTS_STOCK_LAUNCH_EXTRA").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default();
         let menu_console = std::env::var("OTS_STOCK_MENU_CONSOLE").map(|s| s.split('|').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
-        Self { home: home.to_path_buf(), rw, launch_extra, menu_console }
+        let drive_enter = DRIVE_ENTER.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("OTS_STOCK_DRIVE_ENTER").is_ok_and(|v| v == "1");
+        Self { home: home.to_path_buf(), rw, launch_extra, menu_console, drive_enter }
     }
 
     /// One `rw-run game ...` call from the run home (never through a spira ticket).
@@ -386,8 +395,10 @@ impl Game {
         }
         std::thread::sleep(Duration::from_secs(3));
         self.call(&["click", "0.234", "0.924"])?; // Drive
-        std::thread::sleep(Duration::from_secs(5));
-        let _ = self.call(&["key", "enter"]);
+        if self.drive_enter {
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = self.call(&["key", "enter"]);
+        }
         for round in 0..30 {
             if self.in_world().is_some() {
                 return Ok(t0.elapsed().as_secs_f64());
@@ -768,6 +779,7 @@ fn cmd_road(a: &Args) -> Result<Value> {
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let a = Args::parse(&raw);
+    DRIVE_ENTER.store(a.flag("--drive-enter"), std::sync::atomic::Ordering::Relaxed);
     let r = match a.pos.first().map(String::as_str) {
         Some("teleport") => cmd_teleport(&a),
         Some("fps") => cmd_fps(&a),

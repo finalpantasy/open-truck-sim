@@ -706,13 +706,28 @@ fn load(sv: &mut Server, slot: &str, from: Option<&str>, left: Duration) -> Resu
         Some(p) => p,
         None => find_profile(&sv.home, &kit_args(&[], &sv.home))?,
     };
-    let m = read_manifest(&src_profile);
-    let src_slot = if src_profile.join("save").join(slot).is_dir() { slot.to_string() } else { slot_of_label(&m, slot).ok_or_else(|| anyhow!("no slot or label '{slot}' in {}", src_profile.display()))? };
+    // Checked before `sv.save` changes: every later restart imports that slot again.
+    let src_slot = resolve_slot(&src_profile, &read_manifest(&src_profile), slot)?;
     let _ = left;
     sv.save = Some((src_profile.display().to_string(), src_slot.clone()));
     sv.restart(&format!("load {slot}"))?;
     let s = sv.game.state()?;
     Ok(json!({ "how": "restart on a fresh import", "from": src_profile.display().to_string(), "slot": src_slot, "position": s.get("position"), "seconds": t0.elapsed().as_secs_f64() }))
+}
+
+/// The numbered save slot a `load` step names: a slot number that exists in the profile, or a
+/// manifest label. Anything else (an unnumbered slot such as `autosave_job`) is refused, since the
+/// import that every later restart runs takes only numbered slots.
+fn resolve_slot(profile: &Path, m: &Value, slot: &str) -> Result<String> {
+    if !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()) {
+        if profile.join("save").join(slot).is_dir() {
+            return Ok(slot.to_string());
+        }
+        bail!("no save slot {slot} in {}", profile.display());
+    }
+    slot_of_label(m, slot).ok_or_else(|| {
+        anyhow!("'{slot}' is neither a slot number nor a label in {}'s manifest; unnumbered slots (autosave_job and the like) cannot be loaded: save them to a numbered slot first (`ots-stock save <label>`)", profile.display())
+    })
 }
 
 pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
@@ -928,6 +943,24 @@ mod tests {
         assert_eq!(s.steps[2].2, Step::Console("g_gps_debug_next_search 1".into()));
         assert_eq!(s.steps[4].2, Step::Log { secs: 10.0, hz: 5.0, names: vec!["truck.speed".into(), "game.time".into()], out: Some("speed.tsv".into()) });
         assert_eq!(s.steps[5].2, Step::LogLines { pats: vec!["gps".into(), "route".into()], max: 50 });
+    }
+
+    #[test]
+    fn load_takes_numbered_slots_and_labels_only() {
+        let p = std::env::temp_dir().join(format!("ots-stock-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        for s in ["4", "autosave_job"] {
+            std::fs::create_dir_all(p.join("save").join(s)).unwrap();
+        }
+        let m = json!({ "slots": { "4": { "label": "fjc-intro" } } });
+        assert_eq!(resolve_slot(&p, &m, "4").unwrap(), "4");
+        assert_eq!(resolve_slot(&p, &m, "fjc-intro").unwrap(), "4");
+        // The slot folder exists, but it has no number and no label: refused.
+        let e = resolve_slot(&p, &m, "autosave_job").unwrap_err().to_string();
+        assert!(e.contains("neither a slot number nor a label"), "{e}");
+        assert!(resolve_slot(&p, &m, "7").is_err());
+        assert!(resolve_slot(&p, &m, "").is_err());
+        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]
