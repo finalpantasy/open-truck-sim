@@ -148,6 +148,15 @@ pub fn act(code: KeyCode) -> Option<Act> {
     })
 }
 
+/// Acts asked for by other modules, taken by [`pad_frame`] (play.rs applies what it returns).
+static INJECTED: Mutex<Vec<Act>> = Mutex::new(Vec::new());
+
+pub fn inject(a: Act) {
+    if let Ok(mut q) = INJECTED.lock() {
+        q.push(a);
+    }
+}
+
 // ---- pause menu (Esc) -----------------------------------------------------------
 
 const MENU: [&str; crate::ui::menu_pause::ROWS.len()] =["Resume", "Job list", "Options", "Title Screen", "Quit"];
@@ -159,6 +168,10 @@ pub fn key(code: KeyCode) -> Option<Act> {
     let mut s = state();
     if !s.paused {
         if code == KeyCode::Escape {
+            // desktop-jobs-complete.md R12: in the world, Escape opens the desktop (the pause menu is not the world's Escape).
+            if crate::career_hook::open_desktop() {
+                return None;
+            }
             set_paused(&mut s, true);
             return None;
         }
@@ -503,6 +516,15 @@ pub fn pad_frame(dt: f32) -> [Option<Act>; PAD_BUTTONS.len()] {
             let dead = |v: f32| if v.abs() < LOOK_DEAD { 0.0 } else { f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum()) };
             s.yaw = clamp_look(s.yaw + dead(x) * STICK_DEG_S * f64::from(dt), 0.0).0;
             s.pitch = clamp_look(0.0, s.pitch + dead(y) * STICK_DEG_S * f64::from(dt)).1;
+        }
+    }
+    // Acts other code asks for (the take puts the player in the cab: interior view), handed out in free slots.
+    if let Ok(mut q) = INJECTED.lock() {
+        for slot in out.iter_mut().filter(|a| a.is_none()) {
+            if q.is_empty() {
+                break;
+            }
+            *slot = Some(q.remove(0));
         }
     }
     // The pause menu takes the gamepad while it is up: Start opens and closes it, the d-pad moves, A takes the row.

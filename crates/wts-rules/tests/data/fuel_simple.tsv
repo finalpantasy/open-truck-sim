@@ -1,0 +1,9 @@
+# fuel_simple_model
+# Spec: rules-complete.md b6 and skills.md 2.5. Values from the stock simple fuel model at Ecodriving rank 0 (engine kind 1 diesel, 3 petrol, 2 electric).
+engine_kind(1 diesel 3 petrol 2 electric)	trailer	rate_L_per_km	idle_L_per_h
+1	0	0.22999999	2.1
+1	1	0.32	2.1
+3	0	0.093	1.3
+3	1	0.11	1.3
+2	0	0.71999997	0.0
+2	1	1.0	0.0

@@ -143,3 +143,14 @@ replay rec:
 replay-record name="drive1":
     CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
     A:/dev/wts-targets/replay/release/wts-replay.exe record {{name}}
+
+# Parity scoreboard (crates/wts-parity): per COMPLETE spec, rules cited in code and in tests. Specs outside the repo
+# (`$OTS_SPECS`, default A:/dev/wts-re/specs); a clone without them prints "specs not found, skipped".
+# Extra args pass through: `just parity --missing gps`, `just parity --update`, `just parity --unresolved`.
+[positional-arguments]
+parity *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- "$@"
+
+# Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
+parity-check:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check

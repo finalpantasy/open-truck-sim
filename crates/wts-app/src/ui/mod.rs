@@ -35,6 +35,8 @@ pub mod menu_mods;
 pub mod front_end;
 pub mod menu_pause;
 pub mod menu_results;
+pub mod menu_desktop;
+pub mod menu_quick_job;
 pub mod menu_branding;
 pub mod menu_garage_intro;
 pub mod results_shot;
