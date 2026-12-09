@@ -272,6 +272,10 @@ pub(super) struct Menu {
     names: HashMap<String, String>,
     /// Offers delivered in this run: not listed again.
     gone: Vec<usize>,
+    /// The cities the career has been to, the start city first: Quick Jobs lists their companies.
+    visited: Vec<String>,
+    /// The slots taken so far (company id, slot, game minute).
+    used: Vec<(String, usize, u32)>,
     /// The offer of the job in hand.
     taken: Option<usize>,
     loaded: Option<Loaded>,
@@ -410,6 +414,8 @@ impl Menu {
             slots: Vec::new(),
             names: HashMap::new(),
             gone: Vec::new(),
+            visited: Vec::new(),
+            used: Vec::new(),
             taken: None,
             loaded: None,
             load_failed: false,
@@ -452,6 +458,10 @@ impl Menu {
         }
         let common = Common { game: c.common.game.clone(), cache: c.common.cache.clone(), map: c.common.map.clone(), jobs: c.common.jobs };
         let (vfs, jobs, graph, city, seed) = (c.vfs.clone(), c.jobs.clone(), c.graph.clone(), self.city, self.seed);
+        if self.visited.is_empty() {
+            self.visited.push(city.to_string());
+        }
+        let (visited, used, now) = (self.visited.clone(), self.used.clone(), super::econ_hook::minute());
         self.loading = std::thread::Builder::new()
             .name("job-list".into())
             .spawn(move || {
@@ -461,12 +471,19 @@ impl Menu {
                 let mut slots = Vec::new();
                 if from_slots() {
                     let nav_path = wts_nav::cache::path_for(&common.game)?;
-                    let market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
-                    let rows = market.city_slots(&graph, &l.sites, city);
+                    let mut market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
+                    market.resume(&used, visited.len(), now);
+                    let rows = market.quick_jobs(&graph, &l.sites, &visited);
                     slots = rows.iter().map(|r| (r.company_id.clone(), r.slot)).collect();
                     l.offers = rows.into_iter().map(|r| r.row).collect();
                 }
                 super::econ_hook::price_list(&vfs, &l.defs, &mut l.offers);
+                if !slots.is_empty() {
+                    // By the price the player sees; a stable sort keeps the expiry order of equal rows.
+                    let mut both: Vec<_> = std::mem::take(&mut l.offers).into_iter().zip(slots).collect();
+                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| l.sites[a.0.dest].city.cmp(&l.sites[b.0.dest].city)));
+                    (l.offers, slots) = both.into_iter().unzip();
+                }
                 cargo_title(&vfs, ""); // read the texts here, not at the take
                 Ok((l, cargo_names(&vfs), slots))
             })
@@ -596,6 +613,7 @@ impl Menu {
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
         if let Some((company, slot)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
+            self.used.push((company.clone(), *slot, super::econ_hook::minute()));
         }
         *c.job = None; // the delivered one
         (self.staged, self.built, self.placed, self.line, self.panel, self.open, self.phase, self.pickup) = (Some(job), None, false, None, false, false, Phase::ToTrailer, Some(to));
@@ -715,8 +733,22 @@ impl Menu {
                     crate::hud::clear_notices(); // the panel says it: no "Parked: uncouple" left on screen
                     (self.phase, self.panel) = (Phase::Delivered, true);
                     if let Some(n) = self.taken.take() {
-                        self.gone.push(n);
-                        self.rows();
+                        if from_slots() {
+                            // The next list is read again: the destination's city is visited now
+                            // (economy-complete A 7).
+                            if let Some(city) = self.loaded.as_ref().and_then(|l| l.offers.get(n).map(|o| l.sites[o.dest].city.clone())) {
+                                if !self.visited.contains(&city) {
+                                    self.visited.push(city);
+                                }
+                            }
+                            self.loaded = None;
+                            self.slots.clear();
+                            self.rows.clear();
+                            self.gone.clear();
+                        } else {
+                            self.gone.push(n);
+                            self.rows();
+                        }
                         (self.selected, self.top) = (0, 0);
                     }
                 }

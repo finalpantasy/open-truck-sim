@@ -1000,7 +1000,7 @@ impl Job {
     pub fn from_loaded(l: &Loaded, a: Args, map: &str, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
         let (scale, metric) = map_units(map);
         let mut o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
-        let econ = super::econ_hook::quote(vfs, l.defs.cargoes.get(&o.cargo), o.units, o.map_km); // econ hook (econ_hook.rs): the stock pay and delivery window
+        let econ = super::econ_hook::quote(vfs, l.defs.cargoes.get(&o.cargo), &o); // econ hook (econ_hook.rs): the stock pay and delivery window
         if let Some(t) = &econ { o.pay = t.pay as f64; }
         let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
@@ -1828,6 +1828,7 @@ impl Job {
             }
         }
         self.last_at = Some(truck.position);
+        if let Some(t) = self.econ.as_mut() { t.set_driven_km((self.driven_m * self.scale / 1000.0) as f32); } // econ hook: the XP distance is the driven one
         let was_stuck = self.stuck_s > STUCK_S;
         // Standing for the drive ground's steps to be cast (a few seconds on a busy machine) is not being stuck.
         // Nor standing for a way with the trailer to be searched (up to about 10 s in a tight yard).

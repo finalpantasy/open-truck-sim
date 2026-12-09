@@ -50,6 +50,10 @@ pub(super) fn job(s: &SaveState, c: &Common, vfs: &Vfs, jobs: &Jobs, graph: &Arc
         road_m,
         map_km,
         pay: l.defs.pay(cargo, units, map_km),
+        // The ticket takes these from the saved job at its first frame (econ_hook.rs).
+        urgency: 0,
+        ferry_time: 0,
+        ferry_price: 0,
         drawn: l.defs.drawable(trailer),
         from,
         to,
