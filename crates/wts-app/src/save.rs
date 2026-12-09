@@ -288,6 +288,8 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         truck_at: place(state.truck.position, state.truck.orientation),
         trailer: state.trailer.as_ref().zip(stock.as_ref()).map(|(t, (_, def))| (def.clone(), place(t.position, t.orientation), t.coupled)),
         job: stock.map(|(j, _)| j),
+        // C 2.5 step 4: `driver.<face>`; `face: empty` reads as 0.
+        face: profile.face.parse().unwrap_or(0),
     };
     std::fs::create_dir_all(slot_dir)?;
     std::fs::write(slot_dir.join("info.sii"), first::info_text())?;
