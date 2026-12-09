@@ -437,7 +437,7 @@ impl FrontEnd {
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
             args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
             // career hook (career_hook.rs, first-job.md 9.7): the screens after the first delivery.
-            args.extend(["--career".to_string(), career.hq_city.clone()]);
+            args.extend(["--career".to_string(), career.hq_city.clone(), "--rules".to_string()]); // --rules: the fuel burnt and the game time scale (rules.md 1.3) for the clock and the results
             if let Some(p) = self.wizard.created.as_ref().or(self.current.as_ref()) {
                 args.extend(["--career-profile".to_string(), p.dir.display().to_string()]);
             }

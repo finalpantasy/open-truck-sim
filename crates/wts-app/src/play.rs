@@ -101,7 +101,7 @@ mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, o
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "rules_hook.rs"]
-mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel, damage, fines and fatigue behind --rules
+pub(crate) mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel, damage, fines and fatigue behind --rules
 #[path = "econ_hook.rs"]
 pub(crate) mod econ_hook; // econ hook (econ_hook.rs, crates/wts-economy): pay, bank and XP behind --econ
 #[path = "trailer_model.rs"]
@@ -1884,6 +1884,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
         f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
         day.headlights = app.lights;
+        if let Some(rate) = crate::career_hook::clock_rate(pause_menu.is_some() || crate::controls::paused()) { day.set_running_rate(rate); } // career hook: the game clock (firstjob-complete C 2.9)
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
         day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);

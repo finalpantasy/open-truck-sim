@@ -125,6 +125,36 @@ pub fn deliver_now(time_s: f64) -> bool {
     DELIVER_AT.lock().ok().and_then(|d| *d).is_some_and(|s| time_s >= s)
 }
 
+/// The career's game clock rate in game hours per real second (firstjob-complete C 2.9): stopped (0) until the
+/// first control (the intro boxes are up), in the pause menu and on the screens after the delivery; else the game
+/// time scale of rules.md 1.3 (3 standing or in a city, 20 moving on open road) over 3600. `None` without `--career`
+/// or without `--rules` (no time scale): the clock keeps its own rate.
+pub fn clock_rate(menu_open: bool) -> Option<f32> {
+    if !WANT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let scale = crate::fly::play::rules_hook::time_scale()?;
+    let stopped = menu_open || crate::intro_hook::active() || holding() || cinematic();
+    Some(if stopped { 0.0 } else { scale / 3600.0 })
+}
+
+/// The results header distance (firstjob-complete E R6), imperial units: the driven km clamped to at least 1 (R4),
+/// below 1610 m in yards (m x 1.0936133, grouped digits), else miles.
+pub fn distance_text(driven_km: f32) -> String {
+    let m = f64::from(driven_km.max(1.0)) * 1000.0;
+    if m < 1610.0 { format!("{} yd", menu_results::grouped((m * 1.093_613_3) as i64)) } else { format!("{:.1} mi", m / 1000.0 * 0.621_371) }
+}
+
+/// The results header fuel (E R8), US gallons (unit setting 1: litres x 0.26417205), one decimal truncated. Below
+/// 0.1 l stock shows the planned km times the truck's per-km use; that fallback is not built, so it shows nothing.
+pub fn fuel_text(liters: f32) -> String {
+    if liters < 0.1 {
+        return String::new();
+    }
+    let g = f64::from(liters) * 0.264_172_05;
+    format!("{}.{} gal", g.trunc() as i64, (g.fract() * 10.0).trunc() as i64)
+}
+
 /// A scripted run keeps going after the delivery until the flow is done (a run that never delivers ends as before).
 pub fn holding() -> bool {
     WANT.load(Ordering::Relaxed) && (PENDING.lock().ok().is_some_and(|p| p.is_some()) || STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| !matches!(f.phase, Phase::Driving | Phase::Done))))
@@ -233,7 +263,6 @@ fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booke
     let cargo = card.as_ref().map(|c| crate::intro_hook::cargo_name(vfs, &c.cargo)).unwrap_or_default();
     let dest = card.as_ref().map(|c| city_name(vfs, &c.city)).unwrap_or_default();
     let origin = city_name(vfs, &f.hq);
-    let km = b.delivered.job.distance_km;
     let view = View {
         defs: &b.defs,
         delivered: &b.delivered,
@@ -243,16 +272,19 @@ fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booke
         cargo: &cargo,
         origin: &origin,
         destination: &dest,
-        distance: format!("{:.1} mi", f64::from(km) * 0.621_371),
-        fuel: String::new(),
+        distance: distance_text(b.delivered.distance_xp_km),
+        fuel: crate::fly::play::rules_hook::used_liters().map(fuel_text).unwrap_or_default(),
         minutes_taken: b.minute.saturating_sub(newgame::START_MINUTE),
-        late: false,
+        late: b.result.late,
         level_name: "",
         next_level_name: "",
         skills: b.skills,
     };
     match Results::new(vfs, o, r, &view) {
-        Ok(res) => Some(Phase::Results(Box::new(res), Box::new(b))),
+        Ok(mut res) => {
+            res.hide_offers(); // the flow runs only on the first delivery (bit 3 clear)
+            Some(Phase::Results(Box::new(res), Box::new(b)))
+        }
         Err(e) => {
             eprintln!("career: results screen: {e:#}");
             None
@@ -393,6 +425,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     3 => b.escape(),
                     4 => {
                         b.pick(0);
+                        while !b.name.is_empty() {
+                            b.backspace();
+                        }
                         b.type_text(" Open Freight ");
                     }
                     5 => ask_shot("career-4-branding-filled.png"),
@@ -569,6 +604,22 @@ pub fn truck_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// firstjob-complete E R6 / E 4.1: a sub-1 km drive shows 1,093 yd (clamped to 1 km).
+    #[test]
+    fn results_distance_is_yards_below_1610_m_and_clamped_to_1_km() {
+        assert_eq!(distance_text(0.3), "1,093 yd");
+        assert_eq!(distance_text(1.2), "1,312 yd");
+        assert_eq!(distance_text(24.0), "14.9 mi");
+    }
+
+    /// E R8: US gallons, one decimal truncated; "1.5 gal" measured on the first job; below 0.1 l nothing.
+    #[test]
+    fn results_fuel_is_us_gallons_truncated_to_one_decimal() {
+        assert_eq!(fuel_text(5.9), "1.5 gal");
+        assert_eq!(fuel_text(5.67), "1.4 gal");
+        assert_eq!(fuel_text(0.05), "");
+    }
 
     #[test]
     fn the_desktop_file_names_the_truck_folder() {

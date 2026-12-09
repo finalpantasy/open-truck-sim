@@ -19,6 +19,20 @@ pub const HELP: &str = "  --rules             rules hook: fuel, damage, fines an
 /// The engine torque of the last physics tick (f32 bits), from the simulation thread.
 static TORQUE: AtomicU32 = AtomicU32::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
+/// The last frame's game time scale (rules.md 1.3: 20 moving on open road, else 3), f32 bits; 0 before the first frame.
+static SCALE: AtomicU32 = AtomicU32::new(0);
+/// Litres burnt since the hook started (or the save was read), f32 bits.
+static USED_L: AtomicU32 = AtomicU32::new(0);
+
+/// The game time scale of the last simulated frame; `None` without `--rules` or before its first frame.
+pub fn time_scale() -> Option<f32> {
+    Some(f32::from_bits(SCALE.load(Relaxed))).filter(|s| *s > 0.0)
+}
+
+/// Litres of fuel burnt so far; `None` without `--rules`.
+pub fn used_liters() -> Option<f32> {
+    ON.load(Relaxed).then(|| f32::from_bits(USED_L.load(Relaxed)))
+}
 
 /// On the simulation thread, after a tick.
 pub fn sim_tick(truck: &Truck) {
@@ -126,9 +140,11 @@ impl Hook {
     /// Once a frame while the truck is simulated.
     pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
+        let scale = fuel::time_scale(s.speed, in_city, on_item);
+        SCALE.store(scale.to_bits(), Relaxed);
         let input = RulesInput {
             dt,
-            time_scale: fuel::time_scale(s.speed, in_city, on_item),
+            time_scale: scale,
             speed_mps: s.speed,
             rpm: s.rpm,
             gross_torque_nm: f32::from_bits(TORQUE.load(Relaxed)),
@@ -139,6 +155,7 @@ impl Hook {
         };
         self.events.clear();
         self.rules.step(&input, &mut self.events);
+        USED_L.store((self.start_liters - self.rules.view().fuel_liters).max(0.0).to_bits(), Relaxed);
         for e in &self.events {
             println!("rules: {e:?}");
             self.told += 1;
