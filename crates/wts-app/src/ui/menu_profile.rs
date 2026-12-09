@@ -94,6 +94,7 @@ const TRUCK_TEXT: i32 = 110;
 const BOX_TEXT: i32 = 9401;
 const BOX_TITLE: i32 = 10;
 const BACK: i32 = 9001;
+const CLOUD: i32 = 2201;
 /// `profile_create.sii` limit of the name box.
 const NAME_LIMIT: usize = 20;
 
@@ -133,6 +134,18 @@ pub struct Wizard {
     cities: Vec<String>,
     hq_map: HqMap,
     trucks: Vec<String>,
+    main_trucks: Vec<String>,
+    extra_trucks: Vec<String>,
+    rng: prefs::Xor128,
+    brands: Vec<(String, usize)>,
+    brand_open: bool,
+    fade: prefs::Fade,
+    /// R7: the Steam Cloud box (2201), checked at the start.
+    cloud: bool,
+    /// R12: the maps of the install (`/map/*.mbd`), `usa.mbd` selected.
+    maps: Vec<String>,
+    /// R6: the prefilled name is replaced by the first typing, like a selected box.
+    prefilled: bool,
     city: usize,
     truck_at: usize,
     notice: (String, String, Step),
@@ -184,8 +197,23 @@ impl Wizard {
         cities.sort();
         // The 19 trucks of Truck Preference are the files of `/def/vehicle/truck_desktop/` (spec 4.3).
         let (files, _) = vfs.list("/def/vehicle/truck_desktop");
-        let mut trucks: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).map(str::to_string).collect();
-        trucks.sort();
+        let trucks: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).map(str::to_string).collect();
+        // R41, R53, R54: the list sorted by brand key then value, the main list apart from the extra group.
+        let sorted = prefs::sort(trucks.iter().map(|t| (t.clone(), truck_value(vfs, t))).collect());
+        let (main_trucks, extra_trucks) = prefs::split(sorted);
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+        let mut rng = prefs::Xor128::new(super::menu_hq::time_seed(seed));
+        let drawn = rng.index(main_trucks.len());
+        let (trucks, truck_at) = prefs::shown(&main_trucks, &extra_trucks, drawn);
+        let brands = prefs::brands(&trucks);
+        let (mbd, _) = vfs.list("/map");
+        let mut maps: Vec<String> = mbd.iter().filter(|f| f.ends_with(".mbd")).map(|f| format!("/map/{f}")).collect();
+        maps.sort();
+        for (i, b) in brands.iter().enumerate() {
+            let y = 112.0 - 44.0 * (i as f32 + 1.0);
+            truck.add_button(vfs, assets, &locale, &templates, o, r, 711 + i as i32, "btn.normal", &title_case(&b.0), [50.0, 230.0, y + 40.0, y], 40);
+            truck.show(711 + i as i32, false);
+        }
         let faces = Faces::load(vfs, o, r);
 
         // Every add above re-sorts the items, so the indices are taken last.
@@ -215,8 +243,17 @@ impl Wizard {
             cities,
             hq_map,
             trucks,
+            main_trucks,
+            extra_trucks,
+            rng,
+            brands,
+            brand_open: false,
+            fade: prefs::Fade::open(),
+            cloud: true,
+            maps,
+            prefilled: false,
             city: 0,
-            truck_at: 0,
+            truck_at,
             notice: (String::new(), String::new(), Step::Driver),
             behind: Step::Driver,
             locale,
@@ -236,9 +273,20 @@ impl Wizard {
     }
 
     /// New Career, from page 1.
+    /// Whether this is the first-run form (no profile existed).
+    pub fn is_first(&self) -> bool {
+        self.first
+    }
+
     pub fn begin_new(&mut self, first: bool) {
         self.first = first;
-        self.choices = NewCareer { male: true, ..NewCareer::default() };
+        // R4: a coin flip per form; R6: the platform user name, the first free of name, name1 .. name999.
+        self.choices = NewCareer { male: coin(), ..NewCareer::default() };
+        let user: String = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default().chars().take(NAME_LIMIT).collect();
+        let have: Vec<String> = self.profiles.as_deref().map(Profile::list).unwrap_or_default().into_iter().map(|p| p.name).collect();
+        self.choices.name = free_name(&user, &have);
+        self.prefilled = !self.choices.name.is_empty();
+        self.cloud = true;
         self.created = None;
         self.scroll = 0;
         self.refresh_strip();
@@ -292,6 +340,9 @@ impl Wizard {
         if self.step != Step::Driver {
             return;
         }
+        if std::mem::take(&mut self.prefilled) {
+            self.choices.name.clear();
+        }
         for c in text.chars().filter(|c| !c.is_control()) {
             if self.choices.name.chars().count() < NAME_LIMIT {
                 self.choices.name.push(c);
@@ -302,6 +353,7 @@ impl Wizard {
 
     pub fn backspace(&mut self) {
         if self.step == Step::Driver {
+            self.prefilled = false;
             self.choices.name.pop();
             self.sync();
         }
@@ -340,6 +392,7 @@ impl Wizard {
 
     /// Per frame on the HQ page: the map's drag (design units), hover and the first random pick.
     pub fn tick(&mut self, at: [f32; 2], drag: [f32; 2]) {
+        self.fade.step(true); // R55: no 3D model yet, so it is loaded at once
         if self.step == Step::Hq
             && let Some(t) = self.hq_map.tick(at, drag)
         {
@@ -407,6 +460,14 @@ impl Wizard {
                 self.hq_map.draw(o, assets, fit, &hint, &|s| self.locale.get(s).map_or_else(|| title_case(s), str::to_string));
             }
             Step::Settings => {
+                // R7: the Steam Cloud box (2201) starts checked.
+                if self.cloud
+                    && let Some(i) = self.create.items.iter().find(|i| i.id == CLOUD)
+                {
+                    let r = fit.rect(i.coords);
+                    let m = r[2] * 0.25;
+                    o.rect(r[0] + m, r[1] + m, r[2] - 2.0 * m, r[3] - 2.0 * m, [255, 168, 0, 255]);
+                }
                 if let Some(index) = self.choices.face.and_then(|f| self.faces.ids.iter().position(|&i| i == f)) {
                     let [x, y, s] = CARD_FACE;
                     self.faces.draw(o, index, fit.rect([x, x + s, y, y - s]));
@@ -438,6 +499,29 @@ impl Wizard {
         self.boxes.show(YES, yes_no);
         self.boxes.show(NO, yes_no);
         self.boxes.show(OK, !yes_no);
+    }
+
+    /// R44: 610 opens the brand list, 710 and the jumps close it.
+    fn brand_list(&mut self, open: bool) {
+        self.brand_open = open;
+        for i in 0..self.brands.len() {
+            self.truck.show(711 + i as i32, open);
+        }
+        self.sync();
+    }
+
+    /// R43: opening Truck Preference draws the start truck over the main list (R42), then rebuilds the shown list.
+    fn open_truck(&mut self) {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+        self.rng = prefs::Xor128::new(super::menu_hq::time_seed(seed));
+        let drawn = self.rng.index(self.main_trucks.len());
+        (self.trucks, self.truck_at) = prefs::shown(&self.main_trucks, &self.extra_trucks, drawn);
+        self.fade = prefs::Fade::open();
+        self.brands = prefs::brands(&self.trucks);
+        for (i, b) in self.brands.clone().iter().enumerate() {
+            self.truck.set_label(711 + i as i32, &title_case(&b.0));
+        }
+        self.brand_list(false);
     }
 
     fn go(&mut self, step: Step) {
@@ -490,7 +574,15 @@ impl Wizard {
             self.say(&t, &m, Step::Settings);
             return;
         };
-        let new = NewProfile { name: self.choices.name.clone(), face: self.choices.face.unwrap_or(0), male: self.choices.male, map_path: "/map/usa.mbd".into() };
+        // R14: the duplicate check comes first; the box depends on the cloud box.
+        if Profile::list(&dir).iter().any(|p| p.name.as_bytes() == self.choices.name.as_bytes()) {
+            let (tk, mk) = clash_box(self.cloud);
+            let (t, m) = (self.text(tk, "WARNING"), self.text(mk, "Cannot create profile with the given name because there is already a profile with that name."));
+            self.say(&t, &m, Step::Settings);
+            return;
+        }
+        let map_path = self.maps.iter().find(|m| m.as_str() == "/map/usa.mbd").or(self.maps.first()).cloned().unwrap_or_else(|| "/map/usa.mbd".into());
+        let new = NewProfile { name: self.choices.name.clone(), face: self.choices.face.unwrap_or(0), male: self.choices.male, map_path };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         match Profile::create(&dir, &new, now) {
             Ok(p) => {
@@ -539,6 +631,9 @@ impl Wizard {
             }
             (Step::Driver, NAME_CONTINUE) => self.driver_done(),
             (Step::Settings, EDIT_DRIVER) => self.go(Step::Driver),
+            (Step::Settings, CLOUD) => {
+                self.cloud = !self.cloud;
+            }
             (Step::Settings, CONFIRM) => self.settings_done(),
             (Step::Connect, CONNECT_LATER) => return Event::Created,
             (Step::Notice, OK) => {
@@ -553,7 +648,10 @@ impl Wizard {
                     let brand = self.created.as_ref().map(|p| p.brand.clone()).unwrap_or_default();
                     let seen = wts_economy::newgame::Profile { hq_city: self.choices.hq_city.clone(), brand: brand.clone(), ..Default::default() };
                     match wts_economy::newgame::start_router(&seen) {
-                        wts_economy::newgame::Start::TruckPreference | wts_economy::newgame::Start::SelectHq => self.go(Step::Truck),
+                        wts_economy::newgame::Start::TruckPreference | wts_economy::newgame::Start::SelectHq => {
+                            self.open_truck();
+                            self.go(Step::Truck)
+                        }
                         _ => {
                             if let Some(i) = self.trucks.iter().position(|t| *t == brand) {
                                 self.truck_at = i;
@@ -566,22 +664,30 @@ impl Wizard {
             }
             (Step::Truck, TRUCK_LEFT) => self.arrow(-1),
             (Step::Truck, TRUCK_RIGHT) => self.arrow(1),
+            (Step::Truck, TRUCK_RANDOM) if self.brand_open => {}
             (Step::Truck, TRUCK_RANDOM) => {
-                // Stock redraws a uniform index until it differs from the current truck.
-                if self.trucks.len() > 1 {
-                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as usize);
-                    self.truck_at = (self.truck_at + 1 + seed % (self.trucks.len() - 1)) % self.trucks.len();
+                // R44: redraw (R42) until the index differs from the current truck.
+                let n = self.main_trucks.len();
+                if n > 1 {
+                    let mut i = self.rng.index(n);
+                    while i == self.truck_at {
+                        i = self.rng.index(n);
+                    }
+                    self.truck_at = i;
+                    self.fade.change();
                     self.sync();
                 }
             }
-            (Step::Truck, TRUCK_BRAND) => {
-                // Stock opens a brand list and jumps to the first truck of the pick; here a click picks the next brand.
-                let brand = |t: &str| t.split('_').next().unwrap_or("").to_string();
-                let now = self.trucks.get(self.truck_at).map(|t| brand(t)).unwrap_or_default();
-                if let Some(i) = (1..=self.trucks.len()).map(|k| (self.truck_at + k) % self.trucks.len().max(1)).find(|&i| brand(&self.trucks[i]) != now) {
-                    self.truck_at = i;
-                    self.sync();
+            (Step::Truck, TRUCK_BRAND) => self.brand_list(true),
+            (Step::Truck, 710) => self.brand_list(false),
+            (Step::Truck, b) if (711..711 + self.brands.len() as i32).contains(&b) => {
+                // R44: jump to the brand's first truck; no-op on the current brand.
+                let first = self.brands[(b - 711) as usize].1;
+                if first != self.truck_at {
+                    self.truck_at = first;
+                    self.fade.change();
                 }
+                self.brand_list(false);
             }
             (Step::Truck, TRUCK_CONFIRM) => self.go(Step::Ready),
             (Step::Ready, YES) => {
@@ -646,4 +752,223 @@ fn frame(o: &mut Overlay, rect: [f32; 4], t: f32, c: [u8; 4]) {
     o.rect(rect[0], rect[1] + rect[3] - t, rect[2], t, c);
     o.rect(rect[0], rect[1], t, rect[3], c);
     o.rect(rect[0] + rect[2] - t, rect[1], t, rect[3], c);
+}
+
+/// Truck Preference list logic (firstjob-complete B 2.5, R41-R44, R53-R55).
+pub mod prefs {
+    /// R54: the base brand keys of ATS (`intnational` is SCS's own spelling of International).
+    pub const BASE_BRANDS: [&str; 7] = ["freightliner", "intnational", "kenworth", "mack", "peterbilt", "volvo", "westernstar"];
+
+    /// R53: a file's brand key is its name up to the first `_`.
+    pub fn brand_key(stem: &str) -> &str {
+        stem.split('_').next().unwrap_or("")
+    }
+
+    /// R53: ascending by brand key (bytes), within a key descending by value; swaps only on strict greater,
+    /// so equal values keep file-listing order (a stable sort gives the same result).
+    pub fn sort(mut entries: Vec<(String, u64)>) -> Vec<String> {
+        entries.sort_by(|a, b| brand_key(&a.0).as_bytes().cmp(brand_key(&b.0).as_bytes()).then(b.1.cmp(&a.1)));
+        entries.into_iter().map(|e| e.0).collect()
+    }
+
+    /// R54: the main list (base brands) and the extra group (any other brand key), each in sorted order.
+    pub fn split(sorted: Vec<String>) -> (Vec<String>, Vec<String>) {
+        sorted.into_iter().partition(|t| BASE_BRANDS.contains(&brand_key(t)))
+    }
+
+    /// R42: xorshift128 on 32-bit words.
+    pub struct Xor128 {
+        x: u32,
+        y: u32,
+        z: u32,
+        w: u32,
+    }
+
+    impl Xor128 {
+        pub fn new(seed: u32) -> Xor128 {
+            let s = if seed == 0 { 0x2E35_D5FF } else { seed };
+            Xor128 { x: s, y: s.wrapping_add(s >> 3), z: s.wrapping_add(s >> 5), w: s.wrapping_mul(129) }
+        }
+
+        /// One step; the index over `n` is `(w * n) >> 32`.
+        pub fn index(&mut self, n: usize) -> usize {
+            let t = self.x ^ (self.x << 11);
+            (self.x, self.y, self.z) = (self.y, self.z, self.w);
+            self.w = self.w ^ (self.w >> 19) ^ t ^ (t >> 8);
+            ((u64::from(self.w) * n as u64) >> 32) as usize
+        }
+    }
+
+    /// R43: the shown list: the main list read cyclically from the first truck of the drawn truck's brand, then the
+    /// extra group. Returns the list and the current entry (drawn index minus that brand's first index).
+    pub fn shown(main: &[String], extra: &[String], drawn: usize) -> (Vec<String>, usize) {
+        if main.is_empty() {
+            return (extra.to_vec(), 0);
+        }
+        let key = brand_key(&main[drawn.min(main.len() - 1)]);
+        let first = main.iter().position(|t| brand_key(t) == key).unwrap_or(0);
+        let mut list: Vec<String> = main[first..].iter().chain(main[..first].iter()).cloned().collect();
+        list.extend(extra.iter().cloned());
+        (list, drawn.saturating_sub(first))
+    }
+
+    /// R43: a new brand group wherever the key changes: (key, first index in the shown list).
+    pub fn brands(shown: &[String]) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for (i, t) in shown.iter().enumerate() {
+            if out.last().is_none_or(|b| b.0 != brand_key(t)) {
+                out.push((brand_key(t).to_string(), i));
+            }
+        }
+        out
+    }
+
+    /// R44: previous and next, wrapping.
+    pub fn step(index: usize, dir: i32, n: usize) -> usize {
+        if n == 0 { 0 } else { (index as i32 + dir).rem_euclid(n as i32) as usize }
+    }
+
+    /// R55: the fade state machine. 0 idle, 1 fading out, 2 waiting for the model then fading in, 3 fading in.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Fade(pub u8);
+
+    impl Fade {
+        /// Opening starts in state 2.
+        pub fn open() -> Fade {
+            Fade(2)
+        }
+        /// Every model change fades out first.
+        pub fn change(&mut self) {
+            self.0 = 1;
+        }
+        /// One update: out -> (swap at alpha 0) wait -> in -> idle. `loaded`: the new model is ready.
+        pub fn step(&mut self, loaded: bool) {
+            self.0 = match self.0 {
+                1 => 2,
+                2 if loaded => 3,
+                3 => 0,
+                s => s,
+            };
+        }
+        /// Arrows, Random and Confirm work only when idle.
+        pub fn idle(self) -> bool {
+            self.0 == 0
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn v(s: &[&str]) -> Vec<String> {
+            s.iter().map(|x| x.to_string()).collect()
+        }
+
+        #[test]
+        fn worked_example_10_truck_order() {
+            let sorted = sort(vec![("peterbilt_389".into(), 1), ("kenworth_w900".into(), 100), ("kenworth_t680_2022".into(), 200), ("intnational_lonestar".into(), 5), ("zz_odd".into(), 9), ("freightliner_cascadia".into(), 7)]);
+            assert_eq!(sorted, v(&["freightliner_cascadia", "intnational_lonestar", "kenworth_t680_2022", "kenworth_w900", "peterbilt_389", "zz_odd"]));
+            let (main, extra) = split(sorted);
+            assert_eq!(main.len(), 5);
+            assert_eq!(extra, v(&["zz_odd"]));
+        }
+
+        #[test]
+        fn equal_values_keep_listing_order() {
+            assert_eq!(sort(vec![("mack_b".into(), 3), ("mack_a".into(), 3)]), v(&["mack_b", "mack_a"]));
+        }
+
+        #[test]
+        fn worked_example_7_xorshift() {
+            let g = Xor128::new(0x1234_5678);
+            assert_eq!((g.x, g.y, g.z, g.w), (0x1234_5678, 0x147A_E147, 0x12C5_F92B, 0x2C5F_9278));
+            let mut g = g;
+            assert_eq!(g.index(12), 7);
+            assert_eq!(g.w, 0x9C68_861D);
+        }
+
+        #[test]
+        fn shown_list_starts_at_the_drawn_brand() {
+            let main = v(&["f_1", "f_2", "k_1", "k_2", "k_3", "m_1"]);
+            let (list, cur) = shown(&main, &[], 4);
+            assert_eq!(list, v(&["k_1", "k_2", "k_3", "m_1", "f_1", "f_2"]));
+            assert_eq!(cur, 2);
+            assert_eq!(brands(&list), vec![("k".into(), 0), ("m".into(), 3), ("f".into(), 4)]);
+        }
+
+        #[test]
+        fn step_wraps_worked_example_8() {
+            assert_eq!(step(0, -1, 12), 11);
+            assert_eq!(step(11, 1, 12), 0);
+        }
+
+        #[test]
+        fn fade_gates_until_the_model_is_in() {
+            let mut f = Fade::open();
+            assert!(!f.idle());
+            f.step(false);
+            assert_eq!(f.0, 2);
+            f.step(true);
+            f.step(true);
+            assert!(f.idle());
+            f.change();
+            assert!(!f.idle());
+        }
+    }
+}
+
+/// R6: the first free of `name`, `name1` .. `name999` among the existing names (byte-equal); `name999` when all clash.
+pub fn free_name(base: &str, existing: &[String]) -> String {
+    if base.is_empty() || !existing.iter().any(|e| e == base) {
+        return base.to_string();
+    }
+    (1..=999).map(|n| format!("{base}{n}")).find(|c| !existing.iter().any(|e| e == c)).unwrap_or_else(|| format!("{base}999"))
+}
+
+/// R4: `(rand() * 2) >> 15`: 0 male, 1 female, even odds.
+fn coin() -> bool {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+    ((n >> 7) & 0x7fff) * 2 >> 15 == 0
+}
+
+/// R14: which box a name clash shows: (title key, text key).
+pub fn clash_box(cloud: bool) -> (&'static str, &'static str) {
+    if cloud { ("warning", "steam_profile_already_exists") } else { ("confirmation_t", "profile_already_exists") }
+}
+
+/// R41, R53: the value of a `truck_desktop` file, the sum of the `price` of every accessory file it names.
+fn truck_value(vfs: &Vfs, stem: &str) -> u64 {
+    let Ok(bytes) = vfs.read(&format!("def/vehicle/truck_desktop/{stem}.sii")) else { return 0 };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("data_path:"))
+        .filter_map(|p| vfs.read(p.trim().trim_matches('"').trim_start_matches('/')).ok())
+        .filter_map(|b| String::from_utf8_lossy(&b).lines().find_map(|l| l.trim().strip_prefix("price:").and_then(|v| v.trim().parse::<u64>().ok())))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefill_takes_the_first_free_suffix() {
+        let have: Vec<String> = ["Trucker", "Trucker1"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(free_name("Trucker", &have), "Trucker2"); // worked example 3
+        assert_eq!(free_name("Other", &have), "Other");
+        let all: Vec<String> = std::iter::once("a".to_string()).chain((1..=999).map(|n| format!("a{n}"))).collect();
+        assert_eq!(free_name("a", &all), "a999");
+    }
+
+    #[test]
+    fn clash_boxes_have_the_stock_titles() {
+        assert_eq!(clash_box(false), ("confirmation_t", "profile_already_exists"));
+        assert_eq!(clash_box(true), ("warning", "steam_profile_already_exists"));
+    }
+
+    #[test]
+    fn gender_formula() {
+        assert_eq!(40000u32 * 1 >> 15, 1); // rand 20000 -> female
+        assert_eq!(32766u32 >> 15, 0);
+    }
 }

@@ -69,7 +69,7 @@ impl Faces {
 }
 
 /// The top level as RGBA bytes with its size; `None` for a format this does not read.
-fn decode(t: &wts_formats::texture::Texture) -> Option<(Vec<u8>, u32, u32)> {
+pub(super) fn decode(t: &wts_formats::texture::Texture) -> Option<(Vec<u8>, u32, u32)> {
     let top = t.mips.first()?;
     let (w, h) = (t.width, t.height);
     let mut out = vec![255u8; (w * h * 4) as usize];

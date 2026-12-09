@@ -1,31 +1,69 @@
 //! The map of HEADQUARTER SELECTION (`ui/hq_selection.sii`, portal 100000 with `ui/hq_selection_map.sii`).
 //!
-//! Spec `new-game.md` 4.2 and 10.8: a pin for every city of the map; only a city with a garage unit is
+//! Spec `firstjob-complete.md` B 2.4: a pin for every city of the map; only a city with a garage unit is
 //! clickable (large ringed pin), the others get a small dot. With no city chosen the screen picks one
-//! clickable pin at random from those inside the visible area and focuses it. The tooltip shows the city
-//! name over the state name. Zoom is off; the right mouse button moves the map ("Right button: Move map").
+//! clickable pin from the stock pin order (R36 (f)) with MT19937 seeded from the SHA-1 of the clock second
+//! (R37), `index = (r * count) >> 32`. The tooltip shows the city name over the state name. Zoom is off; the
+//! right mouse button moves the map ("Right button: Move map").
 //!
-//! Not built yet: the roads and state borders under the pins, and the stock pin art (open question 32 in
-//! `run/lanes/re-questions.md`). Every city file of `/def/city` stands for a garage city.
+//! The land, borders and coast are the stock picture `/material/ui/map/map.mat` laid over the rectangle
+//! `ui_map_center` / `ui_map_size` of `def/map_data.sii` (R52). State names are `name_localized` at `pos`
+//! of `def/country/*.sui`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use sha1::{Digest, Sha1};
 use wts_formats::vfs::Vfs;
-use wts_render::overlay::Overlay;
+use wts_freight::mt::Mt;
+use wts_render::overlay::{AtlasId, Overlay};
 
 use super::screen::Fit;
 use super::{Assets, Font};
 
 /// The map widget in design units: left, right, top, bottom (y up).
 const AREA: [f32; 4] = [17.0, 1423.0, 847.0, 77.0];
-/// How far inside the widget a city must lie to be preselected (new-game.md pass 5: 30 units a side).
+/// How far inside the widget a city must lie to be preselected (R36 step 1: 30 units a side).
 const MARGIN: f32 = 30.0;
 /// World metres per design unit: the western states (California to Colorado) fill the widget.
 const SCALE: f64 = 95.0;
 /// A click or hover reaches a pin this far away, design units.
 const REACH: f32 = 13.0;
+/// `def/map_data.sii` `ui_map_center` and `ui_map_size`, km of real distance (R52).
+const MAP_CENTER_KM: [f64; 2] = [-1550.0, -1250.0];
+const MAP_SIZE_KM: f64 = 5240.0;
+/// Game metres per km of real distance: `1000 / map scale 20.0` (R52).
+const M_PER_KM: f64 = 50.0;
+/// The pin colors: a pickable city, the chosen one (yellow, R52 (c)).
+const CHOSEN: [u8; 4] = [255, 214, 0, 255];
+
+/// The stock pin order of the candidates in the stock HQ view (R36 (f): 24 garage cities, Reno first,
+/// Alamosa last), as city tokens.
+pub const PIN_ORDER: [&str; 24] = [
+    "reno", "fresno", "san_francisc", "albuquerque", "flagstaff", "san_diego", "los_angeles", "bakersfield", "vernal", "st_george", "moab", "salt_lake", "yuma", "montrose", "price", "phoenix",
+    "carson_city", "farmington", "santa_fe", "steamboat_sp", "evanston", "sacramento", "las_vegas", "alamosa",
+];
+
+/// R37: the time seed. `time(NULL)` as 4 little-endian bytes -> SHA-1 -> the first 4 digest bytes read little-endian.
+pub fn time_seed(unix_secs: u32) -> u32 {
+    let d = Sha1::digest(unix_secs.to_le_bytes());
+    u32::from_le_bytes([d[0], d[1], d[2], d[3]])
+}
+
+/// R36 step 3: the index of the default pin among `count` candidates, drawn in second `unix_secs`.
+pub fn default_index(unix_secs: u32, count: usize) -> usize {
+    let r = Mt::new(time_seed(unix_secs)).next();
+    ((u64::from(r) * count as u64) >> 32) as usize
+}
+
+/// The default HQ city: the candidates are the stock pin order filtered to the cities the map has and the player can pick.
+pub fn default_city<'a>(unix_secs: u32, candidates: &[&'a str]) -> Option<&'a str> {
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(candidates[default_index(unix_secs, candidates.len())])
+}
 
 struct Pin {
     token: String,
@@ -36,12 +74,25 @@ struct Pin {
     z: f32,
 }
 
+/// A state's name key and place on the map (game metres).
+struct StateLabel {
+    key: String,
+    x: f64,
+    z: f64,
+}
+
 /// What the loader thread found: every city of the map with its place, and the def data.
 type Found = Option<Vec<(String, [f64; 3])>>;
+
+/// Every float in a `(a, b, c)` text.
+fn floats(s: &str) -> Vec<f64> {
+    s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == 'e' || c == '+')).filter_map(|t| t.parse().ok()).collect()
+}
 
 pub struct HqMap {
     found: Arc<Mutex<Found>>,
     names: Arc<Mutex<Vec<(String, String, String)>>>,
+    states: Arc<Mutex<Vec<StateLabel>>>,
     pins: Vec<Pin>,
     clickable: HashSet<String>,
     center: [f64; 2],
@@ -49,7 +100,8 @@ pub struct HqMap {
     pub chosen: Option<String>,
     hover: Option<usize>,
     font: Option<usize>,
-    seed: u64,
+    /// The 2 x 2 tiles `map0..3` (column-major: 0 NW, 1 SW, 2 NE, 3 SE), the whole-extent picture `map` when they are missing.
+    land: Vec<Option<AtlasId>>,
     loaded: bool,
 }
 
@@ -57,18 +109,36 @@ impl HqMap {
     pub fn new(vfs: &Arc<Vfs>, game: PathBuf, assets: &mut Assets, o: &mut Overlay, r: &mut wts_render::Renderer, clickable: &[String]) -> HqMap {
         let found: Arc<Mutex<Found>> = Arc::new(Mutex::new(None));
         let names = Arc::new(Mutex::new(Vec::new()));
+        let states = Arc::new(Mutex::new(Vec::new()));
         {
-            let (vfs, found, names) = (vfs.clone(), found.clone(), names.clone());
+            let (vfs, found, names, states) = (vfs.clone(), found.clone(), names.clone(), states.clone());
             let _ = std::thread::Builder::new().name("ui-hq-map".into()).spawn(move || {
                 let defs = wts_formats::defs::definitions(&vfs, "/def", "city");
                 *names.lock().unwrap() = defs.iter().map(|(t, u)| (t.clone(), u.get("city_name").unwrap_or("").to_string(), u.get("country").unwrap_or("").to_string())).collect();
+                // R52 (b): the state names at their `pos`.
+                let (files, _) = vfs.list("/def/country");
+                let mut labels = Vec::new();
+                for f in files.iter().filter(|f| f.ends_with(".sui") || f.ends_with(".sii")) {
+                    for u in wts_formats::defs::units(&vfs, &format!("/def/country/{f}")) {
+                        if let (Some(key), Some(pos)) = (u.get("name_localized"), u.get("pos")) {
+                            let p = floats(pos);
+                            if p.len() >= 2 {
+                                labels.push(StateLabel { key: key.trim().trim_matches('"').trim_matches('@').to_string(), x: p[0], z: p[p.len() - 1] });
+                            }
+                        }
+                    }
+                }
+                *states.lock().unwrap() = labels;
                 let Ok(nav) = wts_nav::cache::path_for(&game) else { return };
                 let list = crate::fly::play::start::cached_cities(&nav, "usa").or_else(|| crate::fly::play::start::read_cities(&vfs, &wts_jobs::Jobs::new(4), "usa", &nav).ok());
                 *found.lock().unwrap() = Some(list.unwrap_or_default().into_iter().map(|c| (c.name, c.position)).collect());
             });
         }
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().filter(|c| super::garage_cities::GARAGE_CITIES.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
+        // R52: the whole-extent picture (borders and coast are part of it).
+        let mut load = |name: &str, max: u32| vfs.texture(&format!("/material/ui/map/{name}.tobj"), max).ok().and_then(|t| super::menu_faces::decode(&t)).and_then(|(px, w, h)| o.add_atlas(r, &px, w, h).ok());
+        let land: Vec<Option<AtlasId>> = (0..4).map(|i| load(&format!("map{i}"), 2048)).collect();
+        let land = if land.iter().all(Option::is_some) { land } else { vec![load("map", 2048)] };
+        HqMap { found, names, states, pins: Vec::new(), clickable: clickable.iter().filter(|c| super::garage_cities::GARAGE_CITIES.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), land, loaded: false }
     }
 
     /// Forgets the choice, so the next tick preselects a city again.
@@ -76,12 +146,9 @@ impl HqMap {
         self.chosen = None;
     }
 
-    fn rand(&mut self) -> u64 {
-        // xorshift64
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        self.seed
+    /// The tokens of the stock pin order that the map has and the player can pick (R36 (f) as data).
+    fn candidates(&self) -> Vec<&'static str> {
+        PIN_ORDER.iter().copied().filter(|t| self.clickable.contains(*t) && self.pins.iter().any(|p| p.token == *t)).collect()
     }
 
     fn to_design(&self, x: f32, z: f32) -> [f32; 2] {
@@ -93,9 +160,15 @@ impl HqMap {
         p[0] > AREA[0] + margin && p[0] < AREA[1] - margin && p[1] < AREA[2] - margin && p[1] > AREA[3] + margin
     }
 
+
     /// Takes the loader's result, moves the map by `drag` (design units) and finds the pin under `at`.
     /// Returns the token of a city that just got preselected.
     pub fn tick(&mut self, at: [f32; 2], drag: [f32; 2]) -> Option<String> {
+        self.tick_at(at, drag, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32))
+    }
+
+    /// `tick` with the clock second given (R36 step 3 draws in the second of the first update that has pins).
+    pub fn tick_at(&mut self, at: [f32; 2], drag: [f32; 2], unix_secs: u32) -> Option<String> {
         if !self.loaded
             && let Ok(mut f) = self.found.try_lock()
             && let Some(list) = f.take()
@@ -132,11 +205,9 @@ impl HqMap {
             }
         }
         if self.chosen.is_none() && self.loaded {
-            let inside: Vec<usize> = (0..self.pins.len()).filter(|&i| self.clickable.contains(&self.pins[i].token) && Self::inside(self.to_design(self.pins[i].x, self.pins[i].z), MARGIN)).collect();
-            if !inside.is_empty() {
-                // new-game.md pass 5: floor(count * r / 2^32) with a 32-bit draw r.
-                let pick = inside[((inside.len() as u64 * (self.rand() >> 32)) >> 32) as usize];
-                self.chosen = Some(self.pins[pick].token.clone());
+            let c = self.candidates();
+            if let Some(token) = default_city(unix_secs, &c) {
+                self.choose(token);
                 return self.chosen.clone();
             }
         }
@@ -164,10 +235,51 @@ impl HqMap {
         }
     }
 
+    /// The design point of a world position.
+    fn to_design_f64(&self, x: f64, z: f64) -> [f32; 2] {
+        self.to_design(x as f32, z as f32)
+    }
+
     /// Draws the map, its pins and the tooltip. `state_name` turns a state token into its shown name.
     pub fn draw(&self, o: &mut Overlay, assets: &Assets, fit: Fit, hint: &str, state_name: &dyn Fn(&str) -> String) {
         let area = fit.rect(AREA);
-        o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]);
+        o.rect(area[0], area[1], area[2], area[3], [0, 0, 0, 255]);
+        o.clip(Some(area));
+        // R52: the picture over `ui_map_center` +- half `ui_map_size`.
+        let half = MAP_SIZE_KM * 0.5 * M_PER_KM;
+        let (cx, cz) = (MAP_CENTER_KM[0] * M_PER_KM, MAP_CENTER_KM[1] * M_PER_KM);
+        o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]); // R52 (a): dark grey land under the picture
+        let white = [255, 255, 255, 255];
+        if self.land.len() == 4 {
+            for (i, l) in self.land.iter().enumerate() {
+                let (col, row) = (i / 2, i % 2);
+                let (x0, z0) = (cx - half + col as f64 * half, cz - half + row as f64 * half);
+                let (nw, se) = (self.to_design_f64(x0, z0), self.to_design_f64(x0 + half, z0 + half));
+                let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
+                if let Some(a) = l {
+                    o.image(*a, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+                }
+            }
+        } else if let Some(Some(land)) = self.land.first() {
+            let nw = self.to_design_f64(cx - half, cz - half);
+            let se = self.to_design_f64(cx + half, cz + half);
+            let r = fit.rect([nw[0], se[0], nw[1], se[1]]);
+            o.image(*land, r[0], r[1], r[2], r[3], [0.0, 0.0, 1.0, 1.0], white);
+        } else {
+            o.rect(area[0], area[1], area[2], area[3], [38, 40, 44, 255]);
+        }
+        let font = self.font.map(|f| assets.font(f));
+        if let Some(font) = font {
+            let px = font.scale * fit.u * 1.05;
+            for s in self.states.lock().unwrap().iter() {
+                let d = self.to_design_f64(s.x, s.z);
+                if Self::inside(d, 0.0) {
+                    let text = state_name(&s.key);
+                    let [x, y, _, _] = fit.rect([d[0], d[0], d[1], d[1]]);
+                    font.draw(o, x - font.width(px, &text) * 0.5, y, px, [190, 190, 190, 255], &text);
+                }
+            }
+        }
         let chosen = self.chosen.as_ref().and_then(|c| self.pins.iter().position(|p| &p.token == c));
         for (i, p) in self.pins.iter().enumerate() {
             let d = self.to_design(p.x, p.z);
@@ -180,15 +292,15 @@ impl HqMap {
             if !on {
                 o.rect(r[0], r[1], r[2], r[3], [67, 67, 67, 128]);
             } else {
-                // `city_pin_0`: grey ring, dark centre; the chosen pin has an orange centre (spec P4.1).
-                // A hovered pin looks the same as an idle one.
+                // `city_pin_0`: grey ring, dark centre; the chosen pin is yellow (R52 (c)).
                 o.rect(r[0], r[1], r[2], r[3], [148, 148, 148, 255]);
                 let t = (3.0 * fit.u).max(1.0);
-                let centre = if Some(i) == chosen { [244, 111, 0, 255] } else { [67, 67, 67, 255] };
+                let centre = if Some(i) == chosen { CHOSEN } else { [67, 67, 67, 255] };
                 o.rect(r[0] + t, r[1] + t, r[2] - 2.0 * t, r[3] - 2.0 * t, centre);
             }
         }
-        let Some(font) = self.font.map(|f| assets.font(f)).filter(|_| true) else { return };
+        o.clip(None);
+        let Some(font) = font else { return };
         let px = font.scale * fit.u * 1.05;
         if let Some(p) = self.hover.and_then(|i| self.pins.get(i)) {
             let d = self.to_design(p.x, p.z);
@@ -212,4 +324,50 @@ fn tooltip(o: &mut Overlay, font: &Font, fit: Fit, px: f32, at: [f32; 2], line1:
     o.rect(bx + w - t, by, t, h, [255, 168, 0, 255]);
     font.draw(o, bx + 8.0 * fit.u, by + 5.0 * fit.u, px, [236, 236, 236, 255], line1);
     font.draw(o, bx + 8.0 * fit.u, by + 5.0 * fit.u + line, px, [170, 170, 170, 255], line2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R36 / worked examples: the 8 measured careers, draw second -> default city, with the 24-candidate list.
+    #[test]
+    fn default_city_reproduces_the_measured_careers() {
+        for (secs, city) in [
+            (1_796_765_008u32, "steamboat_sp"),
+            (1_796_765_793, "fresno"),
+            (1_796_766_553, "steamboat_sp"),
+            (1_796_767_073, "moab"),
+            (1_796_767_973, "albuquerque"),
+            (1_796_769_580, "san_diego"),
+            (1_796_773_554, "st_george"),
+            (1_796_782_028, "evanston"),
+        ] {
+            assert_eq!(default_city(secs, &PIN_ORDER), Some(city), "second {secs}");
+        }
+    }
+
+    #[test]
+    fn the_pin_order_is_stock() {
+        assert_eq!(PIN_ORDER.len(), 24);
+        assert_eq!((PIN_ORDER[0], PIN_ORDER[23]), ("reno", "alamosa"));
+        assert_eq!(PIN_ORDER[10], "moab");
+        for t in PIN_ORDER {
+            assert!(crate::ui::garage_cities::GARAGE_CITIES.contains(&t), "{t} has a garage");
+        }
+    }
+
+    #[test]
+    fn the_draw_is_mt19937_over_sha1() {
+        // R37 self-test: seed 5489 -> 3499211612.
+        assert_eq!(Mt::new(5489).next(), 3_499_211_612);
+        // Worked example 6: count 50, r = 0x80000000 -> 25.
+        assert_eq!(((0x8000_0000u64 * 50) >> 32) as usize, 25);
+        assert_eq!(default_city(1, &[]), None);
+    }
+
+    #[test]
+    fn floats_read_a_position_text() {
+        assert_eq!(floats("(1.5, -2, 30)"), vec![1.5, -2.0, 30.0]);
+    }
 }
