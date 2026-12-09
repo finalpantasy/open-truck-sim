@@ -583,8 +583,8 @@ impl App {
             Act::Hud(k) => crate::hud::key(k), // HUD hook (hud.rs)
             Act::ParkingBrake => self.parking_toggle = true,
             Act::JobList => {
-                if !job_menu::key(KeyCode::KeyJ) && crate::first_gate::open() {
-                    crate::hud::notice(crate::first_gate::TUTORIAL_LOCK_TEXT); // row 36: the jobs menu is locked during the first job
+                if !job_menu::key(KeyCode::KeyJ) {
+                    crate::first_gate::toggle_locked_menu(); // row 36: the jobs menu stays shut, items grey, tooltip (first_gate.rs)
                 }
             }
             Act::Signal(k) => crate::truck_lights::key(k),
@@ -1222,10 +1222,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (lane, heading) = (p, h);
     }
     // first job hook (first_gate.rs, rows 31 and 34): the stock "first job" event, asked once at launch (our first job is built
-    // before the world is up). A new career's `--first-job` and a load with no job and bit 3 clear (D R7a) both pass it.
+    // before the world is up; first_gate::Watch then asks it every frame, row 31). A new career's `--first-job` and a load with no job and bit 3 clear (D R7a) both pass it.
+    let mut first_watch: Option<crate::first_gate::Watch>;
     let job_args = {
         use crate::first_gate::{self, Facts, Step};
         let read = save_hook.stock.as_ref().and_then(|(d, slot)| crate::save::profile_facts(d, slot));
+        first_watch = read.as_ref().map(|f| first_gate::Watch::new(Facts { career_game: true, transition: false, economy: econ_on, hq_city: f.hq_city.clone(), hq_missing: false, brand: f.brand.clone(), truck_job: f.truck_job, bit3: f.bit3, transports: f.transports })); // row 31: the per-frame event
         let facts = |city: &str, f: &crate::save::ProfileFacts| Facts { career_game: true, transition: false, economy: econ_on, hq_city: city.to_string(), hq_missing: false, brand: f.brand.clone(), truck_job: f.truck_job, bit3: f.bit3, transports: f.transports };
         let wall_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
         match (job_args, read) {
@@ -1654,7 +1656,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut dt = 1.0 / 60.0f64;
     let mut time_s = 0.0f64;
     let mut n = 0u64;
-    let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") { View::Interior } else { View::Chase };
+    // firstjob-complete D 2.3 (spawn, h4): first control is the interior camera; a saved view wins.
+    let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") || first_picked { View::Interior } else { View::Chase };
     let mut last_tcur = TrailerState::default();
     let mut last_coupled = false;
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
@@ -1858,6 +1861,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         last = cur;
         last_resume = rs;
         (last_tcur, last_coupled) = (tcur, coupled);
+        if let Some(w) = first_watch.as_mut() { // row 31: the event is asked every frame (first_gate::Watch)
+            let delivered = u64::from(!crate::first_gate::open() && first_picked && job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered));
+            if w.tick(job.is_some(), delivered) == crate::first_gate::Step::Run {
+                println!("first job: the event is ready with no job (t = {time_s:.1} s); a job is built before the world, so it is not started mid-run");
+            }
+        }
         if crate::first_gate::open() && job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered) {
             crate::first_gate::set_open(false); // the first delivery sets player.flags bit 3: the guard lifts
         }
@@ -2054,6 +2063,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
         if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
+        }
+        if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {
+            crate::first_gate::draw_locked_menu(o, presenter.extent()); // row 36
         }
         if let Some(o) = hud.overlay() {
             crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)
