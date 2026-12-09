@@ -121,6 +121,9 @@ pub struct LineView {
     /// How much the up axis is squeezed at `center`: `sin(p)` for the tilted
     /// view, 1 for the flat one.
     pub squeeze: f32,
+    /// The tilted eye's far plane as a depth (1 is the depth at `center`): nothing deeper is
+    /// drawn. `f32::INFINITY` for none.
+    pub far: f32,
 }
 
 /// A point nearer the tilted eye than this depth is not placed (1 is the depth at `center`).
@@ -139,25 +142,32 @@ impl LineView {
         1.0 - g[1] * self.tilt
     }
 
-    /// The window pixel of a ground point; none for a point behind the tilted eye.
+    /// The window pixel of a ground point; none for a point behind the tilted eye or past its far plane.
     pub fn window(&self, g: [f32; 2]) -> Option<[f32; 2]> {
         let w = self.depth(g);
-        (w >= NEAR).then(|| [self.origin[0] + g[0] / w, self.origin[1] + g[1] * self.squeeze / w])
+        (w >= NEAR && w <= self.far).then(|| [self.origin[0] + g[0] / w, self.origin[1] + g[1] * self.squeeze / w])
     }
 
-    /// The part of the ground segment `a`..`b` in front of the tilted eye, if any.
+    /// The part of the ground segment `a`..`b` between the tilted eye's near and far planes, if any.
     pub fn in_front(&self, a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
-        let (wa, wb) = (self.depth(a), self.depth(b));
-        let cut = |p: [f32; 2], q: [f32; 2], wp: f32, wq: f32| {
-            // A hair inside, so that the cut end is itself a point `window` places.
-            let t = ((NEAR + 1e-3 - wp) / (wq - wp)).min(1.0);
+        // A hair inside, so that the cut end is itself a point `window` places.
+        let cut = |p: [f32; 2], q: [f32; 2], wp: f32, wq: f32, at: f32| {
+            let t = ((at - wp) / (wq - wp)).min(1.0);
             [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
         };
-        match (wa >= NEAR, wb >= NEAR) {
+        let (wa, wb) = (self.depth(a), self.depth(b));
+        let (a, b) = match (wa >= NEAR, wb >= NEAR) {
+            (true, true) => (a, b),
+            (false, false) => return None,
+            (false, true) => (cut(a, b, wa, wb, NEAR + 1e-3), b),
+            (true, false) => (a, cut(b, a, wb, wa, NEAR + 1e-3)),
+        };
+        let (wa, wb, far) = (self.depth(a), self.depth(b), self.far);
+        match (wa <= far, wb <= far) {
             (true, true) => Some((a, b)),
             (false, false) => None,
-            (false, true) => Some((cut(a, b, wa, wb), b)),
-            (true, false) => Some((a, cut(b, a, wb, wa))),
+            (false, true) => Some((cut(a, b, wa, wb, far - 1e-3 * far), b)),
+            (true, false) => Some((a, cut(b, a, wb, wa, far - 1e-3 * far))),
         }
     }
 }
@@ -175,7 +185,8 @@ struct LinePush {
     grow_px: f32,
     over: [f32; 4],
     tilt: [f32; 2],
-    _pad: [f32; 2],
+    far: f32,
+    _pad: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -908,7 +919,9 @@ impl Overlay {
             grow_px: view.grow_px,
             over: [lin(view.over[0]), lin(view.over[1]), lin(view.over[2]), f32::from(view.over[3]) / 255.0],
             tilt: [view.tilt, view.squeeze],
-            _pad: [0.0; 2],
+            // The shader takes a finite number: past 1e30 nothing is cut.
+            far: view.far.min(1.0e30),
+            _pad: 0.0,
         };
         self.batches[self.batch_count] = Batch::Lines { first, count: count.min(have - first), clip: view.clip, push, added };
         self.batch_count += 1;
@@ -1158,7 +1171,7 @@ mod line_view_tests {
     use super::LineView;
 
     fn view(tilt: f32, squeeze: f32) -> LineView {
-        LineView { clip: [0.0, 0.0, 400.0, 400.0], origin: [200.0, 300.0], center: [1000.0, 2000.0], turn: 0.0, zoom: 2.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt, squeeze }
+        LineView { clip: [0.0, 0.0, 400.0, 400.0], origin: [200.0, 300.0], center: [1000.0, 2000.0], turn: 0.0, zoom: 2.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt, squeeze, far: f32::INFINITY }
     }
 
     #[test]
@@ -1190,5 +1203,19 @@ mod line_view_tests {
         let (a, b) = v.in_front(v.ground([1000.0, 1900.0]), behind).unwrap();
         assert!(v.window(a).is_some() && v.window(b).is_some());
         assert_eq!(v.in_front(behind, v.ground([1005.0, 2500.0])), None);
+    }
+
+    #[test]
+    fn the_far_plane_drops_and_cuts_what_lies_past_it() {
+        let (sin, cos) = 40.0f32.to_radians().sin_cos();
+        let v = super::LineView { far: 2.0, ..view(cos / 194.0, sin) };
+        // Depth 2 is 194 / cos ground pixels up the window, 126.6 m at 2 pixels per metre.
+        let up = |m: f32| v.ground([1000.0, 2000.0 - m]);
+        assert!(v.window(up(120.0)).is_some());
+        assert_eq!(v.window(up(130.0)), None);
+        let (a, b) = v.in_front(up(0.0), up(300.0)).unwrap();
+        assert_eq!(a, up(0.0));
+        assert!(v.window(b).is_some() && (v.depth(b) - 2.0).abs() < 0.01, "{}", v.depth(b));
+        assert_eq!(v.in_front(up(200.0), up(300.0)), None);
     }
 }

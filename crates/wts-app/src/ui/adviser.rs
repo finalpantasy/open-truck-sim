@@ -312,8 +312,9 @@ impl Adviser {
         items.sort_by_key(|i| (i.widget as u8, i.layer));
         let style = MapStyle::load(vfs);
         super::route::set_color(style.navigation);
-        let driven = super::driven::Driven::new(graph, style.discovered);
-        let (segments, sectors) = super::map::build_segments(graph, &style);
+        let looks = super::map::road_looks(vfs, graph);
+        let driven = super::driven::Driven::new(graph, style.discovered, looks.clone());
+        let (segments, sectors) = super::map::build_segments(graph, &looks, &style);
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
         super::map::load_cities(vfs.clone(), game.to_path_buf(), cities.clone());
@@ -330,7 +331,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, ets2: game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck"), rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), limit_age: f64::INFINITY, finances: Default::default(), damage_cache: Default::default(), map_b_data, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, ets2: game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck"), rpm_scale, zoom_step: std::env::var("OTS_MINIMAP_LEVEL").ok().and_then(|v| v.parse().ok()).filter(|l| *l < MINI_STEPS).unwrap_or(MINI_START), hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), limit_age: f64::INFINITY, finances: Default::default(), damage_cache: Default::default(), map_b_data, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.

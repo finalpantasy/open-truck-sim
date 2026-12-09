@@ -22,6 +22,8 @@ layout(push_constant) uniform Push {
     float grow_px;
     vec4 over;    // linear rgb, and how much it replaces the segment's colour
     vec2 tilt;    // x: depth gained per ground pixel up the window (0 is flat); y: how much the up axis is squeezed (1 is flat)
+    float far;    // the tilted eye's far plane as a depth: segments are cut there
+    float pad;
 } pc;
 
 layout(location = 0) in vec4 in_ends;       // a.xy, b.xy
@@ -63,6 +65,18 @@ void main() {
         a = mix(a, b, (NEAR - wa) / (wb - wa));
     } else if (wb < NEAR) {
         b = mix(b, a, (NEAR - wb) / (wa - wb));
+    }
+    // The same at the far plane.
+    wa = depth(a);
+    wb = depth(b);
+    if (wa > pc.far && wb > pc.far) {
+        gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+        return;
+    }
+    if (wa > pc.far) {
+        a = mix(a, b, (wa - pc.far) / (wa - wb));
+    } else if (wb > pc.far) {
+        b = mix(b, a, (wb - pc.far) / (wb - wa));
     }
     vec2 along = b - a;
     float len = length(along);
