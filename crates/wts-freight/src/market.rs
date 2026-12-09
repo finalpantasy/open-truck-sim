@@ -179,6 +179,10 @@ pub struct Offer {
     pub truck: Option<String>,
     pub urgency: u8,
     pub expiry: u32,
+    /// D R13, D-21: set at creation when the trailer choice is a multi-trailer chain; first-job scoring adds 1,000,000 m. Runtime only.
+    pub penalty: bool,
+    /// D R10, D-52: the slot trailer could not be placed; the offer is out of the first-job pool. Runtime only.
+    pub no_trailer: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -704,7 +708,7 @@ impl Market {
         let urgency = urgency(&world.cargoes[job.cargo].token, self.now, world.skills.urgent);
         let earliest = earliest_start(&world.rules, self.now, d.km, d.ferry_time, urgency, self.driving);
         *exp = clamp_expiry(*exp, self.now, earliest);
-        Offer { cargo: job.cargo, target: d.company, km: d.km, ferry_time: d.ferry_time, ferry_price: d.ferry_price, trailer: job.trailer, units: job.units, truck: job.truck, urgency, expiry: *exp }
+        Offer { cargo: job.cargo, target: d.company, km: d.km, ferry_time: d.ferry_time, ferry_price: d.ferry_price, trailer: job.trailer, units: job.units, truck: job.truck, urgency, expiry: *exp, penalty: world.cargoes[job.cargo].trailers.get(job.trailer).is_some_and(|t| t.multi), no_trailer: false }
     }
 
     /// 4.1: drop the expired cargo market seeds (keeping the order) and append new ones up to
@@ -777,13 +781,12 @@ pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize
         for (s, slot) in market.slots[c].iter().enumerate() {
             let Some(o) = &slot.offer else { continue };
             let to = &world.companies[o.target];
-            if o.expiry <= market.now || market.state[o.target] == 2 {
+            if o.expiry <= market.now || o.no_trailer || market.state[o.target] == 2 {
                 continue;
             }
             let (a, b) = (co.position, to.position);
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            let multi = world.cargoes[o.cargo].trailers.get(o.trailer).is_some_and(|t| t.multi);
-            let score = d + if multi || co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
+            let score = d + if o.penalty || co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, c, s));
             }
@@ -1074,6 +1077,28 @@ mod tests {
             }
         }
         assert_eq!(first_job(&w, &m, "nowhere"), None);
+    }
+
+    #[test]
+    fn first_job_skips_a_no_trailer_offer_and_scores_the_per_offer_penalty_flag() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        let (c, s) = first_job(&w, &m, "hq").unwrap();
+        // D R10: the "no trailer" mark takes it out of the pool.
+        m.slots[c][s].offer.as_mut().unwrap().no_trailer = true;
+        assert_ne!(first_job(&w, &m, "hq"), Some((c, s)));
+        m.slots[c][s].offer.as_mut().unwrap().no_trailer = false;
+        assert_eq!(first_job(&w, &m, "hq"), Some((c, s)));
+        // D R13: the flag on the offer (not the cargo definition) is what scores 1,000,000 m.
+        m.slots[c][s].offer.as_mut().unwrap().penalty = true;
+        assert_ne!(first_job(&w, &m, "hq"), Some((c, s)));
     }
 
     #[test]

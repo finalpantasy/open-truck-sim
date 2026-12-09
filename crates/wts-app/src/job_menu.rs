@@ -569,6 +569,11 @@ impl Menu {
 
     /// Takes offer `n` (0-based): the job, its trailer's files on a thread, the way to the pick-up on a worker.
     fn take(&mut self, row: usize, c: &mut Ctx<'_>) -> Result<()> {
+        // first job hook (first_gate.rs, D R25-R26): while the first job is open, taking another offer is refused.
+        if crate::first_gate::open() && crate::first_gate::take_guard(true, false, false) == crate::first_gate::Take::NoCancelFirstJob {
+            crate::hud::notice(crate::first_gate::NO_CANCEL_TEXT);
+            return Ok(());
+        }
         let Some(l) = self.loaded.as_ref() else { return Ok(()) };
         let Some(n) = self.rows.get(row).map(|r| r.offer) else { return Ok(()) };
         let Some(o) = l.offers.get(n) else { return Ok(()) };
@@ -1411,6 +1416,9 @@ fn spawn_way(from: ([f64; 2], [f64; 2]), to: ([f64; 2], [f64; 2]), center: [f64;
 mod tests {
     use super::*;
 
+    /// The tests below share the KEYS static, the route's job card and the first-job flag: one at a time.
+    pub(super) static SHARED: Mutex<()> = Mutex::new(());
+
     #[test]
     fn numbers_get_separators() {
         let mut b: TextBuf<24> = TextBuf::new();
@@ -1443,6 +1451,8 @@ mod tests {
 
     #[test]
     fn keys_are_the_menus_only_when_it_is_on() {
+        let _one = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        *KEYS.lock().unwrap() = Keys { on: false, modal: false, list: false, queue: [None; 16] }; // a Menu built by another test left it on
         assert!(!key(KeyCode::KeyJ));
         KEYS.lock().unwrap().on = true;
         assert!(key(KeyCode::KeyJ));
@@ -1463,6 +1473,7 @@ mod tests {
 mod continue_tests {
     #[test]
     fn the_job_card_stays_until_continue() {
+        let _one = super::tests::SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = super::Menu::new(super::Args { script: None, seed: 0 }, true, false, "usa").expect("a menu");
         crate::ui::route::set_job(Some(crate::ui::route::JobCard { cargo: "util_pole".into(), ..Default::default() }));
         m.panel = true;
