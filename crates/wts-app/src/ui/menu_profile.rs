@@ -147,6 +147,7 @@ fn title_case(token: &str) -> String {
 
 impl Wizard {
     pub fn new(vfs: &std::sync::Arc<Vfs>, game: PathBuf, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>) -> anyhow::Result<Wizard> {
+        crate::career_saves::install(vfs);
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
         let load = |p: &str, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer| Screen::load(vfs, p, assets, &locale, &templates, o, r);
 
@@ -249,6 +250,7 @@ impl Wizard {
         // firstjob-complete C 2.10a (DELTA row 16): the profile's face and gender, not "no face".
         self.choices = NewCareer { name: profile.name.clone(), male: profile.male, face: profile.face.parse().ok(), ..NewCareer::default() };
         self.created = Some(profile.clone());
+        crate::career_saves::begin(profile); // C 5.1 rows 5-7: profile.bak.sii and the first autosave
         let (title, text) = (self.text("hq_msg_t", "YOUR HEADQUARTERS"), self.text("hq_msg", "Select the city you want to start in."));
         self.say(&title, &text, Step::Hq);
     }
@@ -546,6 +548,7 @@ impl Wizard {
             (Step::Hq, HQ_CONFIRM) => {
                 // With no city picked Confirm does nothing (spec 4.2).
                 if self.hq_map.chosen.is_some() {
+                    crate::career_saves::on_hq_confirm(&self.choices.hq_city); // C 2.5 step 8: the plain autosave
                     // The start router: a profile that already has a brand skips Truck Preference (new-game.md 4.1).
                     let brand = self.created.as_ref().map(|p| p.brand.clone()).unwrap_or_default();
                     let seen = wts_economy::newgame::Profile { hq_city: self.choices.hq_city.clone(), brand: brand.clone(), ..Default::default() };
@@ -588,6 +591,7 @@ impl Wizard {
                 {
                     eprintln!("ots menu: brand not saved: {e}");
                 }
+                crate::career_saves::on_truck_yes(&self.choices.hq_city); // C 2.1 steps 11-13: autosave, then autosave_job
                 return Event::Done;
             }
             (Step::Quit, YES) => return Event::Quit,
