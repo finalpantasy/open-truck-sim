@@ -1859,7 +1859,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         sim.wake.notify_one();
         crate::controls::observe(time_s, &controls, cur.gear as i32, [app.lights, view_mode == View::Interior, coupled]); // controls hook: OTS_KEYS check run
-        crate::drive_port::observe(time_s, (cur.position, cur.orientation, cur.speed, cur.gear), coupled, (tcur.position, tcur.orientation)); // drive port hook 3 of 3
+        crate::drive_port::observe(time_s, (cur.position, cur.orientation, cur.speed, cur.gear, cur.rpm, [cur.throttle, cur.brake, cur.steer], cur.flags), coupled, (tcur.position, tcur.orientation)); // drive port hook 3 of 3
         if fixed_step {
             sim_settled(&sim, issued);
         }
