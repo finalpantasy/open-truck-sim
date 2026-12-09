@@ -1,3 +1,5 @@
 docs/process.md merge=union
 # Byte-exact: the patches carry CRLF source lines under LF diff headers.
 tools/agent-eval/tasks/*/base.patch -text
+# Shell scripts run in Git Bash: keep LF in every checkout (autocrlf would break them).
+*.sh text eol=lf

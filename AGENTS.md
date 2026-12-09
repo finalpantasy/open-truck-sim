@@ -5,12 +5,17 @@ Read `docs/goal.md` first: the goal, the performance rules and the milestones.
 
 Checked by code, not repeated here: `just lint` (crates/wts-lint: no Python, no SCS or decompiler files,
 no executable addresses, no user paths, parser sources cited, no `target-cpu=native` in configs, this
-file's links and size budget) and the `just land-self` gate (cargo check, job simulation, identity and
+file's links and size budget) and the `just land-self` gate (scoped build, job simulations, identity and
 name scan). A rule that a check can enforce goes into crates/wts-lint, not into this file.
 
 ## Fastest tool, Rust by default (owner 2026-12-08)
 Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, usually Rust; Python is
 allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
+
+## Reverse engineering first (owner 2026-12-08)
+Read `docs/reverse-engineering.md` before any RE or implementation work. No code for a system until its
+spec says `Status: COMPLETE`: one full read with a coverage table, every number tagged code/data/measured,
+worked examples checked against the running game. Gaps go back to the reader; never tune to match.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
@@ -54,7 +59,8 @@ spec states it, stop and send the question to the coordinator.
 - Real game: only through Roadwright's `rw-runner` (muted, own home under `run/`, never the owner's
   Documents profiles); to drive it use `run/ots-control/bin/rw-run.exe game ...` or the `rw-game` MCP
   with ROADWRIGHT_REPO=A:/dev/roadwright and RW_GAME_HOME under `run/` (usage: Roadwright's
-  rw-runner README on branch `ots-control`).
+  rw-runner README on branch `ots-control`). Stock-game runs start from their run home, never
+  through spira, and use the kit `ots-stock` (crates/wts-stock: import, up, teleport, save, export).
 - Heavy runs at BelowNormal, 10 minutes max; kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
 - Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
@@ -75,8 +81,11 @@ spec states it, stop and send the question to the coordinator.
   hook of a few lines behind a flag. Two workers never edit the same file in one round; the brief
   names your files. `crates/wts-render/src/lib.rs` and the shaders have one owner per round.
 - Land your own branch: merge main, then `just land-self "<one line: what this adds>"` from your
-  worktree. Land small and often. Run `just drive-check` first only when the change touches drawing,
-  streaming or the frame loop. If it prints MAIN WATCH FAILED, message the coordinator at once.
+  worktree, plus `--spec <file>` (or a `Spec:` commit line) or `--no-spec "<why>"`; `just land-gate` runs the
+  same gate without landing. Land small and often. The gate
+  builds in a shared warm checkout and decides from the changed paths whether the window drive check
+  runs; GATE KILLED or OUT OF MEMORY means rerun, not a code fault. If it prints MAIN WATCH FAILED,
+  message the coordinator at once.
   A conflict outside your files goes to the coordinator.
 - A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED [SECONDS]`
   (throwaway worktree, no window, about 10 min a step) prints the first bad commit and the job's end stage.
@@ -88,4 +97,6 @@ spec states it, stop and send the question to the coordinator.
 - Coordinator: run `just inbox` at the start of every turn; land or answer anything waiting over
   20 minutes first; delete a done note once its branch is landed; read what landed and revert a
   landing that makes a slice step worse; name every worker's files in the brief (Gemini's too);
+  give each subagent implementer a worktree made with `git worktree add -b <branch> <path> main` (never the Agent
+  tool's `isolation: worktree`, which branches from origin/main);
   publish once every two or three landed batches.

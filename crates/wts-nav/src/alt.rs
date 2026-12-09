@@ -51,7 +51,7 @@ fn search(g: &Graph, adjacent: &[u32], range: &(dyn Fn(usize) -> Range<usize> + 
 pub fn build(g: &mut Graph) -> Vec<u32> {
     wts_trace::zone!("nav landmarks");
     let n = g.edges.len();
-    g.alt.clear();
+    g.alt = Default::default();
     let main: Vec<u32> = (0..n as u32).filter(|&e| g.edges[e as usize].flags & eflag::MAIN != 0).collect();
     if main.is_empty() {
         return Vec::new();
@@ -108,7 +108,7 @@ pub fn build(g: &mut Graph) -> Vec<u32> {
             alt[e * WIDTH + column] = d;
         }
     }
-    g.alt = alt;
+    g.alt = alt.into();
     landmarks
 }
 

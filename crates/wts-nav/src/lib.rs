@@ -19,8 +19,11 @@
 pub mod alt;
 pub mod build;
 pub mod cache;
+pub mod gps;
 pub mod query;
 pub mod svg;
+pub mod table;
+pub use table::Table;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -261,31 +264,39 @@ pub struct Seg {
 pub struct Graph {
     pub map: String,
     /// Sorted by (x, z).
-    pub sectors: Vec<SectorInfo>,
-    pub edges: Vec<Edge>,
-    pub succ: Vec<u32>,
-    pub points: Vec<[f32; 3]>,
-    pub items: Vec<ItemInfo>,
-    pub looks: Vec<LookInfo>,
+    pub sectors: Table<SectorInfo>,
+    pub edges: Table<Edge>,
+    pub succ: Table<u32>,
+    pub points: Table<[f32; 3]>,
+    pub items: Table<ItemInfo>,
+    pub looks: Table<LookInfo>,
     pub names: Vec<String>,
-    pub cells: Vec<Cell>,
-    pub segs: Vec<Seg>,
+    pub cells: Table<Cell>,
+    pub segs: Table<Seg>,
     /// Landmark distances, [`alt::WIDTH`] per edge; empty when not built.
-    pub alt: Vec<f32>,
+    pub alt: Table<f32>,
     /// Per edge: the item curve length the route advisor sums (route-advisor 2.2): road, the
     /// centre line node to node; prefab, the stored nav-curve length. Empty: use [`Edge::length`].
-    pub curve_len: Vec<f32>,
+    pub curve_len: Table<f32>,
     /// Map nodes an offer route may start or end at (job-offers-answers.md 11.7 (3)), world position.
-    pub snap_nodes: Vec<[f64; 3]>,
+    pub snap_nodes: Table<[f64; 3]>,
     /// Per edge: index into [`Graph::snap_nodes`] of its start and end map node, `u32::MAX` for none.
-    pub edge_snap: Vec<[u32; 2]>,
+    pub edge_snap: Table<[u32; 2]>,
     /// Prefab exit points, by prefab uid, each prefab's in file order.
-    pub exits: Vec<Exit>,
+    pub exits: Table<Exit>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }
 
 impl Graph {
+    /// Bytes of the arrays held in the heap (built, or copied out of the mapped cache file by a change).
+    pub fn heap_bytes(&self) -> u64 {
+        fn b<T: bytemuck::Pod>(t: &Table<T>) -> u64 {
+            if t.is_mapped() { 0 } else { std::mem::size_of_val(&t[..]) as u64 }
+        }
+        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits)
+    }
+
     /// World position of a sector's corner (x, z).
     #[inline]
     pub fn origin(&self, sector: u32) -> [f64; 2] {

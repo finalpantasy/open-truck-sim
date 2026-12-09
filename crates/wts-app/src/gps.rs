@@ -298,7 +298,7 @@ impl Painter {
         let w = self.canvas.w;
         self.mask.fill(0.0);
         for s in &self.segs {
-            line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), (s.half_width * width_scale * zoom).max(SUPER));
+            line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), ((s.half_width + s.half_end) * 0.5 * width_scale * zoom).max(SUPER));
         }
         self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
         // The job's route from the truck on.

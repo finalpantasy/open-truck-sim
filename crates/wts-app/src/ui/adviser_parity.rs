@@ -4,11 +4,6 @@
 
 use super::Script;
 
-/// Base opacity for `FF1E1E1E` UI panels, measured on stock ATS crops (`stock-gps.png`:
-/// road `[134, 129, 123]` -> panel `[68, 65, 61]`, `a ~ 0.635..0.667`; `stock-2200-gps.png`:
-/// `[66, 57, 36]` -> `[43, 39, 32]`, `a ~ 0.639..0.667`; mean `0.651` -> `166 / 255`).
-pub const MEASURED_PANEL_ALPHA: u8 = 166;
-
 /// Dial tick gauge geometry parsed from `id: 2110` in `/ui/adviser_tachometer.sii`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DialTickSpec {
@@ -51,20 +46,6 @@ pub fn dial_label_origin(pivot: [f32; 2], angle_rad: f32, radius_px: f32, text_w
     let at_x = pivot[0] - angle_rad.sin() * radius_px;
     let at_y = pivot[1] + angle_rad.cos() * radius_px;
     [(at_x - text_w * 0.5).round(), (at_y - ascent_px * 0.5).round()]
-}
-
-/// Computes panel/box `[r, g, b, a]` from a layout `txt.window.bcg_rect4` hex color.
-///
-/// Opaque script backgrounds (`FF1E1E1E`) take `base_panel_alpha` (`MEASURED_PANEL_ALPHA`),
-/// while explicit translucent boxes (e.g. `9A595959` speed box in `adviser_gps.sii`) preserve
-/// their encoded script alpha so they stand out cleanly above the dark backdrop.
-pub fn panel_color(rgba: [u8; 4], base_panel_alpha: u8) -> [u8; 4] {
-    let a = if rgba[3] == 255 {
-        base_panel_alpha
-    } else {
-        rgba[3]
-    };
-    [rgba[0], rgba[1], rgba[2], a]
 }
 
 /// Tracks the Route Advisor clock (`id: 1101`) cleanly even when world lighting is held fixed.
@@ -120,12 +101,6 @@ mod tests {
         // Switching to explicit world clock crossing back across midnight rolls day cleanly.
         let (day2, _) = c.update(Some(23.8), 0.0, false);
         assert_eq!(day2, 0);
-    }
-
-    #[test]
-    fn panel_alpha_scales_translucent_boxes_cleanly() {
-        assert_eq!(panel_color([30, 30, 30, 255], 180), [30, 30, 30, 180]);
-        assert_eq!(panel_color([89, 89, 89, 154], 180), [89, 89, 89, 154]);
     }
 
     #[test]

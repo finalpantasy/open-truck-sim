@@ -171,7 +171,7 @@ pub fn collision_mesh_materials(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Res
     let (mut points, mut tris, mut mats) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..part_count {
         let p = part_off + i * PMG_PART;
-        if !keep(i) || !crate::token_text(u64_at(pmg, p)?).starts_with("coll") {
+        if !keep(i) || !crate::token_text(u64_at(pmg, p)?).starts_with("coll") && !crate::token_text(u64_at(pmg, p)?).starts_with("_col") {
             continue;
         }
         let (n, first) = (u32_at(pmg, p + 8)? as usize, u32_at(pmg, p + 12)? as usize);

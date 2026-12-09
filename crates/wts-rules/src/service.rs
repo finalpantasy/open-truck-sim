@@ -187,3 +187,34 @@ mod tests {
         assert_eq!(s.finish(false, &mut ev), 400);
     }
 }
+
+/// A paid service (damage-effects.md 5.2 as corrected 2026-12-08, code and game).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaidService {
+    /// The service screen's repair.
+    Repair,
+    Refuel,
+    Recharge,
+    AssistanceCall,
+    Recover,
+    AssistancePortal,
+}
+
+/// Only the paid-service dialogs (refuel, recharge, assistance call, recover, assistance portal) autosave; a
+/// repair on the service screen writes no save.
+pub fn autosaves(s: PaidService) -> bool {
+    s != PaidService::Repair
+}
+
+#[cfg(test)]
+mod autosave_tests {
+    use super::*;
+
+    #[test]
+    fn a_repair_writes_no_save_and_the_five_dialogs_do() {
+        assert!(!autosaves(PaidService::Repair));
+        for s in [PaidService::Refuel, PaidService::Recharge, PaidService::AssistanceCall, PaidService::Recover, PaidService::AssistancePortal] {
+            assert!(autosaves(s), "{s:?}");
+        }
+    }
+}

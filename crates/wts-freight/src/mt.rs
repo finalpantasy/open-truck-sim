@@ -1,7 +1,7 @@
-//! The 32-bit Mersenne Twister (MT19937) and the three ways the job-offer spec turns one draw into a
-//! number (`job-offers.md` 1.1). The generator itself is the textbook one (Matsumoto and Nishimura,
-//! 1998: initialization multiplier 1812433253, standard tempering), so the same seed gives the
-//! same sequence as any MT19937.
+//! The economy's 32-bit generator and the three ways the job-offer spec turns one draw into a number
+//! (economy-complete A 3). It is MT19937 (Matsumoto and Nishimura, 1998: initialization multiplier
+//! 1812433253, standard tempering) with one difference: after the first, in-place twist every later
+//! generation is built only from the previous one, so outputs 851 on differ from textbook MT19937.
 
 const N: usize = 624;
 const M: usize = 397;
@@ -10,6 +10,8 @@ const M: usize = 397;
 pub struct Mt {
     state: [u32; N],
     i: usize,
+    /// The seeding twist is done: later generations read the old buffer only.
+    later: bool,
 }
 
 impl Mt {
@@ -20,13 +22,16 @@ impl Mt {
             let p = state[k - 1];
             state[k] = 1_812_433_253u32.wrapping_mul(p ^ (p >> 30)).wrapping_add(k as u32);
         }
-        Mt { state, i: N }
+        Mt { state, i: N, later: false }
     }
 
     fn twist(&mut self) {
+        let old = self.later.then_some(self.state);
+        self.later = true;
         for k in 0..N {
-            let y = (self.state[k] & 0x8000_0000) | (self.state[(k + 1) % N] & 0x7FFF_FFFF);
-            let mut v = self.state[(k + M) % N] ^ (y >> 1);
+            let from = old.as_ref().unwrap_or(&self.state);
+            let y = (from[k] & 0x8000_0000) | (from[(k + 1) % N] & 0x7FFF_FFFF);
+            let mut v = from[(k + M) % N] ^ (y >> 1);
             if y & 1 != 0 {
                 v ^= 0x9908_B0DF;
             }
@@ -76,16 +81,33 @@ pub fn uniform(r: u32) -> f32 {
 mod tests {
     use super::*;
 
+    /// A 3 step 3 and correction C9: outputs 0 to 850 are textbook MT19937 (first draw of seed 5489 is
+    /// 3499211612), output 851 is the first that differs.
     #[test]
-    fn textbook_sequence() {
-        // The reference outputs of mt19937ar for the default seed 5489: the first draw and the
-        // 10000th (the C++ standard's `std::mt19937` check value).
-        let mut m = Mt::new(5489);
-        assert_eq!(m.next(), 3_499_211_612);
-        for _ in 1..9_999 {
-            m.next();
+    fn a3_the_generator_leaves_textbook_mt19937_at_output_851() {
+        let mut book = [0u32; N];
+        book[0] = 5489;
+        for k in 1..N {
+            book[k] = 1_812_433_253u32.wrapping_mul(book[k - 1] ^ (book[k - 1] >> 30)).wrapping_add(k as u32);
         }
-        assert_eq!(m.next(), 4_123_659_995);
+        let mut textbook = Vec::new();
+        for _ in 0..2 {
+            for k in 0..N {
+                let y = (book[k] & 0x8000_0000) | (book[(k + 1) % N] & 0x7FFF_FFFF);
+                book[k] = book[(k + M) % N] ^ (y >> 1) ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
+            }
+            textbook.extend(book.iter().map(|&s| {
+                let mut y = s ^ (s >> 11);
+                y ^= (y << 7) & 0x9D2C_5680;
+                y ^= (y << 15) & 0xEFC6_0000;
+                y ^ (y >> 18)
+            }));
+        }
+        let mut m = Mt::new(5489);
+        let ours: Vec<u32> = (0..textbook.len()).map(|_| m.next()).collect();
+        assert_eq!(ours[0], 3_499_211_612);
+        assert_eq!(ours[..851], textbook[..851]);
+        assert_ne!(ours[851], textbook[851]);
     }
 
     #[test]

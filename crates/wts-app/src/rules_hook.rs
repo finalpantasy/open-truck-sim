@@ -19,6 +19,20 @@ pub const HELP: &str = "  --rules             rules hook: fuel, damage, fines an
 /// The engine torque of the last physics tick (f32 bits), from the simulation thread.
 static TORQUE: AtomicU32 = AtomicU32::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
+/// The last frame's game time scale (rules.md 1.3: 20 moving on open road, else 3), f32 bits; 0 before the first frame.
+static SCALE: AtomicU32 = AtomicU32::new(0);
+/// Litres burnt since the hook started (or the save was read), f32 bits.
+static USED_L: AtomicU32 = AtomicU32::new(0);
+
+/// The game time scale of the last simulated frame; `None` without `--rules` or before its first frame.
+pub fn time_scale() -> Option<f32> {
+    Some(f32::from_bits(SCALE.load(Relaxed))).filter(|s| *s > 0.0)
+}
+
+/// Litres of fuel burnt so far; `None` without `--rules`.
+pub fn used_liters() -> Option<f32> {
+    ON.load(Relaxed).then(|| f32::from_bits(USED_L.load(Relaxed)))
+}
 
 /// On the simulation thread, after a tick.
 pub fn sim_tick(truck: &Truck) {
@@ -93,12 +107,44 @@ impl Hook {
         Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
     }
 
+    /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
+    pub fn load_save(&mut self, profile: &std::path::Path, slot: &str) {
+        match saved_wear(profile, slot, &mut self.rules.damage) {
+            Ok(fuel) => {
+                if let Some(f) = fuel {
+                    self.rules.fuel = fuel::Fuel::new(self.rules.fuel.defs.clone(), f);
+                    self.start_liters = self.rules.fuel.liters();
+                }
+                let v = self.rules.view();
+                println!("rules: save damage truck {:.1} %, trailer {:.1} %, cargo {:.1} %, fuel {:.1} l", v.truck_damage * 100.0, v.trailer_damage * 100.0, v.cargo_damage * 100.0, v.fuel_liters);
+                self.feed();
+            }
+            Err(e) => println!("rules: the save's damage was not read: {e}"),
+        }
+    }
+
+    /// The numbers the stock HUD draws (hud_stock.rs).
+    fn feed(&self) {
+        let v = self.rules.view();
+        if v.tank_liters > 0.0 {
+            let x = v.fuel_liters / v.tank_liters;
+            crate::hud_stock::feed::fuel(x, crate::hud_stock::fuel_warning(x, v.tank_liters, 0.0, 0.0));
+        }
+        crate::hud_stock::feed::damage(v.truck_damage, v.trailer_damage, v.cargo_damage);
+        let max = self.rules.defs.economy.maximum_driving_time;
+        if max > 0.0 {
+            crate::hud_stock::feed::fatigue(v.fatigue_minutes as f32 / max, v.minutes_until_break as i32);
+        }
+    }
+
     /// Once a frame while the truck is simulated.
     pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
+        let scale = fuel::time_scale(s.speed, in_city, on_item);
+        SCALE.store(scale.to_bits(), Relaxed);
         let input = RulesInput {
             dt,
-            time_scale: fuel::time_scale(s.speed, in_city, on_item),
+            time_scale: scale,
             speed_mps: s.speed,
             rpm: s.rpm,
             gross_torque_nm: f32::from_bits(TORQUE.load(Relaxed)),
@@ -109,10 +155,12 @@ impl Hook {
         };
         self.events.clear();
         self.rules.step(&input, &mut self.events);
+        USED_L.store((self.start_liters - self.rules.view().fuel_liters).max(0.0).to_bits(), Relaxed);
         for e in &self.events {
             println!("rules: {e:?}");
             self.told += 1;
         }
+        self.feed();
     }
 
     pub fn report(&self) {
@@ -130,6 +178,56 @@ impl Hook {
             self.told
         );
     }
+}
+
+/// The wear of the save's driven truck and its trailer into `d`; returns the truck's `fuel_relative`.
+fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::DamageState) -> anyhow::Result<Option<f32>> {
+    use wts_save::bsii::Value;
+    let profile = wts_save::profile::Profile::open(profile).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let player = g.first("player").map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Newer saves keep the driven pair in `player_vehicles`, older ones on the player.
+    let linked = |block: usize, field: &'static str| g.id(block, field).ok().flatten().and_then(|id| g.block_of(&id).ok());
+    let (truck, trailer) = match linked(player, "assigned_vehicles") {
+        Some(v) => (linked(v, "vehicle"), linked(v, "trailer")),
+        None => (linked(player, "assigned_truck"), linked(player, "assigned_trailer")),
+    };
+    // Text saves spell an integral float as an integer.
+    let one = |v: &Value| match v {
+        Value::F32(b) => f32::from_bits(*b),
+        Value::U32(x) => *x as f32,
+        Value::I32(x) => *x as f32,
+        _ => 0.0,
+    };
+    let num = |b: usize, field: &'static str| g.get(b, field).map_or(0.0, one);
+    let mean = |b: usize, field: &'static str| match g.get(b, field) {
+        Ok(Value::F32Arr(a)) if !a.is_empty() => a.iter().map(|x| f32::from_bits(*x)).sum::<f32>() / a.len() as f32,
+        _ => 0.0,
+    };
+    let mut fuel = None;
+    if let Some(t) = truck {
+        use wts_rules::damage::{CABIN, CHASSIS, ENGINE, TRANSMISSION, WHEELS};
+        for (n, wear, unfixable) in [(CABIN, "cabin_wear", "cabin_wear_unfixable"), (CHASSIS, "chassis_wear", "chassis_wear_unfixable"), (ENGINE, "engine_wear", "engine_wear_unfixable"), (TRANSMISSION, "transmission_wear", "transmission_wear_unfixable")] {
+            d.truck[n] = num(t, wear);
+            d.truck_unfixable[n] = num(t, unfixable);
+        }
+        d.truck[WHEELS] = mean(t, "wheels_wear");
+        d.truck_unfixable[WHEELS] = mean(t, "wheels_wear_unfixable");
+        d.odometer_km = f64::from(num(t, "integrity_odometer")) + f64::from(num(t, "integrity_odometer_float_part"));
+        fuel = g.get(t, "fuel_relative").ok().map(one);
+    }
+    if let Some(t) = trailer {
+        use wts_rules::damage::{T_BODY, T_CHASSIS, T_WHEELS};
+        // The first trailer of the chain; stock shows the mean over a longer chain.
+        d.trailer[T_BODY] = num(t, "trailer_body_wear");
+        d.trailer_unfixable[T_BODY] = num(t, "trailer_body_wear_unfixable");
+        d.trailer[T_CHASSIS] = num(t, "chassis_wear");
+        d.trailer_unfixable[T_CHASSIS] = num(t, "chassis_wear_unfixable");
+        d.trailer[T_WHEELS] = mean(t, "wheels_wear");
+        d.trailer_unfixable[T_WHEELS] = mean(t, "wheels_wear_unfixable");
+        d.cargo = num(t, "cargo_damage");
+    }
+    Ok(fuel)
 }
 
 /// The stock fuel run of the behavior spec `rules.md` 1.9 (run 2), repeated in our drive on level ground:

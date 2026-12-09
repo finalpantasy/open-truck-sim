@@ -42,6 +42,7 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
+mod career_saves;
 mod census;
 mod econ; // lane B1: ots econ SAVE
 mod effect_cov;
@@ -57,6 +58,10 @@ mod daynight;
 mod fly;
 mod gputimes;
 mod hud;
+mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
+mod first_gate;
+mod jobs_popup;
+mod first_hints;
 mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)
@@ -66,12 +71,16 @@ mod flares;
 mod maplights;
 mod parity;
 mod perf_guard;
+mod tex_reload;
+#[cfg(feature = "mem-sites")]
+mod mem_sites;
 mod reflection;
 mod parity_ids;
 mod pick;
 mod save;
 mod shot;
 mod sign_route;
+mod cost_hook;
 mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
@@ -90,12 +99,25 @@ static ALLOCATOR: perf_guard::Allocator = perf_guard::Allocator;
 #[cfg(feature = "dhat-heap")]
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+#[cfg(all(feature = "mem-sites", any(feature = "alloc-guard", feature = "dhat-heap")))]
+compile_error!("mem-sites installs its own global allocator; build it alone");
+#[cfg(feature = "mem-sites")]
+#[global_allocator]
+static ALLOCATOR: mem_sites::Allocator = mem_sites::Allocator;
 
 pub struct Common {
     pub game: PathBuf,
     pub cache: PathBuf,
     pub map: String,
     pub jobs: usize,
+}
+
+/// The drive after the menu runs in a new process: winit makes one event loop per process, and the menu has
+/// used it.
+fn start_drive(c: &Common, rest: Vec<String>) -> anyhow::Result<()> {
+    let status = std::process::Command::new(std::env::current_exe()?).arg("play").arg("--game").arg(&c.game).args(["--map", &c.map]).arg("--cache").arg(&c.cache).args(rest).status()?;
+    anyhow::ensure!(status.success(), "the drive ended with {status}");
+    Ok(())
 }
 
 /// Takes `--name value` out of `args`.
@@ -1077,6 +1099,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "telemetry")]
         "telemetry" => telemetry::run(&c, args),
         "gpu-report" => gputimes::report(args),
+        "cost-diff" => cost_hook::cost_diff(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
@@ -1114,7 +1137,7 @@ fn main() -> Result<()> {
                     if let Some((dir, slot)) = from {
                         rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
                     }
-                    fly::play::play(&c, rest)
+                    start_drive(&c, rest)
                 }
                 ui::front_end::Outcome::Quit => Ok(()),
             }

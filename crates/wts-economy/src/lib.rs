@@ -10,7 +10,9 @@ pub mod defs;
 pub mod delivery;
 pub mod level;
 pub mod newgame;
+pub mod used_stock;
 pub mod pay;
+pub mod used;
 pub mod save;
 
 pub use bank::Bank;
@@ -35,6 +37,7 @@ impl Economy {
             _ => bank::next_noon(s.game_time_min),
         });
         bank.loans = s.loans.iter().map(bank::Loan::from_saved).collect();
+        (bank.overdraft, bank.overdraft_timer_s, bank.overdraft_warn_count) = (s.overdraft, s.overdraft_timer_s, s.overdraft_warn_count);
         Economy { bank, xp: s.xp, skills: s.skills }
     }
 

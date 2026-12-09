@@ -68,11 +68,27 @@ pub struct Profile {
     pub dir: PathBuf,
     pub name: String,
     pub company_name: String,
+    /// Company Branding logo: a file stem of `/material/ui/player_logo/` (`logo_0`), empty before Branding.
+    pub logo: String,
     /// `usa` or `europe`, from `map_path`.
     pub map: String,
     pub brand: String,
+    /// Face picture number (`/material/ui/driver/<face>`).
+    pub face: String,
+    /// `male` (the gender button of New Career).
+    pub male: bool,
     pub experience: u64,
     pub distance_km: u64,
+    /// `save_time` and `creation_time` of `profile.sii` (Unix seconds); -1 when the file has none (firstjob A 2.2, 2.4).
+    pub save_time: i64,
+    pub creation_time: i64,
+    pub version: u32,
+    /// World of Trucks link name; empty when not connected.
+    pub online_user_name: String,
+    /// `user_data[4]`, the roads-explored fraction as text; empty while the profile has not played.
+    pub user_data4: String,
+    /// Number of `active_mods` entries.
+    pub active_mods: u32,
 }
 
 /// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
@@ -110,10 +126,19 @@ impl Profile {
             dir: dir.into(),
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
+            logo: unquote(get("logo")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
+            face: unquote(get("face")),
+            male: get("male") == "true",
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
+            save_time: get("save_time").parse().unwrap_or(-1),
+            creation_time: get("creation_time").parse().unwrap_or(-1),
+            version: get("version").parse().unwrap_or(0),
+            online_user_name: unquote(get("online_user_name")),
+            user_data4: unquote(get("user_data[4]")),
+            active_mods: u.array("active_mods").len() as u32,
         })
     }
 
@@ -140,9 +165,11 @@ impl Profile {
         self.edit_profile(&[("brand", crate::text::quote_str(brand))])
     }
 
-    /// Company Branding confirmed: stores the company name and logo token.
+    /// Company Branding confirmed (`first-job.md` 9.7): stores the company name and the logo as a bare token,
+    /// the way stock writes it (`logo: logo_0`, measured); an empty logo stays `""`.
     pub fn set_company(&self, name: &str, logo: &str) -> Result<(), Error> {
-        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", crate::text::quote_str(logo))])
+        let token = if logo.is_empty() { crate::text::quote_str(logo) } else { logo.to_string() };
+        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", token)])
     }
 
     /// Replaces the values of existing `user_profile` fields and writes the file back as text.
@@ -204,12 +231,76 @@ impl Profile {
 
     /// Records that the Input Wizard ran (or was skipped).
     pub fn set_input_configured(&self) -> Result<(), Error> {
+        self.set_local_cvars(&[("g_input_configured", "1")])
+    }
+
+    /// R31 Apply: `g_hshifter_layout`, `g_trans` (0 simple, 1 sequential, 2 H-shifter, 3 automatic) and
+    /// `g_input_configured 1`, written to this profile's `config_local.cfg`.
+    pub fn apply_input(&self, gearbox: u32, layout: &str) -> Result<(), Error> {
+        self.set_local_cvars(&[("g_hshifter_layout", layout), ("g_trans", &gearbox.min(3).to_string()), ("g_input_configured", "1")])
+    }
+
+    /// Sets `uset` cvars in `config_local.cfg`: an existing line of the same name is dropped, the new one appended.
+    pub fn set_local_cvars(&self, vars: &[(&str, &str)]) -> Result<(), Error> {
         let path = self.dir.join("config_local.cfg");
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut text: String = old.lines().filter(|l| !l.contains("g_input_configured")).map(|l| format!("{l}
-")).collect();
-        text.push_str("uset g_input_configured \"1\"
-");
+        let mut text = String::new();
+        for l in old.lines() {
+            let mut w = l.split_whitespace();
+            let hit = w.next() == Some("uset") && w.next().is_some_and(|n| vars.iter().any(|(k, _)| *k == n));
+            if !hit {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        for (k, v) in vars {
+            text.push_str(&format!("uset {k} \"{v}\"\n"));
+        }
+        write_atomic(&path, text.as_bytes())
+    }
+
+    /// The value of cvar `name` in this profile's `config_local.cfg`.
+    pub fn local_cvar(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("config_local.cfg")).ok()?;
+        text.lines().rev().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
+        })
+    }
+
+    /// The value of cvar `name` in this profile's `config.cfg` (`uset <name> "<value>"`; the last line wins).
+    pub fn cvar(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("config.cfg")).ok()?;
+        text.lines().rev().find_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
+        })
+    }
+
+    /// Sets cvar `name` in `config.cfg`: the line is replaced in place, or appended.
+    pub fn set_cvar(&self, name: &str, value: &str) -> Result<(), Error> {
+        let path = self.dir.join("config.cfg");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let line = format!("uset {name} \"{value}\"");
+        let mut found = false;
+        let mut text = String::new();
+        for l in old.lines() {
+            let mut w = l.split_whitespace();
+            if w.next() == Some("uset") && w.next() == Some(name) {
+                if !found {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                found = true;
+            } else {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        if !found {
+            text.push_str(&line);
+            text.push('\n');
+        }
         write_atomic(&path, text.as_bytes())
     }
 
@@ -295,8 +386,8 @@ impl Profile {
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
-        // Stock renames info.sii first; ours writes game.sii first so a slot with an info.sii always has a complete
-        // game.sii (`save-format.md` 9.1, point 3). The profile mirror comes last, as in stock.
+        // `info.sii` is written before `game.sii`, then the profile (firstjob-complete C 5.2: queued in that order on
+        // the one profile file-task queue).
         // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
@@ -310,8 +401,8 @@ impl Profile {
             }
         }
         let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
-        write_atomic(&dir.join("game.sii"), &bytes)?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
+        write_atomic(&dir.join("game.sii"), &bytes)?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
         if let Ok(m) = game.profile_mirror() {
             self.refresh_profile(&m, now_unix)?;
@@ -463,11 +554,28 @@ mod tests {
         assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
+        // firstjob A 2.2, 2.4: the title screen reads these fields.
+        assert_eq!((p.save_time, p.creation_time, p.version, p.user_data4.as_str(), p.online_user_name.as_str(), p.active_mods), (1_796_659_578, 1_796_659_578, 6, "", "", 0));
         assert_eq!(p.active_mods().unwrap(), vec![]);
         assert!(!p.input_configured());
         p.set_input_configured().unwrap();
         assert!(p.input_configured());
         assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_input_writes_the_three_cvars_to_config_local() {
+        let (dir, p) = temp_profile("apply-input");
+        p.apply_input(2, "range_splitter").unwrap();
+        let local = std::fs::read_to_string(p.dir.join("config_local.cfg")).unwrap();
+        for line in ["uset g_hshifter_layout \"range_splitter\"", "uset g_trans \"2\"", "uset g_input_configured \"1\""] {
+            assert!(local.lines().any(|l| l == line), "{line} missing in {local}");
+        }
+        assert_eq!(local.matches("g_input_configured").count(), 1);
+        assert!(!std::fs::read_to_string(p.dir.join("config.cfg")).unwrap().contains("g_trans"));
+        p.apply_input(0, "splitter").unwrap();
+        assert_eq!((p.local_cvar("g_trans").as_deref(), p.local_cvar("g_hshifter_layout").as_deref()), (Some("0"), Some("splitter")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -482,6 +590,8 @@ mod tests {
     #[test]
     fn creation_leaves_no_atomic_files_and_writes_the_new_profile_config() {
         let (dir, p) = temp_profile("atomic");
+        // C 2.10a: the face and gender read back (row 16 carries them into the career).
+        assert_eq!((p.face.as_str(), p.male), ("10", false));
         let names: Vec<String> = std::fs::read_dir(&p.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.ends_with(".atomic")), "{names:?}");
         let cfg = std::fs::read_to_string(p.dir.join("config.cfg")).unwrap();
@@ -498,6 +608,9 @@ mod tests {
         p.set_company("Acme Freight", "logo_3").unwrap();
         let back = Profile::open(&p.dir).unwrap();
         assert_eq!((back.brand.as_str(), back.company_name.as_str()), ("volvo_vnr_e", "Acme Freight"));
+        assert_eq!(back.logo, "logo_3");
+        let text = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap();
+        assert!(text.contains("logo: logo_3"), "stock writes the logo as a bare token");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -542,6 +655,20 @@ mod tests {
         assert!(!new.contains("old"));
         assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
+    }
+
+    /// A 2.3: cvars of `config.cfg` read (last wins) and set in place.
+    #[test]
+    fn cvars_read_and_set() {
+        let dir = std::env::temp_dir().join(format!("ots-cvar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Profile::create(&dir, &NewProfile { name: "Cv".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() }, 1_796_659_578).unwrap();
+        assert_eq!(p.cvar("g_last_played_hours"), None);
+        p.set_cvar("g_last_played_hours", "499110").unwrap();
+        p.set_cvar("g_last_played_hours", "499111").unwrap();
+        assert_eq!(p.cvar("g_last_played_hours").as_deref(), Some("499111"));
+        assert_eq!(p.cvar("g_input_configured").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

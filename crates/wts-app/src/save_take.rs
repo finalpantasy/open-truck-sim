@@ -659,6 +659,7 @@ pub fn trailer_rear_z(vfs: &Vfs, member: &[TextUnit]) -> Option<f32> {
                 Form::Box { size } => box_corners([size[0] / 2.0, size[1] / 2.0, size[2] / 2.0]),
                 Form::Sphere { radius } => box_corners([*radius; 3]),
                 Form::Cylinder { radius, depth } => box_corners([*radius, *radius, depth / 2.0]),
+                Form::Capsule { radius, depth } => box_corners([*radius, *radius, depth / 2.0 + radius]),
                 Form::Convex { piece } => pmc.pieces.get(*piece).map(|p| p.vertices.clone()).unwrap_or_default(),
             };
             for c in corners {

@@ -275,14 +275,84 @@ pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) ->
     KmTable { n: sites.len(), km: rows.concat() }
 }
 
-/// The table cached at `path` (next to the lane graph's file), else built and saved.
-pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
-    if let Ok(t) = load(path, sites.len()) {
+/// Bump the last byte when the GPS offer flood changes (gps-complete 12 item 17: a new key for the item-graph km).
+const GPS_MAGIC: &[u8; 8] = b"OTSKMG\0\x03";
+
+/// Exact f32 ties across items at these companies are decided by the query's item-tree visit order, whose build
+/// is deferred in the spec; the spec gives the traced picks as data for ATS 1.62.2.2s (gps-complete 9.3c, pass 13
+/// table): (company, city, node uid used). The pick applies only when that node is one of the exact ties.
+pub const TIE_PICKS: [(&str, &str, u64); 4] = [
+    ("blo_frm_str", "albuquerque", 0x595B_9151_371A_145B),
+    ("und_str", "chicago", 0x6037_FAF5_6782_0004),
+    ("stc_car_pln", "st_joseph", 0x5717_9D73_8DA6_0004),
+    ("wld_frm_str", "ardmore", 0x4971_3C24_D191_E6B7),
+];
+
+/// The navcache node of a company (gps-complete 3.5, 9.3c): the company point P (the f32-placed exit nearest the
+/// item, else the nearest gate, else the item), on the 1/256 m grid as f32, then the nearest-node query (200 m, map
+/// nodes only, the item and point tests); an exact tie listed in [`TIE_PICKS`] takes the traced node.
+pub fn offer_node(gps: &wts_nav::gps::GpsGraph, site: &Site) -> Option<u32> {
+    use wts_nav::gps::company;
+    let p = company::company_point(gps, site.position, site.prefab, &site.gates);
+    let q = gps.company.query(company::p32(p))?;
+    let pick = TIE_PICKS.iter().find(|t| t.0 == site.company && t.1 == site.city).and_then(|t| q.ties.iter().copied().find(|&n| gps.node_uid(n).0 == t.2));
+    Some(pick.unwrap_or(q.node))
+}
+
+/// The table for every yard from the stock GPS item graph (gps-complete 3.5, 5 navcache, 9, 9.3b): both ends are
+/// the company's [`offer_node`]; the flood runs on the reduced graph (protected = both states of every company
+/// node, in navcache company order: [`protected`]) with f32 costs and U-turns allowed; km = trunc((Σ entry distance
+/// - ferry) x 0.001), at least 1.
+pub fn build_gps(gps: &wts_nav::gps::GpsGraph, sites: &[Site], jobs: &Jobs) -> KmTable {
+    use wts_nav::gps::navcache;
+    let nodes: Vec<Option<u32>> = sites.iter().map(|s| offer_node(gps, s)).collect();
+    let fg = navcache::flood_graph(gps, &protected(sites, &nodes));
+    build_on(&fg, &nodes, jobs)
+}
+
+/// The protected list of 9.3b step 1: both states of every company node in the navcache company order, which is
+/// ascending company item uid (the stock navcache's 2,186 sources are in that order).
+pub fn protected(sites: &[Site], nodes: &[Option<u32>]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..sites.len()).filter(|&i| nodes[i].is_some()).collect();
+    order.sort_by_key(|&i| sites[i].uid);
+    wts_nav::gps::navcache::protected_of(order.into_iter().filter_map(|i| nodes[i]))
+}
+
+/// The rows of [`build_gps`] on a built flood graph: `nodes[i]` is site i's company node.
+pub fn build_on(fg: &wts_nav::gps::navcache::FloodGraph, nodes: &[Option<u32>], jobs: &Jobs) -> KmTable {
+    use wts_nav::gps::navcache;
+    let ids: Vec<usize> = (0..nodes.len()).collect();
+    let (slots, targets): (Vec<usize>, Vec<u32>) = nodes.iter().enumerate().filter_map(|(i, t)| t.map(|n| (i, n))).unzip();
+    thread_local! {
+        static FLOOD: RefCell<navcache::Scratch> = RefCell::new(navcache::Scratch::default());
+    }
+    let rows = jobs.map(&ids, 1, &|&a: &usize| {
+        let mut row = vec![NONE; nodes.len()];
+        let Some(src) = nodes[a] else { return row };
+        let got = FLOOD.with(|sc| navcache::flood(fg, src, &targets, &mut sc.borrow_mut()));
+        for (k, km) in got.into_iter().enumerate() {
+            if let Some(km) = km {
+                row[slots[k]] = km;
+            }
+        }
+        row
+    });
+    KmTable { n: nodes.len(), km: rows.concat() }
+}
+
+/// [`build_gps`] cached at `path` under its own key, else built and saved.
+pub fn load_or_build_gps(gps: &wts_nav::gps::GpsGraph, sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+    if let Ok(t) = load_magic(path, sites.len(), GPS_MAGIC) {
         return Ok(t);
     }
-    let t = build(graph, cost, sites, jobs);
+    let t = build_gps(gps, sites, jobs);
+    save(&t, path, GPS_MAGIC);
+    Ok(t)
+}
+
+fn save(t: &KmTable, path: &Path, magic: &[u8; 8]) {
     let mut bytes = Vec::with_capacity(16 + t.km.len() * 4);
-    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(magic);
     bytes.extend_from_slice(&(t.n as u64).to_le_bytes());
     for k in &t.km {
         bytes.extend_from_slice(&k.to_le_bytes());
@@ -291,12 +361,21 @@ pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &
     if std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, path)).is_err() {
         eprintln!("yard km table not cached at {}", path.display());
     }
+}
+
+/// The table cached at `path` (next to the lane graph's file), else built and saved.
+pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+    if let Ok(t) = load_magic(path, sites.len(), MAGIC) {
+        return Ok(t);
+    }
+    let t = build(graph, cost, sites, jobs);
+    save(&t, path, MAGIC);
     Ok(t)
 }
 
-fn load(path: &Path, n: usize) -> Result<KmTable> {
+fn load_magic(path: &Path, n: usize, magic: &[u8; 8]) -> Result<KmTable> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
-    ensure!(b.len() >= 16 && &b[..8] == MAGIC, "not a yard km table");
+    ensure!(b.len() >= 16 && &b[..8] == magic, "not a yard km table");
     let stored = u64::from_le_bytes(b[8..16].try_into()?) as usize;
     ensure!(stored == n && b.len() == 16 + n * n * 4, "yard km table for {stored} yards, the map has {n}");
     let km = b[16..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();

@@ -19,7 +19,8 @@ use wts_freight::yard::YardDriver;
 use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
-use wts_freight::route::{Line, Route, Tracker};
+use wts_freight::route::{GpsRequest, GpsRoute, GpsStart, GpsTarget, Line, Route, Tracker};
+use wts_freight::gps_locate::TruckIn;
 use wts_freight::sites::{self, Site, Spot};
 use wts_input::Controls;
 use wts_jobs::{Handle, Jobs};
@@ -47,6 +48,8 @@ const RIG_PLANS: u8 = 3;
 mod rig_way;
 #[path = "rig_case.rs"]
 mod rig_case;
+#[path = "ground_item.rs"]
+mod ground_item;
 
 /// The scripted run's way out planned with the trailer (`rig_way::plan`).
 enum RigWay {
@@ -190,6 +193,18 @@ pub fn jobs(c: &Common, mut args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// The first-job selection found nothing (D R23) or the take failed (D R24): stock quits the game.
+#[derive(Debug)]
+pub struct FirstJobQuit;
+
+impl std::fmt::Display for FirstJobQuit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Error generating first job!")
+    }
+}
+
+impl std::error::Error for FirstJobQuit {}
+
 // ---- the job of `ots play --job N` ---------------------------------------------
 
 pub(super) struct Args {
@@ -201,6 +216,21 @@ pub(super) struct Args {
 }
 
 impl Args {
+    /// The first-job selection for the HQ `city` (D R7a: a load with no job and bit 3 clear).
+    pub fn first_job(city: &str, seed: u64) -> Self {
+        Self { n: 0, city: city_token(city), seed, first: true }
+    }
+
+    /// `--first-job`: the stock first-job selection, not offer `n`.
+    pub fn is_first(&self) -> bool {
+        self.first
+    }
+
+    /// The city whose offers the job is picked from.
+    pub fn city(&self) -> &str {
+        &self.city
+    }
+
     /// Builds job selection from a loaded save file (`save` hook).
     pub fn from_save(city: String, seed: u64, offer: usize) -> Self {
         Self { n: offer, city: city_token(&city), seed, first: false }
@@ -262,6 +292,100 @@ struct LeaveBack {
     backed: bool,
 }
 
+/// The stock GPS route's shown numbers (gps-complete.md 8): searched on a worker over the item graph (3, 5) and
+/// matched to the truck each frame (7.3, 8.2). The lane route stays for driving and the drawn line.
+pub(super) struct GpsStrip {
+    gps: Arc<wts_nav::gps::GpsGraph>,
+    /// The job's source and destination sites: `GpsStart::Yard(0)`, `GpsTarget::Site(1, ..)`.
+    sites: Arc<Vec<Site>>,
+    target: GpsTarget,
+    scratch: Arc<Mutex<wts_nav::gps::SearchScratch>>,
+    pending: Option<Handle<Option<GpsRoute>>>,
+    route: Option<GpsRoute>,
+    /// A search asked for, made on the next frame (the truck's item is known there).
+    want: Option<GpsStart>,
+    /// The item the truck stands on (15.1).
+    ground: ground_item::GroundItem,
+}
+
+/// A job that ends takes its route off the navigation channel (8.5: 0 / 0 with no route).
+impl Drop for GpsStrip {
+    fn drop(&mut self) {
+        super::play_bus::set_navigation(None);
+    }
+}
+
+impl GpsStrip {
+    /// None when the item graph does not build (the strip then shows the lane route's numbers).
+    pub fn new(vfs: &Vfs, jobs: &Jobs, source: &Site, dest: &Site, target: GpsTarget) -> Option<Self> {
+        let gps = wts_freight::route::gps_graph(vfs, jobs)?;
+        ground_item::prepare(vfs);
+        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None, ground: Default::default() })
+    }
+
+    /// Asks for a new search (3.2), made on the next frame from where the truck is then; the route in use stays
+    /// until it is in.
+    pub fn search(&mut self, start: GpsStart) {
+        self.want = Some(start);
+    }
+
+    /// The truck as the GPS location rule reads it (7.8 step 3): the item under it (15.1: the drive's downward ray and
+    /// the invisible-item fallback, `ground_item.rs`) and the signed speed. The location itself (curves, road side,
+    /// nearest node) is read from the GPS graph (7.8 step 3).
+    fn truck_in(&mut self, graph: &Graph, truck: &TruckState) -> TruckIn {
+        let pos = truck.position;
+        let under = self.ground.under(graph, truck);
+        let f = Quat::from_array(truck.orientation) * Vec3::NEG_Z;
+        TruckIn { pos, heading: [f64::from(f.x), f64::from(f.y), f64::from(f.z)], speed: f64::from(truck.speed), under, on_ferry: false }
+    }
+
+    /// This frame's shown pair (game metres, seconds; 8.2), None until a route is in. A route the truck left
+    /// (7.3) is dropped and searched again from the truck.
+    pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, truck: &TruckState, lockstep: bool) -> Option<[f64; 2]> {
+        let pair = self.shown_pair(jobs, graph, truck, lockstep);
+        super::play_bus::set_navigation(pair); // 8.5: the navigation channel's record (0 / 0 with no route)
+        pair
+    }
+
+    fn shown_pair(&mut self, jobs: &Jobs, graph: &Graph, truck: &TruckState, lockstep: bool) -> Option<[f64; 2]> {
+        let (tin, pos) = (self.truck_in(graph, truck), truck.position);
+        let (item, prefab) = tin.under.map_or((0, false), |u| (u.uid, u.prefab));
+        if let Some(start) = self.want.take() {
+            let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
+            let req = GpsRequest { start, target: self.target };
+            // 7.3: the request stores the item under the truck, a prefab's only (0 for none or a road).
+            let plan_item = if prefab { item } else { 0 };
+            self.pending = Some(jobs.spawn(move || {
+                let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
+                let mut r = wts_freight::route::gps_search(&gps, &sites, &req, &mut sc)?;
+                r.plan_item = plan_item;
+                Some(r)
+            }));
+        }
+        if self.pending.as_ref().is_some_and(|h| lockstep || h.is_done()) {
+            match self.pending.take().and_then(Handle::join) {
+                Some(r) => {
+                    let all = wts_nav::gps::shown::shown(&r.entries, wts_nav::gps::shown::Arm::A { next: 0, d: 0.0 }, false);
+                    println!("job: GPS route of {:.2} km, {:.1} min over {} entries; searched on a worker in {:.1} ms ({} pops); planned on item {:#x}", all[0] / 1000.0, all[1] / 60.0, r.entries.len(), r.search_ms, r.pops, r.plan_item);
+                    self.route = Some(r);
+                }
+                None => println!("job: no GPS route to the destination"),
+            }
+        }
+        let r = self.route.as_mut()?;
+        let (pair, drop) = r.frame(&self.gps, &tin);
+        if drop {
+            self.route = None;
+            if self.pending.is_none() && self.want.is_none() {
+                println!("job: off the GPS route (7.3): searching again from here");
+                self.want = Some(GpsStart::Truck(pos));
+            }
+            return None;
+        }
+        Some(pair)
+    }
+}
+
 pub(super) struct Job {
     graph: Arc<Graph>,
     city: String,
@@ -283,6 +407,8 @@ pub(super) struct Job {
     dest_name: String,
     dest_city: String,
     dest_company: String,
+    /// Save hook: the job in stock's terms and its trailer definition.
+    stock: (wts_save::first::FirstJob, String),
     pay: f64,
     /// Econ hook: the price to book when delivered; `None` without `--econ`.
     pub econ: Option<super::econ_hook::Ticket>,
@@ -327,6 +453,8 @@ pub(super) struct Job {
     nose: [f64; 2],
     /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
     yard_m: f64,
+    /// The GPS route behind the strip's numbers (gps-complete.md), when the item graph builds.
+    gps: Option<GpsStrip>,
     scale: f64,
     metric: bool,
     avg_kph: f64,
@@ -883,7 +1011,12 @@ impl Job {
             // destination, taken as a quick job (company truck and trailer, pay kind 0).
             let nav_path = wts_nav::cache::path_for(&c.game)?;
             let list = super::stock_jobs::stock_offers(vfs, jobs, graph, &l.defs, &l.sites, &nav_path, &a.city, a.seed)?;
-            let n = list.iter().position(|o| o.2).with_context(|| format!("No valid offers found for player's HQ city '{}'; Error generating first job!", a.city))?;
+            let Some(n) = list.iter().position(|o| o.2) else {
+                // D R23: the two log lines, then the console command `quit`; `play` exits on [`FirstJobQuit`].
+                println!("No valid offers found for player's HQ city '{}'", a.city);
+                println!("Error generating first job!");
+                return Err(FirstJobQuit.into());
+            };
             println!("First job selected from: {}", list[n].1);
             l.offers = list.into_iter().map(|o| o.0).collect();
             a.n = n + 1;
@@ -896,7 +1029,7 @@ impl Job {
     pub fn from_loaded(l: &Loaded, a: Args, map: &str, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
         let (scale, metric) = map_units(map);
         let mut o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
-        let econ = super::econ_hook::quote(l.defs.cargoes.get(&o.cargo), o.units, o.map_km); // econ hook (econ_hook.rs): the stock pay behind --econ
+        let econ = super::econ_hook::quote(vfs, l.defs.cargoes.get(&o.cargo), &o); // econ hook (econ_hook.rs): the stock pay and delivery window
         if let Some(t) = &econ { o.pay = t.pay as f64; }
         let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
@@ -935,6 +1068,12 @@ impl Job {
         let ahead = f64::from(origin_ahead - trailer.kingpin[2] + truck.fifth_wheel[2]);
         let start = ([pickup.position[0] + f[0] * ahead, pickup.position[1], pickup.position[2] + f[1] * ahead], f);
         let stand_at = [pickup.position[0] + f[0] * f64::from(origin_ahead), pickup.position[1], pickup.position[2] + f[1] * f64::from(origin_ahead)];
+        if pickup.is_load() {
+            // D 2.9: the load node box (2.7 x 4.0 m x L, L = length code + 14 m) must hold the trailer's origin on the node's axis, facing the node's forward.
+            let yaw = f[0].atan2(f[1]);
+            let inside = crate::first_gate::in_node_box([pickup.position[0], pickup.position[2]], f, [stand_at[0], stand_at[2]], yaw, yaw, pickup.flags);
+            println!("job: the trailer {} the load node box ({:.1} m long, flags {:#x})", if inside { "stands inside" } else { "is OUTSIDE" }, crate::first_gate::node_box_len(pickup.flags), pickup.flags);
+        }
         let rear_z: Vec<f32> = truck.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
         println!(
             "job: the coupling: fifth wheel {:.2} m and drive axles {:?} m behind the truck's position; the trailer's axles {:?} m and its tail {:.2} m behind its kingpin",
@@ -959,6 +1098,9 @@ impl Job {
         if let Ok(mut c) = super::trailer_model::COMPANY.lock() {
             *c = Some(source.company.clone());
         }
+        if let Ok(mut c) = super::trailer_model::DEST_COMPANY.lock() {
+            *c = Some(dest.company.clone());
+        }
         println!("job {}: {summary}", a.n);
         if cargo_kg < o.cargo_kg {
             println!("job: the load is cut to {cargo_kg:.0} kg, what the drawn trailer's own data allows");
@@ -976,8 +1118,8 @@ impl Job {
             dest.company,
             aim.map_or("none".into(), |s| format!("{:.1}, {:.1}, {:.1} facing {:.2}, {:.2}", s.position[0], s.position[1], s.position[2], s.heading[0], s.heading[1]))
         );
-        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until it is delivered.
-        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
+        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until Continue.
+        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), name: super::job_menu::cargo_title(vfs, &o.cargo), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
         let mut job = Job {
             graph: graph.clone(),
             city: a.city,
@@ -993,6 +1135,17 @@ impl Job {
             dest_name: company_name(&l.defs, dest).to_string(),
             dest_city: dest.city.clone(),
             dest_company: dest.company.clone(),
+            stock: (
+                wts_save::first::FirstJob {
+                    cargo: o.cargo.clone(),
+                    source: (source.company.clone(), source.city.clone()),
+                    target: (dest.company.clone(), dest.city.clone()),
+                    cargo_kg: o.cargo_kg,
+                    planned_km: o.map_km as u32,
+                    target_at: aim.map_or(dest.position, |s| s.position),
+                },
+                l.defs.trailers[o.trailer].name.clone(),
+            ),
             pay: o.pay,
             econ,
             planned_m: o.road_m,
@@ -1024,6 +1177,7 @@ impl Job {
             tail_wait: 0,
             nose: [0.0, -1.0],
             yard_m: 0.0,
+            gps: GpsStrip::new(vfs, jobs, source, dest, GpsTarget::Site(1, true)),
             scale,
             metric,
             avg_kph: l.defs.economy.avg_speed_kph.max(1.0),
@@ -1057,6 +1211,9 @@ impl Job {
             back_plans: 0,
         };
         job.search(jobs, Some(o.from), start.0);
+        if let Some(g) = job.gps.as_mut() {
+            g.search(GpsStart::Yard(0)); // 3.3, 7.1: the job starts in the source yard
+        }
         Ok(job)
     }
 
@@ -1102,6 +1259,7 @@ impl Job {
                 offer: self.offer,
                 stage: stage.into(),
                 driven_m: self.driven_m,
+                stock: Some(self.stock.clone()),
             },
             crate::save::DestinationSave {
                 name: self.dest_name.clone(),
@@ -1708,6 +1866,7 @@ impl Job {
             }
         }
         self.last_at = Some(truck.position);
+        if let Some(t) = self.econ.as_mut() { t.set_driven_km((self.driven_m * self.scale / 1000.0) as f32); } // econ hook: the XP distance is the driven one
         let was_stuck = self.stuck_s > STUCK_S;
         // Standing for the drive ground's steps to be cast (a few seconds on a busy machine) is not being stuck.
         // Nor standing for a way with the trailer to be searched (up to about 10 s in a tight yard).
@@ -1723,8 +1882,10 @@ impl Job {
             // On the road: what is left of the line and the yard leg; in the yard: the straight way to the place.
             let left_m = if self.stage == Stage::Driving { self.tracker.remaining(line) + self.yard_m } else { (truck.position[0] - self.dest_at[0]).hypot(truck.position[2] - self.dest_at[2]) };
             let left_km = left_m * self.scale / 1000.0;
-            let (distance, unit) = if self.metric { (left_km, "km") } else { (left_km / 1.609_344, "mi") };
-            shown::progress(self.tracker.segment, left_km / self.avg_kph, distance, unit, &self.dest_name);
+            // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
+            let gps = self.gps.as_mut().and_then(|g| g.frame(jobs, &self.graph, truck, self.lockstep));
+            let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
+            shown::progress(self.tracker.segment, seconds, metres, !self.metric, &self.dest_name);
             let off = self.stage == Stage::Driving && self.tracker.off > OFF_ROUTE_M && (!self.script || self.leg == Leg::Road);
             self.off_route_s = if off { self.off_route_s + dt } else { 0.0 };
             if self.off_route_s > OFF_ROUTE_S && self.pending.is_none() {
@@ -1787,7 +1948,6 @@ impl Job {
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     crate::ui::status::earned(self.pay); // status hook (ui/status.rs): the advisor's money row
                     shown::set(None, [0.0; 2]);
-                    shown::set_job(None); // the job card goes with the delivery
                     self.line = None;
                     self.delivered_s = Some(time_s);
                 }

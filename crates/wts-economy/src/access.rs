@@ -15,6 +15,9 @@ pub const NEW_PROFILE: [&str; 38] = [
     "car.garage", "trailer.config", "screen.bus_mode", "screen.car_mode",
 ];
 
+/// How many of [`NEW_PROFILE`] the install's initial save lists (C 2.7); the load-time refresh adds 6, the first desktop 2.
+pub const INITIAL_COUNT: usize = 30;
+
 /// The ids every save load locks again before the vehicle rules run (5a.3 rule 1).
 pub const RELOCKED_ON_LOAD: [&str; 12] = [
     "jobs.online", "screen.quick.travel", "jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online",
@@ -52,7 +55,13 @@ pub struct Access {
 }
 
 impl Access {
-    /// The state of a new profile: 38 ids locked.
+    /// The initial save's 30 locked ids (firstjob-complete C 2.7), before any load refresh.
+    pub fn initial() -> Access {
+        Access::from_saved(&NEW_PROFILE[..INITIAL_COUNT].iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// A new career at its first desktop: the initial 30, the 6 the load refresh adds (no own bus, car or trailer),
+    /// then the 2 mode screens the desktop build adds with bit 3 clear: 38 ids.
     pub fn new_profile() -> Access {
         Access { locked: NEW_PROFILE.iter().map(|s| s.to_string()).collect() }
     }
@@ -102,6 +111,8 @@ impl Access {
         self.set(&["jobs.company", "jobs.online"], !own.truck);
         self.set(&["jobs.bus.company", "jobs.bus.tourist.company"], !own.bus);
         self.set(&["jobs.car_dispatch"], !own.car);
+        self.set(&["bus.garage"], !own.bus);
+        self.set(&["car.garage"], !own.car);
         self.set(&["jobs.cargo.market", "jobs.cargo.market.company_s", "jobs.external.market.online", "jobs.external.market.online_s", "trailer.config"], !own.trailer);
     }
 
@@ -110,6 +121,13 @@ impl Access {
     pub fn on_load(&mut self, own: OwnVehicles) {
         self.set(&RELOCKED_ON_LOAD, true);
         self.own_vehicles(own);
+    }
+
+    /// The desktop's vehicle-mode bar was built (C-48): with bit 3 clear both mode screens are locked; with it set each is
+    /// locked unless its mode (`bus`, `car`) is available.
+    pub fn desktop_built(&mut self, bit3: bool, bus_available: bool, car_available: bool) {
+        self.set(&["screen.bus_mode"], !bit3 || !bus_available);
+        self.set(&["screen.car_mode"], !bit3 || !car_available);
     }
 
     /// The player got an own truck: Truck Manager and the recruitment map open (rule 8). The Garage and Driver
@@ -158,12 +176,42 @@ pub fn first_job_past(flags: u32) -> u32 {
 mod tests {
     use super::*;
 
+    /// C 2.7: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
+    #[test]
+    fn locks_count_30_then_36_then_38() {
+        let mut a = Access::initial();
+        assert_eq!(a.saved().len(), 30);
+        a.on_load(OwnVehicles::default());
+        assert_eq!(a.saved().len(), 36);
+        let added: Vec<&str> = a.saved()[30..].iter().map(String::as_str).collect();
+        assert_eq!(added, ["jobs.bus.company", "jobs.bus.tourist.company", "jobs.car_dispatch", "bus.garage", "car.garage", "trailer.config"]);
+        a.desktop_built(false, false, false);
+        assert_eq!(a.saved().len(), 38);
+        assert_eq!(a.saved()[36..], ["screen.bus_mode", "screen.car_mode"]);
+        assert_eq!(a, Access::new_profile());
+        // bit 3 set: a mode is locked only when unavailable (Ford car DLC installed, no bus).
+        let mut b = Access::initial();
+        b.desktop_built(true, false, true);
+        assert!(b.is_locked("screen.bus_mode") && !b.is_locked("screen.car_mode"));
+    }
+
     #[test]
     fn a_new_profile_has_38_distinct_locked_ids() {
         let a = Access::new_profile();
         assert_eq!(a.saved().len(), 38);
         assert_eq!(Access::from_saved(a.saved()), a, "no duplicates in the starter list");
         assert!(a.is_locked("jobs.quick") && a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
+    }
+
+    /// economy-complete A 7: after the first delivery the second job comes from Quick Jobs only.
+    #[test]
+    fn a7_after_the_first_delivery_only_quick_jobs_is_open() {
+        let mut a = Access::new_profile();
+        a.on_load(OwnVehicles::default());
+        let flags = a.continue_results(0);
+        let open: Vec<&str> = NEW_PROFILE.iter().copied().filter(|id| id.starts_with("jobs.") && !a.is_locked(id)).collect();
+        assert_eq!(open, ["jobs.quick"]);
+        assert!(!first_job_due(flags, false));
     }
 
     #[test]

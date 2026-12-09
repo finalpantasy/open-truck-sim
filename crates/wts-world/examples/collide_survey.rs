@@ -102,6 +102,7 @@ fn main() -> Result<()> {
                     Form::Box { .. } => "box",
                     Form::Sphere { .. } => "sphere",
                     Form::Cylinder { .. } => "cylinder",
+                    Form::Capsule { .. } => "capsule",
                     Form::Convex { .. } => "convex",
                 };
                 *kinds.entry(kind).or_default() += 1;
@@ -114,6 +115,7 @@ fn main() -> Result<()> {
                         Form::Box { size } => format!("size {size:?} local axes x {:.2?} y {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array()),
                         Form::Sphere { radius } => format!("radius {radius}"),
                         Form::Cylinder { radius, depth } => format!("radius {radius} depth {depth} own x {:.2?} y {:.2?} z {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array(), (q * Vec3::Z).to_array()),
+                        Form::Capsule { radius, depth } => format!("radius {radius} depth {depth} capsule"),
                         Form::Convex { piece } => {
                             let pc = &c.pieces[*piece];
                             let (mut rl, mut rh, mut tl, mut th) = (Vec3::MAX, Vec3::MIN, Vec3::MAX, Vec3::MIN);
@@ -142,7 +144,23 @@ fn main() -> Result<()> {
             *m.entry(format!("{c:?}")).or_default() += 1;
             m
         });
-        println!("sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}", id.x, id.z, per_model.len());
+        println!("sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}; curve collision shapes {} ({} triangles)", id.x, id.z, per_model.len(), p.curve_coll.shapes.len(), p.curve_coll.tris.len());
+        if std::env::var_os("SURVEY_CURVE_SHAPES").is_some() {
+            for i in 0..p.curve_coll.shapes.len() {
+                let (pts, tris, invis) = p.curve_coll.shape(i);
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for t in &tris {
+                    for &v in t.iter() {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(pts[v as usize][k]);
+                            hi[k] = hi[k].max(pts[v as usize][k]);
+                        }
+                    }
+                }
+                let o = p.origin;
+                println!("  curve shape {i}: invis {invis} tris {} x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}", tris.len(), o[0] + lo[0] as f64, o[0] + hi[0] as f64, o[1] + lo[1] as f64, o[1] + hi[1] as f64, o[2] + lo[2] as f64, o[2] + hi[2] as f64);
+            }
+        }
         // The obstacle set: built cold, then through the cache twice (write, read).
         let c = wts_world::collide::build(&p, &vfs, &store);
         let s = &c.stats;

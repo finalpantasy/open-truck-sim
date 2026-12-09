@@ -570,6 +570,20 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     // one (the W900 has only cam_cabin_a/b/c) starts it at the vehicle origin, as stock does.
     println!("truck model: cam_cabin {:?}", locators.get("cam_cabin").map(|l| l.0));
     super::chase_cam::set_cab_point(locators.get("cam_cabin").map(|l| l.0));
+    // interior camera hook (interior_cam.rs): the unit's fov, mouse sensitivity and look limits
+    {
+        let num = |k: &str, d: f64| camera.as_ref().and_then(|u| u.get(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
+        let d = super::interior_cam::Unit::default();
+        super::interior_cam::set_unit(super::interior_cam::Unit {
+            fov: f64::from(fov_h),
+            mouse_sensitivity: num("mouse_sensitivity", d.mouse_sensitivity),
+            right_limit: num("mouse_right_limit", d.right_limit),
+            left_limit: num("mouse_left_limit", d.left_limit),
+            up_limit: num("mouse_up_limit", d.up_limit),
+            down_limit: num("mouse_down_limit", d.down_limit),
+            pitch_default: f64::from(pitch),
+        });
+    }
     // `camera_fov` is taken as the horizontal angle of a 4:3 picture (the
     // chase camera's 70 matched the game at 55 vertical at the compare spot).
     out.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees();

@@ -21,6 +21,8 @@ pub enum MainAction {
     Options,
     Mods,
     Quit,
+    /// Button 1032: dismiss the offline notice for this profile name.
+    Dismiss,
     /// A button whose screen is not built yet (academy, DLC browser, mod manager, extras).
     Unbuilt(&'static str),
 }
@@ -41,11 +43,14 @@ impl MainMenu {
         let mut screen = Screen::load(vfs, "/ui/launchpad.sii", assets, locale, templates, o, r)?;
         // The extras list opens from its button; it starts closed.
         screen.show_under("_nameless._.extras.menu", false);
-        // The news panel and the World of Trucks notices need online data: left out (docs/ui.md, defect list).
-        screen.show_under("_nameless._.news", false);
+        // The news panel needs online data, so only its disabled state shows (A 2.1 measured launchpad: "News currently disabled" with
+        // "Click to Enable" at the bottom right; `g_news` is 0 in the stock runs): the bell button 10001 with `enable_news1`.
         screen.show_under("_nameless._.latest.news", false);
+        screen.show(10001, true);
+        screen.set_label(10001, locale.get("enable_news1").unwrap_or("Click to Enable"));
         screen.show(1030, false);
-        screen.show(1032, false);
+        // A 2.3 version text: widget 40 of `startup_screen_base_right.sii`, look `txt.country`, our own version + " (64-bit)".
+        screen.add_text(vfs, assets, locale, o, r, 40, "txt.country", &[&version_text()], [68.0, 388.0, 87.0, 58.0], 16);
         // A profile that has not driven yet reads "Start Career" where the script's text says "Continue Career".
         if fresh_profile && let Some(t) = locale.get("start_career") {
             screen.set_label(CONTINUE, t);
@@ -60,11 +65,32 @@ impl MainMenu {
             LOAD => MainAction::Load,
             OPTIONS => MainAction::Options,
             QUIT => MainAction::Quit,
+            1088 => MainAction::Careers,
+            1032 => MainAction::Dismiss,
             1040 => MainAction::Unbuilt("Driving Academy"),
             1027 => MainAction::Unbuilt("DLC Browser"),
             MODS => MainAction::Mods,
             1090 => MainAction::Unbuilt("Extras"),
             _ => return None,
         })
+    }
+}
+
+/// A 2.3: the title's version text: the program's version and " (64-bit)".
+pub fn version_text() -> String {
+    format!("{} (64-bit)", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    /// A 2.3: widget 40 sits at px (109.6..365.6, 650.4..673.6) at 1280 x 720: center (246, 662).
+    #[test]
+    fn version_box_is_centered_at_246_662() {
+        let fit = super::super::screen::Fit::new((1280.0, 720.0));
+        let r = fit.rect([68.0, 388.0, 87.0, 58.0]);
+        assert_eq!(((r[0] + r[2] * 0.5).round(), (r[1] + r[3] * 0.5).round()), (246.0, 662.0));
+        assert!(version_text().ends_with(" (64-bit)"));
     }
 }

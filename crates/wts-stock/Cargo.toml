@@ -1,0 +1,17 @@
+[package]
+name = "wts-stock"
+description = "Stock-state kit: puts the real stock game into a named, verified state (teleport, save, export, import) through Roadwright's rw-run"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ots-stock"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+wts-nav = { path = "../wts-nav" }
+wts-save = { path = "../wts-save" }

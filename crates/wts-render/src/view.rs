@@ -2,8 +2,13 @@
 //! object draw distance, the sun-shadow distance and cascade count, and the
 //! vegetation distances together.
 
-/// Far edge of each sun-shadow cascade, metres from the camera.
-pub const CASCADE_FAR: [f32; 4] = [20.0, 70.0, 250.0, 900.0];
+/// Far edge of each sun-shadow cascade, metres from the camera: the fixed splits 0-12, 12-36,
+/// 36-100 and 100-200 m (render-frame spec 3.1). Past them a far view covers 100-2000 m.
+pub const CASCADE_FAR: [f32; 4] = [12.0, 36.0, 100.0, 200.0];
+/// The alternate split table for close camera views (spec 3.1): 0-2, 2-27, 27-100, 100-200 m.
+pub const CASCADE_FAR_CLOSE: [f32; 4] = [2.0, 27.0, 100.0, 200.0];
+/// The far shadow view reaches this far at the steps that draw it (all four cascades).
+pub const SHADOW_FAR_M: f32 = 2000.0;
 
 /// Five steps. `Potato` draws less than the real game at its lowest settings,
 /// `Ultra` more than at its highest.
@@ -26,9 +31,11 @@ pub struct ViewParams {
     /// Anything whose bounding sphere is smaller than this radius on screen
     /// (output pixels) is skipped.
     pub min_pixels: f32,
-    /// Sun-shadow cascades in use, 0..=4. The shadow distance is
-    /// `CASCADE_FAR[cascades - 1]`.
+    /// Sun-shadow cascades in use, 0..=4; shadows end at `CASCADE_FAR[cascades - 1]`
+    /// unless the far view is on.
     pub cascades: u32,
+    /// The far shadow view (100 to 2000 m, [`SHADOW_FAR_M`]) is drawn; it needs all four cascades.
+    pub far_shadow: bool,
     /// Trees and bushes are drawn up to here.
     pub vegetation_m: f32,
     /// Trees cast sun shadows up to here.
@@ -79,18 +86,18 @@ impl ViewDistance {
         let (o, px, c, v, t, p, l, s) = match self {
             ViewDistance::Potato => (1000.0, 3.0, 2, 300.0, 50.0, 0.0, 4.0, 15.0),
             ViewDistance::Low => (2000.0, 1.5, 3, 600.0, 100.0, 15.0, 3.0, 30.0),
-            ViewDistance::Medium => (4000.0, 0.5, 3, 1200.0, 250.0, 30.0, 2.0, 50.0),
+            ViewDistance::Medium => (4000.0, 0.5, 4, 1200.0, 250.0, 30.0, 2.0, 50.0),
             ViewDistance::High => (6000.0, 0.35, 4, 2500.0, 400.0, 60.0, 1.5, 80.0),
             ViewDistance::Ultra => (10000.0, 0.25, 4, 5000.0, 900.0, 120.0, 1.0, 150.0),
         };
-        ViewParams { object_m: o, min_pixels: px, cascades: c, vegetation_m: v, tree_shadow_m: t, plant_shadow_m: p, plant_radius_m: 2.5, veg_lod_scale: l, veg_soft_shadow_m: s }
+        ViewParams { object_m: o, min_pixels: px, cascades: c, far_shadow: self >= ViewDistance::High, vegetation_m: v, tree_shadow_m: t, plant_shadow_m: p, plant_radius_m: 2.5, veg_lod_scale: l, veg_soft_shadow_m: s }
     }
 }
 
 impl ViewParams {
     /// Sun shadows reach this far, metres.
     pub fn shadow_m(&self) -> f32 {
-        if self.cascades == 0 { 0.0 } else { CASCADE_FAR[(self.cascades.min(4) - 1) as usize] }
+        match self.cascades { 0 => 0.0, c if c >= 4 && self.far_shadow => SHADOW_FAR_M, c => CASCADE_FAR[c as usize - 1] }
     }
 
     /// Applies `key=value` pairs (comma separated) from env `WTS_VIEW_SET`, for
@@ -104,6 +111,7 @@ impl ViewParams {
                 "object_m" => self.object_m = v,
                 "min_pixels" => self.min_pixels = v,
                 "cascades" => self.cascades = (v as u32).min(4),
+                "far_shadow" => self.far_shadow = v != 0.0,
                 "vegetation_m" => self.vegetation_m = v,
                 "tree_shadow_m" => self.tree_shadow_m = v,
                 "plant_shadow_m" => self.plant_shadow_m = v,

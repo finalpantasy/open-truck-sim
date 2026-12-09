@@ -27,6 +27,7 @@ use wts_render::present::Presenter;
 use wts_render::{Camera, Options, Renderer};
 
 use super::menu_main::{self, MainAction, MainMenu};
+use super::msgbox::{self, MsgBox};
 use std::path::PathBuf;
 use wts_save::profile::Profile;
 
@@ -42,6 +43,58 @@ use super::screen::Screen;
 use super::screen::{Fit, Locale, Templates};
 use super::Assets;
 use crate::{Common, take};
+
+/// Line pitch of the offline notice text, design units (A 2.4).
+const NOTICE_PITCH: f32 = 17.753;
+/// A 2.4: the wrap width of the fit-to-text rule.
+const NOTICE_WRAP: f32 = 250.0;
+
+/// Lines of `text` word-wrapped at `room` units (`width` measures a string); an empty text has none.
+fn wrap_lines(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if width(&format!("{l} {word}")) <= room => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+/// A 2.4 fit-to-text height: H(message) + 14, plus H(rest) + 10 when the rest is not empty (H from `Font::block_height`).
+fn notice_height(msg_h: f32, rest_h: Option<f32>) -> f32 {
+    msg_h + 14.0 + rest_h.map_or(0.0, |h| h + 10.0)
+}
+
+/// Line count of `wrap_lines`.
+#[cfg(test)]
+fn wrap_count(text: &str, room: f32, width: impl Fn(&str) -> f32) -> usize {
+    wrap_lines(text, room, width).len()
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    /// A 2.4: 3 message lines + 1 dismiss line is 90.716 units (quad bottoms from normal.font: p 16.835, M and C 14.375 at scale 0.83).
+    #[test]
+    fn notice_height_formula_and_3_plus_1_case() {
+        let f = crate::ui::Font::for_test(21.389023, 0.83, &[('p', 16.835 / 0.83), ('M', 14.375 / 0.83), ('C', 14.375 / 0.83)]);
+        let msg: Vec<String> = ["Current profile is not connected to", "World of Trucks or the game is running", "in offline mode. Edit profile to connect."].map(String::from).to_vec();
+        let rest = vec!["Click to Dismiss".to_string()];
+        let (mh, rh) = (f.block_height(&msg), f.block_height(&rest));
+        assert!((mh - 52.341).abs() < 0.01, "{mh}");
+        assert!((rh - 14.375).abs() < 0.01, "{rh}");
+        let h = notice_height(mh, Some(rh));
+        assert!((h - 90.716).abs() < 0.01, "{h}");
+        assert_eq!(notice_height(20.0, None), 34.0);
+        assert_eq!(wrap_count("aa bb cc dd", 5.0, |s| s.len() as f32), 2);
+        assert_eq!(wrap_count("", 5.0, |s| s.len() as f32), 0);
+    }
+}
 
 /// How the front end ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +120,15 @@ struct Input {
     right: bool,
     /// The cursor at the last frame, for the map drag.
     last: [f32; 2],
+    /// F12: save a picture of the frame (`OTS_SHOT_DIR`, else the current folder).
+    shot: bool,
+}
+
+/// What the returning-player box (A 2.3) goes on to after Yes or No.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    Drive,
+    Load,
 }
 
 /// Which screen is up.
@@ -89,16 +151,22 @@ pub struct FrontEnd {
     locale: Locale,
     templates: Templates,
     main: MainMenu,
+    /// The still pictures behind the menus (new-game spec 1.5).
+    background: super::menu_background::Background,
     /// The new-career steps.
     wizard: Wizard,
     controls: Controls,
     intro: Intro,
     careers: Option<Careers>,
+    /// The returning-player box (A 2.3) over the title screen, and what Yes / No go on to.
+    returning: Option<(MsgBox, Resume)>,
     load: Option<LoadGame>,
     options: Option<OptionsPage>,
     mods: Option<ModManager>,
     /// The mod manager's welcome dialog shows the first time only.
     mods_help_seen: bool,
+    /// The mod manager was opened from the New Career form (R18): closing it returns there.
+    mods_from_form: bool,
     settings: Settings,
     settings_path: PathBuf,
     page: Page,
@@ -111,6 +179,13 @@ pub struct FrontEnd {
     pressed: Option<i32>,
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
+    card_dirty: bool,
+    /// B R17: a created profile of a non-first career opens Career Selection (needs the overlay, so the frame does it).
+    open_careers_next: bool,
+    /// Profile names whose offline notice (1032) was dismissed this session (A 2.3); never saved.
+    dismissed: std::collections::HashSet<String>,
+    /// The name Select or Edit remembered for Career Selection (A 3.3 step 4); cleared by New and on closing.
+    remembered: Option<String>,
     pub log: Vec<String>,
 }
 
@@ -120,21 +195,87 @@ impl FrontEnd {
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
+        // A 2.2: the newest `save_time` (strictly greater wins, ties keep the earlier entry in list order).
+        let current = profiles.as_deref().and_then(|p| { let mut l = Profile::list(p); super::profile_rules::list_order(&mut l); super::profile_rules::startup_pick(&l, None).map(|i| l.swap_remove(i)) });
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
+        fe.profile_card(o, r);
         Ok(fe)
+    }
+
+    /// The profile card of the title screen (id 1088): picture, name, level and XP bar of the chosen profile
+    /// (the card's `%0`..`%9`, `button.sii` btn.widget.profile.launcher). No profile: no card.
+    fn profile_card(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        use super::profile_rules as rules;
+        // A 2.4 fields 7-9: enabled FAB003, disabled 787878 (measured).
+        let (off, on) = (super::profile_rules::ICON_DISABLED, super::profile_rules::ICON_ENABLED);
+        let v = match &self.current {
+            // Without a profile it still shows: empty avatar, "Profile is not selected" in red, no level, bar 0.
+            None => format!("/material/ui/driver/empty|@@no_profile@@|@@clr_red@@||0|0|{off}|{off}|{}|", rules::ICON_ABSENT),
+            Some(p) => {
+                let defs = wts_economy::EconomyDefs::load(&self.vfs);
+                let (level, prog) = if defs.level_xp.is_empty() { (0, 0.0) } else { rules::level_progress(&defs.level_xp, p.experience) };
+                let word = self.locale.get("profile_level").unwrap_or("Level");
+                let c = |b: bool| if b { on } else { off };
+                format!("{}|{}|@@clr_sel@@|{word} {level}|{}|{}|{}|{}|{}|", rules::avatar(&p.face), p.name, rules::BAR_WIDTH, rules::bar_fill(prog), c(!p.online_user_name.is_empty()), c(false), if p.active_mods != 0 { on } else { rules::ICON_ABSENT })
+            }
+        };
+        self.main.screen.show(1088, true);
+        self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
+        // Notice 1032 (A 2.4): the text in a 250-unit word-wrapped box (margins 60 and 15 in 325), an 18-unit line pitch; `%1` is the dismiss hint.
+        let notice = "@@online_content_connect_offline_profile@@|@@online_content_connect_offline_profile_dismiss_hint@@";
+        self.main.screen.set_card_pitch(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1032, "btn.reminder.widget.launcher", notice, NOTICE_PITCH);
+        self.fit_notice(notice, o, r);
+        self.notice();
+        self.academy_label(o, r);
+    }
+
+    /// A 2.4 fit-to-text: 1032 is resized to its text just before stacking (top edge kept, height from `notice_height`).
+    fn fit_notice(&mut self, text: &str, o: &mut Overlay, r: &mut Renderer) {
+        let Some(font) = self.assets.load_font(&self.vfs, o, r, "/font/normal.font") else { return };
+        let f = self.assets.font(font);
+        let expanded = self.locale.expand(text);
+        let (msg, rest) = expanded.split_once('|').unwrap_or((&expanded, ""));
+        let block = |t: &str| {
+            let l = wrap_lines(t, NOTICE_WRAP, |s| f.width(f.scale, s));
+            (l.len(), f.block_height(&l))
+        };
+        let (_, mh) = block(msg);
+        let (rn, rh) = block(rest);
+        let h = notice_height(mh, (rn > 0).then_some(rh));
+        if let Some(i) = self.main.screen.item_mut(1032) {
+            i.coords[3] = i.coords[2] - h;
+        }
+    }
+
+    /// Offline notice 1032 (A 2.4): shown with a current profile that has no `online_user_name` and is not dismissed;
+    /// then 1088, 1032, 1030 are stacked top-down with a gap of 10 (A 2.1 step 3.3).
+    fn notice(&mut self) {
+        let show = self.current.as_ref().is_some_and(|p| p.online_user_name.is_empty() && !self.dismissed.contains(&p.name));
+        self.main.screen.show(1032, show);
+        let invalid = self.current.as_ref().is_some_and(super::profile_rules::invalid);
+        self.main.stack_widgets(invalid);
+    }
+
+    /// A 2.3: the Driving Academy dot (button 1040) shows while the academy book count differs from `g_academy_book_count`.
+    fn academy_label(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        let units = self.vfs.read("/def/academy_book_meta_data.sii").map_or(0, |b| super::profile_rules::academy_book_units(&String::from_utf8_lossy(&b)));
+        let cvar = self.current.as_ref().and_then(|p| p.cvar("g_academy_book_count")).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v as i64);
+        let dot = super::profile_rules::academy_dot(units, cvar);
+        let text = if dot { super::profile_rules::ACADEMY_DOT_LABEL } else { "@@driving_academy@@" };
+        self.main.screen.set_inline(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1040, "btn.main.menu.item.launcher", text);
     }
 
     /// "Start Career" until the chosen profile has a save, then "Continue Career".
     fn continue_label(&mut self) {
-        let saved = self.current.as_ref().is_some_and(|p| !p.saves().is_empty());
-        let (key, fallback) = if saved { ("continue_career", "Continue Career") } else { ("start_game", "Start Career") };
+        // A 2.4: "Start Career" only while `user_data[4]` is empty and `save_time` equals `creation_time`.
+        let start = self.current.as_ref().is_none_or(super::profile_rules::is_start);
+        let (key, fallback) = if start { ("start_game", "Start Career") } else { ("continue_game", "Continue Career") };
         self.main.screen.set_label(menu_main::CONTINUE, self.locale.get(key).unwrap_or(fallback));
     }
 
@@ -165,11 +306,23 @@ impl FrontEnd {
                 self.mods = Some(m);
                 self.go(Page::Mods);
             }
-            Err(e) => self.log.push(format!("mod manager: {e:#}")),
+            Err(e) => {
+                self.mods_from_form = false;
+                self.log.push(format!("mod manager: {e:#}"));
+            }
         }
     }
 
     fn mods_event(&mut self, ev: menu_mods::Event) {
+        if std::mem::take(&mut self.mods_from_form) {
+            // The form's profile is not written yet: nothing to save the list to (gap: R18 keeps the form state; the list is not carried over).
+            if !matches!(ev, menu_mods::Event::None) {
+                self.go(Page::Wizard);
+            } else {
+                self.mods_from_form = true;
+            }
+            return;
+        }
         match ev {
             menu_mods::Event::Close => self.go(Page::Main),
             menu_mods::Event::Confirm(list) => {
@@ -195,11 +348,11 @@ impl FrontEnd {
 
     fn current(&self) -> &Screen {
         match self.page {
-            Page::Main => &self.main.screen,
+            Page::Main => self.returning.as_ref().map_or(&self.main.screen, |(b, _)| &b.screen),
             Page::Wizard => self.wizard.screen(),
             Page::Input => self.controls.screen(),
             Page::Intro => self.intro.screen(),
-            Page::Careers => &self.careers.as_ref().expect("careers page is built").screen,
+            Page::Careers => self.careers.as_ref().expect("careers page is built").screen(),
             Page::Load => &self.load.as_ref().expect("load page is built").screen,
             Page::Options => self.options.as_ref().expect("options page is built").screen(),
             Page::Mods => &self.mods.as_ref().expect("mods page is built").screen,
@@ -207,38 +360,114 @@ impl FrontEnd {
     }
 
     fn go(&mut self, page: Page) {
+        if self.page != page {
+            self.background.next();
+        }
         self.page = page;
         self.selected = None;
     }
 
-    /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
-    fn drive(&mut self) {
-        match &self.current {
-            Some(p) => match p.saves().first() {
-                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.settings.play_args())),
-                None if !p.input_configured() => {
-                    // The first career start: the Input Wizard comes before the loading steps.
-                    self.controls.begin();
-                    self.go(Page::Input);
+    /// The flags a loaded career plays with.
+    fn career_args(&self) -> Vec<String> {
+        let mut a = self.settings.play_args();
+        a.push("--econ".to_string());
+        a
+    }
+
+    /// Buttons 1002 and 1003 (A 2.3): the returning-player test first; a box when the last play was over 60 days ago,
+    /// else on at once.
+    fn start(&mut self, then: Resume, o: &mut Overlay, r: &mut Renderer) {
+        let ask = self.current.as_ref().is_some_and(|p| super::profile_rules::returning_player(p, super::profile_rules::now_us()));
+        if ask && self.returning.is_none() {
+            let title = self.locale.expand("@@returning_player_prompt_title@@");
+            let text = self.locale.expand("@@returning_player_prompt_text@@");
+            match MsgBox::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, &title, &text) {
+                Ok(b) => self.returning = Some((b, then)),
+                Err(e) => {
+                    self.log.push(format!("returning player box: {e:#}"));
+                    self.resume(then, o, r);
                 }
-                None => {
-                    self.wizard.begin_start(p);
-                    self.go(Page::Wizard);
-                }
-            },
-            None => self.new_career(),
+            }
+        } else if !ask {
+            self.resume(then, o, r);
         }
     }
 
-    fn new_career(&mut self) {
+    /// A 2.3: buttons 1002 and 1003 share the continue path, which writes `g_last_played_hours` = floor(now / 3600) at once.
+    fn touch_last_played(&mut self) {
+        let Some(p) = self.current.clone() else { return };
+        let hours = super::profile_rules::hours_now(super::profile_rules::now_us());
+        if let Err(e) = p.set_cvar("g_last_played_hours", &hours.to_string()) {
+            self.log.push(format!("g_last_played_hours not saved: {e}"));
+        }
+    }
+
+    fn resume(&mut self, then: Resume, o: &mut Overlay, r: &mut Renderer) {
+        match then {
+            Resume::Drive => self.drive(),
+            Resume::Load => {
+                self.touch_last_played();
+                self.open_load(o, r);
+            }
+        }
+    }
+
+    /// The returning-player box buttons: Yes resets the hint progress, then on; No goes on; X closes it and stays (A 2.3).
+    fn returning_take(&mut self, id: i32, o: &mut Overlay, r: &mut Renderer) {
+        let Some((_, then)) = self.returning.as_ref().map(|(b, t)| (b, *t)) else { return };
+        match id {
+            msgbox::YES | msgbox::NO => {
+                self.returning = None;
+                if id == msgbox::YES {
+                    self.log.push("[THINT] Reset progress of all hints".into());
+                }
+                self.resume(then, o, r);
+            }
+            msgbox::CLOSE => self.returning = None,
+            _ => {}
+        }
+    }
+
+    /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
+    fn drive(&mut self) {
+        let Some(p) = self.current.clone() else {
+            self.new_career(false);
+            return;
+        };
+        self.touch_last_played();
+        match p.saves().first() {
+            // B R18 / R22: the Input Wizard opens whenever the profile is not configured, before every start.
+            _ if !p.input_configured() => {
+                self.controls.begin();
+                self.go(Page::Input);
+            }
+            Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
+            None if false => {
+                // The first career start: the Input Wizard comes before the loading steps.
+                self.controls.begin();
+                self.go(Page::Input);
+            }
+            None => {
+                self.wizard.begin_start(&p);
+                self.go(Page::Wizard);
+            }
+        }
+    }
+
+    /// `from_careers`: Career Selection button 101 (return screen `screen.profiles`); the others have no return screen (R20).
+    fn new_career(&mut self, from_careers: bool) {
         let first = self.profiles.as_deref().map(Profile::list).unwrap_or_default().is_empty();
-        self.wizard.begin_new(first);
+        self.wizard.begin_new(first, from_careers);
         self.go(Page::Wizard);
     }
 
     fn open_careers(&mut self, o: &mut Overlay, r: &mut Renderer) {
         let list = self.profiles.as_deref().map(Profile::list).unwrap_or_default();
-        match Careers::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, list) {
+        let defs = wts_economy::EconomyDefs::load(&self.vfs);
+        let names = self.vfs.read("/def/economy_data_xp.sii").map(|b| super::profile_rules::parse_level_names(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        let facts = menu_career::Facts { level_xp: defs.level_xp.clone(), level_names: names, mph: !self.settings.metric };
+        let current = self.current.as_ref().map(|p| p.dir.clone());
+        match Careers::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, list, current, self.remembered.as_deref(), facts) {
             Ok(c) => {
                 self.careers = Some(c);
                 self.go(Page::Careers);
@@ -272,8 +501,17 @@ impl FrontEnd {
     }
 
     fn take(&mut self, id: i32, o: &mut Overlay, r: &mut Renderer) {
+        if self.page == Page::Main && self.returning.is_some() {
+            self.returning_take(id, o, r);
+            self.selected = None;
+            return;
+        }
         match self.page {
             Page::Wizard => match self.wizard.act(id) {
+                menu_profile::Event::Mods => {
+                    self.mods_from_form = true;
+                    self.open_mods(o, r);
+                }
                 ev => self.wizard_event(ev),
             },
             Page::Intro => {
@@ -290,10 +528,8 @@ impl FrontEnd {
                     if let Err(e) = self.settings.save(&self.settings_path) {
                         self.log.push(format!("settings not saved: {e}"));
                     }
-                    if let Some(p) = &self.current {
-                        if let Err(e) = p.set_input_configured() {
-                            self.log.push(format!("input flag not saved: {e}"));
-                        }
+                    if let Err(e) = save_input(self.current.as_ref().or(self.wizard.created.as_ref()), gearbox, self.controls.layout()) {
+                        self.log.push(format!("input flag not saved: {e}"));
                     }
                     self.drive();
                 }
@@ -324,11 +560,18 @@ impl FrontEnd {
             }
             Page::Main => match MainMenu::act(id) {
                 Some(MainAction::Mods) => self.open_mods(o, r),
-                Some(MainAction::Drive) => self.drive(),
+                Some(MainAction::Drive) => self.start(Resume::Drive, o, r),
                 Some(MainAction::Quit) => self.outcome = Some(Outcome::Quit),
                 Some(MainAction::Careers) => self.open_careers(o, r),
-                Some(MainAction::Load) => self.open_load(o, r),
+                Some(MainAction::Load) => self.start(Resume::Load, o, r),
                 Some(MainAction::Options) => self.open_options(o, r),
+                Some(MainAction::Dismiss) => {
+                    // A 2.3 button 1032: hide it for this profile name, kept for the session only.
+                    if let Some(p) = &self.current {
+                        self.dismissed.insert(p.name.clone());
+                    }
+                    self.notice();
+                }
                 Some(MainAction::Unbuilt(name)) => self.log.push(format!("{name}: not built yet")),
                 None => {}
             },
@@ -338,14 +581,54 @@ impl FrontEnd {
 
     fn career_event(&mut self, ev: menu_career::Event) {
         match ev {
-            menu_career::Event::Back => self.go(Page::Main),
-            menu_career::Event::Create => self.new_career(),
-            menu_career::Event::Select(i) => {
-                self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
-                self.continue_label();
+            menu_career::Event::Back => {
+                // A 3.8: closing clears the remembered name.
+                self.remembered = None;
                 self.go(Page::Main);
             }
+            menu_career::Event::Create => {
+                self.remembered = None;
+                self.new_career(true);
+            }
+            menu_career::Event::Select(i) => {
+                self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
+                self.remembered = None;
+                self.continue_label();
+                self.card_dirty = true;
+                self.go(Page::Main);
+            }
+            menu_career::Event::Edit(i) => {
+                // A 3.6: remember the name; the edit screen is outside this lane.
+                self.remembered = self.careers.as_ref().and_then(|c| c.profiles.get(i)).map(|p| p.name.clone());
+                self.log.push("Edit Career: not built yet".into());
+            }
+            menu_career::Event::Delete(i) => self.delete_profile(i),
             menu_career::Event::None => {}
+        }
+    }
+
+    /// A 3.7: remove the confirmed profile's folder (the name's bytes as hex under the profiles root), then its card.
+    fn delete_profile(&mut self, i: usize) {
+        let Some(root) = self.profiles.clone() else { return };
+        let Some(p) = self.careers.as_ref().and_then(|c| c.profiles.get(i)).cloned() else { return };
+        self.log.push(format!("Sending request to delete profile: '{}'", p.name));
+        if let Err(e) = super::profile_rules::delete_profile_dir(&root, &p.name) {
+            self.log.push(format!("Error removing profile {}: {e}", wts_save::profile::folder_name(&p.name)));
+            return;
+        }
+        self.log.push("Profile  deleted successfully".into());
+        let empty = self.careers.as_mut().is_some_and(|c| c.remove(i));
+        if self.current.as_ref().is_some_and(|c| c.dir == p.dir) {
+            let mut l = Profile::list(&root);
+            super::profile_rules::list_order(&mut l);
+            self.current = super::profile_rules::startup_pick(&l, None).map(|k| l.swap_remove(k));
+            self.continue_label();
+            self.card_dirty = true;
+        }
+        if empty {
+            // No profile left: New Career in its first form.
+            self.remembered = None;
+            self.new_career(false);
         }
     }
 
@@ -354,7 +637,7 @@ impl FrontEnd {
             menu_load::Event::Back => self.go(Page::Main),
             menu_load::Event::Load(slot) => {
                 if let Some(p) = &self.current {
-                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.settings.play_args()));
+                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.career_args()));
                 }
             }
             menu_load::Event::None => {}
@@ -364,32 +647,54 @@ impl FrontEnd {
     fn wizard_event(&mut self, ev: menu_profile::Event) {
         match ev {
             menu_profile::Event::Cancel => self.go(Page::Main),
+            menu_profile::Event::BackCareers => {
+                self.go(Page::Main);
+                self.open_careers_next = true;
+            }
             menu_profile::Event::Quit => self.outcome = Some(Outcome::Quit),
             menu_profile::Event::Done => self.finish(),
             menu_profile::Event::Created => {
                 if let Some(p) = self.wizard.created.clone() {
                     self.current = Some(p);
                     self.continue_label();
+                    self.card_dirty = true;
                     self.mods_label();
                 }
                 self.go(Page::Main);
+                // B R17: Connect Later goes to the title on the first run, to Career Selection otherwise.
+                self.open_careers_next = !self.wizard.is_first();
+
             }
-            menu_profile::Event::None => {}
+            menu_profile::Event::Mods | menu_profile::Event::None => {}
         }
     }
 
     fn finish(&mut self) {
         let career = self.wizard.choices.clone();
-        // The first save is the economy lane's: the choices are only logged here.
-        self.log.push(career.save());
+        self.log.push(format!("new career: {career:?}"));
         // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
         // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
         // minute 600 (10:00, the career start, 2.3).
         let mut args = self.settings.play_args();
+        // The profile has no save yet, so play writes the career's first one (save.rs).
+        if let Some(p) = &self.wizard.created {
+            args.extend(["--profile".to_string(), p.dir.display().to_string(), "--econ".to_string()]);
+        }
+        // career hook (career_hook.rs, first-job.md 9.8): the desktop preset of the picked truck when the install has one.
+        if let Some((truck, preset)) = crate::career_hook::desktop_truck(&self.vfs, &career.truck) {
+            args.extend(["--truck".to_string(), truck, "--truck-preset".to_string(), preset]);
+        } else if !career.truck.is_empty() {
+            args.extend(["--truck".to_string(), career.truck.replacen('_', ".", 1)]);
+        }
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
             args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
+            // career hook (career_hook.rs, first-job.md 9.7): the screens after the first delivery.
+            args.extend(["--career".to_string(), career.hq_city.clone(), "--rules".to_string()]); // --rules: the fuel burnt and the game time scale (rules.md 1.3) for the clock and the results
+            if let Some(p) = self.wizard.created.as_ref().or(self.current.as_ref()) {
+                args.extend(["--career-profile".to_string(), p.dir.display().to_string()]);
+            }
         }
         self.career = Some(career);
         self.outcome = Some(Outcome::Drive(None, args));
@@ -397,6 +702,12 @@ impl FrontEnd {
 
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
+        if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
+        if std::mem::take(&mut self.open_careers_next) { self.open_careers(o, r); }
+        self.wizard.apply(&mut self.assets, o, r);
+        if let Some(c) = self.careers.as_mut() {
+            c.apply(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r);
+        }
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
         let hover = self.hit(at);
@@ -419,6 +730,15 @@ impl FrontEnd {
                 input.clicked = false;
             }
         }
+        if self.page == Page::Careers {
+            // A 3.6: the wheel over the row steps the page (down: next), with wrap.
+            let w = std::mem::take(&mut input.wheel);
+            if let Some(c) = self.careers.as_mut() {
+                for _ in 0..w.abs() {
+                    c.page_step(w.signum());
+                }
+            }
+        }
         if self.page == Page::Mods {
             let t = std::mem::take(&mut input.text);
             if let Some(m) = self.mods.as_mut() {
@@ -434,7 +754,11 @@ impl FrontEnd {
                 _ => 9001,
             };
             match (k, self.page) {
-                (KeyCode::Escape, Page::Main) => {}
+                (KeyCode::Escape, Page::Main) => {
+                    if self.returning.is_some() {
+                        self.returning_take(msgbox::CLOSE, o, r);
+                    }
+                }
                 (KeyCode::Escape, Page::Mods) => self.mods.as_mut().map_or((), |m| m.escape()),
                 (KeyCode::Backspace, Page::Mods) => self.mods.as_mut().map_or((), |m| m.backspace()),
                 (KeyCode::Escape, Page::Intro) => {
@@ -500,8 +824,21 @@ impl FrontEnd {
         }
         o.begin(window.0, window.1);
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
+        if !(self.page == Page::Wizard && self.wizard.solid()) {
+            self.background.draw(o, r, &self.vfs, window);
+        }
         if self.page == Page::Input
             && let Some(under) = self.controls.behind()
+        {
+            under.draw(o, &self.assets, fit, None, None);
+            o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
+        }
+        if self.page == Page::Main && self.returning.is_some() {
+            self.main.screen.draw(o, &self.assets, fit, None, None);
+            o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
+        }
+        if self.page == Page::Careers
+            && let Some(under) = self.careers.as_ref().and_then(|c| c.behind())
         {
             under.draw(o, &self.assets, fit, None, None);
             o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
@@ -568,6 +905,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::F12) {
+                    self.input.shot = true;
+                    return;
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     self.input.keys.push(k);
                 }
@@ -591,6 +932,7 @@ fn clear_frame(r: &mut Renderer) -> Result<()> {
 }
 
 /// `ots menu`.
+
 pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     if let Some(i) = args.iter().position(|a| a == "--inventory") {
         let out = args.get(i + 1).cloned();
@@ -604,8 +946,13 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
-    let profiles = take(&mut args, "--profiles").map(PathBuf::from);
+    let profiles = take(&mut args, "--profiles").map(PathBuf::from).or_else(default_profiles);
+    if let Some(p) = &profiles {
+        let _ = std::fs::create_dir_all(p);
+    }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
+    // Careers are kept in our own folder when none is named, never in the stock game's.
+    let profiles = profiles.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("profiles")));
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
@@ -641,6 +988,18 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
                 "wait" => {
                     std::thread::sleep(Duration::from_millis(id.parse().context("--do wait:MS")?));
                     fe.frame(&mut o, &mut r, window, &mut input);
+                    continue;
+                }
+                "px" => {
+                    // `px:X/Y` puts the cursor on a pixel; `px:X/Y/click` clicks there.
+                    let mut it = id.split('/');
+                    let mut n = || it.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                    input.cursor = [n(), n()];
+                    fe.frame(&mut o, &mut r, window, &mut input);
+                    if id.ends_with("/click") {
+                        input.clicked = true;
+                        fe.frame(&mut o, &mut r, window, &mut input);
+                    }
                     continue;
                 }
                 "face" => {
@@ -683,6 +1042,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         println!("ots menu: wrote {path}");
         return Ok(fe.outcome.unwrap_or(Outcome::Quit));
     }
+    if fe.current.is_none() && fe.profiles.is_some() {
+        // Stock with no profile opens the profile creation at once (first run: Escape asks to quit).
+        fe.new_career(false);
+    }
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut app = App { window: None, size, visible: !hidden, input: Input::default() };
     for _ in 0..200 {
@@ -709,6 +1072,16 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         }
         if let Some(out) = fe.outcome.take() {
             break out;
+        }
+        if std::mem::take(&mut app.input.shot) {
+            clear_frame(&mut r)?;
+            o.draw_on_frame(&mut r)?;
+            let rgba = r.read_rgba()?;
+            let dir = std::env::var_os("OTS_SHOT_DIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
+            let _ = std::fs::create_dir_all(&dir);
+            let name = format!("menu-{}.png", started.elapsed().as_millis());
+            crate::shot::write_png(&dir.join(&name), size.0, size.1, &rgba)?;
+            println!("ots menu: wrote {name}");
         }
         clear_frame(&mut r)?;
         if app.input.resized || !presenter.present_with(&r, Some(&mut o))? {
@@ -767,4 +1140,38 @@ pub fn inventory(c: &Common, out: Option<String>) -> Result<()> {
         None => print!("{text}"),
     }
     Ok(())
+}
+
+/// Our own profiles folder when `--profiles` is not given: `%LOCALAPPDATA%\OpenTruckSim\home\profiles`, never the
+/// player's Documents folder (the stock game's profiles are not touched).
+fn default_profiles() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("home").join("profiles"))
+}
+
+/// Input Wizard Apply (B R31): `g_trans`, `g_hshifter_layout` and `g_input_configured 1` into the profile the career
+/// belongs to (the chosen profile, or the one the New Career form just wrote). No profile at all is an error, never a silent skip.
+fn save_input(profile: Option<&Profile>, gearbox: u32, layout: &str) -> Result<(), String> {
+    let p = profile.ok_or("no profile to write the input settings to")?;
+    p.apply_input(gearbox, layout).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod input_save_tests {
+    use super::*;
+
+    #[test]
+    fn apply_writes_the_configured_flag_once() {
+        let root = std::env::temp_dir().join(format!("ots-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let new = wts_save::profile::NewProfile { name: "Tester".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() };
+        let p = Profile::create(&root, &new, 1_700_000_000).unwrap();
+        assert!(!p.input_configured());
+        assert!(save_input(None, 0, "splitter").is_err());
+        save_input(Some(&p), 0, "splitter").unwrap();
+        assert!(p.input_configured());
+        let text = std::fs::read_to_string(p.dir.join("config_local.cfg")).unwrap();
+        assert_eq!(text.matches("g_input_configured").count(), 1);
+        assert!(text.contains("uset g_trans \"0\"") && text.contains("uset g_hshifter_layout \"splitter\""));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1,0 +1,91 @@
+//! Repair insurance (specs `economy.md` 8.3, 8.3a, `damage-effects.md` 9.3, 9.5, 9.6; checks 13 to 15 measured
+//! 2026-12-08). The numbers are the stock `bank_data.sii` insurance block as the spec states them.
+
+const FIXED_BASE: i64 = 1000;
+const FIXED_MIN: i64 = 200;
+const FIXED_MAX: i64 = 10000;
+const FIXED_INC: f32 = 500.0;
+const FIXED_DEC: i64 = 100;
+const RATIO_BASE: f32 = 0.1;
+const RATIO_MIN: f32 = 0.02;
+const RATIO_MAX: f32 = 1.0;
+const RATIO_INC: f32 = 0.05;
+const RATIO_DEC: f32 = 0.01;
+
+/// The bank's coinsurance state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coinsurance {
+    pub fixed: i64,
+    pub ratio: f32,
+    /// Raw damage of today's hits on the truck body (trailer hits never count).
+    pub accident_severity: f32,
+}
+
+impl Default for Coinsurance {
+    fn default() -> Self {
+        Coinsurance { fixed: FIXED_BASE, ratio: RATIO_BASE, accident_severity: 0.0 }
+    }
+}
+
+impl Coinsurance {
+    /// `count` game midnights crossed since the last update: the first applies the day's severity and clears it,
+    /// every boundary without severity eases the insurance.
+    pub fn midnights(&mut self, count: u32) {
+        for _ in 0..count {
+            let s = std::mem::take(&mut self.accident_severity);
+            if s > 0.0 {
+                self.fixed += (FIXED_INC * s) as i64;
+                self.ratio += s * RATIO_INC;
+            } else {
+                self.fixed -= FIXED_DEC;
+                self.ratio -= RATIO_DEC;
+            }
+            self.fixed = self.fixed.clamp(FIXED_MIN, FIXED_MAX);
+            self.ratio = self.ratio.clamp(RATIO_MIN, RATIO_MAX);
+        }
+    }
+
+    /// What the player pays for one confirmed repair of `cost`: the truck and trailer rows are added first and
+    /// the rule applies once to the sum. There is no balance check, so it can take the account below zero.
+    /// Stock writes no autosave after it (measured; `damage-effects.md` 5.2 step 5 says it does).
+    pub fn pays(&self, cost: i64) -> i64 {
+        let pct = (self.ratio * 100.0) as i32;
+        let k = pct as f32 * 0.01;
+        let part = (k * cost as f32) as i64;
+        cost.min(self.fixed.max(part))
+    }
+}
+
+/// The price of a total restoration of one vehicle (`damage-effects.md` 9.5): not insured.
+pub fn restoration_price(accessory_prices: &[f32]) -> i64 {
+    accessory_prices.iter().map(|p| (p * 1.1) as i64 + 1000).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_midnight_after_hits_raises_the_insurance() {
+        // Measured check 13: severity 0.4 takes 1000 / 0.10 to 1200 / 0.12 and clears it.
+        let mut c = Coinsurance { accident_severity: 0.4, ..Default::default() };
+        c.midnights(1);
+        assert_eq!((c.fixed, c.accident_severity), (1200, 0.0));
+        assert!((c.ratio - 0.12).abs() < 1e-6);
+        // A quiet day eases it by 100 and 0.01.
+        c.midnights(1);
+        assert_eq!(c.fixed, 1100);
+        assert!((c.ratio - 0.11).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_floor_applies_once_per_confirm() {
+        // Measured check 14 (fixed 1200, ratio 0.12): engine 3795 and chassis 1173.
+        let c = Coinsurance { fixed: 1200, ratio: 0.12, accident_severity: 0.0 };
+        assert_eq!(c.pays(3795 + 1173), 1200);
+        assert_eq!((c.pays(3795), c.pays(1173)), (1200, 1173));
+        let new = Coinsurance::default();
+        assert_eq!((new.pays(600 + 600), new.pays(600) + new.pays(600)), (1000, 1200));
+        assert_eq!((new.pays(600), new.pays(5000), new.pays(20000), new.pays(30000)), (600, 1000, 1999, 2999));
+    }
+}

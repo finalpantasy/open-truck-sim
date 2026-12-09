@@ -9,13 +9,12 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use wts_freight::route::Line;
+use wts_nav::gps::shown as gps_shown;
 use wts_render::overlay::{LineView, Overlay, TextBuf};
 
-/// The route's color until the game's own is read: `navigation_color` of `/def/map_data.sii`
-/// (`0xFF0C0CCF`, alpha blue green red: the red line of the game's GPS). The orange-yellow
-/// 255 188 32 used here before is the file's `road_discovered_color`: the stock frame it was
-/// measured on has no route, only the road the truck had driven.
-pub const COLOR: [u8; 4] = [207, 12, 12, 255];
+/// hud-complete.md 4.7: the active route's colour, `map_data` field `navigation_current_color`, code default
+/// `FF0C42DF` (ABGR, so #DF420C), which the stock `/def/map_data.sii` does not set. Measured #DE430B to #E0430C.
+pub const COLOR: [u8; 4] = [0xDF, 0x42, 0x0C, 255];
 static NAVIGATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::from_le_bytes(COLOR));
 
 /// Sets the route's color from the game's map data (`map.rs`, `MapStyle`).
@@ -38,8 +37,8 @@ struct Shown {
     row: TextBuf<64>,
     /// False once the truck has parked: the lanes behind it are no longer the way, only the mark stays.
     show_line: bool,
-    /// Time left on the game clock (hours), what is left of the way (in `unit`) and its unit: the arrival strip.
-    left: (f64, f64, &'static str),
+    /// Seconds left on the game clock, game metres left and miles (else km): the arrival strip (gps-complete.md 8.2).
+    left: (f64, f64, bool),
     /// The destination's place on the map (x, z).
     target: [f64; 2],
 }
@@ -60,7 +59,7 @@ pub fn set_count() -> u64 {
 pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
     SET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut g) = SHOWN.lock() {
-        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true, left: (0.0, 0.0, "mi") });
+        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true, left: (0.0, 0.0, true) });
     }
 }
 
@@ -74,32 +73,23 @@ pub fn hide_line() {
 }
 
 /// This frame's progress: the segment the truck is on and the row's text parts.
-/// `hours` is the time left on the game's clock, `distance` what is left in `unit`.
-pub fn progress(segment: usize, hours: f64, distance: f64, unit: &str, name: &str) {
+/// `seconds` is the time left on the game's clock, `metres` what is left in game metres; rounded as the strip
+/// rounds them (gps-complete.md 8.3: minutes half up; km half up, then miles truncated).
+pub fn progress(segment: usize, seconds: f64, metres: f64, miles: bool, name: &str) {
     if let Ok(mut g) = SHOWN.lock()
         && let Some(s) = g.as_mut()
     {
         s.segment = segment;
-        s.left = (hours, distance, if unit == "km" { "km" } else { "mi" });
+        s.left = (seconds, metres, miles);
         s.row.clear();
-        let minutes = (hours * 60.0).round().max(0.0) as u64;
-        let _ = write!(s.row, " {}h {:02}min   {distance:.1} {unit}   {name}", minutes / 60, minutes % 60);
+        let minutes = gps_shown::minutes(seconds);
+        let _ = write!(s.row, " {}h {:02}min   {} {}   {name}", minutes / 60, minutes % 60, gps_shown::strip_distance(metres, miles), unit(miles));
     }
 }
 
-/// The advisor row's text, when a route is up.
-pub fn row(out: &mut TextBuf<64>) -> bool {
-    match SHOWN.lock() {
-        Ok(g) => match g.as_ref() {
-            Some(s) => {
-                out.clear();
-                let _ = out.write_str(s.row.as_str());
-                true
-            }
-            None => false,
-        },
-        Err(_) => false,
-    }
+/// The strip's unit word.
+pub fn unit(miles: bool) -> &'static str {
+    if miles { "mi" } else { "km" }
 }
 
 /// The shown route for another painter (the cab GPS screen, gps.rs): its points, the segment
@@ -233,7 +223,7 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
             }
             let ends = (last, q);
             last = q;
-            if view.depth(ends.0) > FAR && view.depth(ends.1) > FAR {
+            if view.depth(ends.0) > FAR.min(view.far) && view.depth(ends.1) > FAR.min(view.far) {
                 continue;
             }
             let Some((a, b)) = view.in_front(ends.0, ends.1) else { continue };
@@ -315,6 +305,8 @@ mod tests {
 pub struct JobCard {
     /// The cargo's token, which names its icon `/material/ui/cargo_icons/<token>.mat`.
     pub cargo: String,
+    /// The cargo definition's own name; empty shows the token made readable.
+    pub name: String,
     pub mass_kg: f32,
     pub pay: f64,
     pub city: String,
@@ -344,8 +336,8 @@ pub fn job() -> Option<JobCard> {
     JOB.lock().ok().and_then(|g| g.clone())
 }
 
-/// Time left, distance left and its unit on the shown route: the arrival strip's numbers.
-pub fn eta() -> Option<(f64, f64, &'static str)> {
+/// Seconds left, game metres left and miles (else km) on the shown route: the arrival strip's numbers.
+pub fn eta() -> Option<(f64, f64, bool)> {
     SHOWN.lock().ok().and_then(|g| g.as_ref().map(|s| s.left))
 }
 

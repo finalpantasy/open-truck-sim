@@ -323,6 +323,8 @@ pub struct Sim {
     rule_state: Vec<(f32, [u8; 9])>,
     /// Per density rule: its vehicle type's number (count limits are per type, part A 3.4) and that type in the mix.
     rule_types: Vec<u16>,
+    /// Rule mask per vehicle type (bit r for rule r), for the area-over-lane replacement.
+    type_masks: Vec<u32>,
     rule_mix: Vec<Option<u16>>,
     /// Stock vehicle choice (mix.rs); without it the pool slot's model is the vehicle.
     mix: Option<Arc<crate::mix::Mix>>,
@@ -461,7 +463,7 @@ impl Sim {
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), rule_state: Vec::new(), rule_types: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), rule_state: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -534,6 +536,7 @@ impl Sim {
                 names.len() as u16 - 1
             }
         }).collect();
+        self.type_masks = (0..names.len()).map(|t| self.rule_types.iter().enumerate().filter(|&(_, &v)| usize::from(v) == t).fold(0u32, |m, (r, _)| m | 1 << r)).collect();
         self.type_spawns = names;
         self.rule_mix = density.rules.iter().map(|r| self.mix.as_ref().and_then(|m| m.type_index(&r.vtype))).collect();
         self.density = (!density.is_empty()).then_some(density);
@@ -615,7 +618,7 @@ impl Sim {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
                     let area = if self.density.is_some() { self.area_cover([x0 + f64::from(first[0]), z0 + f64::from(first[2])]).0 } else { 0 };
-                    self.cand_rules.push(lane | area);
+                    self.cand_rules.push(crate::density::merge_rules(lane, area, &self.type_masks));
                 }
             }
         }
@@ -683,6 +686,8 @@ impl Sim {
                 }
                 if self.rule_state[r].1[group] > 0 && self.spawn_in_group(player, bit, r, rule, group as u8) {
                     self.rule_state[r].1[group] -= 1;
+                    // One vehicle per expiry; lower groups only when this one's points all fail (Answers A6).
+                    break;
                 }
             }
         }
@@ -1121,6 +1126,24 @@ impl Sim {
     /// Diagnostic dump (CLI `--queued`, outside the frame loop) for every vehicle
     /// within 40 m of the player or queued behind it, showing exact clearances
     /// and which obstacle rule triggers.
+    /// One line per density rule now: name, type, f and n at the current hour, the count limit, live vehicles of
+    /// its type, the timer, and how many spawn points carry it. For side-by-side checks with stock's rule objects.
+    pub fn rule_report(&self) -> Vec<String> {
+        let Some(density) = self.density.as_ref() else { return Vec::new() };
+        let global = global_limit(G_TRAFFIC).min(self.kinds.len());
+        density
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(r, rule)| {
+                let (f, n) = rule.at(self.hour);
+                let points = self.cand_rules.iter().filter(|m| *m & (1u32 << r) != 0).count();
+                let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
+                format!("{:<16} {:<14} f {:.3} n {:5.2} limit {:2} live {:2} timer {:6.2} points {points}", rule.name, rule.vtype, f, n, count_limit(n, G_TRAFFIC, f32::INFINITY, global), live, self.rule_state[r].0)
+            })
+            .collect()
+    }
+
     pub fn diagnose_near_player(&self, player: &Player) -> Vec<String> {
         let g = &*self.graph;
         let parts = &player.parts[..player.count as usize];
@@ -1297,7 +1320,7 @@ mod tests {
     fn more_kinds_than_pool_slots_never_index_past_the_pool() {
         // One straight 1 km main-network road lane through the player's spot.
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
-        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }], points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]], edges: vec![edge], ..Graph::default() };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
         let car = Kind::sized(2.3, 2.3, 1.0, false);
         let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; MAX_VEHICLES + 8], MAX_VEHICLES, None);
         let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };

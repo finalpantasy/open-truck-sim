@@ -83,6 +83,8 @@ pub struct JobInfo {
     pub source_company: String,
     pub target_company: String,
     pub planned_km: u32,
+    /// The last game minute the delivery is on time; 0 when the save has none.
+    pub time_upper_limit: u32,
     pub cargo_mass_kg: f32,
     pub target: Placement,
 }
@@ -483,6 +485,7 @@ impl GameSave {
                     source_company: self.text(j, "source_company")?,
                     target_company: self.text(j, "target_company")?,
                     planned_km: self.int(j, "planned_distance_km")? as u32,
+                    time_upper_limit: self.int(j, "time_upper_limit").unwrap_or(0).max(0) as u32,
                     cargo_mass_kg: mass,
                     target: self.place(j, "target_placement")?,
                 })
@@ -700,6 +703,47 @@ impl GameSave {
         }
         self.set(job, "last_reported_fuel", Value::F32(now.to_bits()))?;
         Ok(true)
+    }
+
+    /// Sets `bits` in `player.flags`, keeping the others (firstjob-complete C 2.4: bit 2 at the intro end, 3 at the
+    /// first results Continue, 5 at the garage intro end, 6 at the after-intro event). Left as is without the field.
+    pub fn or_player_flags(&mut self, bits: u32) -> Result<(), Error> {
+        let player = self.first("player")?;
+        if !self.has(player, "flags") {
+            return Ok(());
+        }
+        let f = self.int(player, "flags")? | i64::from(bits);
+        let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+        self.set(player, "flags", nv)
+    }
+
+    /// The `player.flags` value; `None` without the field.
+    pub fn player_flags(&self) -> Option<i64> {
+        let player = self.first("player").ok()?;
+        self.has(player, "flags").then(|| self.int(player, "flags").ok()).flatten()
+    }
+
+    /// D R4, D-07: the sum of every `count_per_dock` entry of every unit that has the field (the
+    /// `generic`, `undamaged` and `clean` transport counters of `game_progress`). 0 on a new career.
+    pub fn transports_total(&self) -> u64 {
+        let mut sum = 0u64;
+        for b in &self.doc.blocks {
+            let Block::Unit(u) = b else { continue };
+            let Some(i) = self.field_index(u.struct_id, "count_per_dock") else { continue };
+            sum += match &u.values[i] {
+                Value::U32Arr(a) => a.iter().map(|&x| u64::from(x)).sum(),
+                Value::I32Arr(a) => a.iter().map(|&x| x.max(0) as u64).sum(),
+                Value::U16Arr(a) => a.iter().map(|&x| u64::from(x)).sum(),
+                Value::U32(x) => u64::from(*x),
+                _ => 0,
+            };
+        }
+        sum
+    }
+
+    /// D R4: `player.flags` bit 3 (first job done) is clear. A save with no flags field counts as clear.
+    pub fn first_job_open(&self) -> bool {
+        self.player_flags().is_none_or(|f| f & 8 == 0)
     }
 
     /// Sets `economy.stored_camera_mode`, the live camera when the save is written (save-delivery.md

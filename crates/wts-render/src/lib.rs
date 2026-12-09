@@ -69,12 +69,12 @@ use crate::ctx::{Buf, Ctx, Img, Wants};
 use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
-pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
+pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TEX_READY_CAP, TextureSource, TextureStats};
 pub use crate::gpu_types::MAX_MIRRORS;
 pub use crate::mirrors::{MirrorStats, MirrorView};
 pub use crate::occlusion::{HiddenReport, Tally};
 pub use crate::timing::{BAND_EDGES_M, BandClass, BindCounts, MeasureBand, PassTimes};
-pub use crate::view::{CASCADE_FAR, ViewDistance, ViewParams};
+pub use crate::view::{CASCADE_FAR, CASCADE_FAR_CLOSE, ViewDistance, ViewParams};
 pub use wts_stream::{SectorId, WorldPos};
 
 macro_rules! spv {
@@ -108,6 +108,14 @@ const BUCKETS: u64 = (CAMERA_BUCKETS + CASCADES) as u64;
 const SHADOW_RES: u32 = 2048;
 /// Half depth of the shadow boxes along the sun direction, metres.
 const SHADOW_DEPTH: f32 = 1500.0;
+/// The far shadow view (render-frame spec section 3): 100 to 2000 m in one 4096 map, the right half of
+/// the atlas. It is view 4 when sampling and is drawn through the last cascade's command bucket.
+const FAR_VIEW: usize = 4;
+const FAR_RES: u32 = 4096;
+const FAR_RANGE: [f32; 2] = [100.0, 2000.0];
+const FAR_DEPTH: f32 = 2500.0;
+/// Bit of `cascade_mask` set when the last cascade bucket draws the far view this frame.
+const FAR_BIT: u32 = 1 << 4;
 /// Timestamps: frame start, after uploads + cull, after shadows, after opaque + cut-out + sky, after blend.
 const STAMPS: u32 = 6;
 
@@ -292,6 +300,11 @@ struct TexEntry {
     seq: u64,
     /// A replacement image with another first mip, being uploaded: image, first level, bytes.
     pending: Option<(Img, u32, u64)>,
+    /// For a texture the [`shared::TextureSource`] can load again: the same texture without its
+    /// pixels. After each upload `tex` becomes this, so the CPU holds no copy of resident mips.
+    shell: Option<Arc<CookedTexture>>,
+    /// A load from the source is under way; its mips go up from this first level.
+    want: Option<u32>,
 }
 
 struct Chunk {
@@ -348,6 +361,8 @@ struct Casc {
     sz: f64,
     r: f32,
     texel: f32,
+    /// Half depth along the sun direction, metres.
+    depth: f32,
 }
 
 pub struct Renderer {
@@ -428,6 +443,9 @@ pub struct Renderer {
     /// Mip levels dropped everywhere to stay inside the texture budget.
     tex_bias: u32,
     tex_restreams: u64,
+    /// Where dropped texture pixels are read again, and its finished loads.
+    tex_source: Option<Arc<dyn shared::TextureSource>>,
+    tex_ready: Vec<(u64, Arc<CookedTexture>)>,
 
     meshes: Vec<Option<MeshEntry>>,
     mesh_free: Vec<u32>,
@@ -473,7 +491,9 @@ pub struct Renderer {
     compact: compact::Compact,
 
     frame_no: u64,
-    casc: [Casc; CASCADES as usize],
+    casc: [Casc; CASCADES as usize + 1],
+    /// The alternate (close) split table is in use (render-frame spec 3.1).
+    close_splits: bool,
     casc_valid: u32,
     stats: FrameStats,
     stat_frames: u64,
@@ -657,7 +677,7 @@ impl Renderer {
             &vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(DEPTH)
-                .extent(vk::Extent3D { width: SHADOW_RES * 2, height: SHADOW_RES * 2, depth: 1 })
+                .extent(vk::Extent3D { width: SHADOW_RES * 2 + FAR_RES, height: SHADOW_RES * 2, depth: 1 })
                 .mip_levels(1)
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
@@ -786,6 +806,8 @@ impl Renderer {
             tex_swaps: Vec::with_capacity(256),
             tex_bias: 0,
             tex_restreams: 0,
+            tex_source: None,
+            tex_ready: Vec::with_capacity(shared::TEX_READY_CAP),
             meshes: Vec::with_capacity(1 << 16),
             mesh_free: Vec::with_capacity(1 << 16),
             mesh_ids: HashMap::with_capacity(1 << 16),
@@ -816,7 +838,8 @@ impl Renderer {
             deferred: Vec::new(),
             compact,
             frame_no: 0,
-            casc: [Casc::default(); CASCADES as usize],
+            casc: [Casc::default(); CASCADES as usize + 1],
+            close_splits: false,
             casc_valid: 0,
             stats: FrameStats::default(),
             stat_frames: 0,
@@ -1385,7 +1408,9 @@ impl Renderer {
         self.tex_write_descriptor(slot, img.view);
         let full: u64 = t.mips.iter().map(|m| m.len() as u64).sum();
         let bytes = shared::mip_bytes(t, first);
-        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone(), key, full, base: first, max_base, pinned: base.is_none(), dist: f32::INFINITY, seq: self.next_seq, pending: None });
+        // Streamed textures the source can read again drop their pixels once uploaded (pinned whole-scene ones are keyed by address).
+        let shell = (base.is_some() && self.tex_source.as_ref().is_some_and(|s| s.has(key))).then(|| shared::shell_of(t));
+        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone(), key, full, base: first, max_base, pinned: base.is_none(), dist: f32::INFINITY, seq: self.next_seq, pending: None, shell, want: None });
         self.tex_ids.insert(key, slot);
         self.tex_bytes += bytes;
         let image = self.tex[slot as usize].as_ref().unwrap().img.image;
@@ -2041,7 +2066,23 @@ impl Renderer {
                         }
                     }
                 }
-                JobKind::Tex { slot, swap: true, .. } => self.tex_swaps.push(slot),
+                JobKind::Tex { slot, swap, tex, .. } => {
+                    if swap {
+                        self.tex_swaps.push(slot);
+                    }
+                    // Copied into the staging buffer: a texture the source can load again keeps no pixels.
+                    if let Some(e) = self.tex[slot as usize].as_mut()
+                        && let Some(shell) = &e.shell
+                    {
+                        let old = std::mem::replace(&mut e.tex, shell.clone());
+                        if self.config.defer_drops {
+                            self.garbage.push(Garbage::Texture(old));
+                        }
+                    }
+                    if self.config.defer_drops {
+                        self.garbage.push(Garbage::Texture(tex));
+                    }
+                }
                 _ => {}
             }
         }
@@ -2242,7 +2283,7 @@ impl Renderer {
                 .load_op(if self.shadow_ready { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR })
                 .store_op(vk::AttachmentStoreOp::STORE)
                 .clear_value(clear_depth);
-            let atlas = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: SHADOW_RES * 2, height: SHADOW_RES * 2 } };
+            let atlas = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: SHADOW_RES * 2 + FAR_RES, height: SHADOW_RES * 2 } };
             d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(atlas).layer_count(1).depth_attachment(&shadow_att));
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.layout, 0, &[self.set], &[]);
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.shadow);
@@ -2256,9 +2297,10 @@ impl Renderer {
                 if cascade_mask >> k & 1 == 0 {
                     continue;
                 }
-                let (x, y) = ((k & 1) * SHADOW_RES, (k >> 1) * SHADOW_RES);
-                let rect = vk::Rect2D { offset: vk::Offset2D { x: x as i32, y: y as i32 }, extent: vk::Extent2D { width: SHADOW_RES, height: SHADOW_RES } };
-                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: x as f32, y: y as f32, width: SHADOW_RES as f32, height: SHADOW_RES as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                // The last bucket draws the far view into the atlas's right half when FAR_BIT is set.
+                let (x, y, side) = if k == CASCADES - 1 && cascade_mask & FAR_BIT != 0 { (SHADOW_RES * 2, 0, FAR_RES) } else { ((k & 1) * SHADOW_RES, (k >> 1) * SHADOW_RES, SHADOW_RES) };
+                let rect = vk::Rect2D { offset: vk::Offset2D { x: x as i32, y: y as i32 }, extent: vk::Extent2D { width: side, height: side } };
+                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: x as f32, y: y as f32, width: side as f32, height: side as f32, min_depth: 0.0, max_depth: 1.0 }]);
                 d.cmd_set_scissor(cb, 0, &[rect]);
                 if self.shadow_ready {
                     let att = [vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH).clear_value(clear_depth)];
@@ -2498,7 +2540,7 @@ impl Renderer {
             horizon: [day.fog_sun[0], day.fog_sun[1], day.fog_sun[2], day.fog_curve[1]],
             zenith: [day.fog_curve[2], day.fog_curve[3], 0.0, 0.0],
             params: [proj_scale, self.opts.lod_pixels * ss, f32::from_bits(self.arenas[A_DRAW].ranges.high_water()), f32::from_bits(self.arenas[A_DRAW].ranges.cap().max(1))],
-            flags: [u32::from(self.mesh), debug_view() | (ab() & 1) << 16, self.cascade_count(), cascade_mask],
+            flags: [u32::from(self.mesh), debug_view() | (ab() & 1) << 16, if self.cascade_count() > 0 { CASCADES } else { 0 }, cascade_mask],
             shadow_vp,
             shadow_info,
             sun_color: [day.sun_color[0], day.sun_color[1], day.sun_color[2], self.exposure_used],
@@ -2697,6 +2739,13 @@ impl Renderer {
         cascade_override().unwrap_or(self.view.cascades).min(CASCADES)
     }
 
+    /// The far shadow view is the view step's (high and ultra: it replaces the old 900 m fourth
+    /// cascade). On medium it cost 0.4 to 1.5 ms of GPU on the Barstow drive (shared GPU, 2026-12-08),
+    /// so medium and lower stop at the last cascade (200 m on medium).
+    fn far_shadow_on(&self) -> bool {
+        far_shadow_override().unwrap_or(self.view.far_shadow)
+    }
+
     fn light_axes(&self) -> (DVec3, DVec3, DVec3) {
         let l = self.sun;
         let right = Vec3::Y.cross(l).normalize();
@@ -2724,35 +2773,83 @@ impl Renderer {
         let half = (cam.fov_y.to_radians() * 0.5).tan();
         // Squared tangent of the angle from the view axis to a frustum corner.
         let t2 = half * half * (1.0 + aspect * aspect);
+        let near_n = self.cascade_count() as usize;
+        if near_n == 0 {
+            return 0;
+        }
+        let splits = if self.close_splits { CASCADE_FAR_CLOSE } else { CASCADE_FAR };
+        // A box fitted to the bounding sphere of the frustum slice near..far, its centre snapped to
+        // whole texels in the sun plane.
+        let fit = |near: f32, far: f32, res: u32, depth: f32| {
+            let c = (0.5 * (near + far) * (1.0 + t2)).min(far);
+            let r = ((far - c) * (far - c) + far * far * t2).sqrt().ceil();
+            let texel = f64::from(2.0 * r / res as f32);
+            let centre = rel + fwd * f64::from(c);
+            Casc { anchor, sx: (centre.dot(right) / texel).round() * texel, sy: (centre.dot(up) / texel).round() * texel, sz: centre.dot(l), r, texel: texel as f32, depth }
+        };
+        let was = self.casc_valid;
+        let valid = |k: usize| was >> k & 1 != 0;
+        let odd = self.frame_no % 2 == 1;
+        // The last cascade's bucket is shared with the far view when all four cascades are in use:
+        // on its turns it alternates between the two. Either way the far view is redrawn every fourth
+        // frame: it holds static distant casters (spec 1.4: only views 0 to 3 draw dynamic ones).
+        let last = CASCADES as usize - 1;
+        let far_due = if !self.far_shadow_on() {
+            false
+        } else if near_n <= last {
+            !valid(FAR_VIEW) || !stagger || self.frame_no % 4 == 1
+        } else if !valid(last) {
+            false
+        } else if !valid(FAR_VIEW) {
+            true
+        } else if stagger {
+            odd && (self.frame_no / 2) % 2 == 0
+        } else {
+            odd
+        };
         let mut mask = 0;
-        for k in 0..self.cascade_count() as usize {
-            let due = k < 2 || !stagger || self.casc_valid >> k & 1 == 0 || (self.frame_no + k as u64) % 2 == 0;
+        for k in 0..near_n {
+            let due = if k == last { !far_due && (!stagger || odd || !valid(k)) } else { k < 2 || !stagger || !valid(k) || (self.frame_no + k as u64) % 2 == 0 };
             if !due {
                 continue;
             }
-            let near = if k == 0 { cam.near } else { CASCADE_FAR[k - 1] };
-            let far = CASCADE_FAR[k];
-            let c = (0.5 * (near + far) * (1.0 + t2)).min(far);
-            let r = ((far - c) * (far - c) + far * far * t2).sqrt().ceil();
-            let texel = f64::from(2.0 * r / SHADOW_RES as f32);
-            let centre = rel + fwd * f64::from(c);
-            self.casc[k] = Casc { anchor, sx: (centre.dot(right) / texel).floor() * texel, sy: (centre.dot(up) / texel).floor() * texel, sz: centre.dot(l), r, texel: texel as f32 };
+            let near = if k == 0 { cam.near } else { splits[k - 1] };
+            self.casc[k] = fit(near, splits[k], SHADOW_RES, SHADOW_DEPTH);
             self.casc_valid |= 1 << k;
             mask |= 1 << k;
+        }
+        if far_due {
+            self.casc[FAR_VIEW] = fit(FAR_RANGE[0], FAR_RANGE[1], FAR_RES, FAR_DEPTH);
+            self.casc_valid |= 1 << FAR_VIEW;
+            mask |= 1 << last | FAR_BIT;
         }
         mask
     }
 
-    /// Camera-relative shadow matrices for the cascades as they were last drawn.
-    fn cascade_matrices(&self, cam: &Camera) -> ([[[f32; 4]; 4]; CASCADES as usize], [[f32; 4]; CASCADES as usize]) {
+    /// Uses the alternate split table, 0-2, 2-27, 27-100 and 100-200 m, for close camera views
+    /// (render-frame spec 3.1). Which camera types take it is still open (re-questions Q-light).
+    pub fn set_close_shadow_splits(&mut self, on: bool) {
+        if self.close_splits != on {
+            self.close_splits = on;
+            self.casc_valid &= 1 << FAR_VIEW;
+        }
+    }
+
+    /// Camera-relative shadow matrices for the cascades and the far view as they were last drawn
+    /// (sampling), with the matrix each command bucket draws with this frame (`draw`: view index per
+    /// bucket). Info: x 1 / radius, y texel metres; the far view's z is the cascade count and w is 1
+    /// once it has been drawn.
+    fn cascade_matrices(&self, cam: &Camera) -> ([[[f32; 4]; 4]; CASCADES as usize + 1], [[f32; 4]; CASCADES as usize + 1]) {
         let l = self.sun;
         let right = Vec3::Y.cross(l).normalize();
         let up = l.cross(right);
         let (right64, up64, l64) = self.light_axes();
         let pos = DVec3::from_array(cam.position);
-        let mut vps = [[[0.0f32; 4]; 4]; CASCADES as usize];
-        let mut info = [[0.0f32; 4]; CASCADES as usize];
-        for k in 0..self.cascade_count() as usize {
+        let mut vps = [[[0.0f32; 4]; 4]; CASCADES as usize + 1];
+        let mut info = [[0.0f32; 4]; CASCADES as usize + 1];
+        let near_n = self.cascade_count() as usize;
+        let views = (0..near_n).chain((near_n > 0 && self.far_shadow_on()).then_some(FAR_VIEW));
+        for k in views {
             let c = &self.casc[k];
             if self.casc_valid >> k & 1 == 0 {
                 continue;
@@ -2761,11 +2858,13 @@ impl Renderer {
             let r = c.r;
             let tx = ((rel.dot(right64) - c.sx) / f64::from(r)) as f32;
             let ty = ((rel.dot(up64) - c.sy) / f64::from(r)) as f32;
-            let tz = 0.5 + ((rel.dot(l64) - c.sz) / f64::from(2.0 * SHADOW_DEPTH)) as f32;
-            let (xr, yr, zr) = (right / r, up / r, l / (2.0 * SHADOW_DEPTH));
+            let tz = 0.5 + ((rel.dot(l64) - c.sz) / f64::from(2.0 * c.depth)) as f32;
+            let (xr, yr, zr) = (right / r, up / r, l / (2.0 * c.depth));
             vps[k] = [[xr.x, yr.x, zr.x, 0.0], [xr.y, yr.y, zr.y, 0.0], [xr.z, yr.z, zr.z, 0.0], [tx, ty, tz, 1.0]];
             info[k] = [1.0 / r, c.texel, 0.0, 0.0];
         }
+        info[FAR_VIEW][2] = near_n as f32;
+        info[FAR_VIEW][3] = f32::from(u8::from(near_n > 0 && self.far_shadow_on() && self.casc_valid >> FAR_VIEW & 1 != 0));
         (vps, info)
     }
 
@@ -3127,6 +3226,12 @@ fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {
 const DEFAULT_PREPASS: bool = false;
 
 /// Env `WTS_CASCADES` (0 turns sun shadows off), read once. Overrides the view step.
+/// Env `WTS_FAR_SHADOW=0/1` forces the far shadow view (spec 1.4 view 4) off or on.
+fn far_shadow_override() -> Option<bool> {
+    static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_FAR_SHADOW").ok().map(|v| v.trim() != "0"))
+}
+
 fn cascade_override() -> Option<u32> {
     static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("WTS_CASCADES").ok().and_then(|v| v.parse().ok()))

@@ -180,6 +180,19 @@ pub fn pick_lane(p: [f32; 3], n: u8, r: f32, r2: f32) -> u8 {
     if n == 3 { 2 } else { 2 + ((r2 * f32::from(n - 2)) as u8).min(n - 3) }
 }
 
+/// The rules of one spawn lane (traffic.md Answers 2026-12-08, A2): for each vehicle type that has an
+/// area rule inside a covering Traffic Area, every lane rule of that type is dropped and the area rules of the
+/// type stand alone. Lane rules of other types stay. `type_masks[t]` is the rule mask of vehicle type `t`.
+pub fn merge_rules(lane: u32, area: u32, type_masks: &[u32]) -> u32 {
+    let mut keep = lane;
+    for &t in type_masks {
+        if area & t != 0 {
+            keep &= !t;
+        }
+    }
+    keep | area
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +223,15 @@ mod tests {
         assert_eq!(speed_factor(5.556), 1.0);
         assert!((speed_factor(15.278) - 1.5).abs() < 1e-3);
         assert_eq!(speed_factor(100.0), 4.0);
+    }
+
+    #[test]
+    fn area_rule_of_a_type_replaces_the_lane_rules_of_that_type() {
+        // Rules: 0 s_car_h (lane), 1 s_truck_h (lane), 2 s_car_u (area), 3 s_medical_u (area).
+        let types = [0b0101, 0b0010, 0b1000];
+        assert_eq!(merge_rules(0b0011, 0b1100, &types), 0b1110, "s_car_h dropped, s_truck_h kept");
+        assert_eq!(merge_rules(0b0011, 0, &types), 0b0011, "outside every area: lane rules only");
+        assert_eq!(merge_rules(0b0011, 0b1000, &types), 0b1011, "an area with no car rule leaves s_car_h");
     }
 
     #[test]

@@ -63,3 +63,13 @@ Not done yet: money, the stock trailer model and the stock job are read but `ots
 them (no money state; the trailer is always the stock dry van; the job is not mapped to a
 `wts-freight` offer). The stock truck starts parked with the engine off; `ots` starts it idling
 in D because it has no ignition step. Autosaves on stock's schedule are not written.
+
+## A new career from `ots menu`
+
+The new profile has no save. `ots play --profile DIR --econ` then starts from the install's initial save
+(money, locked screens) and writes `save/autosave` on its first frame (`wts-save/src/first.rs`), so delivery,
+the drive timer, F6 and quit write into it as for a stock save, and Continue loads it. Without `--profiles`,
+`ots menu` keeps careers in `%LOCALAPPDATA%\OpenTruckSim\profiles`.
+
+Not in these saves: company offers, drivers and events (stock loading one is unchecked), and a job taken
+after the first delivery. `ots` has no paid services yet, so their autosaves have nothing to fire on.

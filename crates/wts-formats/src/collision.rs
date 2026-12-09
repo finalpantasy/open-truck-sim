@@ -26,6 +26,8 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::vfs::Vfs;
 
 const VERSION: usize = 6;
+/// The shape record's type word for a capsule (1 box, 2 sphere, 3 cylinder, 7 capsule, 8 convex piece).
+const CAPSULE: usize = 7;
 
 /// The form of one shape.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +37,9 @@ pub enum Form {
     Sphere { radius: f32 },
     /// Axis along the shape's own Z, `depth` long, centred.
     Cylinder { radius: f32, depth: f32 },
+    /// Axis along the shape's own Z: a cylinder `depth` long with a half sphere of `radius` on each end
+    /// (type word 7; the record has the cylinder's size, so only the type word tells them apart).
+    Capsule { radius: f32, depth: f32 },
     /// Convex piece `piece` of the file.
     Convex { piece: usize },
 }
@@ -62,6 +67,33 @@ pub struct Collision {
     /// Variant names with the shapes each one has.
     pub variants: Vec<(String, Vec<Shape>)>,
     pub pieces: Vec<Piece>,
+}
+
+impl Collision {
+    /// The z range (min, max) of the axis-aligned bounds of every shape of variant `variant`, each shape posed
+    /// by its position and rotation (enforcement.md 9.19.3: box halved, capsule and cylinder along the
+    /// shape's own z, convex piece by its vertices). None when the variant has no shape.
+    pub fn z_bounds(&self, variant: &str) -> Option<(f32, f32)> {
+        let (_, shapes) = self.variants.iter().find(|(n, _)| n == variant)?;
+        let mut out: Option<(f32, f32)> = None;
+        for s in shapes {
+            let (x, y, z, w) = (s.rotation[0], s.rotation[1], s.rotation[2], s.rotation[3]);
+            // Third row of the rotation matrix: the world z of a local point.
+            let row = [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)];
+            let corners: Vec<[f32; 3]> = match &s.form {
+                Form::Box { size } => (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { -size[a] / 2.0 } else { size[a] / 2.0 })).collect(),
+                Form::Sphere { radius } => (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { -radius } else { *radius })).collect(),
+                Form::Cylinder { radius, depth } => (0..8).map(|k| [if k & 1 == 0 { -radius } else { *radius }, if k & 2 == 0 { -radius } else { *radius }, if k & 4 == 0 { -depth / 2.0 } else { depth / 2.0 }]).collect(),
+                Form::Capsule { radius, depth } => (0..8).map(|k| [if k & 1 == 0 { -radius } else { *radius }, if k & 2 == 0 { -radius } else { *radius }, if k & 4 == 0 { -(depth / 2.0 + radius) } else { depth / 2.0 + radius }]).collect(),
+                Form::Convex { piece } => self.pieces.get(*piece).map(|p| p.vertices.clone()).unwrap_or_default(),
+            };
+            for c in corners {
+                let wz = row[0] * c[0] + row[1] * c[1] + row[2] * c[2] + s.position[2];
+                out = Some(out.map_or((wz, wz), |(a, b)| (a.min(wz), b.max(wz))));
+            }
+        }
+        out
+    }
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<usize> {
@@ -112,6 +144,7 @@ pub fn parse(b: &[u8]) -> Result<Collision> {
                     ensure!(piece < pieces.len(), "pmc convex shape names piece {piece} of {}", pieces.len());
                     Form::Convex { piece }
                 }
+                60 if u32_at(b, at)? == CAPSULE => Form::Capsule { radius: f(13)?, depth: f(14)? },
                 60 => Form::Cylinder { radius: f(13)?, depth: f(14)? },
                 64 => Form::Box { size: [f(13)?, f(14)?, f(15)?] },
                 other => bail!("pmc shape record of {other} bytes"),
@@ -182,6 +215,28 @@ mod tests {
         assert_eq!(shapes[0].position, [1.0, 2.0, 3.0]);
         assert_eq!(shapes[0].rotation, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(shapes[0].form, Form::Box { size: [4.0, 5.0, 6.0] });
+    }
+
+    /// Tractor lengths of enforcement.md 9.20.2 (Lz = z max - z min over the chassis and cabin variants).
+    #[test]
+    #[ignore = "reads the player's install"]
+    fn tractor_lengths_from_the_install() -> anyhow::Result<()> {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let vfs = crate::vfs::Vfs::open(std::path::Path::new(&game))?;
+        let sii = String::from_utf8_lossy(&vfs.read("def/vehicle/truck/peterbilt.579/chassis/long.sii")?).into_owned();
+        println!("{}", sii.lines().filter(|l| l.contains("collision")).collect::<Vec<_>>().join("
+"));
+        let path = sii.lines().find_map(|l| l.split('"').nth(1).filter(|_| l.contains("collision"))).unwrap_or("").trim_start_matches('/').to_string();
+        let c579 = parse(&vfs.read(&path)?)?;
+        for v in c579.variants.iter().map(|v| v.0.as_str()) {
+            println!("579 {v}: {:?}", c579.z_bounds(v));
+        }
+        for (variants, name) in [(["chs_long", "cab_c"], "579 long"), (["chs_6x2_sh", "cab_a"], "579 day cab")] {
+            let r: Vec<_> = variants.iter().filter_map(|v| c579.z_bounds(v)).collect();
+            let (lo, hi) = (r.iter().map(|b| b.0).fold(f32::MAX, f32::min), r.iter().map(|b| b.1).fold(f32::MIN, f32::max));
+            println!("{name}: z {lo:.3} to {hi:.3}, Lz {:.3}", hi - lo);
+        }
+        Ok(())
     }
 
     #[test]

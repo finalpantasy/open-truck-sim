@@ -51,7 +51,33 @@ impl Locale {
                 }
             }
         }
-        Locale(map)
+        let mut locale = Locale(map);
+        locale.resolve_nested();
+        locale
+    }
+
+    /// A value that is only another key (`new` = `@@profile_create_t@@`) takes that key's text; a few passes cover chains.
+    fn resolve_nested(&mut self) {
+        for _ in 0..4 {
+            let pending: Vec<(String, String)> = self.0.iter().filter(|(_, v)| v.contains("@@")).map(|(k, v)| (k.clone(), self.expand(v))).collect();
+            let mut changed = false;
+            for (k, v) in pending {
+                if self.0.get(&k) != Some(&v) {
+                    self.0.insert(k, v);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_pairs(pairs: &[(&str, &str)]) -> Locale {
+        let mut l = Locale(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        l.resolve_nested();
+        l
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -137,6 +163,15 @@ impl Templates {
                     "s2_pml" => b.s2 = v,
                     "p_pml" => b.p = v,
                     _ => b.d = v,
+                }
+            }
+        }
+        // The profile card's "incompatible profile" line is only for a profile the game cannot read; the look has no
+        // condition for it, so it is cut here.
+        if let Some(b) = buttons.get_mut("btn.widget.profile.launcher") {
+            for l in [&mut b.n, &mut b.s, &mut b.s2, &mut b.p, &mut b.d] {
+                if let Some(i) = l.find("<offset vshift=93>") {
+                    l.truncate(i);
                 }
             }
         }
@@ -265,6 +300,39 @@ impl Screen {
         Ok(Screen { items })
     }
 
+    /// Replaces the values of a card button (`|` values written into its look: the title, picture and so on).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_card(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+        self.set_card_pitch(vfs, assets, locale, templates, o, r, id, template, value, 0.0);
+    }
+
+    /// [`Screen::set_card`] with `pitch` units between the lines of wrapped text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_card_pitch(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, pitch: f32) {
+        let base = templates.buttons.get(template).cloned().unwrap_or_default();
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && id != 0) else { return };
+        let width = item.coords[1] - item.coords[0];
+        let args: Vec<String> = locale.expand(value).split('|').map(str::to_string).collect();
+        let mut fill = |m: &str| {
+            let t = fill_args_pitch(vfs, assets, o, r, &locale.expand(m), &args, width, pitch);
+            assets.compile(vfs, o, r, &t)
+        };
+        let looks = [fill(&base.n), fill(&base.s), fill(&base.p), fill(&base.d)];
+        item.kind = Kind::Button { looks, values: [String::new(), String::new()] };
+    }
+
+    /// Sets the look of button `id` from `template` with markup `value` in place of `%0` (an inline picture in a label, as `add_button` does).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_inline(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+        let base = templates.buttons.get(template).cloned().unwrap_or_default();
+        let value = locale.expand(value);
+        let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value));
+        let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id && id != 0) {
+            i.kind = Kind::Button { looks, values: [String::new(), String::new()] };
+        }
+    }
+
     /// Adds a button the script does not have (a row the game's code makes), drawn with the look template `template`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
@@ -281,7 +349,10 @@ impl Screen {
     /// Adds a text the script does not have, drawn with the text template `template`; `args` are its `|` values.
     #[allow(clippy::too_many_arguments)]
     pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
-        let Some(t) = assets.template(template).map(str::to_string) else { return };
+        let Some(t) = assets.template(template).map(str::to_string) else {
+            eprintln!("ots ui: no text template {template}: item {id} is not drawn");
+            return;
+        };
         let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
         let t = locale.expand(&t);
         let markup = assets.compile(vfs, o, r, &t);
@@ -443,6 +514,12 @@ impl Screen {
 /// A button look with its `|` values written into it: a value in a text slot breaks into lines of at most `width`
 /// (measured in the font the slot is drawn in), any other (an icon path) goes in as it is.
 fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32) -> String {
+    fill_args_pitch(vfs, assets, o, r, look, args, width, 0.0)
+}
+
+/// [`fill_args`] with `pitch` units from line to line in wrapped text (0: the engine's own break).
+#[allow(clippy::too_many_arguments)]
+fn fill_args_pitch(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32, pitch: f32) -> String {
     let mut out = look.to_string();
     for (n, a) in args.iter().enumerate() {
         let slot = format!("%{n}");
@@ -469,7 +546,7 @@ fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, 
                         _ => lines.push(word.to_string()),
                     }
                 }
-                text = lines.join("<br>");
+                text = lines.join(&if pitch > 0.0 { format!("<br pitch={pitch}>") } else { "<br>".to_string() });
             }
             out.replace_range(at..at + slot.len(), &text);
         }
@@ -504,5 +581,27 @@ fn wrap_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, 
         }
         *template = template.replace(&slot, &lines.join("<br>"));
         a.clear();
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    /// `new` is `@@profile_create_t@@` in the game's table: the New Career button must read the title text, not the key.
+    #[test]
+    fn a_value_that_is_another_key_takes_its_text() {
+        let l = Locale::from_pairs(&[("profile_create_t", "New Career"), ("new", "@@profile_create_t@@"), ("a", "@@b@@!"), ("b", "@@profile_create_t@@")]);
+        assert_eq!(l.get("new"), Some("New Career"));
+        assert_eq!(l.get("a"), Some("New Career!"));
+        assert_eq!(l.expand("@@new@@"), "New Career");
+    }
+
+    #[test]
+    fn unknown_keys_and_colors_stay_and_loops_end() {
+        let l = Locale::from_pairs(&[("x", "@@y@@"), ("y", "@@x@@"), ("c", "@@clr_sel@@ ok"), ("lang_name", "English (United States)"), ("usa.mbd", "California")]);
+        assert_eq!(l.get("c"), Some("@@clr_sel@@ ok"));
+        assert!(l.get("x").is_some());
+        assert_eq!(l.expand("@@lang_name@@ / @@usa.mbd@@"), "English (United States) / California");
     }
 }

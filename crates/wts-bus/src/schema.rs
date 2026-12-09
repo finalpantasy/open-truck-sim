@@ -163,7 +163,19 @@ bus_record! {
     }
 }
 
+bus_record! {
+    /// `navigation` channel, version 1: the GPS route's shown pair (gps-complete.md 8.2), each clamped at 0 (8.5);
+    /// 0 and 0 with no route or an invalid one.
+    pub struct Navigation {
+        /// Distance left on the route, game metres.
+        pub distance: f32 => "m",
+        /// Time left on the route, game seconds.
+        pub time: f32 => "s",
+    }
+}
+
 /// Channel name and schema version of the first engine channels.
 pub const CAMERA: (&str, u32) = ("camera", 1);
 pub const FRAME_STATS: (&str, u32) = ("frame_stats", 1);
 pub const STREAM_STATE: (&str, u32) = ("stream_state", 1);
+pub const NAVIGATION: (&str, u32) = ("navigation", 1);

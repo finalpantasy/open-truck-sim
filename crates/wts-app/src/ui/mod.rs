@@ -25,16 +25,23 @@ pub mod screen;
 pub mod menu_controls;
 pub mod menu_faces;
 pub mod garage_cities;
+pub mod menu_background;
 pub mod menu_hq;
 pub mod menu_intro;
+pub mod menu_form_bar;
 pub mod menu_main;
+pub mod launchpad_widgets;
 pub mod menu_mods;
 pub mod front_end;
 pub mod menu_pause;
 pub mod menu_results;
+pub mod menu_branding;
+pub mod menu_garage_intro;
 pub mod results_shot;
 pub mod menu_profile;
 pub mod menu_career;
+pub mod msgbox;
+pub mod profile_rules;
 pub mod menu_load;
 pub mod menu_options;
 pub mod settings_store;
@@ -75,6 +82,8 @@ struct Glyph {
     off: [f32; 2],
     size: [f32; 2],
     advance: f32,
+    /// Quad bottom without the distance-field padding, font units below the pen (0 for an empty glyph).
+    bottom: f32,
 }
 
 /// One `.font`: printable ASCII only (the overlay's text is ASCII).
@@ -92,6 +101,28 @@ impl Font {
     fn glyph(&self, c: char) -> &Glyph {
         let i = if (' '..='~').contains(&c) { c as usize - 32 } else { '?' as usize - 32 };
         &self.glyphs[i]
+    }
+
+    /// A font with only the given quad bottoms (unit tests).
+    #[cfg(test)]
+    pub fn for_test(vert_span: f32, scale: f32, bottoms: &[(char, f32)]) -> Font {
+        let mut glyphs = Box::new([Glyph::default(); 96]);
+        for (c, b) in bottoms {
+            glyphs[*c as usize - 32].bottom = *b;
+        }
+        Font { glyphs, vert_span, ascent: vert_span * 0.8, scale }
+    }
+
+    /// A 2.4 block height: the distance from the top of a block of `lines` lines down to the lowest glyph quad of the
+    /// last one. The next line starts at the larger of one `vert_span` and the lowest quad of the line before.
+    pub fn block_height(&self, lines: &[String]) -> f32 {
+        let s = self.scale;
+        let low = |l: &str| l.chars().map(|c| self.glyph(c).bottom).fold(0.0f32, f32::max) * s;
+        let mut pen = 0.0;
+        for l in lines.iter().take(lines.len().saturating_sub(1)) {
+            pen += (self.vert_span * s).max(low(l));
+        }
+        pen + lines.last().map_or(0.0, |l| low(l))
     }
 
     /// Width of `s` at `px` pixels per font unit.
@@ -344,7 +375,7 @@ impl Assets {
                 let image = f(8) as usize;
                 let Some(im) = images.get_mut(image) else { continue };
                 // Every column of the table is in texels of its image.
-                let mut g = Glyph { advance: f(7) * im.scale[0], ..Glyph::default() };
+                let mut g = Glyph { advance: f(7) * im.scale[0], bottom: if f(3) > 0.0 && f(4) > 0.0 { (f(6) + f(4)) * im.scale[1] } else { 0.0 }, ..Glyph::default() };
                 if f(3) > 0.0 && f(4) > 0.0 {
                     if im.atlas.is_none() {
                         // A font atlas is a one-shape distance field; the material names its texture.
@@ -432,7 +463,11 @@ impl Assets {
                     ops.push(Op::Color(self.color_src(v)));
                 }
             }
-            "br" => ops.push(Op::Br),
+            "br" => {
+                // `offset=N`: N units below a full line; `pitch=N` (ours, for wrapped texts): N units from line to line.
+                let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                ops.push(Op::Br { extra: n("offset"), pitch: n("pitch") });
+            }
             "ret" => ops.push(Op::Ret),
             "margin" => {
                 let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -444,16 +479,7 @@ impl Assets {
             }
             "img" => {
                 let Some(img) = get("src").and_then(|p| self.mat(vfs, o, r, p)) else { return };
-                let dim = |k: &str, stretch: &str| -> Dim {
-                    if matches!(get(stretch), Some("stretch" | "stretch_full")) {
-                        return Dim::Stretch;
-                    }
-                    match get(k).and_then(|v| v.parse::<f32>().ok()) {
-                        Some(v) if v < 0.0 => Dim::Less(-v),
-                        Some(v) => Dim::Units(v),
-                        None => Dim::Natural,
-                    }
-                };
+                let dim = |k: &str, stretch: &str| parse_dim(get(k), get(stretch));
                 let crop = |k: &str| -> Crop {
                     match get(k) {
                         None => Crop::None,
@@ -570,7 +596,7 @@ impl Assets {
                         lines.w[line.min(MAX_LINES - 1)] += h * u;
                     }
                 }
-                Op::Br => {
+                Op::Br { extra, pitch } => {
                     if !drawing {
                         // An empty line is as tall as the font.
                         let l = line.min(MAX_LINES - 1);
@@ -578,6 +604,12 @@ impl Assets {
                             lines.h[l] = st.font.map_or(0.0, |f| self.fonts[f].vert_span * self.fonts[f].scale * st.sy * u);
                         }
                         lines.adv[l] = lines.h[l] * st.font.map_or(1.0, |f| self.fonts[f].ascent / self.fonts[f].vert_span);
+                        if *pitch > 0.0 {
+                            lines.adv[l] = pitch * u;
+                        } else if *extra != 0.0 {
+                            // A full line plus the extra units (A 2.4 widget: rows at about 10, 35 and 70).
+                            lines.adv[l] = lines.h[l] + extra * u;
+                        }
                     } else {
                         y += lines.adv[line.min(MAX_LINES - 1)];
                     }
@@ -629,9 +661,27 @@ impl Assets {
                         Dim::Less(v) => room - v * u,
                         Dim::Natural => natural * span.abs() * u,
                     };
+                    // A row that is already full pushes the next image to a new line (the three-piece panel
+                    // backgrounds: top row, stretched middle, bottom row, all in one layer without a break).
+                    if used > 0.0 && used >= rect[2] - 0.5 {
+                        let l0 = line.min(MAX_LINES - 1);
+                        if drawing {
+                            y += lines.adv[l0];
+                        } else {
+                            lines.adv[l0] = lines.h[l0];
+                        }
+                        line += 1;
+                        used = 0.0;
+                        shift_x = 0.0;
+                        if drawing {
+                            x = left(st.h, lines.w[line.min(MAX_LINES - 1)], st.margin);
+                        }
+                    }
                     let width = size(*w, img.natural[0], uv[2] - uv[0], (rect[2] - used).max(0.0)).max(0.0);
                     used += width;
-                    let height = size(*h, img.natural[1], uv[3] - uv[1], rect[3]);
+                    // A height that fills or leaves room takes what is left of the box below the rows already placed.
+                    let above: f32 = lines.adv[..line.min(MAX_LINES - 1)].iter().sum();
+                    let height = size(*h, img.natural[1], uv[3] - uv[1], (rect[3] - above).max(0.0));
                     let l = line.min(MAX_LINES - 1);
                     match o.as_deref_mut() {
                         None => {
@@ -727,6 +777,52 @@ enum ColorSrc {
     Arg(u8),
 }
 
+/// An image size from its `width`/`height` value and its `xscale`/`yscale` value. A negative size next to `stretch`
+/// still counts (`xscale=stretch width=-16`: what is left, less 16): taking the plain stretch made the second piece of
+/// the notice background's top row fill the row, so the third piece wrapped onto a row of its own (A 2.4 notice: 111 px
+/// tall where the rule gives 72.6).
+fn parse_dim(size: Option<&str>, scale: Option<&str>) -> Dim {
+    let explicit = size.and_then(|v| v.parse::<f32>().ok());
+    if matches!(scale, Some("stretch" | "stretch_full")) && !explicit.is_some_and(|v| v < 0.0) {
+        return Dim::Stretch;
+    }
+    match explicit {
+        Some(v) if v < 0.0 => Dim::Less(-v),
+        Some(v) => Dim::Units(v),
+        None => Dim::Natural,
+    }
+}
+
+/// The three-piece panel of a widget (`btn.reminder.widget.launcher`) in a box `w` x `h` px at `u` px per unit, with corner
+/// pieces of `corner` px: the width of each piece of the top row, then the height of the top, middle and bottom rows.
+#[cfg(test)]
+fn panel_rows(w: f32, h: f32, corner: f32, u: f32) -> ([f32; 3], [f32; 3]) {
+    let Dim::Less(v) = parse_dim(Some("-16"), Some("stretch")) else { return ([0.0; 3], [0.0; 3]) };
+    // Row 1: corner, middle (the room left less 16 units), then a stretch that takes the rest.
+    let second = (w - corner) - v * u;
+    let cols = [corner, second, w - corner - second];
+    // Rows: top corner row, a middle that leaves 16 units of what is left below the top row, a bottom row of natural height.
+    let mid = (h - corner) - v * u;
+    (cols, [corner, mid, corner])
+}
+
+#[cfg(test)]
+mod dim_tests {
+    use super::*;
+
+    /// The notice panel is one row of three pieces and three rows high: 260 px wide, 72.57 px tall (A 2.4 rule), not 111.
+    #[test]
+    fn notice_panel_fills_exactly_its_box() {
+        assert!(matches!(parse_dim(Some("-16"), Some("stretch")), Dim::Less(v) if v == 16.0));
+        assert!(matches!(parse_dim(None, Some("stretch")), Dim::Stretch));
+        assert!(matches!(parse_dim(Some("20"), None), Dim::Units(v) if v == 20.0));
+        let (cols, rows) = panel_rows(260.0, 72.572754, 12.8, 0.8);
+        assert!((cols[2] - 12.8).abs() < 0.01, "the third piece is a corner again, not a row of its own: {cols:?}");
+        assert!((cols.iter().sum::<f32>() - 260.0).abs() < 0.01, "{cols:?}");
+        assert!((rows.iter().sum::<f32>() - 72.572754).abs() < 0.01, "{rows:?}");
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Dim {
     Natural,
@@ -755,7 +851,7 @@ enum Op {
     Color(ColorSrc),
     Text(Vec<Piece>),
     Img { img: Img, w: Dim, h: Dim, color: Option<ColorSrc>, crop: [Crop; 4] },
-    Br,
+    Br { extra: f32, pitch: f32 },
     Ret,
     Offset(f32, f32),
 }

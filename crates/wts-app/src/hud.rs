@@ -259,7 +259,7 @@ impl Hud {
                 return Hud { inner: None };
             }
         };
-        let metric = game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck");
+        let metric = crate::hud_stock::feed::metric(game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck")); // HUD lane: g_mph of the profile, else the game's default
         let rpm_limit = spec.engine.rpm_limit.max(500.0);
         let adviser = match Adviser::new(vfs, game, &mut overlay, r, graph, rpm_limit, metric) {
             Ok(mut a) => {
@@ -542,4 +542,14 @@ impl Inner {
             o.text(MEDIUM, bx + m, by + px(6.0), alpha(TEXT), self.notice.as_str());
         }
     }
+}
+
+/// Play hook (play.rs): `OTS_HUD_SHOT_AT=<seconds>` takes one picture at that run time, for HUD stills of a loaded save
+/// with the truck left standing (no `--script`). Read once; true on the first frame at or past the time.
+pub fn shot_due(time_s: f64) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    let Some(at) = *AT.get_or_init(|| std::env::var("OTS_HUD_SHOT_AT").ok().and_then(|v| v.trim().parse().ok())) else { return false };
+    time_s >= at && TAKEN.swap(1, Relaxed) == 0
 }
