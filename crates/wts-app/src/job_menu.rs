@@ -506,9 +506,9 @@ impl Menu {
                 cargo: self.names.get(&o.cargo).cloned().unwrap_or_else(|| o.cargo.clone()),
                 mass_kg: f64::from(o.cargo_kg),
                 from_company: freight::company_name(&l.defs, &l.sites[o.source]).to_string(),
-                from_city: l.sites[o.source].city.clone(),
+                from_city: crate::ui::menu_quick_job::city_title(&l.sites[o.source].city),
                 to_company: freight::company_name(&l.defs, &l.sites[o.dest]).to_string(),
-                to_city: l.sites[o.dest].city.clone(),
+                to_city: crate::ui::menu_quick_job::city_title(&l.sites[o.dest].city),
                 km: o.map_km,
                 pay: o.pay,
                 urgency: o.urgency,
@@ -758,7 +758,7 @@ impl Menu {
         }
         if let Some(id) = crate::ui::menu_quick_job::take_request() {
             let ok = match self.rows.iter().position(|r| r.offer == id) {
-                Some(row) if !c.coupled => {
+                Some(row) => {
                     self.take(row, c)?;
                     self.phase == Phase::ToTrailer
                 }

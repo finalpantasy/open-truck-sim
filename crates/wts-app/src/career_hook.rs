@@ -374,6 +374,7 @@ fn go(f: &mut Flow, phase: Phase) {
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
     f.flags = f.access.continue_results(f.flags);
     f.level = levels.1;
+    crate::first_gate::set_open(false); // bit 3 is set: the first job is past, taking another offer is allowed (D R25)
     // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
     // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).
     let next = menu_results::next_screen(levels.0, levels.1, 0, 1, router(f));
@@ -587,8 +588,16 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                 if ok {
                     VEHICLE.store(true, Ordering::Relaxed);
                 }
-                out = d.taken(ok);
                 println!("career: desktop: Quick Job take answered {ok}");
+                if auto && !ok && (8..13).contains(&step) {
+                    // The scripted run: the stock refusal (a vehicle in the trailer box) leaves the offer listed; try the next row.
+                    d.dismiss_box();
+                    d.quick.select((step - 7) as usize);
+                    next_step = step + 1;
+                    out = d.take_selected();
+                } else {
+                    out = d.taken(ok);
+                }
             }
             match out {
                 menu_desktop::Out::None => {}

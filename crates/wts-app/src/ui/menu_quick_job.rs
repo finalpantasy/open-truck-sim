@@ -320,7 +320,7 @@ impl QuickJob {
     pub fn draw(&self, o: &mut Overlay, window: (u32, u32)) {
         const TEXT: [u8; 4] = [240, 242, 245, 255];
         const DIM: [u8; 4] = [176, 182, 192, 255];
-        const PANEL: [u8; 4] = [8, 10, 14, 235];
+        const PANEL: [u8; 4] = [8, 10, 14, 255];
         const ROW: [u8; 4] = [26, 29, 36, 255];
         const AMBER: [u8; 4] = [255, 176, 0, 255];
         let l = Layout::new(window);
@@ -445,4 +445,10 @@ mod tests {
         let t = Layout::new(w).take();
         assert_eq!(q.click(w, [t[0] + 5.0, t[1] + 5.0]), Event::Take(9));
     }
+}
+
+/// A site's city token as a name: "los_angeles" -> "Los Angeles" (the state is not in the site data yet).
+pub fn city_title(token: &str) -> String {
+    let mut up = true;
+    token.chars().map(|c| { let c = if c == '_' { ' ' } else { c }; let r = if up { c.to_ascii_uppercase() } else { c }; up = c == ' '; r }).collect()
 }
