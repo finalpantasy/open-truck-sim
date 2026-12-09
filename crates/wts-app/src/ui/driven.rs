@@ -21,14 +21,16 @@ pub struct Driven {
     pts: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
     color: [u8; 4],
+    /// What the road bands are built from (map.rs).
+    roads: std::sync::Arc<super::map::RoadMap>,
     /// The second line set is full.
     full: bool,
 }
 
 impl Driven {
-    pub fn new(graph: &Graph, color: [u8; 4]) -> Driven {
+    pub fn new(graph: &Graph, color: [u8; 4], roads: std::sync::Arc<super::map::RoadMap>) -> Driven {
         let items = graph.edges.iter().map(|e| e.item).max().map_or(0, |m| m as usize + 1);
-        Driven { seen: vec![0; items.div_ceil(64)], segs: Vec::with_capacity(512), pts: Vec::with_capacity(256), scratch: Vec::with_capacity(256), color, full: false }
+        Driven { seen: vec![0; items.div_ceil(64)], segs: Vec::with_capacity(512), pts: Vec::with_capacity(256), scratch: Vec::with_capacity(256), color, roads, full: false }
     }
 
     /// The truck is on lane `edge`: paints the lane's item if it is new.
@@ -50,7 +52,7 @@ impl Driven {
         }
         self.segs.clear();
         for i in lo..=hi {
-            super::map::edge_segments(graph, i, self.color, &mut self.segs, &mut self.pts, &mut self.scratch);
+            super::map::item_segments(graph, &self.roads, i, self.color, &mut self.segs, &mut self.pts, &mut self.scratch);
         }
         self.full = !o.add_lines(&self.segs);
     }
