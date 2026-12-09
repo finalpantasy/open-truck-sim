@@ -43,9 +43,11 @@ impl MainMenu {
         let mut screen = Screen::load(vfs, "/ui/launchpad.sii", assets, locale, templates, o, r)?;
         // The extras list opens from its button; it starts closed.
         screen.show_under("_nameless._.extras.menu", false);
-        // The news panel and the World of Trucks notices need online data: left out (docs/ui.md, defect list).
-        screen.show_under("_nameless._.news", false);
+        // The news panel needs online data, so only its disabled state shows (A 2.1 measured launchpad: "News currently disabled" with
+        // "Click to Enable" at the bottom right; `g_news` is 0 in the stock runs): the bell button 10001 with `enable_news1`.
         screen.show_under("_nameless._.latest.news", false);
+        screen.show(10001, true);
+        screen.set_label(10001, locale.get("enable_news1").unwrap_or("Click to Enable"));
         screen.show(1030, false);
         // A profile that has not driven yet reads "Start Career" where the script's text says "Continue Career".
         if fresh_profile && let Some(t) = locale.get("start_career") {
