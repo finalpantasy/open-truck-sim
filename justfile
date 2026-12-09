@@ -78,16 +78,24 @@ play-update:
 # Run from the worker's worktree. Gate (tools/gate/land-self.sh): main merged, lint and bvcheck, the build of every
 # crate the change reaches (all targets) and the two no-window job simulations in one queue job, identity scan.
 # Builds run in a warm gate checkout (A:/dev/wts-gate/slotN), not in the lane's folder. One landing at a time
-# (lock folder). The window drive check runs on main after a landing only when drawing, streaming or the frame
+# (lock folder). It lands only with a COMPLETE spec (--spec or "Spec:" lines) or --no-spec "<why>" (run/land.log).
+# The window drive check runs on main after a landing only when drawing, streaming or the frame
 # loop changed since the last watched commit, at most every 30 minutes (run/main-watch.log).
-land-self msg:
-    bash tools/gate/land-self.sh "{{msg}}"
+[positional-arguments]
+land-self *args:
+    bash tools/gate/land-self.sh "$@"
+
+# The reverse-engineering specs (outside the repo): header, no guesses, every number in rules and worked
+# examples tagged, no executable addresses. Under 2 s. Name files to check only those.
+[positional-arguments]
+spec-lint *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin spec-lint -- "$@"
 
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
     bash tools/gate/land-self.sh --dry-run
 
-# Tests of the gate's locks and its LANDED/FAILED verdict (fake stale locks, a throwaway repo; about 25 s).
+# Tests of the gate's locks, its LANDED/FAILED verdict, the spec check and spec-lint (throwaway repos; under 1 min).
 gate-test:
     bash tools/gate/test.sh
 
