@@ -26,6 +26,7 @@ pub mod ppdnav;
 pub mod search;
 pub mod shown;
 pub mod snap;
+pub mod yardstart;
 
 use std::collections::HashMap;
 

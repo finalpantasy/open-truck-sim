@@ -95,12 +95,14 @@ pub struct Backing {
     pub log: Option<String>,
 }
 
-/// Where the tail should stop: this far short of the node, metres (the check allows -1.5 to 3).
+/// Where the tail should stop: this far short of the node, metres (the parked test, `trailer-parking.md` 0.1.2,
+/// is a 1.2 m circle round the node).
 const STOP_U: f64 = 0.8;
-/// The tail on the node with the trailer more than this off the axis (radians; the delivery check allows
-/// 3.5 degrees) or the tail more than `SQUARE_SIDE` beside it (metres; the check allows 1.25): pull up.
-const SQUARE_NOSE: f64 = 0.035;
-const SQUARE_SIDE: f64 = 0.9;
+/// The tail on the node with the trailer more than this off the axis (radians; the parked test, 0.1.3, allows
+/// 10 degrees) or the tail more than `SQUARE_SIDE` beside it (metres; with `STOP_U` inside the 1.2 m circle
+/// of 0.1.2): pull up. Both keep a margin under the limits for the rig rolling on after the brake.
+const SQUARE_NOSE: f64 = 0.12;
+const SQUARE_SIDE: f64 = 0.8;
 /// Pull-ups at most; after them the rig holds where it stands.
 const PULL_UPS: u32 = 3;
 /// A pull-up drives forward at least this far, metres, and gives up straightening after `PULL_MAX_M`.

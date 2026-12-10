@@ -534,9 +534,18 @@ impl Menu {
                     (l.offers, slots) = both.into_iter().unzip();
                 }
                 cargo_title(&vfs, ""); // read the texts here, not at the take
-                Ok((l, cargo_names(&vfs), slots))
+                let mut names = cargo_names(&vfs);
+                names.extend(crate::ui::quick_job_rows::state_codes(&vfs).into_iter().map(|(k, v)| (format!("state:{k}"), v))); // R22 line 2 (row_extra)
+                Ok((l, names, slots))
             })
             .ok();
+    }
+
+    /// R22 lines 2 and 3 of a row (ui/quick_job_rows.rs): state codes, the delivery window at the list time (driving time 0).
+    fn row_extra(&self, l: &Loaded, o: &wts_freight::offers::Offer) -> crate::ui::menu_quick_job::Extra {
+        let code = |s: usize| self.names.get(&format!("state:{}", l.sites[s].city)).cloned().unwrap_or_default();
+        let window = crate::ui::quick_job_rows::window(super::econ_hook::minute(), o.map_km, o.ferry_time, o.urgency, 0);
+        crate::ui::menu_quick_job::Extra { from_state: code(o.source), to_state: code(o.dest), window }
     }
 
     /// The offers to the Quick Job screen (ui/menu_quick_job.rs): the texts of the stock row, the game minute they expire.
@@ -559,6 +568,7 @@ impl Menu {
                 fixed: super::econ_hook::quick_fixed(),
                 urgency: o.urgency,
                 expiry: self.slots.get(n).map_or(0, |s| s.2),
+                extra: self.row_extra(l, o),
             })
             .collect();
         crate::ui::menu_quick_job::publish(offers);
