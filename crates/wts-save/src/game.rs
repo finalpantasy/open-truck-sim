@@ -18,10 +18,10 @@ use crate::bsii::{self, Block, Document, Id, Value};
 
 #[path = "take.rs"]
 mod take;
-pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake, Take, TextUnit};
+pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake, RuntimeOffer, Take, TextUnit};
 #[path = "take_parts.rs"]
 mod take_parts;
-pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed, unit_tree, MemberJob, TruckWear};
+pub use take_parts::{chain_members, draw_trailer_pair, ferry_table, ferry_time_price, fill_chain, flatten_chain, job_trailer, quick_fill_ratio, quick_units, seed as take_seed, unit_tree, unload_spot, FerryEntry, MemberJob, TruckWear};
 #[path = "select.rs"]
 mod select;
 pub use select::JobPick;

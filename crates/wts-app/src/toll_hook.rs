@@ -102,7 +102,7 @@ impl TollHook {
                     self.start_pos = Some(gpos);
                     out.push(format!("toll: start gate stored (automatic {automatic})"));
                 }
-                Activation::Pay(a) => match pay_step(a, JobContext::NoJob) {
+                Activation::Pay(a) => match { let p = pay_step(a, JobContext::NoJob); crate::hud_toll::show(&p); p } { // HUD message (hud_toll.rs)
                     Payment::Unable => out.push("toll: Unable to pay toll!".into()),
                     Payment::Player { amount } => {
                         self.balance -= i64::from(amount);
