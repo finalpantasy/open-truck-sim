@@ -245,7 +245,7 @@ impl Defs {
     /// cargo allows that body, else the first single trailer (by name) whose
     /// body type the cargo lists. Index into [`Defs::trailers`].
     pub fn trailer_for(&self, cargo: &Cargo) -> Option<usize> {
-        let fits = |t: &TrailerDef| cargo.body_types.iter().any(|b| *b == t.body_type);
+        let fits = |t: &TrailerDef| cargo.body_types.contains(&t.body_type);
         // A single trailer of a body type the cargo lists, with its files found (so the
         // engine can draw it): the dry van first, then the base game's own (not a
         // DLC brand's), then the longer ones (48 ft and up), then by name.

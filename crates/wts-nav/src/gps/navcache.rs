@@ -331,6 +331,20 @@ pub fn read_navcache(b: &[u8]) -> Option<NavCache> {
     (at + 4 == b.len() && u32_at(at)? == 0).then_some(out)
 }
 
+/// The entry distances along the path the last [`flood_metres`] call found to `target` node, target end first
+/// (diagnostics: the order of the f32 sum).
+pub fn path_entries(sc: &Scratch, target: u32) -> Vec<(u32, f32, f32)> {
+    let [f, b] = GpsGraph::states_of(target);
+    let (cf, cb) = (sc.cost.get(f as usize).copied().unwrap_or(f32::INFINITY), sc.cost.get(b as usize).copied().unwrap_or(f32::INFINITY));
+    let mut s = if cb < cf { b } else { f };
+    let mut out = Vec::new();
+    while sc.pred.get(s as usize).is_some_and(|&p| p != NONE) {
+        out.push((s, sc.dist[s as usize], sc.ferry[s as usize]));
+        s = sc.pred[s as usize];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,7 +357,7 @@ mod tests {
     fn s9_km_is_trunc_of_f32_product_at_least_1() {
         // 9 worked rows: Glendive 389,165.01 -> 389, Barstow 328,926.19 -> 328.
         assert_eq!(km(389_165.01, 0.0), 389);
-        assert_eq!(km(328_926.19, 0.0), 328);
+        assert_eq!(km(328_926.2, 0.0), 328);
         assert_eq!(km(400.0, 0.0), 1, "at least 1");
         // Ferry metres are counted and subtracted again.
         assert_eq!(km(17_067.3 + 3_000.0, 3_000.0), 17);
@@ -477,18 +491,4 @@ mod tests {
         b.push(0);
         assert!(read_navcache(&b).is_none(), "trailing bytes");
     }
-}
-
-/// The entry distances along the path the last [`flood_metres`] call found to `target` node, target end first
-/// (diagnostics: the order of the f32 sum).
-pub fn path_entries(sc: &Scratch, target: u32) -> Vec<(u32, f32, f32)> {
-    let [f, b] = GpsGraph::states_of(target);
-    let (cf, cb) = (sc.cost.get(f as usize).copied().unwrap_or(f32::INFINITY), sc.cost.get(b as usize).copied().unwrap_or(f32::INFINITY));
-    let mut s = if cb < cf { b } else { f };
-    let mut out = Vec::new();
-    while sc.pred.get(s as usize).is_some_and(|&p| p != NONE) {
-        out.push((s, sc.dist[s as usize], sc.ferry[s as usize]));
-        s = sc.pred[s as usize];
-    }
-    out
 }
