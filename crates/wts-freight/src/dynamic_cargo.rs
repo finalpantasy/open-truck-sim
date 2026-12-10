@@ -19,7 +19,7 @@ pub const PILE_RADIUS_SQ: f32 = 625.0;
 /// Half-size of the mover query box around the hookup, meters (DC-7).
 pub const MOVER_BOX_HALF: f32 = 20.125;
 /// Extra reach on the diagonal sweep of the mover query, meters (DC-7).
-pub const MOVER_BOX_DIAGONAL: f32 = 14.23;
+pub const MOVER_BOX_DIAGONAL: f32 = 14.23053;
 /// Distance of the source spot at which `g_parking_difficulty` > 0 starts the mode, meters (DC-3).
 pub const START_DISTANCE: f32 = 200.0;
 /// Real-time delay between all-full/all-empty and the standard finish, seconds (DC-12).
@@ -139,23 +139,31 @@ pub fn find_pile(items: &[PileHookup], reference: [f32; 3], cargo: LoadType) -> 
 pub struct MoverCandidate {
     pub id: u32,
     pub pos: [f32; 3],
+    /// Stored bounds of the item in world space, `[min, max]` (DC-7 tests overlap, not a point).
+    pub bounds: [[f32; 3]; 2],
     pub has_required_tag: bool,
 }
 
-/// DC-7: an item passes only inside the axis-aligned box of half-size 20.125 m in x, y and z AND inside the
-/// 45-degree rotated horizontal band of half-width 14.23 m (20.125 / sqrt 2). Both rotated axes
-/// (dx+dz and dx-dz over sqrt 2) are limited; that "both axes" reading of "band" is inferred. Winner: nearest
-/// by 3D squared distance among tagged items with a model; no further limit.
+/// DC-7 [code]: the item's stored bounds must overlap the axis-aligned box of half-size 20.125 m around the hookup
+/// in x, y and z, AND the diamond: u = (x+z)/2 and v = (x-z)/2 each within 14.23053 of the hookup's own (so
+/// |dx+dz| and |dx-dz| up to 28.461; not divided by sqrt 2). An item is dropped only when its bounds lie strictly
+/// beyond a limit, so touching counts as inside. Winner: nearest by 3D squared distance of `pos` among tagged
+/// items with a model; no further limit.
 pub fn find_mover(items: &[MoverCandidate], hookup: [f32; 3]) -> Option<MoverCandidate> {
+    let hu = (hookup[0] + hookup[2]) / 2.0;
+    let hv = (hookup[0] - hookup[2]) / 2.0;
     items
         .iter()
         .filter(|m| {
-            m.has_required_tag
-                && (m.pos[0] - hookup[0]).abs() <= MOVER_BOX_HALF
-                && (m.pos[1] - hookup[1]).abs() <= MOVER_BOX_HALF
-                && (m.pos[2] - hookup[2]).abs() <= MOVER_BOX_HALF
-                && ((m.pos[0] - hookup[0]) + (m.pos[2] - hookup[2])).abs() * std::f32::consts::FRAC_1_SQRT_2 <= MOVER_BOX_DIAGONAL
-                && ((m.pos[0] - hookup[0]) - (m.pos[2] - hookup[2])).abs() * std::f32::consts::FRAC_1_SQRT_2 <= MOVER_BOX_DIAGONAL
+            let [lo, hi] = m.bounds;
+            let box_ok = (0..3).all(|a| hi[a] >= hookup[a] - MOVER_BOX_HALF && lo[a] <= hookup[a] + MOVER_BOX_HALF);
+            let (u_lo, u_hi) = ((lo[0] + lo[2]) / 2.0, (hi[0] + hi[2]) / 2.0);
+            let (v_lo, v_hi) = ((lo[0] - hi[2]) / 2.0, (hi[0] - lo[2]) / 2.0);
+            let diamond_ok = u_hi >= hu - MOVER_BOX_DIAGONAL
+                && u_lo <= hu + MOVER_BOX_DIAGONAL
+                && v_hi >= hv - MOVER_BOX_DIAGONAL
+                && v_lo <= hv + MOVER_BOX_DIAGONAL;
+            m.has_required_tag && box_ok && diamond_ok
         })
         .min_by(|a, b| dist_sq(a.pos, hookup).total_cmp(&dist_sq(b.pos, hookup)))
         .copied()
@@ -339,7 +347,7 @@ mod tests {
 
     #[test]
     fn dc7_mover_box_tag_nearest() {
-        let m = |id, x, z, tag| MoverCandidate { id, pos: [x, 0.0, z], has_required_tag: tag };
+        let m = |id, x, z, tag| MoverCandidate { id, pos: [x, 0.0, z], bounds: [[x, 0.0, z]; 2], has_required_tag: tag };
         let items = [m(1, 2.0, 0.0, false), m(2, 10.0, 0.0, true), m(3, 5.0, 5.0, true), m(4, 21.0, 0.0, true)];
         assert_eq!(find_mover(&items, [0.0; 3]).unwrap().id, 3);
         assert!(find_mover(&[m(4, 21.0, 0.0, true)], [0.0; 3]).is_none());
@@ -347,11 +355,29 @@ mod tests {
         assert!(find_mover(&[m(5, 15.0, 15.0, true)], [0.0; 3]).is_none());
         assert!(find_mover(&[m(6, 10.0, -10.0, true)], [0.0; 3]).is_some());
         // Outside the box in y is culled.
-        assert!(find_mover(&[MoverCandidate { id: 7, pos: [0.0, 21.0, 0.0], has_required_tag: true }], [0.0; 3]).is_none());
+        assert!(find_mover(&[MoverCandidate { id: 7, pos: [0.0, 21.0, 0.0], bounds: [[0.0, 21.0, 0.0]; 2], has_required_tag: true }], [0.0; 3]).is_none());
         // Nearest is by 3D distance: a close item 10 m up loses to one 5 m away on the ground.
-        let up = MoverCandidate { id: 8, pos: [0.0, 3.0, 0.0], has_required_tag: true };
-        let far = MoverCandidate { id: 9, pos: [4.0, 0.0, 0.0], has_required_tag: true };
+        let up = MoverCandidate { id: 8, pos: [0.0, 3.0, 0.0], bounds: [[0.0, 3.0, 0.0]; 2], has_required_tag: true };
+        let far = MoverCandidate { id: 9, pos: [4.0, 0.0, 0.0], bounds: [[4.0, 0.0, 0.0]; 2], has_required_tag: true };
         assert_eq!(find_mover(&[up, far], [0.0; 3]).unwrap().id, 8);
+    }
+
+    #[test]
+    fn dc7_bounds_overlap_touching_counts_inside() {
+        let b = |lo: [f32; 3], hi: [f32; 3]| MoverCandidate { id: 1, pos: lo, bounds: [lo, hi], has_required_tag: true };
+        // Box: bounds starting exactly at the limit touch (inside); just beyond are dropped.
+        assert!(find_mover(&[b([20.125, 0.0, 0.0], [25.0, 0.0, 0.0])], [0.0; 3]).is_some());
+        assert!(find_mover(&[b([20.126, 0.0, 0.0], [25.0, 0.0, 0.0])], [0.0; 3]).is_none());
+        // A big item whose center is outside still counts when its bounds reach inside.
+        assert!(find_mover(&[b([-50.0, 0.0, 0.0], [-20.0, 0.0, 0.0])], [0.0; 3]).is_some());
+        // Diamond (u = (x+z)/2 within 14.23053, so dx+dz up to 28.461, not 20.125): a point at dx=14, dz=14 is in.
+        assert!(find_mover(&[b([14.0, 0.0, 14.0], [14.0, 0.0, 14.0])], [0.0; 3]).is_some());
+        assert!(find_mover(&[b([14.3, 0.0, 14.3], [14.3, 0.0, 14.3])], [0.0; 3]).is_none());
+        // Diamond overlap by bounds: min corner outside, max corner reaching in.
+        assert!(find_mover(&[b([14.3, 0.0, 14.3], [18.0, 0.0, 18.0])], [0.0; 3]).is_none());
+        assert!(find_mover(&[b([10.0, 0.0, 14.3], [14.3, 0.0, 14.3])], [0.0; 3]).is_some());
+        // Hookup not at the origin: limits are relative to its own u, v.
+        assert!(find_mover(&[b([114.0, 0.0, 214.0], [114.0, 0.0, 214.0])], [100.0, 0.0, 200.0]).is_some());
     }
 
     #[test]
