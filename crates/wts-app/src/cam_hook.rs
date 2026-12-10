@@ -107,8 +107,7 @@ fn clamp_to(t: (f64, f64), lim: (f64, f64, f64, f64)) -> (f64, f64) {
 /// Outside the cab (`interior` false) the offset is dropped, like the mouse look.
 pub fn look(interior: bool, cur: (f64, f64), lim: (f64, f64, f64, f64), stick: bool, reverse: bool, speed: f64, dt: f64) -> (f64, f64) {
     let mut s = state();
-    if !s.on || !interior {
-        s.base = (0.0, 0.0);
+    if !s.on {
         return (0.0, 0.0);
     }
     s.clock += dt;
@@ -119,6 +118,10 @@ pub fn look(interior: bool, cur: (f64, f64), lim: (f64, f64, f64, f64), stick: b
         }
         s.script.remove(0);
         s.pending = Some(i);
+    }
+    if !interior {
+        s.base = (0.0, 0.0);
+        return (0.0, 0.0);
     }
     let moved = cur != s.last;
     s.last = cur;
