@@ -173,6 +173,173 @@ pub fn untone(shown: f32, curve: &crate::tone::ToneCurve) -> f32 {
     curve.x(shown.min(1.0).log2()).exp2()
 }
 
+/// CPU side of the stock adaptation parameters (exposure.md X1-X3, X6-X8; the GPU pass of
+/// section 3 reads the rows). Nothing here reaches a shader yet: `Frame` still carries the
+/// measured limits of `spec` (gap: wiring the rows needs the render owner's `lib.rs`).
+pub mod adapt {
+    /// One keyframe's exposure fields, in file order (X6).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Keyframe {
+        pub min_scale: f32,
+        pub max_scale: f32,
+        pub scale_override: f32,
+        pub dark_speed: f32,
+        pub bright_speed: f32,
+        pub target_gray: f32,
+        pub contrast: f32,
+        pub shoulder: f32,
+    }
+
+    fn lerp(a: f32, b: f32, t: f32) -> f32 {
+        a + (b - a) * t
+    }
+
+    /// Log-space mix (X7): `2^lerp(log2(max(a, 2^-126)), log2(max(b, 2^-126)), t)`.
+    fn mix_log(a: f32, b: f32, t: f32) -> f32 {
+        let floor = (-126f32).exp2();
+        lerp(a.max(floor).log2(), b.max(floor).log2(), t).exp2()
+    }
+
+    /// Mix of two bracketing keyframes at factor `t` (X7): min_scale, max_scale and target_gray
+    /// in log2 space, the rest linear; then `max_scale = max(max_scale, min_scale)`.
+    pub fn mix(a: &Keyframe, b: &Keyframe, t: f32) -> Keyframe {
+        let min_scale = mix_log(a.min_scale, b.min_scale, t);
+        let max_scale = mix_log(a.max_scale, b.max_scale, t).max(min_scale);
+        Keyframe {
+            min_scale,
+            max_scale,
+            scale_override: lerp(a.scale_override, b.scale_override, t),
+            dark_speed: lerp(a.dark_speed, b.dark_speed, t),
+            bright_speed: lerp(a.bright_speed, b.bright_speed, t),
+            target_gray: mix_log(a.target_gray, b.target_gray, t),
+            contrast: lerp(a.contrast, b.contrast, t),
+            shoulder: lerp(a.shoulder, b.shoulder, t),
+        }
+    }
+
+    /// The two uploaded rows (X1-X3). `None` (no environment state bound) gives all zeros (X3).
+    /// Row 0 = (lo, hi, k, k), row 1 = (wd, wb, 0, 0); `dt` in seconds.
+    pub fn upload(state: Option<&Keyframe>, dt: f32) -> [[f32; 4]; 2] {
+        let Some(k) = state else { return [[0.0; 4]; 2] };
+        let lo = k.min_scale.max(1e-10).log2();
+        let hi = k.max_scale.max(1e-10).log2();
+        let wd = (1.0 - k.dark_speed).clamp(0.0, 1.0).powf(dt);
+        let wb = (1.0 - k.bright_speed).clamp(0.0, 1.0).powf(dt);
+        [[lo, hi, k.scale_override, k.scale_override], [wd, wb, 0.0, 0.0]]
+    }
+
+    /// X8 game-mode overrides. Modes 2 and 12 nudge both speeds toward 0.95 by factor `f`
+    /// (`speed + f * max(0.95 - speed, 0)`, no clamp); the power-of-two factors on min/max are
+    /// 2^0, so those fields pass through; mode 5 is unchanged. `switch` forces both speeds to
+    /// exactly 0.95 in every mode, after the nudge. Which game states give `f != 0` is open
+    /// (spec X8: kinds and angles not identified), so callers pass 0 until it is.
+    pub fn x8(k: &Keyframe, mode: u32, f: f32, switch: bool) -> Keyframe {
+        let mut o = *k;
+        if mode == 2 || mode == 12 {
+            let nudge = |s: f32| s + f * (0.95 - s).max(0.0);
+            o.dark_speed = nudge(o.dark_speed);
+            o.bright_speed = nudge(o.bright_speed);
+        }
+        if switch {
+            o.dark_speed = 0.95;
+            o.bright_speed = 0.95;
+        }
+        o
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn rows(src: &str) -> Vec<Vec<f32>> {
+            src.lines().skip(1).map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect()).collect()
+        }
+
+        fn close(a: f32, b: f32, rel: f32) -> bool {
+            (a - b).abs() <= rel * b.abs()
+        }
+
+        fn kf(min: f32, max: f32, k: f32, d: f32, b: f32) -> Keyframe {
+            Keyframe { min_scale: min, max_scale: max, scale_override: k, dark_speed: d, bright_speed: b, target_gray: 0.2, contrast: 0.3, shoulder: 1.2 }
+        }
+
+        #[test]
+        fn x7_keyframe_mix_oracle() {
+            let data = rows(include_str!("../tests/data/exposure-mix.tsv"));
+            assert_eq!(data.len(), 900);
+            for (i, r) in data.iter().enumerate() {
+                let a = Keyframe { min_scale: r[1], max_scale: r[3], scale_override: r[5], dark_speed: r[7], bright_speed: r[9], target_gray: r[11], contrast: r[13], shoulder: r[15] };
+                let b = Keyframe { min_scale: r[2], max_scale: r[4], scale_override: r[6], dark_speed: r[8], bright_speed: r[10], target_gray: r[12], contrast: r[14], shoulder: r[16] };
+                let m = mix(&a, &b, r[0]);
+                let got = [m.min_scale, m.max_scale, m.scale_override, m.dark_speed, m.bright_speed, m.target_gray, m.contrast, m.shoulder];
+                for (j, g) in got.iter().enumerate() {
+                    assert!(close(*g, r[17 + j], 2e-5), "row {i} col {j}: {g} vs {}", r[17 + j]);
+                }
+            }
+        }
+
+        #[test]
+        fn x7_log_mix_worked_example() {
+            let a = kf(52.9, 158.5, 0.2, 0.3, 0.9);
+            let b = kf(13.8, 32.5, 0.2, 0.3, 0.9);
+            assert!(close(mix(&a, &b, 0.5).min_scale, 27.02, 1e-3));
+        }
+
+        #[test]
+        fn x7_max_scale_not_below_min_scale() {
+            let a = kf(10.0, 1.0, 0.2, 0.3, 0.9);
+            let m = mix(&a, &a, 0.3);
+            assert_eq!(m.max_scale, m.min_scale);
+        }
+
+        fn check_upload(src: &str, n: usize) {
+            let data = rows(src);
+            assert_eq!(data.len(), n);
+            for (i, r) in data.iter().enumerate() {
+                // columns: a b k sd sb dt flags, then the two rows
+                let k = kf(r[0], r[1], r[2], r[3], r[4]);
+                let bound = r[6] != 0.0;
+                let out = upload(bound.then_some(&k), r[5]);
+                let want = [[r[7], r[8], r[9], r[10]], [r[11], r[12], r[13], r[14]]];
+                for x in 0..2 {
+                    for y in 0..4 {
+                        assert!(close(out[x][y], want[x][y], 1e-6) || (out[x][y] - want[x][y]).abs() < 1e-6, "row {i} [{x}][{y}]: {} vs {}", out[x][y], want[x][y]);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn x1_upload_limits_oracle() {
+            check_upload(include_str!("../tests/data/exposure-upload-limits.tsv"), 490);
+        }
+
+        #[test]
+        fn x2_upload_speeds_oracle() {
+            check_upload(include_str!("../tests/data/exposure-upload-speeds.tsv"), 280);
+        }
+
+        #[test]
+        fn x3_upload_off_oracle() {
+            check_upload(include_str!("../tests/data/exposure-upload-off.tsv"), 2);
+        }
+
+        #[test]
+        fn x8_speed_nudge_and_switch_oracle() {
+            let data = rows(include_str!("../tests/data/snapui-sky-x8.tsv"));
+            assert_eq!(data.len(), 36);
+            // Input per mode: the f = 0, switch 0 row.
+            for r in &data {
+                let base = data.iter().find(|b| b[1] == r[1] && b[2] == 0.0 && b[3] == 0.0).unwrap();
+                let k = kf(base[4], base[5], base[6], base[7], base[8]);
+                let o = x8(&k, r[1] as u32, r[2], r[3] != 0.0);
+                assert!(close(o.min_scale, r[4], 1e-6) && close(o.max_scale, r[5], 1e-6) && close(o.scale_override, r[6], 1e-6), "{r:?}");
+                assert!(close(o.dark_speed, r[7], 2e-6) && close(o.bright_speed, r[8], 2e-6), "{r:?}: {} {}", o.dark_speed, o.bright_speed);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::untone;

@@ -96,6 +96,8 @@ pub struct TruckSoundState {
     pub wnd_right: f32,
     /// Global parameter `cabin_rot`, -pi..pi: camera yaw against the truck. Carried; nothing reads it (the spec gives no use).
     pub cabin_rot: f32,
+    /// The engine definition's `rpm_limit` (`sound-rules` 1.3; the def default is 2500, stock values vary): the wobble value and the turbo rule's reference rpm.
+    pub rpm_limit: f32,
     /// The listener (the camera) from the cab eye point in truck axes, meters: x right, y up, z back
     /// (`truck_buses::source_offset`). Zeros: at the eye point.
     pub listener: [f32; 3],
@@ -141,6 +143,7 @@ impl Default for TruckSoundState {
             wnd_left: 0.0,
             wnd_right: 0.0,
             cabin_rot: 0.0,
+            rpm_limit: 2500.0,
             listener: [0.0; 3],
             stalk: TurnSignal::Off,
             hazard_switch: false,

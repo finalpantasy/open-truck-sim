@@ -30,6 +30,7 @@ pub mod menu_hq;
 pub mod menu_intro;
 pub mod menu_form_bar;
 pub mod menu_main;
+pub mod menu_mod_deps;
 pub mod launchpad_widgets;
 pub mod menu_mods;
 pub mod front_end;

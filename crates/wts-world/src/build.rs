@@ -784,6 +784,76 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
     (hi, -lo)
 }
 
+/// Whether a template part name is an overlay part (`_a`..`_z`, `_a0`.., `_aa0`.., `_bb*`, `_cc*`, `_d0`..`_d9`, `_f*`,
+/// `_n*`: one or two lowercase letters after an underscore, then digits; road-template-parts.md section 3). The look's
+/// overlay scheme that would switch them on is open (roads-complete.md O4), so none is drawn.
+pub(crate) fn is_overlay_part(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('_') else { return false };
+    let letters = rest.trim_end_matches(|c: char| c.is_ascii_digit());
+    (1..=2).contains(&letters.len()) && letters.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// The extra parts a road item switches on for one side: collision parts and overlay parts (O4, interim: none) left out.
+pub(crate) fn shown_additional_parts(tokens: impl Iterator<Item = u64>, name: &dyn Fn(u64) -> String) -> Vec<u64> {
+    tokens.filter(|t| {
+        let n = name(*t);
+        !n.starts_with("coll") && !is_overlay_part(&n)
+    }).collect()
+}
+
+/// Largest and smallest x of a road template over its shown pieces, model space (terrain-complete.md 3.2: decal and
+/// transparent pieces are left out; the `tran` part is the transparent one, collision parts are not drawn).
+pub(crate) fn template_range(template: &Model, look: u64, variant: u64, is_decal: &dyn Fn(&str) -> bool) -> crate::terrain_rules::TemplateRange {
+    let (look, variant) = (template.look_index(look), template.variant_index(variant));
+    let mats = template.desc.materials.get(look);
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)) {
+        let name = wts_formats::token_text(template.part_names[p.part]);
+        if name.contains("tran") || name.starts_with("coll") || mats.and_then(|m| m.get(p.material)).is_some_and(|m| is_decal(m)) {
+            continue;
+        }
+        for v in &p.positions {
+            lo = lo.min(v[0]);
+            hi = hi.max(v[0]);
+        }
+    }
+    if lo > hi {
+        return crate::terrain_rules::TemplateRange { min_x: 0.0, max_x: 0.0 };
+    }
+    crate::terrain_rules::TemplateRange { min_x: lo, max_x: hi }
+}
+
+/// The shown, non-decal pieces of one road edge model as `[short road, road of 10 m or more]` (variant picked as
+/// [`edge_width_pair`] does), for `terrain_rules::edge_model_extent` (terrain-edges.md round 5).
+pub(crate) fn edge_piece_pair(vfs: &Vfs, edges: &BTreeMap<String, wts_formats::sii::Unit>, key: &str) -> Option<[Vec<crate::terrain_rules::EdgePiece>; 2]> {
+    let u = edges.get(key)?;
+    let m = Model::load(vfs, u.get("model")?).ok()?;
+    let mats = m.desc.materials.first();
+    let pieces = |variant: Option<&str>| -> Vec<crate::terrain_rules::EdgePiece> {
+        let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
+        m.pieces
+            .iter()
+            .filter(|p| m.shows(v, p.part) && crate::terrain_rules::is_shown_edge_part(&wts_formats::token_text(m.part_names[p.part])))
+            .filter(|p| !p.positions.is_empty())
+            .map(|p| crate::terrain_rules::EdgePiece {
+                min_x: p.positions.iter().map(|q| q[0]).fold(f32::INFINITY, f32::min),
+                max_x: p.positions.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max),
+                decal: mats.and_then(|ms| ms.get(p.material)).is_some_and(|mat| is_decal(vfs, mat)),
+            })
+            .collect()
+    };
+    let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
+    Some([pieces(v5.or(v15)), pieces(v15.or(v5))])
+}
+
+/// Where a road's two terrain strips start, `[right, left]` metres from the centre line (terrain-complete.md 3.2 and
+/// 12b): half the median (the look's centre offset) plus the template's outer edge plus the edge model's extent. `None`
+/// without a right template (the left rule reads it too); the caller keeps its own reach then.
+pub(crate) fn strip_starts(half_median: f32, right: Option<crate::terrain_rules::TemplateRange>, left: Option<crate::terrain_rules::TemplateRange>, edge_right_right: Option<&[crate::terrain_rules::EdgePiece]>, edge_left_left: Option<&[crate::terrain_rules::EdgePiece]>, edge_right_left: Option<&[crate::terrain_rules::EdgePiece]>) -> Option<[f32; 2]> {
+    let r = right?;
+    Some([crate::terrain_rules::right_strip_start(half_median, r, edge_right_right), crate::terrain_rules::left_strip_start(half_median, left, r, edge_left_left, edge_right_left)])
+}
+
 /// Whether the material draws a decal layer (`decal` in its effect): a soft strip laid over the ground,
 /// which has no body of its own. Read once per material path and remembered for the run.
 /// Width of one road edge model (def `width`, else the model's reach along x) as `[short road, road of 10 m or more]`.
@@ -886,7 +956,6 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let sign = if side == Side::Right { 1.0 } else { -1.0 };
     let a0 = dpos(a);
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
-    let mut edge_up: Vec<DVec3> = Vec::with_capacity(along + 1);
     // Join (spec terrain-noise.md 3): over the first K stored rows the profile blends from the previous one by
     // smoothstep, column distances linearly; K = 0 (road sides) keeps the strip-long linear blend. Drawn rows map to
     // stored rows by length when the grids differ.
@@ -895,8 +964,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size as f32).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == cross.len());
     for r in 0..=along {
         let t = r as f64 / along as f64;
-        let (p, right, up, f) = frame(a, b, t);
-        edge_up.push(right.cross(f).try_normalize().unwrap_or(DVec3::Y));
+        let (p, right, up, _) = frame(a, b, t);
         for (c, &(d, h)) in cross.iter().enumerate() {
             let (d, h) = match sec.from {
                 Some((p0, c0)) if k_drawn > 0 => {
@@ -930,45 +998,27 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             pts.push(w);
         }
     }
-    // Per-vertex normals (spec terrain-edges 2): central differences over this item's own grid, one-sided at the
-    // edges; the first column is averaged 50/50 with the road edge's normal; stored normals win.
+    // Per-vertex normals (spec terrain-complete 5): interior rows by central differences (5.1; side flag 0 on the right
+    // side, 1 on the left, as the columns run the other way), the first and last row from the item's start and end frame
+    // (5.2), stored normals last (5.4). There is no 50/50 average with the road edge's normal (5.4).
     let w1 = across + 1;
-    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
-    for r in 0..=along {
-        for c in 0..=across {
-            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
-            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
-            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
-            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
-            let n = dr.cross(dc);
-            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
-                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
-            } else {
-                n.normalize()
-            };
-            if v.y < 0.0 {
-                v = -v;
-            }
-            if c == 0 && own_edge {
-                v = (v + edge_up[r]) * 0.5;
-            }
-            nrm.push(v);
-        }
-    }
-    if moved {
-        for o in &quads.normals {
-            let (r, c) = (usize::from(o.x), usize::from(o.y));
-            if r <= along && c <= across {
-                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
-            }
-        }
-    }
+    let stored: Vec<(u32, [f32; 3])> = quads.normals.iter().map(|o| ((u32::from(o.y) << 16) | u32::from(o.x), [o.value.x, o.value.y, o.value.z])).collect();
+    let nrm = grid_normals(&pts, a0, a.rotation, b.rotation, along, across, u8::from(side == Side::Left), &stored);
     // Material and corner colours of each cell from its stored quad word (spec format-unknowns, answers 2026-12-07):
     // A, B or the A+B pair, the corner tints in rgb and the B amount in alpha (`terrain::drawn_cell_paint`).
     let plain = [[128, 128, 128, 0]; 4];
     for r in 0..along {
         for c in 0..across {
-            let (key, col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+            let (key, col) = {
+                let (key, mut col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+                // Terrain-complete 6.3: on a drawn grid equal to the stored one, each corner's alpha is its flag bit.
+                if per_corner && (along, across) == (qy, qx) {
+                    if let Some(&word) = quads.quads.get(r * qx + c) {
+                        corner_alphas(word, &mut col);
+                    }
+                }
+                (key, col)
+            };
             let batch = out.batches.entry(key).or_default();
             // Another builder may have put colourless vertices in the same batch: neutral colour for those.
             batch.col.resize(batch.pos.len(), [128; 4]);
@@ -984,6 +1034,30 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
         }
     }
+}
+
+/// Writes each corner's vertex alpha from the quad word's flag bits (terrain-complete.md 6.3: 255 when the corner takes B,
+/// else 0). `col` is in strip order (row, column) = (0,0), (0,1), (1,0), (1,1), which are corners k0, k2, k1, k3.
+pub(crate) fn corner_alphas(word: u32, col: &mut [[u8; 4]; 4]) {
+    for (c, k) in col.iter_mut().zip([0, 2, 1, 3]) {
+        c[3] = crate::terrain_rules::corner_alpha(word, k, false);
+    }
+}
+
+/// The normals of a strip grid (`pts` row-major, `along + 1` rows of `across + 1`): terrain-complete.md 5.1 for the
+/// interior rows, 5.2 for the first and last row with the start and end node rotations (`[w, x, y, z]`), via
+/// `terrain_rules`, then the stored normals (5.4). Positions are taken relative to `origin` in f32.
+pub(crate) fn grid_normals(pts: &[DVec3], origin: DVec3, start: [f32; 4], end: [f32; 4], along: usize, across: usize, flag: u8, stored: &[(u32, [f32; 3])]) -> Vec<DVec3> {
+    use crate::terrain_rules::{edge_row_normals, interior_normals};
+    let v: Vec<[f32; 3]> = pts.iter().map(|p| (*p - origin).as_vec3().to_array()).collect();
+    let w1 = across + 1;
+    let mut n = interior_normals(&v, along, across, flag);
+    let first = edge_row_normals(&v[..w1], start);
+    let last = edge_row_normals(&v[along * w1..(along + 1) * w1], end);
+    n[..w1].copy_from_slice(&first);
+    n[along * w1..].copy_from_slice(&last);
+    crate::terrain_rules::apply_stored_normals(&mut n, along, across, stored);
+    n.into_iter().map(|x| DVec3::new(f64::from(x[0]), f64::from(x[1]), f64::from(x[2]))).collect()
 }
 
 /// Tessellates a bezier patch into per-material batches.
@@ -1464,6 +1538,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             })
             .collect()
     };
+    // Shown pieces of each road edge model, for the strip start (terrain-complete.md 3.2).
+    let edge_pieces: HashMap<u64, [Vec<crate::terrain_rules::EdgePiece>; 2]> = {
+        let mut toks = HashSet::new();
+        for (r, ..) in &roads {
+            toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
+        }
+        toks.into_iter().filter_map(|t| Some((t.0, edge_piece_pair(vfs, &ground.edges, &t.to_string())?))).collect()
+    };
     let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
@@ -1484,7 +1566,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             // `rw_scsmap`). The look's `add_parts_right[]` in `def/world/road_look*.sii` is only the menu
             // the item picks from: drawing the whole menu put every reflector kind on every road and rumble
             // strips on roads that have none. Collision parts are never drawn.
-            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| v.iter().map(|t| t.0).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect()));
+            // Overlay parts stay off (roads-complete O4; interim rule of road-template-parts 3: no overlay part is drawn).
+            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| shown_additional_parts(v.iter().map(|t| t.0), &wts_formats::token_text)));
             let unit = COPY_LENGTH * look.get("template_repeat").and_then(|s| s.trim().parse::<f32>().ok()).filter(|r| *r >= 1.0).unwrap_or(1.0);
             let mut half = [0.0f32; 2];
             // Where the templates' own surfaces end, decal strips left out: the ground starts there.
@@ -1545,10 +1628,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             }
             if let Some(d) = data {
                 // Spec terrain-edges 1: the grid starts at the template's outer edge plus the width of that side's road edge model.
+                // Terrain-complete 3.2 / 12b: start = half median + template outer edge + edge model extent (when the right template exists).
+                let rng = |t: Option<&Model>, look: u64, variant: u64| t.map(|t| template_range(t, look, variant, &|m| is_decal(vfs, m)));
+                let pieces = |t: u64| edge_pieces.get(&t).map(|p| p[usize::from(length >= 10.0)].as_slice());
+                let ruled = strip_starts(offset, rng(right, r.right_template_look.0, r.right_template_variant.0), rng(left, r.left_template_look.0, r.left_template_variant.0), pieces(r.right_edge_right.0), pieces(r.left_edge_left.0), pieces(r.right_edge_left.0));
                 let has = [right.is_some(), left.is_some()];
                 let edge_tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
                 let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).map_or(0.0, |w| w[usize::from(length >= 10.0)]));
-                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, (if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, (if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], r.left_profile, r.left_profile_coef)] {
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, ruled.map_or((if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], |s| s[0]), r.right_profile, r.right_profile_coef), (Side::Left, &d.left, ruled.map_or((if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], |s| s[1]), r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
@@ -1830,6 +1917,68 @@ mod tests {
         let m = Model { pieces: vec![piece], ..Default::default() };
         assert_eq!(template_reach(&m, 0, 0.0), (7.0, 3.5));
         assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
+    }
+
+    /// Roads-complete O4 interim (road-template-parts 3): overlay-named parts are never added; collision and others as before.
+    #[test]
+    fn overlay_parts_are_dropped() {
+        for n in ["_a", "_z", "_a0", "_aa0", "_bb3", "_cc", "_d9", "_f1", "_n2"] {
+            assert!(is_overlay_part(n), "{n}");
+        }
+        for n in ["rmbl", "refl_a", "vis", "_", "_abc", "coll"] {
+            assert!(!is_overlay_part(n), "{n}");
+        }
+        let name = |t: u64| ["rmbl", "_a0", "coll_x", "refl_y"][t as usize].to_string();
+        assert_eq!(shown_additional_parts(0..4, &name), vec![0, 3]);
+    }
+
+    /// Terrain-complete 3.2 / 12b: us_tmpl12 + `sh` right 8.0 + 1.0 = 9.0, left without a left template |-5.5| + 1.0 = 6.5;
+    /// divided look us_tmpl2343: half median 2.25 + 16.7 + 1.0 = 19.95 right, 2.25 + 12.2 + 1.0 = 15.45 left.
+    #[test]
+    fn strip_start_follows_the_template_and_half_median() {
+        use crate::terrain_rules::{EdgePiece, TemplateRange};
+        let sh = [EdgePiece { min_x: 0.0, max_x: 1.0, decal: false }];
+        let t12 = TemplateRange { min_x: -5.5, max_x: 8.0 };
+        let s = strip_starts(0.0, Some(t12), None, Some(&sh), Some(&sh), Some(&sh)).unwrap();
+        assert!((s[0] - 9.0).abs() < 1e-5 && (s[1] - 6.5).abs() < 1e-5, "{s:?}");
+        let r = TemplateRange { min_x: -1.0, max_x: 16.7 };
+        let l = TemplateRange { min_x: -1.0, max_x: 12.2 };
+        let s = strip_starts(2.25, Some(r), Some(l), Some(&sh), Some(&sh), None).unwrap();
+        assert!((s[0] - 19.95).abs() < 1e-4 && (s[1] - 15.45).abs() < 1e-4, "{s:?}");
+        assert!(strip_starts(0.0, None, None, None, None, None).is_none());
+    }
+
+    /// Terrain-complete 5.1, 5.2, 5.4: a flat 2 x 2 grid. Interior row up for the right side (flag 0), first and last row take
+    /// the frame's up, a stored normal wins.
+    #[test]
+    fn grid_normals_follow_the_spec() {
+        let o = DVec3::ZERO;
+        let id = [1.0, 0.0, 0.0, 0.0];
+        // Rows run toward -Z, columns toward +X (a right side), three rows of three columns.
+        let pts: Vec<DVec3> = (0..3).flat_map(|r| (0..3).map(move |c| DVec3::new(c as f64, 0.0, -(r as f64)))).collect();
+        let n = grid_normals(&pts, o, id, id, 2, 2, 0, &[]);
+        assert!(n.iter().all(|v| v.distance(DVec3::Y) < 1e-6), "{n:?}");
+        // The left side runs the columns the other way: flag 1 keeps the normal up.
+        let left: Vec<DVec3> = pts.iter().map(|p| DVec3::new(-p.x, p.y, p.z)).collect();
+        assert!(grid_normals(&left, o, id, id, 2, 2, 1, &[]).iter().all(|v| v.distance(DVec3::Y) < 1e-6));
+        // Stored normal at row 1, column 2: key = row | column << 16.
+        let n = grid_normals(&pts, o, id, id, 2, 2, 0, &[(1 | 2 << 16, [1.0, 0.0, 0.0])]);
+        assert_eq!(n[1 * 3 + 2], DVec3::X);
+        // First row with a frame rolled 10 degrees about x: (0, cos, sin) 0.985, 0.174 (5.2 example).
+        let q = glam::Quat::from_rotation_x(10f32.to_radians());
+        let n = grid_normals(&pts, o, [q.w, q.x, q.y, q.z], id, 2, 2, 0, &[]);
+        assert!(n[1].distance(DVec3::new(0.0, 0.985, 0.174)) < 1e-3 || n[1].distance(DVec3::new(0.0, 0.985, -0.174)) < 1e-3, "{:?}", n[1]);
+    }
+
+    /// Terrain-complete 6.3: alpha is 255 where the corner's flag bit is set (k0 bit 9, k1 bit 11, k2 bit 8, k3 bit 10).
+    #[test]
+    fn corner_alpha_follows_the_flag_bits() {
+        let mut col = [[0u8; 4]; 4];
+        // Strip order (0,0), (0,1), (1,0), (1,1) = k0, k2, k1, k3. Bits 9 (k0) and 10 (k3) set.
+        corner_alphas(0x600, &mut col);
+        assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
+        corner_alphas(0x800, &mut col);
+        assert_eq!(col.map(|c| c[3]), [0, 0, 255, 0]);
     }
 }
 
