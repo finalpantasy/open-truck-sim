@@ -34,6 +34,12 @@ pub struct RulesInput {
     pub reported: Option<Report>,
     /// A police car is near the player.
     pub police_near: bool,
+    /// The player drives a car: no break rule (R5F-4).
+    pub car_mode: bool,
+    /// A cutscene is playing (R5F-4).
+    pub cutscene: bool,
+    /// The pause-like flag is set (R5F-4).
+    pub paused: bool,
     /// The country's `driving_tired_offence` flag.
     pub break_checked_here: bool,
     /// Player level (the economy lane's), for the fine factor.

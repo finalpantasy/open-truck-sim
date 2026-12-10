@@ -64,6 +64,17 @@ impl StationRefuel {
         StationRefuel { price_per_liter, total: 0.0, timer_s: 0.0, steps: 0 }
     }
 
+    /// One frame at the pump (R5-4): fills only while the interaction key is held and the engine is off; otherwise the step counter
+    /// and the timer reset to 0. No speed test. Returns false once the tank is full.
+    pub fn hold(&mut self, fuel: &mut Fuel, dt: f32, key_held: bool, engine_running: bool) -> bool {
+        if !key_held || engine_running {
+            self.steps = 0;
+            self.timer_s = 0.0;
+            return fuel.fraction < 1.0;
+        }
+        self.pump(fuel, dt)
+    }
+
     /// One frame of holding the pump. Returns false once the tank is full.
     pub fn pump(&mut self, fuel: &mut Fuel, dt: f32) -> bool {
         self.timer_s += dt;
@@ -216,5 +227,109 @@ mod autosave_tests {
         for s in [PaidService::Refuel, PaidService::Recharge, PaidService::AssistanceCall, PaidService::Recover, PaidService::AssistancePortal] {
             assert!(autosaves(s), "{s:?}");
         }
+    }
+}
+
+/// Whether a mode (the prompt the item area asks for) is allowed for the vehicle (R5-3). `mask` is the vehicle-mode mask of the
+/// vehicle kind (bit `1 << mode` set forbids), `kind` 0 truck / 1 car, `job_object` a pending job object on the player.
+/// Refuel (24) and the service prompt (1) have no further test: no speed or engine test on entering the area.
+pub fn mode_allowed(mask: u32, kind: u32, mode: u32, job_object: bool) -> bool {
+    if mode < 32 && mask & (1 << mode) != 0 {
+        return false;
+    }
+    match mode {
+        1 | 8 | 10 | 12 | 24 | 27 => true,
+        2 | 14 => kind != 1,
+        3 => !(kind == 1 && job_object),
+        // Modes 29 and 30 were not read (rules-complete R5-3); the oracle (ocv-svc-modeallowed) shows them allowed for every kind: stub.
+        29 | 30 => true,
+        16 | 31 => kind == 1,
+        _ => kind == 0,
+    }
+}
+
+#[cfg(test)]
+mod r5_tests {
+    use crate::fuel::FuelDefs;
+    use super::*;
+
+    #[test]
+    fn r5_3_mode_allowed_per_kind() {
+        for kind in [0, 1] {
+            assert!(mode_allowed(0, kind, 24, false) && mode_allowed(0, kind, 1, false));
+        }
+        assert!(mode_allowed(0, 0, 15, false) && !mode_allowed(0, 1, 15, false));
+        assert!(mode_allowed(0, 0, 2, false) && !mode_allowed(0, 1, 14, false));
+        assert!(mode_allowed(0, 1, 3, false) && !mode_allowed(0, 1, 3, true) && mode_allowed(0, 0, 3, false) && mode_allowed(0, 0, 3, true));
+        assert!(mode_allowed(0, 1, 16, false) && !mode_allowed(0, 0, 31, false));
+        assert!(!mode_allowed(1 << 24, 0, 24, false));
+    }
+
+    #[test]
+    fn r5_4_refuel_needs_the_key_held_with_the_engine_off() {
+        let mut tank = Fuel::new(FuelDefs { tank_liters: 400.0, ..Default::default() }, 0.0);
+        let mut s = StationRefuel::new(1.0);
+        // key not held: nothing fills and the counters stay at 0
+        for _ in 0..100 {
+            assert!(s.hold(&mut tank, 0.01, false, false));
+        }
+        assert_eq!(tank.liters(), 0.0);
+        // engine running: nothing fills even with the key held
+        for _ in 0..100 {
+            assert!(s.hold(&mut tank, 0.01, true, true));
+        }
+        assert_eq!(tank.liters(), 0.0);
+        // held, engine off: the first step comes at 0.3 s
+        for _ in 0..30 {
+            s.hold(&mut tank, 0.0101, true, false);
+        }
+        assert!((tank.liters() - 0.618_034).abs() < 1e-4, "{}", tank.liters());
+        // releasing resets the step counter to the slow steps
+        for _ in 0..12 {
+            s.hold(&mut tank, 0.3, true, false);
+        }
+        // the timer was mid-way (0.2 s), so a release must clear it, not only the steps
+        s.hold(&mut tank, 0.2, true, false);
+        s.hold(&mut tank, 0.01, false, false);
+        s.hold(&mut tank, 0.3, false, false);
+        let before = tank.liters();
+        // 0.2 s of carried timer would make this 0.2 + 0.1 = 0.3 s step; after a reset it must not
+        s.hold(&mut tank, 0.1, true, false);
+        assert_eq!(tank.liters(), before);
+        s.hold(&mut tank, 0.21, true, false);
+        assert!((tank.liters() - before - 0.618_034).abs() < 1e-4);
+    }
+}
+
+/// The sleep key (R5-4): the player's driving state is not 1 or 2 and |speed| <= 0.1 m/s, either sign (0.1 passes, 0.11 refuses).
+pub fn sleep_key_ok(driving_state: i32, speed_mps: f32) -> bool {
+    driving_state != 1 && driving_state != 2 && speed_mps.abs() <= 0.1
+}
+
+#[cfg(test)]
+mod ocv_svc_tests {
+    use super::*;
+
+    #[test]
+    fn r5_3_ocv_svc_modeallowed_rows() {
+        let mut n = 0;
+        for l in include_str!("../tests/data/ocv-svc-modeallowed.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<u32> = l.trim().split('\t').map(|v| v.parse().unwrap()).collect();
+            assert_eq!(mode_allowed(f[3], f[1], f[0], f[2] != 0), f[4] != 0, "row {l}");
+            n += 1;
+        }
+        assert_eq!(n, 528);
+    }
+
+    #[test]
+    fn r5_4_ocv_svc_sleepkey_rows() {
+        let mut n = 0;
+        for l in include_str!("../tests/data/ocv-svc-sleepkey.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = l.trim().split('\t').collect();
+            let req: i32 = f[2].parse().unwrap();
+            assert_eq!(sleep_key_ok(f[0].parse().unwrap(), f[1].parse().unwrap()), req == 22, "row {l}");
+            n += 1;
+        }
+        assert_eq!(n, 60);
     }
 }
