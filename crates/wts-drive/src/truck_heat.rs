@@ -1,4 +1,5 @@
 //! Truck state for the automatic differential lock and the engine (oil) temperature, with the cold-idle consumer
+//! Parity: truck-physics-complete 3.4.
 //! (truck-physics-complete.md A 3.4, N2, N4, N6.1, N6.3; driving-controls-complete.md 6). The rules themselves are in
 //! `phys_partial.rs`; this file holds the state `Truck` carries and the one function that reads it.
 
@@ -48,6 +49,7 @@ impl Heat {
 mod tests {
     use super::*;
 
+    // truck-physics-complete 3.4
     #[test]
     fn cold_idle_follows_a_3_4() {
         // c = (90 - 20) 0.014 = 0.98; warm engine and a default cold_start_rpm leave the idle alone

@@ -1,4 +1,5 @@
 //! Engine load-time rules and engine braking (truck-drivetrain 3.1, 3.2, 3.8).
+//! Parity: truck-physics-complete 3.1, 3.2, 3.8.
 //!
 //! The load-time corrections are pure functions of the raw data-file numbers so
 //! the data reader can call them. Open: the electric engine-brake helper `X`
@@ -156,6 +157,7 @@ mod tests {
     use super::*;
     use crate::drivetrain_tsv::{Table, near};
 
+    // truck-physics-complete 3.1, 3.2, 3.8
     #[test]
     fn s3_1_curve_fill_oracle_rows() {
         let t = Table::parse(include_str!("../tests/data/drivetrain-curvefill.tsv"));

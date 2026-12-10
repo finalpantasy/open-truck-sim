@@ -1,4 +1,5 @@
 //! Automatic shifting: the shift window (truck-drivetrain 4.6).
+//! Parity: truck-physics-complete 4.6.
 //!
 //! Settled rules only. Open: the origin of the two engine values `T_a`, `T_b`
 //! and the mass helper of step 4 (the push is a function of `A`, the caller
@@ -110,6 +111,7 @@ mod tests {
         WindowIn { n: c("n") as i32, n_max: c("nmax") as i32, q: c("Q"), f: c("f"), grade_deg: c("grade"), step: c("step"), load_accel: None }
     }
 
+    // truck-physics-complete 4.6
     #[test]
     fn s4_6_window_oracle_rows() {
         let t = Table::parse(include_str!("../tests/data/drivetrain-shiftwin.tsv"));

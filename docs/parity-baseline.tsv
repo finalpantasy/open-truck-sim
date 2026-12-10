@@ -1,4 +1,4 @@
-cameras-complete	27	23
+cameras-complete	27	24
 cameras-mirrors-complete	10	21
 coupling-complete	25	25
 damage-complete	15	4
@@ -19,6 +19,6 @@ terrain-complete	13	5
 tolls-enforcement-complete	50	56
 traffic-complete	13	4
 truck-dealer-complete	9	0
-truck-physics-complete	13	10
+truck-physics-complete	46	38
 vegetation-complete	23	18
 world-items-complete	14	3
