@@ -3,6 +3,7 @@
 //! Order: `OTS_CACHE_ROOT` if set; else `A:/dev/cache` if that folder exists (the development PC, whose
 //! caches are shared by every tool and test); else `%LOCALAPPDATA%/OpenTruckSim/cache`; else `cache` in
 //! the working folder.
+//! Not a file format reader, so no public format source applies.
 
 use std::path::{Path, PathBuf};
 
