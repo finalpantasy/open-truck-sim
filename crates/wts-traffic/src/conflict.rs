@@ -109,7 +109,8 @@ pub struct Participant {
     /// 1 an AI vehicle, 2 the player's object.
     pub kind: u8,
     pub speed: f32,
-    /// V front extent and the rear extent (positive meters, as the oracle table gives them; 22.4 adj = front + rear).
+    /// The combination's front extent (stored negative: the front is forward of the origin) and rear extent
+    /// (stored positive), meters (22.10 item 2). 22.4 len = rear_ext - front.
     pub front: f32,
     pub rear_ext: f32,
     /// The vehicle's length term.
@@ -152,12 +153,13 @@ pub fn arbitrate_45(a: &Participant, b: &Participant) -> Verdict {
             return Verdict::BGoes;
         }
     }
-    // The oracle table fixes the signs (0 of 51200 rows differ): the spec text of 22.4 has the two adj signs swapped.
-    let rear = |p: &Participant| -p.rear_ext;
+    // 22.4 step 3 (Correction 12-10; 0 mismatches in all 86016 rows of aidrive-arb45): A kind 2: adj = -len(B);
+    // else B kind 2: adj = +len(A); len = rear extent minus the (negative) front extent, both positive meters.
+    let len = |p: &Participant| p.rear_ext - p.front;
     let adj = if a.kind == 2 {
-        b.front + rear(b)
+        -len(b)
     } else if b.kind == 2 {
-        -(a.front + rear(a))
+        len(a)
     } else {
         0.0
     };
@@ -276,7 +278,44 @@ pub fn parse_intersections(ppd: &[u8]) -> Vec<IntersectionRecord> {
     out
 }
 
+/// Record flags and the entries' curve classes to the object's mode (22.10 item 1): bit 16 mode 2 (skipped);
+/// else bit 17 mode 4 when every class equals the first entry's, else mode 3; else bit 18 mode 1; else mode 0.
+/// OROW-1 (open, 22.10): mode 5 (exactly 2 entries, shared second-flag bit, curve-end tests, turn-curve side test)
+/// needs the curves' second flag words, lengths and direction vectors, which the map does not carry; it stays
+/// mode 3 here until those are read. Not guessed.
+pub fn mode_of(flags: u32, classes: &[u8]) -> u8 {
+    if flags & (1 << 16) != 0 {
+        2
+    } else if flags & (1 << 17) != 0 {
+        if classes.iter().any(|c| *c != classes[0]) { 3 } else { 4 }
+    } else if flags & (1 << 18) != 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// One vehicle of a hitched chain, meters (22.10 item 2): `front` stored negative, `rear` stored positive, and the
+/// hitch float it adds when chained. OROW-1 (open): the meaning of the hitch beyond its use here is inferred.
+#[derive(Clone, Copy, Debug)]
+pub struct Unit {
+    pub front: f32,
+    pub rear: f32,
+    pub hitch: f32,
+}
+
+/// Distances `(F, Rr)` of the combination seen from unit `at` of `chain` (first unit ahead to last trailer):
+/// F = -front(first) + the hitches of the units ahead of `at`; Rr = rear(last) + the hitches of `at` and the units
+/// behind it, except the last unit's, which is never read. `len = F + Rr`.
+pub fn combination_extents(chain: &[Unit], at: usize) -> (f32, f32) {
+    let last = chain.len() - 1;
+    let f = -chain[0].front + chain[..at].iter().map(|u| u.hitch).sum::<f32>();
+    let rr = chain[last].rear + chain[at..last].iter().map(|u| u.hitch).sum::<f32>();
+    (f, rr)
+}
+
 /// One curve's share of a conflict object.
+
 #[derive(Clone, Copy, Debug)]
 pub struct Slot {
     pub edge: u32,
@@ -372,17 +411,7 @@ impl ConflictMap {
                     let end = (r.pos + r.radius).min(length).max(start);
                     raw.push(Slot { edge, object, start, len: end - start, class });
                 }
-                let differ = classes.iter().any(|c| *c != classes[0]);
-                let mode = if flags & (1 << 16) != 0 {
-                    2
-                } else if flags & (1 << 17) != 0 {
-                    if differ { 3 } else { 4 }
-                } else if flags & (1 << 18) != 0 {
-                    1
-                } else {
-                    0
-                };
-                objects.push(Object { mode });
+                objects.push(Object { mode: mode_of(flags, &classes) });
             }
         }
         raw.sort_by_key(|s| s.edge);
@@ -487,7 +516,7 @@ fn entry(map: &ConflictMap, g: &Graph, r: &Rider, object: u32, reach: f32) -> Op
                     t_out: r.motion.time_to((e + sl.len + len).max(0.0)),
                     kind: r.kind,
                     speed: r.speed,
-                    front: r.front,
+                    front: -r.front, // stored negative
                     rear_ext: r.back, // positive meters behind
                     len,
                     hold: 0.0,
@@ -555,6 +584,22 @@ mod tests {
 
     fn p(prio: u32, e: f32, t_in: f32) -> Participant {
         Participant { prio, e, r: 0.0, w: 0.0, span: 0.0, t_in, t_out: 2.0, kind: 1, speed: 0.0, front: 0.0, rear_ext: 0.0, len: 4.0, hold: 0.0, motion: Motion::Fixed { time: 0.5, reach: 1.0 } }
+    }
+
+    #[test]
+    fn record_to_mode_order() {
+        assert_eq!(mode_of(1 << 16 | 1 << 17, &[0, 1]), 2);
+        assert_eq!(mode_of(1 << 17 | 1 << 18, &[2, 2]), 4);
+        assert_eq!(mode_of(1 << 17, &[2, 0]), 3);
+        assert_eq!(mode_of(1 << 18, &[2, 0]), 1);
+        assert_eq!(mode_of(0, &[2, 0]), 0);
+    }
+
+    #[test]
+    fn chain_extents_skip_the_last_hitch() {
+        let u = |front, rear, hitch| Unit { front, rear, hitch };
+        let chain = [u(-1.0, 3.0, 2.0), u(-1.0, 3.0, 5.0), u(-1.0, 4.0, 99.0)];
+        assert_eq!(combination_extents(&chain, 1), (1.0 + 2.0, 4.0 + 5.0));
     }
 
     #[test]

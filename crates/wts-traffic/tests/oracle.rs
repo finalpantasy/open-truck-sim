@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use wts_traffic::character::Character;
-use wts_traffic::conflict::{Motion, Participant, Verdict, arbitrate_13, arbitrate_45, reach_time};
+use wts_traffic::conflict::{Motion, Unit, combination_extents, Participant, Verdict, arbitrate_13, arbitrate_45, reach_time};
 use wts_traffic::follow::{Lead, follow_leader, Closest};
 use wts_traffic::speed::{Drive, Mover, Plan};
 
@@ -157,8 +157,49 @@ fn arbitration_rows_22_4_modes_4_and_5() {
     report("arb45", &bad, t.rows.len());
 }
 
+/// 22.10 item 2: the chained AI vehicle's whole length (unit ahead, its hitch, the trailer) against the player's object.
+fn chain_case(name: &str) {
+    let Some(t) = Table::load(name) else { return };
+    let mut bad = Vec::new();
+    for r in &t.rows {
+        let (ka, kb) = (t.f(r, "ka") as u8, t.f(r, "kb") as u8);
+        // The player's object (kind 2) is the other participant; the AI vehicle carries the chain.
+        let ai_is_b = ka == 2;
+        let own_hitch = if ai_is_b { t.f(r, "hb") } else { t.f(r, "ha") };
+        let (eu, hu, ft) = (t.f(r, "eu"), t.f(r, "hu"), t.f(r, "ft"));
+        let chain = [Unit { front: eu, rear: 0.0, hitch: hu }, Unit { front: 0.0, rear: 0.0, hitch: own_hitch }, Unit { front: 0.0, rear: ft, hitch: 0.0 }];
+        let (f, rr) = combination_extents(&chain, 1);
+        let side = |x: &str, k: u8, ai: bool| {
+            let (front, rear_ext) = if ai { (-f, rr) } else { (t.f(r, &format!("e{x}")), t.f(r, &format!("f{x}"))) };
+            Participant { prio: t.f(r, &format!("p{x}")) as u32, e: t.f(r, &format!("d{x}")), r: 0.0, w: 0.0, span: 0.0, t_in: t.f(r, &format!("t{x}")), t_out: 0.0, kind: k, speed: 0.0, front, rear_ext, len: 0.0, hold: 0.0, motion: Motion::Fixed { time: 0.0, reach: 0.0 } }
+        };
+        let (a, b) = (side("a", ka, !ai_is_b), side("b", kb, ai_is_b));
+        let v = arbitrate_45(&a, &b);
+        let want = match (waits(&r[t.cols["wA"][0]]), waits(&r[t.cols["wB"][0]])) {
+            (true, false) => Verdict::BGoes,
+            (false, true) => Verdict::AGoes,
+            _ => Verdict::Nobody,
+        };
+        if v != want {
+            bad.push(format!("{r:?} -> {v:?}"));
+        }
+    }
+    report(name, &bad, t.rows.len());
+}
+
 #[test]
-fn speed_request_rows_20_2() {
+fn slot_extent_rows_22_10_chain_a() {
+    chain_case("ocv-row-chainA");
+}
+
+#[test]
+fn slot_extent_rows_22_10_chain_b() {
+    chain_case("ocv-row-chainB");
+}
+
+#[test]
+fn speed_request_rows_20_2
+() {
     let Some(t) = Table::load("trafficdrive-req") else { return };
     let mut bad = Vec::new();
     for r in &t.rows {
