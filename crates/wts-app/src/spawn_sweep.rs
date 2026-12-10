@@ -102,6 +102,18 @@ pub(super) fn first_hit(b: &Body, bodies: &[Body]) -> Option<usize> {
     bodies.iter().position(|o| swept_meets(b, o))
 }
 
+/// How far from the viewer a parked vehicle's actor exists, ground plane, metres: a hookup is in the active
+/// item list only while the camera is within `1.1 x 10 x b + 0.125` of its bounds (`world-items-complete.md` V2.3,
+/// V2.4: out of range, the hookup's content is removed), and `trailer-parking.md` B2: a parked object whose body
+/// is not made is invisible to the sweep. b is the item default 40 (V2.1); the stored byte of the stock hookups and
+/// the distance at which the body itself is made are open (RUN WI-7, `reader-questions.md` 12-10 take-job).
+pub(super) const PARKED_BODY_RANGE_M: f64 = 1.1 * 10.0 * 40.0 + 0.125;
+
+/// True when a parked vehicle at `p` has its body made for a viewer at `viewer`.
+pub(super) fn parked_body_made(viewer: [f64; 3], p: [f64; 3]) -> bool {
+    (p[0] - viewer[0]).hypot(p[2] - viewer[2]) <= PARKED_BODY_RANGE_M
+}
+
 /// A vehicle's own model (`vehicle/...`), not one of its wheels.
 fn is_vehicle_body(pmd: &str) -> bool {
     let p = pmd.trim_start_matches('/');
@@ -110,7 +122,7 @@ fn is_vehicle_body(pmd: &str) -> bool {
 
 /// The parked vehicle bodies within `reach` m of `at` (ground plane) in the packages `package` hands
 /// over (the sector of `at` and its neighbours): each vehicle model's box where its instance stands.
-pub(super) fn parked_bodies(store: &Store, at: [f64; 3], reach: f64, package: &dyn Fn(SectorId) -> Option<Arc<SectorPackage>>, out: &mut Vec<Body>) {
+pub(super) fn parked_bodies(store: &Store, at: [f64; 3], reach: f64, viewer: [f64; 3], package: &dyn Fn(SectorId) -> Option<Arc<SectorPackage>>, out: &mut Vec<Body>) {
     // The sectors the reach touches: one to four.
     let mut ids: Vec<SectorId> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(sx, sz)| wts_drive::collision::sector_of(at[0] + sx * reach, at[2] + sz * reach)).to_vec();
     ids.sort_by_key(|id| (id.x, id.z));
@@ -129,6 +141,9 @@ pub(super) fn parked_bodies(store: &Store, at: [f64; 3], reach: f64, package: &d
                 let Some(inst) = pkg.instances.get(d.instance as usize) else { continue };
                 let p = [0, 1, 2].map(|i| pkg.origin[i] + f64::from(inst.local[i]));
                 if (p[0] - at[0]).hypot(p[2] - at[2]) > reach {
+                    continue;
+                }
+                if !parked_body_made(viewer, p) {
                     continue;
                 }
                 let bb = *bounds.entry(d.mesh).or_insert_with(|| dec.as_mut().and_then(|dec| store.mesh(&pkg.models[d.mesh as usize], dec)).and_then(MeshView::new).map(|v| (v.header.min, v.header.max)));
@@ -174,6 +189,14 @@ mod tests {
         let corner = Body::upright([-9.8, 0.0, 2.9], [1.0, 1.0], 1.0, 1.0, 1.0, 2.0);
         assert!(!swept_meets(&b, &corner));
         assert_eq!(first_hit(&b, &[beside, into]), Some(1));
+    }
+
+    #[test]
+    fn a_parked_body_far_from_the_viewer_is_not_made() {
+        // The Bakersfield desktop case: the viewer at the HQ garage, the yard 2.2 km away.
+        assert!(!parked_body_made([-104097.5, 0.0, 7746.6], [-105410.1, 5.4, 5962.6]));
+        assert!(parked_body_made([-105400.0, 0.0, 5900.0], [-105410.1, 5.4, 5962.6]));
+        assert!(parked_body_made([0.0, 0.0, 0.0], [440.0, 0.0, 0.0]) && !parked_body_made([0.0, 0.0, 0.0], [440.2, 0.0, 0.0]));
     }
 
     #[test]

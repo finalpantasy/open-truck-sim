@@ -387,7 +387,7 @@ fn standing(position: [f64; 3], heading: [f64; 2]) -> TruckState {
     TruckState { position, orientation: Quat::from_rotation_y(yaw).to_array(), ..TruckState::default() }
 }
 
-fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
+fn sim_thread(sim: &Sim, mut spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
     wts_trace::thread_name("play sim");
     let mut truck: Option<Truck> = None;
     loop {
@@ -398,6 +398,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     return;
                 }
                 if let Some((position, heading)) = b.reset.take() {
+                    if let Some(s) = job_menu::company_truck::take_sim_spec() { spec = s; } // company truck hook (company_truck.rs): a desktop take drives the offer's truck
                     b.prev = standing(position, heading);
                     b.cur = b.prev;
                     b.done = 0;
@@ -1567,7 +1568,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let mut gps_screen = gps::Gps::new(&vfs, c.game.join("bin/win_x64/eurotrucks2.exe").is_file()); // GPS screen hook
-    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, mut wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    let TruckDraw { mut wheels, mut outside, mut inside, mut steering_wheel, mut cab, mut wipers, mut eye, fov: mut eye_fov, pitch_down: mut eye_pitch, .. } = shape;
     // First-frame hook: the sky pictures, the lamps' flare pictures and the mirror sheet are made here, while the world loads, not in the first frame.
     day.prepare(&mut f.renderer, &f.jobs);
     flares.prepare(&mut f.renderer);
@@ -2234,8 +2235,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
             // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.
-            let bodies = |at: [f64; 3], reach: f64, out: &mut Vec<spawn_sweep::Body>| {
-                spawn_sweep::parked_bodies(&ground.store, at, reach, &|id| f.loader.package(id).cloned(), out);
+            let bodies = |at: [f64; 3], reach: f64, viewer: [f64; 3], out: &mut Vec<spawn_sweep::Body>| {
+                spawn_sweep::parked_bodies(&ground.store, at, reach, viewer, &|id| f.loader.package(id).cloned(), out);
                 traffic.as_ref().inspect(|t| t.bodies(out));
             };
             let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt, bodies: &bodies };
@@ -2247,6 +2248,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 job_menu::Act::End => break,
                 job_menu::Act::None => {}
+            }
+            if let Some(d) = m.take_swap() { // company truck hook (company_truck.rs): its parts in the frame its chunk went in
+                (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
+                flares.prepare(&mut f.renderer);
+                TruckDraw { wheels, outside, inside, steering_wheel, cab, wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = d;
+                if let Some(w) = &mut wipers { w.init_gpu(&truck_vfs, &mut f.renderer, weather.is_rain()); }
             }
         }
         if let Some(name) = crate::career_hook::shot() {
