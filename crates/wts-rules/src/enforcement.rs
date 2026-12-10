@@ -349,6 +349,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // tolls-enforcement-complete O10
     fn camera_check_is_in_kmh_and_reverse_never_passes() {
         let mph = 0.44704;
         // Stock camera: speed > 104 km/h. 63 mph = 101.4 km/h passes nothing, 66 mph = 106.2 km/h does.
@@ -362,6 +363,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O19
     fn pole_cameras_fire_from_one_point_one_times_the_limit() {
         assert_eq!(pole_camera(20.0, 20.0, 21.9, None, true), None);
         assert!((pole_camera(20.0, 20.0, 23.0, None, true).unwrap() - 3.0).abs() < 1e-5);
@@ -371,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O20
     fn police_see_a_player_in_range_and_in_the_cone() {
         let c30 = (30.0f32).to_radians().cos();
         assert!(police_near(false, 50.0, 1.0, 10.0, 1.0));
@@ -384,6 +387,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O19
     fn the_circle_leaves_two_meters_late() {
         assert!(in_trigger_circle(false, 13.9, 14.0));
         assert!(!in_trigger_circle(false, 14.5, 14.0));
@@ -392,6 +396,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O9
     fn the_enforced_limit_follows_the_option_the_country_cap_and_special_transport() {
         let mph = |m: f32| m * 0.44704;
         // California freeway: a truck rule of 65 is cut to the country max of 55. The car class has no max: 70.
@@ -410,6 +415,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O8
     fn a_red_light_fires_where_the_real_game_fines() {
         // The measured truck: T680 long, front bumper 4.186 m ahead of the telemetry reference, Lz 8.545 m.
         // The gate's `d` for a reference `past` the start of the signalled curve:
@@ -444,6 +450,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete T9
     fn national_parks_fine_trucks_and_toll_the_rest() {
         assert_eq!(park_check(true, true, false), Some(OffenceKind::IllegalTrailerAtScale));
         assert_eq!(park_check(true, true, true), None);
@@ -453,6 +460,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O16
     fn a_truck_that_skips_the_booth_is_fined_nine() {
         let mut a = AgriCheck::default();
         assert_eq!(a.inspect(), Some(OffenceKind::SkippedInspection));
@@ -466,6 +474,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O14, O15, O17
     fn weigh_station_flow() {
         let (t, mut s) = (DamageThresholds::default(), WeighStation::default());
         assert!(s.approach(0.59, 0.6, true));
@@ -507,6 +516,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O9
     fn s9_30_8_speedlim_4_offence_6_rows() {
         let mut n = 0;
         for (line, c) in rows(include_str!("../tests/data/speedlim-frame-offence.tsv")) {
@@ -523,6 +533,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O12
     fn s9_30_8_speedlim_5_offence_2_rows() {
         let mut n = 0;
         for (line, c) in rows(include_str!("../tests/data/speedlim-frame-wrongway.tsv")) {
@@ -534,6 +545,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O8
     fn s9_30_8_speedlim_6_offence_5_rows() {
         let mut n = 0;
         for (line, c) in rows(include_str!("../tests/data/speedlim-frame-redlight.tsv")) {
