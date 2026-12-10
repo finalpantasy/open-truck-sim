@@ -26,6 +26,7 @@ pub mod map;
 pub mod movers;
 pub mod trajectory;
 pub mod sector;
+pub mod tollgate;
 pub mod sidewalk;
 mod standin;
 mod veg_pool;
