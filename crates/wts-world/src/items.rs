@@ -1124,3 +1124,111 @@ mod tests {
         assert_eq!((a.1, b.1), (0, 2));
     }
 }
+
+/// Partial build of `world-items-complete.md`: the visibility-area sets (V3) and the near-state hysteresis (V5).
+/// Pure rules, no map access; the caller supplies the geometry.
+pub mod item_rules {
+    use glam::{DQuat, DVec3};
+
+    /// world-items-complete.md V3 step 3: each of the hide and show sets holds at most 512 uids.
+    pub const AREA_SET_CAP: usize = 512;
+
+    /// world-items-complete.md V3 step 2: the camera is inside when `|local x| <= half_size_x` and
+    /// `|local z| <= half_size_y` in the area node's frame; edges count as inside; height is not tested.
+    pub fn area_active(center: DVec3, rotation: DQuat, half_size: [f32; 2], camera: DVec3) -> bool {
+        let local = rotation.inverse() * (camera - center);
+        local.x.abs() <= f64::from(half_size[0]) && local.z.abs() <= f64::from(half_size[1])
+    }
+
+    /// The child sets of the active areas for one update (world-items-complete.md V3 steps 3 and 4).
+    #[derive(Default)]
+    pub struct AreaSets {
+        hide: Vec<u64>,
+        show: Vec<u64>,
+    }
+
+    impl AreaSets {
+        /// Adds one active area's children: flag bit 0 = 1 -> hide set, 0 -> show set (V3 step 3). An area whose
+        /// children do not fit in the set adds none and returns false (the game logs "Visibility area children
+        /// count overflow").
+        pub fn add_area(&mut self, flags: u32, children: &[u64]) -> bool {
+            let set = if flags & 1 == 1 { &mut self.hide } else { &mut self.show };
+            if set.len() + children.len() > AREA_SET_CAP {
+                return false;
+            }
+            set.extend_from_slice(children);
+            true
+        }
+
+        /// V3 step 4: an ordinary item is drawn unless its uid is in the hide set; a show-area child is drawn only
+        /// when its uid is in the show set. (Cut-plane hiding is a different rule.)
+        pub fn drawn(&self, uid: u64, show_area_child: bool) -> bool {
+            if show_area_child && !self.show.contains(&uid) {
+                return false;
+            }
+            !self.hide.contains(&uid)
+        }
+    }
+
+    /// world-items-complete.md V5: the near-state radius `N` in meters.
+    pub const NEAR_RADIUS: f64 = 460.0;
+    /// V5: the state goes off only beyond `1.2 N`.
+    pub const NEAR_OFF_FACTOR: f64 = 1.2;
+
+    /// V5: limits of the range shape for radius `r`: plus or minus `r + 0.125` along x and z, and
+    /// `r x 0.70711 + 0.0884` along the two diagonal axes (V2 recipe without the 1.1 factor and the view byte).
+    pub fn range_limits(r: f64) -> (f64, f64) {
+        (r + 0.125, r * 0.70711 + 0.0884)
+    }
+
+    /// V5: the near state after one update, from whether the item's bounds meet the `N` shape and the `1.2 N`
+    /// shape. Between the two shapes the state is kept.
+    pub fn near_update(on: bool, meets_near: bool, meets_off: bool) -> bool {
+        if on && !meets_off {
+            false
+        } else if !on && meets_near {
+            true
+        } else {
+            on
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn v3_worked_example_area_edges() {
+            let c = DVec3::new(100.0, 0.0, 200.0);
+            assert!(area_active(c, DQuat::IDENTITY, [20.0, 10.0], DVec3::new(119.0, 5.0, 209.0)));
+            assert!(!area_active(c, DQuat::IDENTITY, [20.0, 10.0], DVec3::new(121.0, 5.0, 209.0)));
+            assert!(area_active(c, DQuat::IDENTITY, [20.0, 10.0], DVec3::new(120.0, 900.0, 210.0)), "edges inside, height ignored");
+        }
+
+        #[test]
+        fn v3_hide_show_sets_and_overflow() {
+            let mut s = AreaSets::default();
+            assert!(s.add_area(1, &[7]));
+            assert!(s.add_area(0, &[8]));
+            assert!(!s.drawn(7, false), "hide set hides an ordinary item");
+            assert!(s.drawn(9, false));
+            assert!(s.drawn(8, true) && !s.drawn(9, true), "show-area child needs the show set");
+            let many: Vec<u64> = (100..100 + AREA_SET_CAP as u64).collect();
+            assert!(!s.add_area(1, &many), "513 uids do not fit");
+            assert!(s.drawn(100, false), "an overflowing area adds none of its children");
+        }
+
+        #[test]
+        fn v5_limits_and_hysteresis() {
+            let (a, d) = range_limits(NEAR_RADIUS);
+            assert_eq!(a, 460.125);
+            assert!((d - 325.4).abs() < 0.1);
+            assert_eq!(range_limits(NEAR_RADIUS * NEAR_OFF_FACTOR).0, 552.125);
+            assert_eq!(range_limits(0.0).0, 0.125);
+            assert!(near_update(false, true, true));
+            assert!(near_update(true, false, true), "kept between N and 1.2 N");
+            assert!(!near_update(false, false, true), "stays off between the shapes");
+            assert!(!near_update(true, false, false));
+        }
+    }
+}

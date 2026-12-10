@@ -19,12 +19,18 @@
 //! `wts_trace::init` must have run before `Truck::new` (the tick opens a
 //! Tracy zone).
 
+pub mod accessory_fields;
 pub mod collision;
 pub mod coupling;
 pub mod data;
+pub mod mass;
 pub mod state;
+pub mod tire_slip;
+pub mod air_brake;
+pub mod phys_rules;
 mod trailer;
 pub mod truck;
+mod brake_torque;
 mod wheels;
 #[cfg(test)]
 mod drivetrain_tsv;
