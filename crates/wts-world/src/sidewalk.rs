@@ -42,7 +42,8 @@
 //! (checked 2026-12-06 against the game on a `sh` shoulder beside `asp_gr_drk`: the shoulder is
 //! dark asphalt, not the model's first look).
 //!
-//! Approximated: edge and variant overrides per road segment are ignored;
+//! Edge overrides (roads-complete R5.6) replace the outer edge on their copies; variant overrides are in build.rs.
+//! Approximated:
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
 //! is only built where the node has a corner model. A corner with a variant
@@ -61,7 +62,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{Body, COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
+use crate::build::{Body, COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
@@ -149,7 +150,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             continue;
         }
         let tokens = [r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left];
-        if tokens.iter().all(|t| t.0 == 0) {
+        // Edge overrides (roads-complete R5.6): (position, count, edge, look) per list, right then left.
+        let over: [Vec<(i16, u16, Token, Token)>; 2] = match map.data.get(&item.header.uid) {
+            Some(DataPayload::Road(d)) => [&d.right_edge_overrides, &d.left_edge_overrides].map(|v| v.iter().map(|o| (o.position, o.count, o.edge, o.look.0.unwrap_or(Token(0)))).collect()),
+            _ => Default::default(),
+        };
+        if tokens.iter().all(|t| t.0 == 0) && over.iter().all(Vec::is_empty) {
             continue;
         }
         let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
@@ -158,12 +164,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             Some(DataPayload::Road(d)) => [crate::build::inner_ground(defs, &d.right.terrain), crate::build::inner_ground(defs, &d.left.terrain)],
             _ => [None, None],
         };
-        roads.push((r, a, b, look, tokens, ground, item.header.uid));
+        roads.push((r, a, b, look, tokens, ground, item.header.uid, over));
     }
     let mut paths = HashSet::new();
-    for (_, _, _, look, tokens, _, _) in &roads {
+    for (_, _, _, look, tokens, _, _, over) in &roads {
         paths.extend(look.get("template_right").into_iter().chain(look.get("template_left")).map(str::to_string));
-        for t in tokens {
+        for t in tokens.iter().copied().chain(over.iter().flatten().map(|o| o.2)) {
             if let Some(m) = edge_defs.get(&t.to_string()).and_then(|u| u.get("model")) {
                 paths.insert(m.to_string());
             }
@@ -171,7 +177,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     }
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
-    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid)| {
+    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over)| {
         let is = |m: &str| crate::build::is_stand_in(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         built.item = *uid; // 15.1: a road edge is the road item's ground
@@ -180,17 +186,35 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
         let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
         // (edge token, side the edge grows to, distance of its inner line from the centre line).
-        let mut places: Vec<(Token, Side, f32)> = Vec::new();
+        // The last field names the edge-override list that replaces this part (R5.6): the right list the right
+        // template's outer edge; the left list the left template's outer edge, or with no left template the right
+        // template's inner edge.
+        let mut places: Vec<(Token, Side, f32, Option<usize>)> = Vec::new();
+        let has_left = get(look.get("template_left")).and_then(|t| x_range(vfs, t, r.left_template_look.0, r.left_template_variant.0, offset));
         if let Some((lo, hi)) = get(look.get("template_right")).and_then(|t| x_range(vfs, t, r.right_template_look.0, r.right_template_variant.0, offset)) {
-            places.push((tokens[0], Side::Right, hi));
-            places.push((tokens[1], Side::Left, -lo));
+            places.push((tokens[0], Side::Right, hi, Some(0)));
+            places.push((tokens[1], Side::Left, -lo, if has_left.is_none() { Some(1) } else { None }));
         }
         // The left template is laid turned half round: its +x is the world's -x.
-        if let Some((lo, hi)) = get(look.get("template_left")).and_then(|t| x_range(vfs, t, r.left_template_look.0, r.left_template_variant.0, offset)) {
-            places.push((tokens[2], Side::Left, hi));
-            places.push((tokens[3], Side::Right, -lo));
+        if let Some((lo, hi)) = has_left {
+            places.push((tokens[2], Side::Left, hi, Some(1)));
+            places.push((tokens[3], Side::Right, -lo, None));
         }
-        for (t, side, at) in places {
+        // Edges copy with the template (R4.4: one placer, N copies of the template's unit).
+        let unit = COPY_LENGTH * look.get("template_repeat").and_then(|s| s.trim().parse::<f32>().ok()).filter(|r| *r >= 1.0).unwrap_or(1.0);
+        let copies = crate::build::copy_count(length, unit) as u32;
+        let mut passes: Vec<(Token, Side, f32, crate::build::Pass, Option<Token>)> = Vec::new();
+        for (t, side, at, list) in places {
+            let entries: Vec<(i16, u16)> = list.map_or_else(Vec::new, |l| over[l].iter().map(|o| (o.0, o.1)).collect());
+            for (pass, which) in crate::build::edge_passes(&entries, copies) {
+                match (which, list) {
+                    (None, _) => passes.push((t, side, at, pass, None)),
+                    (Some(i), Some(l)) => passes.push((over[l][i].2, side, at, pass, Some(over[l][i].3))),
+                    _ => {}
+                }
+            }
+        }
+        for (t, side, at, pass, entry_look) in passes {
             if t.0 == 0 {
                 continue;
             }
@@ -208,9 +232,11 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             // `asp_gr_drk`, ...), and the game shows the shoulder in the road's own asphalt.
             let i = usize::from(side == Side::Left);
             let surface = if i == 1 && r.left_template_look.0 != 0 { r.left_template_look.0 } else { r.right_template_look.0 };
-            let look = u.get("look").map_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 }, token);
+            // An override entry's own look applies when the def names none (R5.6).
+            let own = u.get("look").map(token).or(entry_look.filter(|l| l.0 != 0).map(|l| l.0));
+            let look = own.unwrap_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 });
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-            bend_template(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, COPY_LENGTH, &mut built);
+            crate::build::bend_template_sel(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, unit, pass.as_sel(), &mut built);
             count += 1;
         }
         (built, count, missing)
