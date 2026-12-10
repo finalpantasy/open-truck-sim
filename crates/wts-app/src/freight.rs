@@ -1329,6 +1329,15 @@ impl Job {
 
     /// The scripted run's controls for this frame.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
+        // A job taken from the desktop leaves the engine off (desktop-jobs-complete.md R26): the scripted run turns the
+        // key as a player does, and stands (no throttle, not pushing) until the engine runs. (`drive` is only called by a script.)
+        if !crate::brakes::engine_running() {
+            if !crate::brakes::cranking() {
+                crate::brakes::engine_key();
+            }
+            self.pushing_s = 0.0;
+            return self.drive_leg(graph, s, ap).map(|c| Controls { throttle: 0.0, ..c });
+        }
         let c = self.drive_leg(graph, s, ap);
         self.pushing_s = if c.is_some_and(|c| c.throttle > 0.05) && s.speed.abs() < 0.2 { self.pushing_s + self.dt } else { 0.0 };
         c
