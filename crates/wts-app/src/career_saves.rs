@@ -337,9 +337,9 @@ mod tests {
         assert_eq!(g.matches("status: 6").count(), 1, "one garage owned, 123 at status 0");
         assert_eq!(count(&g, "screen_access_list"), 36);
         assert!(g.contains(" flags: 0") && g.contains(" current_job: null"));
-        // C 5.2: info.sii is written before game.sii (mtimes can tie on a coarse clock, never reverse).
+        // save-format-complete 6.5 (f97ada79): ours writes game.sii first, info.sii last (stock writes info first, 6.3); mtimes can tie, never reverse.
         let slot = c.profile.dir.join("save/autosave");
-        assert!(mtime(&slot.join("info.sii")) <= mtime(&slot.join("game.sii")));
+        assert!(mtime(&slot.join("info.sii")) >= mtime(&slot.join("game.sii")));
         assert!(mtime(&slot.join("info.sii")) >= first_info);
 
         // Rows 9-10: Yes writes the plain autosave, then autosave_job (name "", rotating slot, no job yet).
