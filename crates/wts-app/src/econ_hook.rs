@@ -5,7 +5,7 @@
 //! delivery goes into the bank and XP (`Economy::deliver`, which books into the `Bank`), and
 //! every stock save `ots` writes carries both.
 //!
-//! Rules: `economy-complete.md`. Our jobs all use a company truck, so the running job is a Quick
+//! Rules: economy-complete.md B 3.2, B 3.5, E03, E06, E08, C 2.6. Our jobs all use a company truck, so the running job is a Quick
 //! Job unless a loaded save says otherwise. What play does not measure yet, and so goes in as
 //! nothing: cargo damage and the parking XP bonus. Ours: the driving minutes are the clock
 //! minutes that pass while a job is under way (stock counts the driver's, rest taken off).
@@ -365,7 +365,7 @@ mod tests {
         Offer { cargo: String::new(), source: 0, dest: 0, trailer: 0, units, cargo_kg: 0.0, road_m: 0.0, map_km: km, pay: 0.0, urgency: 0, ferry_time: 0, ferry_price: 0, drawn: true, from: hit, to: hit, pickup: None, unload: None }
     }
 
-    /// The stock numbers the worked examples of economy-complete use.
+    /// The stock numbers the worked examples of economy-complete.md B 3.5 and E08 use.
     fn stock() -> EconomyDefs {
         EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, reward_bonus_level: 0.01, cargo_damage_cost: 5.0, cargo_damage_cost_factor: 0.04, exp_cargo_delivery: 1.0, exp_damaged_cargo: 5.0, exp_damaged_cargo_factor: 0.04, exp_park_bonus: [15.0, 40.0, 90.0], level_xp: vec![200], ..Default::default() }
     }
@@ -395,6 +395,7 @@ mod tests {
 
     #[test]
     fn acceptance_barstow_pays_4166_and_shows_9_h_51_min_at_815() {
+        // economy-complete.md B 3.5, E06, E08: Barstow pays $4,166 and shows 9 h 51 min.
         // Utility Poles, 52 units, 0.334, 328 km, taken at minute 789 (B 3.5: upper 1406).
         let a = Account::new(stock(), None);
         let t = a.ticket(CargoPay { unit_reward_per_km: 0.334, ..Default::default() }, &offer(52, 328.0));
@@ -408,6 +409,7 @@ mod tests {
 
     #[test]
     fn acceptance_deadlines_s1_939_and_the_houma_ferry_1038_1438() {
+        // economy-complete.md B 3.2, B 3.5: S1 939 and the Houma ferry window.
         assert_eq!(600 + window_minutes(41, 0, 0, 0), 939);
         // Houma to Lake Charles: minute 831, 292 km, ferry 25 min, easy, 42 driving minutes.
         let rules = wts_freight::market::Rules::default();
@@ -417,6 +419,7 @@ mod tests {
 
     #[test]
     fn b3_the_window_reads_the_driving_minutes_then_a_company_truck_resets_them() {
+        // economy-complete.md B 3.1, B 3.2: P is read before the company-truck reset.
         let mut a = Account::new(stock(), Some(&EconomyState { driving_time: 708, ..save() }));
         let mut t = a.ticket(cargo(), &offer(10, 538.0));
         a.take(&mut t);
