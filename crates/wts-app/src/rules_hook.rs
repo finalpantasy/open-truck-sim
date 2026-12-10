@@ -47,6 +47,7 @@ pub struct Hook {
     start_liters: f32,
     told: usize,
     under: Under,
+    scale: wts_rules::fatigue::TimeScaleSetter,
 }
 
 /// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
@@ -104,7 +105,7 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
+        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -141,7 +142,8 @@ impl Hook {
     /// Once a frame while the truck is simulated.
     pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
-        let scale = fuel::time_scale(s.speed, in_city, on_item);
+        // R5F-6: held = parking brake. Not wired yet: screen_open and multiplayer (no source here).
+        let scale = self.scale.update(&wts_rules::fatigue::ScaleSituation { held: s.flags & 2 != 0, speed_mps: s.speed, on_item, slow_item: in_city, multiplayer: false, screen_open: false });
         SCALE.store(scale.to_bits(), Relaxed);
         let input = RulesInput {
             dt,

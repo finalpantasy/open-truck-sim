@@ -12,6 +12,7 @@ pub mod files;
 pub mod items;
 pub mod kdop;
 pub mod primitives;
+pub mod semaphore;
 pub mod wire;
 
 pub use common::{Header, Kdop, Node, MAX_VERSION, MIN_VERSION};

@@ -30,6 +30,7 @@
 
 pub mod cab_eq;
 pub mod decode;
+pub mod engine_feed;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod fev;
@@ -37,7 +38,9 @@ pub mod fev_play;
 pub mod fsb5;
 pub mod limiter;
 pub mod measure;
+pub mod radio;
 pub mod mixer;
+pub mod mixer_bus;
 pub mod session;
 pub mod truck_buses;
 pub mod truck_events;
