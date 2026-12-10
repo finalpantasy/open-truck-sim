@@ -10,7 +10,7 @@
 //! timing (DC-O2), cutscene scene contents (DC-O3), smooth fill path of trailer flag 0x4 (DC-O4), hookup
 //! attribute spellings in prefab files (DC-O5).
 
-/// Squared horizontal search distance of a hookup, 15 m (DC-5).
+/// Squared 3D search distance of a hookup, 15 m (DC-5).
 pub const HOOKUP_RADIUS_SQ: f32 = 225.0;
 /// Largest height difference of a hookup, meters (DC-5).
 pub const HOOKUP_HEIGHT: f32 = 2.5;
@@ -97,20 +97,21 @@ pub struct Hookup {
     pub pos: [f32; 3],
 }
 
-fn horiz_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
-    dx * dx + dz * dz
+fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    dx * dx + dy * dy + dz * dz
 }
 
-/// DC-5: nearest hookup of the direction's kind with squared horizontal distance below 225 and height
-/// difference at most 2.5. `None` falls back (DC-4).
+/// DC-5: nearest hookup of the direction's kind with 3D squared distance (x, y, z summed) below 225 and an
+/// offset of at most 2.5 m along the reference point's second axis (index 1). Calling that axis "height" is
+/// inferred (DC-O6). `None` falls back (DC-4).
 pub fn find_hookup(items: &[Hookup], reference: [f32; 3], unload: bool) -> Option<Hookup> {
     let kind = hookup_kind(unload);
     items
         .iter()
         .filter(|h| h.kind == kind)
-        .filter(|h| horiz_sq(h.pos, reference) < HOOKUP_RADIUS_SQ && (h.pos[1] - reference[1]).abs() <= HOOKUP_HEIGHT)
-        .min_by(|a, b| horiz_sq(a.pos, reference).total_cmp(&horiz_sq(b.pos, reference)))
+        .filter(|h| dist_sq(h.pos, reference) < HOOKUP_RADIUS_SQ && (h.pos[1] - reference[1]).abs() <= HOOKUP_HEIGHT)
+        .min_by(|a, b| dist_sq(a.pos, reference).total_cmp(&dist_sq(b.pos, reference)))
         .copied()
 }
 
@@ -122,16 +123,14 @@ pub struct PileHookup {
     pub pile_type: Option<LoadType>,
 }
 
-// OPEN (spec gap, asked reader 12-10): DC-6 states "squared distance" only, current reading: horizontal (x, z) like DC-5.
-/// DC-6: nearest pile hookup within squared distance 625 of the same reference point; a set `pile_type`
-/// must equal the cargo's type. Distance is horizontal like DC-5 (spec states "squared distance" only;
-/// the horizontal reading follows DC-5, check with GAP6-CARGO if a vertical case shows up).
+/// DC-6: nearest pile hookup by 3D squared distance (x, y, z summed) below 625 (25 m) of the same reference
+/// point; a set `pile_type` must equal the cargo's type.
 pub fn find_pile(items: &[PileHookup], reference: [f32; 3], cargo: LoadType) -> Option<PileHookup> {
     items
         .iter()
         .filter(|p| p.pile_type.is_none_or(|t| t == cargo))
-        .filter(|p| horiz_sq(p.pos, reference) < PILE_RADIUS_SQ)
-        .min_by(|a, b| horiz_sq(a.pos, reference).total_cmp(&horiz_sq(b.pos, reference)))
+        .filter(|p| dist_sq(p.pos, reference) < PILE_RADIUS_SQ)
+        .min_by(|a, b| dist_sq(a.pos, reference).total_cmp(&dist_sq(b.pos, reference)))
         .copied()
 }
 
@@ -143,18 +142,22 @@ pub struct MoverCandidate {
     pub has_required_tag: bool,
 }
 
-// OPEN (spec gap, asked reader 12-10): DC-7 adds 14.23 m on the diagonal sweep, current reading: box only, no sweep.
-/// DC-7: movers inside the box of half-size 20.125 m around the hookup (x and z), nearest tagged one wins.
-/// The 14.23 m diagonal-sweep extension is open (GAP6-CARGO, DC-7 wording), so only the box is applied.
+/// DC-7: an item passes only inside the axis-aligned box of half-size 20.125 m in x, y and z AND inside the
+/// 45-degree rotated horizontal band of half-width 14.23 m (20.125 / sqrt 2). Both rotated axes
+/// (dx+dz and dx-dz over sqrt 2) are limited; that "both axes" reading of "band" is inferred. Winner: nearest
+/// by 3D squared distance among tagged items with a model; no further limit.
 pub fn find_mover(items: &[MoverCandidate], hookup: [f32; 3]) -> Option<MoverCandidate> {
     items
         .iter()
         .filter(|m| {
             m.has_required_tag
                 && (m.pos[0] - hookup[0]).abs() <= MOVER_BOX_HALF
+                && (m.pos[1] - hookup[1]).abs() <= MOVER_BOX_HALF
                 && (m.pos[2] - hookup[2]).abs() <= MOVER_BOX_HALF
+                && ((m.pos[0] - hookup[0]) + (m.pos[2] - hookup[2])).abs() * std::f32::consts::FRAC_1_SQRT_2 <= MOVER_BOX_DIAGONAL
+                && ((m.pos[0] - hookup[0]) - (m.pos[2] - hookup[2])).abs() * std::f32::consts::FRAC_1_SQRT_2 <= MOVER_BOX_DIAGONAL
         })
-        .min_by(|a, b| horiz_sq(a.pos, hookup).total_cmp(&horiz_sq(b.pos, hookup)))
+        .min_by(|a, b| dist_sq(a.pos, hookup).total_cmp(&dist_sq(b.pos, hookup)))
         .copied()
 }
 
@@ -185,9 +188,8 @@ pub struct Fill {
 }
 
 impl Fill {
-    // OPEN (spec gap, asked reader 12-10): the start fill of an unload is unstated, current reading: 1.0 (full).
-    /// Loading starts at 0 everywhere, unloading at 1 (a full trailer; the start value is not stated by the
-    /// spec and is the natural reading of DC-9/DC-12).
+    /// DC-9b: loading starts every compartment at 0, unloading at 1.0. Done (DC-9b) is all at 1.0 when loading or
+    /// all at 0 when unloading; the 1.0 s finish delay applies to both directions (inferred, DC-O7).
     pub fn new(compartments: usize, unload: bool) -> Self {
         Self { levels: vec![if unload { 1.0 } else { 0.0 }; compartments], finished: 0, unload, timer: None }
     }
@@ -302,6 +304,9 @@ mod tests {
         // Height: 2.5 m in, 2.6 m out, and height does not count toward the horizontal distance.
         assert!(find_hookup(&[h(1, 1, 0.0, 2.5, 14.0)], [0.0; 3], false).is_some());
         assert!(find_hookup(&[h(1, 1, 0.0, 2.6, 1.0)], [0.0; 3], false).is_none());
+        // DC-5 is 3D: the y offset counts in the squared distance (2.4^2 + 14.8^2 = 224.8 in, 2.5^2 + 14.9^2 = 228.3 out).
+        assert!(find_hookup(&[h(1, 1, 0.0, 2.4, 14.8)], [0.0; 3], false).is_some());
+        assert!(find_hookup(&[h(1, 1, 0.0, 2.5, 14.9)], [0.0; 3], false).is_none());
     }
 
     #[test]
@@ -320,10 +325,12 @@ mod tests {
     }
 
     #[test]
-    fn dc6_pile_radius_and_type_reading_open() {
+    fn dc6_pile_radius_and_type() {
         let pile = |id, x, t| PileHookup { id, pos: [x, 0.0, 0.0], pile_type: t };
         assert!(find_pile(&[pile(1, 25.0, None)], [0.0; 3], LoadType::Mover).is_none());
         assert!(find_pile(&[pile(1, 24.9, None)], [0.0; 3], LoadType::Mover).is_some());
+        // DC-6 is 3D: y counts (24 m across, 8 m up = 640 > 625).
+        assert!(find_pile(&[PileHookup { id: 1, pos: [24.0, 8.0, 0.0], pile_type: None }], [0.0; 3], LoadType::Mover).is_none());
         // A set pile type must match; an unset one accepts all.
         let items = [pile(1, 5.0, Some(LoadType::MoverBulk)), pile(2, 20.0, Some(LoadType::Mover)), pile(3, 22.0, None)];
         assert_eq!(find_pile(&items, [0.0; 3], LoadType::Mover).unwrap().id, 2);
@@ -331,12 +338,20 @@ mod tests {
     }
 
     #[test]
-    fn dc7_mover_box_tag_nearest_reading_open() {
+    fn dc7_mover_box_tag_nearest() {
         let m = |id, x, z, tag| MoverCandidate { id, pos: [x, 0.0, z], has_required_tag: tag };
         let items = [m(1, 2.0, 0.0, false), m(2, 10.0, 0.0, true), m(3, 5.0, 5.0, true), m(4, 21.0, 0.0, true)];
         assert_eq!(find_mover(&items, [0.0; 3]).unwrap().id, 3);
         assert!(find_mover(&[m(4, 21.0, 0.0, true)], [0.0; 3]).is_none());
-        assert!(find_mover(&[m(5, 20.0, -20.0, true)], [0.0; 3]).is_some());
+        // Inside the box but outside the rotated band (|dx|+|dz| > 20.125) is culled; inside both passes.
+        assert!(find_mover(&[m(5, 15.0, 15.0, true)], [0.0; 3]).is_none());
+        assert!(find_mover(&[m(6, 10.0, -10.0, true)], [0.0; 3]).is_some());
+        // Outside the box in y is culled.
+        assert!(find_mover(&[MoverCandidate { id: 7, pos: [0.0, 21.0, 0.0], has_required_tag: true }], [0.0; 3]).is_none());
+        // Nearest is by 3D distance: a close item 10 m up loses to one 5 m away on the ground.
+        let up = MoverCandidate { id: 8, pos: [0.0, 3.0, 0.0], has_required_tag: true };
+        let far = MoverCandidate { id: 9, pos: [4.0, 0.0, 0.0], has_required_tag: true };
+        assert_eq!(find_mover(&[up, far], [0.0; 3]).unwrap().id, 8);
     }
 
     #[test]
@@ -359,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn dc9_unload_decrements_and_clamps_reading_open() {
+    fn dc9_unload_decrements_and_clamps() {
         let mut f = Fill::new(1, true);
         f.advance(0, 0, 0.7);
         assert!((f.level(0) - 0.3).abs() < 1e-6);
@@ -390,6 +405,20 @@ mod tests {
         assert!(f.all_done());
         assert!(!f.tick_finish(0.6));
         assert!(f.tick_finish(0.5));
+    }
+
+    #[test]
+    fn dc9b_unload_starts_full_and_finishes_with_same_delay() {
+        let mut f = Fill::new(2, true);
+        assert_eq!((f.level(0), f.level(1)), (1.0, 1.0));
+        f.advance(0, 0, 1.0);
+        assert!(!f.all_done());
+        f.advance(1, 1, 2.0);
+        assert!(f.all_done());
+        // Same 1.0 s delay when unloading (inferred, DC-O7).
+        assert!(!f.tick_finish(0.9));
+        assert!(f.tick_finish(0.2));
+        assert_eq!(Fill::new(1, false).level(0), 0.0);
     }
 
     #[test]
