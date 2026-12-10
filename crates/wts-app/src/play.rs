@@ -1396,7 +1396,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
-    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -1962,7 +1962,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
-        f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        let (brake_lamp, reverse_lamp) = crate::lamp_hook::frame(crate::lamp_hook::power(crate::brakes::engine_running(), crate::brakes::cranking()), cur.brake, controls.brake, cur.gear); // lamp-wiring 3: power gate, all brake sources (lamp_hook.rs)
+        f.renderer.set_lamps(lights, low_beam, brake_lamp, reverse_lamp);
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
         f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
@@ -2050,7 +2051,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
-        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
+        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
         if let Some(w) = &mut wipers {
             w.emit_drops(&mut f.renderer, pos, rot, DVec3::from(cam.position), seated, weather.is_rain());
         }

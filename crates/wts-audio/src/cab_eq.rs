@@ -245,21 +245,6 @@ impl CabUnits {
     }
 }
 
-/// Head-turn window direction w and ramp width t (`sound-rules` 2.3): w = -1.478 rad was measured on the Volvo VNL
-/// 2014 (`[measured]`; the cab data field it comes from is not read, so every truck uses it), t = 0.349 rad (`[code]`).
-pub const WINDOW_DIR: f32 = -1.478;
-pub const WINDOW_RAMP: f32 = 0.349;
-
-/// Global `cabin_out` (`sound-rules` 2.3, `[measured]`): 1 outside the cab; in the cab 0 while the head looks
-/// forward, rising as `cabin_rot` turns toward the driver's (left) window: clamp((w - r) / t, 0, 1), times
-/// (1 + left window opening) x 0.5 (`[code]`). The right side has no ramp in the measurements.
-pub fn cabin_out(in_cab: bool, cabin_rot: f32, wnd_left: f32) -> f32 {
-    if !in_cab {
-        return 1.0;
-    }
-    ((WINDOW_DIR - cabin_rot) / WINDOW_RAMP).clamp(0.0, 1.0) * (1.0 + wnd_left.clamp(0.0, 1.0)) * 0.5
-}
-
 /// The mixer's cab path for the listener (`sound-rules` 2.1 to 2.4): outside the cab the outside buses play as they
 /// are and the window returns are muted; in the cab the outside sound is heard only through `window_out` (the
 /// central EQ, level by `cabin_out`) and the two side returns (each side's window EQ, level by `cabin_out`), all
@@ -372,9 +357,6 @@ sound_three_eq_data : .effect.add.window_eq.closed
     fn cab_view_hears_the_outside_through_the_central_eq_at_minus_6_db_and_the_dry_level() {
         let u = CabUnits::parse(W900, "");
         let rate = 48_000;
-        // Head forward in the cab: cabin_out 0 (2.3).
-        assert_eq!(cabin_out(true, 0.0, 0.0), 0.0);
-        assert_eq!(cabin_out(false, 0.0, 0.0), 1.0);
         let [central, left, _] = cab_paths(&u, true, 0.0, 0.0, 0.0, rate);
         // 20 Hz: low shelf -5 dB, window_out -6 dB, dry -2 dB (the peaking node with Q 0.1 is wide; a little of it).
         let low = db(response(&central, 20.0, rate as f32));
@@ -389,14 +371,5 @@ sound_three_eq_data : .effect.add.window_eq.closed
         assert!((-14.0..-12.0).contains(&side_low), "{side_low}");
         // Outside the cab nothing changes.
         assert_eq!(cab_paths(&u, false, 1.0, 0.0, 0.0, rate), [Filter::PASS, Filter::OFF, Filter::OFF]);
-    }
-
-    #[test]
-    fn head_turned_to_the_driver_window_raises_cabin_out_on_the_measured_ramp() {
-        // `sound-rules` 2.3 measured points with the window open: r -1.549 gives 0.2025, -1.680 gives 0.5776.
-        assert!((cabin_out(true, -1.549, 1.0) - 0.2034).abs() < 0.01);
-        assert!((cabin_out(true, -1.680, 1.0) - 0.5788).abs() < 0.01);
-        // Window shut: half of that.
-        assert!((cabin_out(true, -1.680, 0.0) - 0.2894).abs() < 0.01);
     }
 }
