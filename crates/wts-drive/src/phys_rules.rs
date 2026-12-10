@@ -1,4 +1,4 @@
-//! Pure forms of settled truck-physics rules (spec `truck-physics-complete`, 6.2 and 8.1), so
+//! Pure forms of settled truck-physics rules (spec truck-physics-complete 6.2, 6.3, 8.1), so
 //! oracle tables can test them without building a truck. `truck.rs` and `trailer.rs` carry the
 //! same arithmetic inline; `tests/phys_oracle.rs` pins both to the proof tables.
 

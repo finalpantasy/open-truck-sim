@@ -129,6 +129,7 @@ pub fn curve_speed(mu: f32, kappa: f32, c: &Character) -> f32 {
     (mu * 9.81 / kappa.abs()).sqrt() * c.curvature_coef()
 }
 
+/// traffic-complete 21.6 (100 + 3 v, plus 500 m off urban lanes).
 /// How far ahead items are gathered: 100 + 3 v, plus 500 m off urban lanes.
 pub fn look_ahead(v: f32, urban: bool) -> f32 {
     k::AI_ITEM_CACHE_DISTANCE_MIN + k::AI_ITEM_CACHE_TIME * v + if urban { 0.0 } else { 500.0 }
