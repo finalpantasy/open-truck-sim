@@ -394,6 +394,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
 
     // ---- placing: chassis and cabin first, then whatever finds its locator
     let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
+    let mut locator_order: Vec<String> = Vec::new(); // file order for the prefix-match eye lookup (interior_eye.rs)
     let mut placed: Vec<Placed> = Vec::new();
     let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
     let mut cam_cabin: Vec<(usize, Vec3)> = Vec::new(); // chase camera hook (chase_cam.rs, N1)
@@ -465,6 +466,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                         let (lp, lr) = frame(l);
                         if l.name == "cam_cabin" {
                             cam_cabin.push((parts.iter().position(|q| std::ptr::eq(q, part)).unwrap_or(usize::MAX), pos + rot * lp)); // chase camera hook: N1, accessory order
+                        }
+                        if !locators.contains_key(&l.name) {
+                            locator_order.push(l.name.clone());
                         }
                         locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
                         if matches!(place, Place::Locator(n) if n == "r_bumper") {
@@ -566,7 +570,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
         None => notes.push(format!("interior camera unit '{camera_name}' not found under def/camera/units: 70 degrees, no head offset")),
     }
-    match locators.get("interior") {
+    match locators.get("interior").or_else(|| super::interior_eye::first_match(&locator_order, "interior").and_then(|n| locators.get(n))) {
         Some(&(p, r)) => out.eye = p + r * offset,
         None => notes.push(format!("no 'interior' locator on the cabin ({}): the seat view has no place", head.unwrap_or_default())),
     }

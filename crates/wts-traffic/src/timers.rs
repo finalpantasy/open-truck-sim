@@ -62,7 +62,24 @@ fn unit(r: u16) -> f32 {
     r as f32 / 32767.0
 }
 
+impl Default for RuleTimer {
+    fn default() -> Self {
+        RuleTimer::new([1.0, 0.0, 0.0])
+    }
+}
+
 impl RuleTimer {
+    /// Forgets every point and token (the caller registers the points again after the player moved on); the timer
+    /// keeps running.
+    pub fn clear_points(&mut self) {
+        for g in &mut self.groups {
+            g.points.clear();
+            g.tokens = 0;
+        }
+        self.total = 0;
+        self.reset_thresholds();
+    }
+
     pub fn new(lanes: [f32; 3]) -> RuleTimer {
         let mut t = RuleTimer { groups: Default::default(), total: 0, timer: 0.0, lanes };
         t.reset_thresholds();

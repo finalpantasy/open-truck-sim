@@ -96,6 +96,7 @@ mod collide_view; // collision hook
 pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
 #[path = "interior_cam.rs"]
 pub(crate) mod interior_cam; // interior camera hook (interior_cam.rs): fov speed and zoom terms, look sensitivity and limits
+pub(crate) mod interior_eye; // cameras-complete.md ICAM-1..4: prefix-match eye locator lookup
 #[path = "frame_trace.rs"]
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
@@ -2121,6 +2122,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.empty_garbage();
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
+        }
+        if crate::desktop_wait::armed() {
+            crate::desktop_wait::report(f.not_drawn(cam_pos)); // desktop-wait hook: the desktop closes when none are missing
         }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
