@@ -68,7 +68,6 @@ mod fly;
 mod gfx_rules; // specs/graphics-effects.md CPU rules
 mod gputimes;
 mod hud;
-mod desktop_wait; // the desktop waits for the pick-up sectors after a take
 mod profile_truck; // first job truck from the profile brand (economy-complete B08)
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod first_gate;
