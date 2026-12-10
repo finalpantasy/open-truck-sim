@@ -1,4 +1,5 @@
 //! Settled rules of `truck-physics-complete.md` N1 to N4 and N6.1 to N6.4 as pure functions with tests
+//! Parity: truck-physics-complete N6, 3.6.
 //! (partial build: only rules tagged `[code]` or `[data]`). Open rules stay stubs below, each citing
 //! its RUN id; they are not built.
 //!
@@ -158,6 +159,7 @@ pub fn driveshaft_torque_scale(setting: f32, averaged_drive_torque: f32) -> f32 
 mod tests {
     use super::*;
 
+    // truck-physics-complete N6, 3.6
     #[test]
     fn n1_target_and_update() {
         assert_eq!(antislip_target(true, false, false, 100.0, 1000.0), 1.0);

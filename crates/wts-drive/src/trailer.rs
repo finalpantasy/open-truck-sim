@@ -1,4 +1,5 @@
 //! The semi-trailer and its fifth-wheel coupling (spec 6.7, 8.3, 8.4).
+//! Parity: truck-physics-complete 8.3, 8.4.
 //!
 //! The trailer is one rigid body in the truck's physics frame. Its wheels run
 //! the same suspension and tire code as the truck's rear axles ([`crate::wheels`];
@@ -527,6 +528,7 @@ mod tests {
     // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
     const Z: [f32; 3] = [11.0, 12.4, 13.8];
 
+    // truck-physics-complete 8.3, 8.4
     #[test]
     fn down_loads_add_up_and_match_the_kingpin_lever() {
         let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
