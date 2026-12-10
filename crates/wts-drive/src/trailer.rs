@@ -353,7 +353,8 @@ impl Trailer {
     /// axle's spring and damper give no force. The raised height is the axle's `residual_travel` (spec 8.6).
     /// The load moves to the other axles by the lever routine of spec 8.7 (`static_loads`), re-run whenever an axle's lift fraction passes 0 or returns to it. Not called unless a lift axle exists, so a trailer without one is unchanged.
     pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
-        let heavy = self.mass > 21000.0 || (self.mass > 16000.0 && speed > 20.0 / 3.6);
+        // driving-controls-complete 9.2: overload test, `g_axle_drop_auto` on (stock default); which mass is RUN DRV-05.
+        let heavy = crate::controls::lift_overload(true, Some(self.mass), speed);
         let mut refused = false;
         if let Some(raise) = request {
             if raise && heavy {
@@ -374,7 +375,8 @@ impl Trailer {
                 self.lift_goal[k] = false;
             }
             let goal = if self.lift_goal[k] { 1.0 } else { 0.0 };
-            self.lift[k] += (goal - self.lift[k]).clamp(-0.2 * dt, 0.2 * dt);
+            let step = crate::controls::LIFT_RATE * dt; // driving-controls-complete 9.3
+            self.lift[k] += (goal - self.lift[k]).clamp(-step, step);
             let up = self.spec.axles[k].residual_travel * self.lift[k];
             let live = if self.lift[k] > 0.9 { 0.0 } else { 1.0 };
             for w in [2 * k, 2 * k + 1] {

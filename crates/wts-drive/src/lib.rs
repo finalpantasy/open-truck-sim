@@ -21,6 +21,7 @@
 
 pub mod accessory_fields;
 pub mod collision;
+pub mod controls;
 pub mod coupling;
 pub mod data;
 pub mod mass;
