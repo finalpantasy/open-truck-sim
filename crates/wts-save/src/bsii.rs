@@ -433,7 +433,7 @@ fn put_value(w: &mut Vec<u8>, v: &Value) {
         Bool(x) => w.push(*x),
         BoolArr(a) => put_arr(w, a, |w, x| w.push(*x)),
         Id(id) => put_id(w, id),
-        IdArr(a) => put_arr(w, a, |w, x| put_id(w, x)),
+        IdArr(a) => put_arr(w, a, put_id),
     }
 }
 

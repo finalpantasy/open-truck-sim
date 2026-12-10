@@ -215,7 +215,7 @@ fn apply_look(vfs: &Vfs, units: &mut [TextUnit], source: &str, target: &str) {
         let Some((dir, _)) = path.rsplit_once("/company_paint_job/") else { continue };
         let pick = [look.as_str(), "default"].iter().map(|l| format!("{dir}/company_paint_job/{l}.sii")).find(|p| vfs.read(p.trim_start_matches('/')).is_ok());
         if let Some(p) = pick {
-            u.set("data_path", &format!("\"{p}\""));
+            u.set("data_path", format!("\"{p}\""));
         }
     }
 }

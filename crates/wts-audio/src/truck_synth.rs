@@ -422,11 +422,10 @@ fn bank_samples(bank: &[u8], want: &dyn Fn(&str) -> bool) -> Vec<(String, Sound)
         let Ok(fsb) = Fsb5::parse(image) else { continue };
         for (k, s) in fsb.samples.iter().enumerate() {
             let Some(name) = s.name.as_deref() else { continue };
-            if want(name) {
-                if let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
+            if want(name)
+                && let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
                     out.push((name.to_string(), sound));
                 }
-            }
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));

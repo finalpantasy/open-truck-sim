@@ -52,11 +52,10 @@ fn stored(dir: &Path) -> Result<Vec<String>> {
     for e in std::fs::read_dir(dir).with_context(|| format!("stock folder {}", dir.display()))? {
         let name = e?.file_name().to_string_lossy().to_string();
         // `<id>.game.png` only: `<id>.also1.game.png` is a second camera of the same pose.
-        if let Some(id) = name.strip_suffix(".game.png") {
-            if !id.contains('.') && dir.join(format!("{id}.game.json")).exists() {
+        if let Some(id) = name.strip_suffix(".game.png")
+            && !id.contains('.') && dir.join(format!("{id}.game.json")).exists() {
                 ids.push(id.to_string());
             }
-        }
     }
     ids.sort();
     Ok(ids)

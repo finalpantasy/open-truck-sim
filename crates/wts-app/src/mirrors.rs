@@ -135,7 +135,7 @@ pub(super) fn find<'a>(meshes: &[&CookedMesh], materials: &[SharedMaterial], loc
         }
     }
     let kinds = materials.iter().map(|m| (m.flags & MAT_MIRROR != 0).then_some(m.shading.k[0] & 1 != 0)).collect();
-    Found { glass: out, cams: ["cam_d", "cam_p", "cam_ds", "cam_ps"].map(|n| locators.get(n).copied()), kinds, own: Vec::new() }
+    Found { glass: out, cams: [SLOT_LOCATORS[0], SLOT_LOCATORS[2], SLOT_LOCATORS[1], SLOT_LOCATORS[3]].map(|n| locators.get(n).copied()), kinds, own: Vec::new() }
 }
 
 /// A view in the chassis frame.
@@ -157,9 +157,61 @@ struct Fit {
 /// Height of the main glass's part of the sheet, 0..1: 512 of 896 pixels (wts-render `SHEET`).
 const MAIN_H: f32 = 512.0 / 896.0;
 
-/// The picture of a mirror camera: degrees across and up (docs/mirrors.md says where they come from).
+/// The nine mirror camera slots, in the game's order (cameras-mirrors-complete.md R24): close (driver main), close small,
+/// far (passenger main), far small, side, front, front2 (hood), parking back, parking 360.
+pub(super) const SLOT_COUNT: usize = 9;
+/// Locator names per slot, first set (R24). Slots 7 and 8 also search the vehicle's own model (R25).
+pub(super) const SLOT_LOCATORS: [&str; SLOT_COUNT] = ["cam_d", "cam_ds", "cam_p", "cam_ps", "cam_s", "cam_f", "cam_h", "cam_parkbck", "cam_park360"];
+/// The second locator set, slots 0 to 6 (R24, used only with `g_phys_mirrors` nonzero, R26).
+pub(super) const SLOT_LOCATORS_PHYS: [&str; 7] = ["cam_m_d", "cam_m_ds", "cam_m_p", "cam_m_ps", "cam_m_s", "cam_m_f", "cam_m_h"];
+/// `game_data.mirror_fov[slot]`, horizontal degrees, slots 0 to 6 (R28 [data]).
+pub(super) const SLOT_FOV: [f32; 7] = [30.0, 90.0, 30.0, 90.0, 60.0, 45.0, 45.0];
+/// `mirror_data.mirror_size[slot]` in metres, width x height (R29 [data]); its ratio is the render target's (256 x 512 for 0.2 x 0.4).
+pub(super) const SLOT_SIZE: [(f32, f32); 7] = [(0.2, 0.4), (0.2, 0.2), (0.2, 0.4), (0.2, 0.2), (0.3, 0.15), (0.2, 0.2), (0.2, 0.2)];
+/// `r_mirror_view_distance` default, metres (R30 [measured]: far 80 m on slots 0 to 2).
+pub(super) const VIEW_DISTANCE_M: f32 = 80.0;
+/// Near plane of a mirror camera, metres (R30 [code]).
+pub(super) const NEAR_M: f32 = 0.1;
+
+/// Vertical fov in degrees from the horizontal one and the target's pixel size: 2 atan(tan(h/2) * th/tw) (R28).
+pub(super) fn vertical_fov(h_deg: f32, target: (u32, u32)) -> f32 {
+    2.0 * ((h_deg.to_radians() * 0.5).tan() * target.1 as f32 / target.0 as f32).atan().to_degrees()
+}
+
+/// A slot's picture, degrees across and up: the locator's own fov property when it carries one above 0, else the slot's data (R28).
+pub(super) fn slot_fov(slot: usize, locator_fov: Option<f32>, target: (u32, u32)) -> Option<(f32, f32)> {
+    let h = locator_fov.filter(|f| *f > 0.0).or_else(|| SLOT_FOV.get(slot).copied())?;
+    Some((h, vertical_fov(h, target)))
+}
+
+/// The camera's own far plane: 100 m when its forward is within about 18 degrees of straight up or down
+/// (|forward.y| > 0.95), else 500 m (R30 [code]). The mirror view itself is drawn to the view distance.
+pub(super) fn camera_far(forward: Vec3) -> f32 {
+    if forward.y.abs() > 0.95 { 100.0 } else { 500.0 }
+}
+
+/// The locator a slot looks up first (R26): `cam_m_X` only with `g_phys_mirrors` nonzero, the slot's screen switch off
+/// and a slot of 0 to 6; the plain name otherwise, and as the fallback when `cam_m_X` is not found. The switches on
+/// stock trucks are RUN CM-3, so callers pass `screen_switch` false until that check is back.
+pub(super) fn locator_for<T: Copy>(slot: usize, phys_mirrors: bool, screen_switch: bool, find: impl Fn(&str) -> Option<T>) -> Option<T> {
+    if phys_mirrors && !screen_switch {
+        if let Some(found) = SLOT_LOCATORS_PHYS.get(slot).and_then(|n| find(n)) {
+            return Some(found);
+        }
+    }
+    SLOT_LOCATORS.get(slot).and_then(|n| find(n))
+}
+
+/// The slot's pose: the locator's position and rotation (R27). A non-identity user rotation (`user_mirror_rot`) and slot 8's
+/// fixed turn are open: the multiplication order and the axis are not in the spec (reader-questions.md, mirrors R27), so only
+/// the identity is applied and anything else is refused.
+pub(super) fn slot_pose((at, rot): (Vec3, Quat), user: Quat) -> Option<(Vec3, Quat)> {
+    user.abs_diff_eq(Quat::IDENTITY, 1e-6).then_some((at, rot))
+}
+
+/// The picture of the main mirror camera, slot 0 or 2 on a 256 x 512 target: 30 x 56.37 degrees (R28).
 const FOV: (f32, f32) = (30.0, 56.37);
-/// The lower (round) mirror's picture, degrees across and up (specs/hud-mirrors.md 4: 256 x 256 target at 90 x 90).
+/// The lower (round) mirror's picture, slot 1 or 3 on a 256 x 256 target: 90 x 90 degrees (R28).
 const FOV_LOWER: (f32, f32) = (90.0, 90.0);
 
 /// `OTS_MIRROR_LOOK=DEG` turns the seat camera (positive to the right), for pictures of the mirrors.
@@ -212,7 +264,7 @@ fn from_locator(g: &Glass, (at, rot): (Vec3, Quat), fov: (f32, f32), rect: [f32;
         fov.0,
         fov.1,
     );
-    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: 0.1, face, radius, driver_side: g.driver_side, uv: [sx, sy, ox, oy], rect })
+    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: NEAR_M, face, radius, driver_side: g.driver_side, uv: [sx, sy, ox, oy], rect })
 }
 
 /// Least squares `t = a * x + b`.
@@ -352,7 +404,7 @@ impl Mirrors {
             (false, true) => [seat.clone(), seat],
             (false, false) => [seat, outside],
         };
-        let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(80.0);
+        let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(VIEW_DISTANCE_M);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
         Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, 3.5, 4.19) })
@@ -444,5 +496,61 @@ pub(super) fn check_buckets(renderer: &Renderer, failures: &mut Vec<String>) {
     let s = renderer.mirror_stats();
     if s.worst_bucket >= s.capacity {
         failures.push(format!("a mirror command bucket was full: {} draws wanted, room for {}", s.worst_bucket, s.capacity));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_fov_matches_the_measured_stock_values() {
+        // cameras-mirrors-complete.md R28: 30 on 256 x 512 -> 56.37, 90 on 256 x 256 -> 90.
+        assert!((vertical_fov(30.0, (256, 512)) - 56.37).abs() < 0.01);
+        assert!((vertical_fov(90.0, (256, 256)) - 90.0).abs() < 1e-3);
+        assert!((FOV.1 - vertical_fov(FOV.0, (256, 512))).abs() < 0.01);
+    }
+
+    #[test]
+    fn locator_fov_wins_when_above_zero() {
+        assert_eq!(slot_fov(0, None, (256, 512)).unwrap().0, 30.0);
+        assert_eq!(slot_fov(4, None, (256, 256)).unwrap().0, 60.0);
+        assert_eq!(slot_fov(0, Some(45.0), (256, 512)).unwrap().0, 45.0);
+        assert_eq!(slot_fov(0, Some(0.0), (256, 512)).unwrap().0, 30.0);
+        assert!(slot_fov(7, None, (256, 256)).is_none());
+    }
+
+    #[test]
+    fn far_plane_follows_the_forward_direction() {
+        assert_eq!(camera_far(Vec3::Y), 100.0);
+        assert_eq!(camera_far(-Vec3::Z), 500.0);
+        assert_eq!(camera_far(Vec3::new(0.0, 0.94, 0.34).normalize()), 500.0);
+    }
+
+    #[test]
+    fn second_locator_set_only_with_phys_mirrors_and_screen_off() {
+        let has = |n: &str| (n == "cam_m_d" || n == "cam_d" || n == "cam_s").then(|| n.len());
+        assert_eq!(locator_for(0, false, false, has), Some(5));
+        assert_eq!(locator_for(0, true, false, has), Some(7));
+        assert_eq!(locator_for(0, true, true, has), Some(5));
+        assert_eq!(locator_for(4, true, false, has), Some(5));
+        assert_eq!(locator_for(7, true, false, has), None);
+    }
+
+    #[test]
+    fn slot_tables_have_the_documented_shape() {
+        assert_eq!(SLOT_LOCATORS.len(), 9);
+        assert_eq!(SLOT_LOCATORS[2], "cam_p");
+        assert_eq!(SLOT_LOCATORS_PHYS[6], "cam_m_h");
+        assert_eq!(SLOT_FOV, [30.0, 90.0, 30.0, 90.0, 60.0, 45.0, 45.0]);
+        assert_eq!(SLOT_SIZE[4], (0.3, 0.15));
+        assert_eq!(VIEW_DISTANCE_M, 80.0);
+    }
+
+    #[test]
+    fn user_rotation_identity_keeps_the_locator_pose() {
+        let loc = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
+        assert_eq!(slot_pose(loc, Quat::IDENTITY), Some(loc));
+        assert_eq!(slot_pose(loc, Quat::from_rotation_x(0.2)), None);
     }
 }
