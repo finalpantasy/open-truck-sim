@@ -63,6 +63,7 @@ mod diag; // session log and panic report (docs/diagnostics.md)
 mod fly;
 mod gputimes;
 mod hud;
+mod desktop_wait; // the desktop waits for the pick-up sectors after a take
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod first_gate;
 mod jobs_popup;

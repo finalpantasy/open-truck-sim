@@ -104,6 +104,8 @@ struct Flow {
     level: u32,
     /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
     placing: Option<Instant>,
+    /// The truck stands at the pick-up; the desktop waits for the sectors about it (desktop_wait.rs).
+    waiting: bool,
     /// The desktop was opened from driving (Escape, R12): the world about the truck stays drawn behind it, not the HQ
     /// garage (which is not streamed when the truck is away). TODO(desktop-jobs-complete.md R4): stock draws the
     /// Desktop Background scene (`def/desktop/config.*.sii`, the garage hall) behind the desktop; not built.
@@ -129,7 +131,7 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, waiting: false, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -676,11 +678,26 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                 f.placing = Some(Instant::now());
             }
             if let Some(since) = f.placing
+                && !f.waiting
                 && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
             {
-                f.placing = None;
+                // The truck stands: the desktop stays until the sectors about it are drawn (desktop_wait.rs).
+                f.waiting = true;
+                crate::desktop_wait::arm();
+                f.placing = Some(Instant::now());
                 println!("career: desktop: the truck stands coupled at the pick-up after {:.1} s", since.elapsed().as_secs_f64());
-                out = d.taken(true);
+            }
+            if f.waiting
+                && let Some(since) = f.placing
+            {
+                let late = since.elapsed().as_secs_f64() > crate::desktop_wait::MAX_WAIT_S;
+                if crate::desktop_wait::ready() || late {
+                    println!("career: desktop: sectors about the pick-up drawn after {:.1} s ({} missing{})", since.elapsed().as_secs_f64(), crate::desktop_wait::missing(), if late { ", gave up waiting" } else { "" });
+                    crate::desktop_wait::disarm();
+                    f.waiting = false;
+                    f.placing = None;
+                    out = d.taken(true);
+                }
             }
             match out {
                 menu_desktop::Out::None => {}
