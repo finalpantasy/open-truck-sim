@@ -133,3 +133,169 @@ mod tests {
         assert_eq!(p[0], [-10.0, 0.0, 0.0]);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Collision groups, substances and no-collision flags (spec roads-complete R6.2, R6.3, R6.5, R6.7).
+// Status INCOMPLETE: the part-name list is the editor's (O8), collision on banked roads is O6, terrain triangle
+// selection is O7. Only settled rules are here.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `game_substance` names in the order of `/material/material.db` (R6.5); the index is the substance id.
+pub const SUBSTANCES: [&str; 20] = [
+    "static", "road", "road_snow", "dirt", "snow", "grass", "road_dirt", "invis", "ice", "metal", "rubber", "rumble_stripe", "plastic", "glass", "wood", "soft", "road_smooth", "road_coarse", "gravel",
+    "concrete",
+];
+
+/// Substance id of a material's `substance` line; a material without one is 0 (static); an unknown name is 0 as well.
+pub fn substance_id(name: Option<&str>) -> u8 {
+    name.and_then(|n| SUBSTANCES.iter().position(|s| *s == n.trim().trim_matches('"'))).unwrap_or(0) as u8
+}
+
+/// Collision group of a piece (R6.3): `invis` -> 3, else 1.
+pub fn group_of(substance: u8) -> u8 {
+    if SUBSTANCES[substance as usize % SUBSTANCES.len()] == "invis" {
+        3
+    } else {
+        1
+    }
+}
+
+/// Collision group of a Buildings item piece (R6.3): the item's first definition byte makes the whole item group 3
+/// (and `invis`), the second makes it group 16; otherwise the piece's substance decides. Both bytes set is not
+/// stated by the spec: `None`.
+pub fn buildings_group(first_byte: bool, second_byte: bool, substance: u8) -> Option<u8> {
+    match (first_byte, second_byte) {
+        (true, true) => None,
+        (true, false) => Some(3),
+        (false, true) => Some(16),
+        (false, false) => Some(group_of(substance)),
+    }
+}
+
+/// Collision group of a sign (R6.3): static signs 1, dynamic signs 2.
+pub fn sign_group(dynamic: bool) -> u8 {
+    if dynamic {
+        2
+    } else {
+        1
+    }
+}
+
+/// Whether a shape of group `a` collides with one of group `b` (R6.3 pair matrix, one direction). Given: group 1 hits
+/// 1, 2, 5 to 15, 17, 18, 20; group 3 hits 6, 8, 20; truck body 6 and cabin 7 never hit each other. Any other row
+/// is not in the spec: `None`.
+pub fn hits(a: u8, b: u8) -> Option<bool> {
+    match (a, b) {
+        (1, _) => Some(matches!(b, 1 | 2 | 5..=15 | 17 | 18 | 20)),
+        (3, _) => Some(matches!(b, 6 | 8 | 20)),
+        (6, 7) | (7, 6) => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether wheels query a group: groups 1 and 2 only (R6.3).
+pub fn wheel_ground(group: u8) -> bool {
+    matches!(group, 1 | 2)
+}
+
+/// Item kinds that carry a "no collision" flag bit (R6.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Curve,
+    Sign,
+    Road,
+    Prefab,
+    Terrain,
+    Buildings,
+    Model,
+}
+
+/// Whether an item of `kind` with these header flags builds collision (R6.7): Curve bits 2 and 20, Sign bit 30, Road
+/// bit 26, Prefab bit 2, Terrain bit 9, Buildings bit 3, Model bit 13 (the last five from format notes, honored as data).
+pub fn builds_collision(kind: Kind, flags: u32) -> bool {
+    let mask = match kind {
+        Kind::Curve => NO_COLLISION | LOW_DETAIL,
+        Kind::Sign => 1 << 30,
+        Kind::Road => 1 << 26,
+        Kind::Prefab => 1 << 2,
+        Kind::Terrain => 1 << 9,
+        Kind::Buildings => 1 << 3,
+        Kind::Model => 1 << 13,
+    };
+    flags & mask == 0
+}
+
+/// The collision-part name list of R6.2 (the editor's list; the engine's own test is open, O8): `coll`, `coll_*`,
+/// `collpart*`, `collp*`, and on curves `*_c`, `*col`, `col5`, `col15`, `*_col`.
+pub fn is_collision_part(name: &str, on_curve: bool) -> bool {
+    if name == "coll" || name.starts_with("coll_") || name.starts_with("collp") {
+        return true;
+    }
+    on_curve && (name.ends_with("_c") || name.ends_with("col") || name == "col5" || name == "col15" || name.ends_with("_col"))
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn r6_5_substance_order() {
+        assert_eq!(substance_id(None), 0);
+        assert_eq!(substance_id(Some("road")), 1);
+        assert_eq!(substance_id(Some("invis")), 7);
+        assert_eq!(substance_id(Some("rumble_stripe")), 11);
+        assert_eq!(substance_id(Some("\"concrete\"")), 19);
+        assert_eq!(substance_id(Some("nonsense")), 0);
+        assert_eq!(SUBSTANCES.len(), 20);
+    }
+
+    #[test]
+    fn r6_3_groups_and_pair_matrix() {
+        assert_eq!(group_of(substance_id(Some("invis"))), 3);
+        assert_eq!(group_of(substance_id(Some("road"))), 1);
+        assert_eq!(group_of(substance_id(None)), 1);
+        for b in [1, 2, 5, 9, 15, 17, 18, 20] {
+            assert!(hits(1, b) == Some(true), "group 1 hits {b}");
+        }
+        for b in [3, 4, 16, 19, 0] {
+            assert!(hits(1, b) == Some(false), "group 1 must not hit {b}");
+        }
+        for b in [6, 8, 20] {
+            assert!(hits(3, b) == Some(true));
+        }
+        assert!(hits(3, 1) == Some(false) && hits(3, 7) == Some(false));
+        assert_eq!(hits(6, 7), Some(false));
+        assert_eq!(hits(2, 1), None);
+        assert_eq!(hits(16, 6), None);
+        assert_eq!(buildings_group(true, false, 0), Some(3));
+        assert_eq!(buildings_group(false, true, 0), Some(16));
+        assert_eq!(buildings_group(true, true, 0), None);
+        assert_eq!(buildings_group(false, false, 7), Some(3));
+        assert_eq!((sign_group(false), sign_group(true)), (1, 2));
+        assert!(wheel_ground(1) && wheel_ground(2) && !wheel_ground(3));
+    }
+
+    #[test]
+    fn r6_7_no_collision_bits() {
+        assert!(builds_collision(Kind::Curve, 0));
+        assert!(!builds_collision(Kind::Curve, 1 << 2) && !builds_collision(Kind::Curve, 1 << 20));
+        assert!(!builds_collision(Kind::Sign, 1 << 30) && builds_collision(Kind::Sign, 1 << 2));
+        assert!(!builds_collision(Kind::Road, 1 << 26));
+        assert!(!builds_collision(Kind::Prefab, 1 << 2));
+        assert!(!builds_collision(Kind::Terrain, 1 << 9));
+        assert!(!builds_collision(Kind::Buildings, 1 << 3));
+        assert!(!builds_collision(Kind::Model, 1 << 13));
+        assert!(builds_collision(Kind::Model, 1 << 12));
+    }
+
+    #[test]
+    fn r6_2_collision_part_names() {
+        for n in ["coll", "coll_rmb", "collpart1", "collp2"] {
+            assert!(is_collision_part(n, false), "{n}");
+        }
+        for n in ["center1_c", "startcol", "col5", "col15", "end_col"] {
+            assert!(is_collision_part(n, true) && !is_collision_part(n, false), "{n}");
+        }
+        assert!(!is_collision_part("vis", true) && !is_collision_part("center1", true));
+    }
+}
