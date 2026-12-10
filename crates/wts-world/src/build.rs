@@ -647,9 +647,69 @@ pub(crate) fn copy_count(length: f64, unit: f32) -> usize {
     crate::road_rules::template_copies(length as f32, (unit / COPY_LENGTH).round().max(1.0) as u32) as usize
 }
 
+
+/// One placement pass of a road side: the copies it covers and the variant it draws them with.
+pub(crate) struct Pass {
+    only: Option<(u32, u32)>,
+    skip: Vec<(u32, u32)>,
+}
+
+impl Pass {
+    pub(crate) fn as_sel(&self) -> CopySel<'_> {
+        CopySel { only: self.only, skip: &self.skip }
+    }
+}
+
+/// Roads-complete R4.4, R5.7: the passes of one side's template: the base pass (copies no override covers, the
+/// item's variant) then one pass per accepted variant override, in list order, each with its own variant.
+/// `list` is the item's `(position, count, variant)` entries. No side has a hand-over yet (R1.6 is not wired), so no
+/// position-0 entry is dropped.
+pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant: u64) -> Vec<(Pass, u64)> {
+    use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
+    let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
+    let accepted = accept_overrides_indexed(&over, copies, true, false);
+    let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    let mut passes = vec![(Pass { only: None, skip }, base_variant)];
+    passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, list[i].2)));
+    passes
+}
+/// Roads-complete R4.4, R5.6: the passes of one edge part: the base pass (copies no accepted edge override covers) then one
+/// pass per accepted override, in list order, tagged with the list entry it came from. `list` is `(position, count)`.
+pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option<usize>)> {
+    use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
+    let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
+    let accepted = accept_overrides_indexed(&over, copies, false, false);
+    let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    let mut passes = vec![(Pass { only: None, skip }, None)];
+    passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, Some(i))));
+    passes
+}
+
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
+    bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
+}
+
+/// Which copies of a template one pass places (roads-complete R4.4): the base pass skips the copies an accepted
+/// override covers; an override pass places only its own range.
+#[derive(Clone, Copy)]
+pub(crate) struct CopySel<'a> {
+    pub(crate) only: Option<(u32, u32)>,
+    pub(crate) skip: &'a [(u32, u32)],
+}
+
+impl CopySel<'_> {
+    pub(crate) const ALL: CopySel<'static> = CopySel { only: None, skip: &[] };
+
+    pub(crate) fn has(&self, k: u32) -> bool {
+        self.only.is_none_or(|(a, b)| k >= a && k < b) && crate::legacy_road::build_order::base_places(k, self.skip, false)
+    }
+}
+
+/// [`bend_template`] over the copies `sel` picks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, sel: CopySel<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
@@ -667,7 +727,7 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
             continue;
         }
         let batch = out.batches.entry(ground.map_or_else(|| mat.clone(), str::to_string)).or_default();
-        for k in 0..copies {
+        for k in (0..copies).filter(|k| sel.has(*k as u32)) {
             let base = batch.pos.len() as u32;
             for (i, v) in piece.positions.iter().enumerate() {
                 let n = piece.normals[i];
@@ -691,6 +751,12 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
 /// segments in `out.bent` instead of as vertices.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, out: &mut Built) {
+    bend_template_recipe_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, memo, CopySel::ALL, out);
+}
+
+/// [`bend_template_recipe`] over the copies `sel` picks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, sel: CopySel<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
@@ -717,7 +783,7 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         // Without colour or more UV sets: a road template's second layer is its base texture again
         // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
         let piece = memo.get_plain(template, i);
-        for k in 0..copies {
+        for k in (0..copies).filter(|k| sel.has(*k as u32)) {
             out.bent.add(mat, params, &piece, k as u32);
         }
     }
@@ -1579,8 +1645,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let is = |m: &str| is_stand_in(vfs, m);
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
             if let Some(t) = right {
-                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, memo, &mut out);
+                let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
+                for (sel, variant) in variant_passes(&list, copy_count(length, unit) as u32, r.right_template_variant.0) {
+                    bend_template_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, memo, sel.as_sel(), &mut out);
+                }
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
@@ -1588,8 +1657,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 solid = [solid[0].max(own), solid[1].max(across)];
             }
             if let Some(t) = left {
-                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, memo, &mut out);
+                let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
+                for (sel, variant) in variant_passes(&list, copy_count(length, unit) as u32, r.left_template_variant.0) {
+                    bend_template_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, memo, sel.as_sel(), &mut out);
+                }
                 inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
@@ -1930,6 +2002,31 @@ mod tests {
         }
         let name = |t: u64| ["rmbl", "_a0", "coll_x", "refl_y"][t as usize].to_string();
         assert_eq!(shown_additional_parts(0..4, &name), vec![0, 3]);
+    }
+
+    /// Roads-complete R4.4, R5.7: base pass skips the covered copies, one pass per accepted entry with its own variant;
+    /// Roads-complete R4.4, R5.6: the edge passes use the same clamp, drop and overlap rules; the base pass skips the covered copies.
+    #[test]
+    fn edge_passes_follow_r4_4_and_r5_6() {
+        let p = edge_passes(&[], 5);
+        assert!(p.len() == 1 && p[0].1.is_none() && (0..5).all(|k| p[0].0.as_sel().has(k)));
+        let p = edge_passes(&[(1, 2), (2, 2), (-1, 2), (0, 0)], 5);
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![3, 4], vec![1, 2], vec![0]]);
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![None, Some(0), Some(2)]);
+    }
+
+    /// an entry overlapping an accepted one is dropped (first wins), a negative position clamps, a range clips to N.
+    #[test]
+    fn variant_passes_follow_r4_4_and_r5_7() {
+        let p = variant_passes(&[], 5, 7);
+        assert_eq!(p.len(), 1);
+        assert!((0..5).all(|k| p[0].0.as_sel().has(k)) && p[0].1 == 7);
+        let p = variant_passes(&[(1, 2, 20), (2, 2, 30), (-1, 2, 40), (4, 9, 50), (0, 0, 60)], 5, 7);
+        // (2,2) overlaps (1,2): dropped. (-1,2) -> position 0, count 1. (4,9) clips to copy 4. (0,0) dropped.
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![3], vec![1, 2], vec![0], vec![4]]);
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![7, 20, 40, 50]);
     }
 
     /// Terrain-complete 3.2 / 12b: us_tmpl12 + `sh` right 8.0 + 1.0 = 9.0, left without a left template |-5.5| + 1.0 = 6.5;

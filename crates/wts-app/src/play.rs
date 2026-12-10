@@ -973,6 +973,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if flag(&mut args, "--help") || flag(&mut args, "-h") {
         print!("{HELP}");
         print!("{}", rules_hook::HELP); // rules hook
+        print!("{}", crate::toll_hook::HELP); // toll hook
+        println!("  --cam-rules         camera rules hook: horizon lock in the cab view (cameras-complete HL-1 to HL-4)");
         print!("{}", wts_audio::session::Options::HELP); // sound hook 1 of 4 (crates/wts-audio/src/session.rs)
         print!("{}", crate::save::SaveHook::HELP); // save hook
         print!("{}", crate::weather::Weather::HELP); // weather hook
@@ -1070,6 +1072,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
+    let cam_rules = flag(&mut args, "--cam-rules"); // cam hook (cam_hook.rs): horizon lock of the cab view
+    let mut toll_gates = crate::toll_hook::from_args(&mut args); // toll hook (toll_hook.rs): --toll-gate test gates
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
     let econ_on = flag(&mut args, "--econ") || first_job; // econ hook
     if !args.is_empty() {
@@ -1129,7 +1133,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(deadline) = deadline {
         // The hard deadline: nothing below can keep the process alive past it.
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(deadline));
+            // Near the deadline the frame loop ends on its own, so the exit save is written (save.rs deadline_near).
+            std::thread::sleep(Duration::from_secs(deadline.saturating_sub(20)));
+            crate::save::set_deadline_near();
+            std::thread::sleep(Duration::from_secs(deadline.min(20)));
             eprintln!("ots play: hard deadline of {deadline} s reached, stopping");
             std::process::exit(3);
         });
@@ -1668,8 +1675,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut dt = 1.0 / 60.0f64;
     let mut time_s = 0.0f64;
     let mut n = 0u64;
-    // firstjob-complete D 2.3 (spawn, h4): first control is the interior camera; a saved view wins.
-    let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") || first_picked { View::Interior } else { View::Chase };
+    // C4/C5 (cab_start.rs): the stored slot decides; no save -> interior; no first-job override.
+    let mut view_mode = if crate::cab_start::start_is_interior(save_hook.loaded.as_ref().and_then(|s| crate::cab_start::slot_of_view(&s.view)), true) { View::Interior } else { View::Chase };
     let mut last_tcur = TrailerState::default();
     let mut last_coupled = false;
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];
@@ -1719,7 +1726,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::drive_port::start(); // drive port hook 1 of 3 (drive_port.rs)
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
-    while !app.quit && time_s < seconds {
+    while !app.quit && time_s < seconds && !crate::save::deadline_near() {
         let _alloc_guard = crate::perf_guard::Guard::new("play frame");
         let frame_start = Instant::now();
         let mut mark = frame_start;
@@ -1912,6 +1919,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         if let Some(h) = rules_hook.as_mut() { h.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
+        if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
@@ -2045,7 +2053,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
-            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32), // controls hook: mouse look; interior_cam hook: speed and zoom fov
+            View::Interior => { let fwd = if cam_rules { crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK) * Vec3::NEG_Z } else { fwd }; let truck_yaw = if cam_rules { f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees() } else { truck_yaw }; // cam hook (cam_hook.rs): horizon lock
+            camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32) } // controls hook: mouse look; interior_cam hook: speed and zoom fov
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
@@ -2381,6 +2390,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         stall.report(&mut failures); // progress hook
         if let Some(h) = &rules_hook { h.report(); } // rules hook
+        if let Some(h) = &toll_gates { h.report(); } // toll hook
         if moved < 100.0 && traffic_park.is_none() {
             failures.push(format!("the truck moved only {moved:.0} m"));
         }

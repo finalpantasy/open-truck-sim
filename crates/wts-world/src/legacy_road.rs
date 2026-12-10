@@ -339,9 +339,14 @@ pub(crate) mod build_order {
     /// `has_handover` (variant lists only): an entry at position 0 is dropped on a side with a hand-over. Returns the
     /// accepted ranges clipped to `n` copies as (first copy, end copy exclusive).
     pub(crate) fn accept_overrides(list: &[Over], n: u32, variant_list: bool, has_handover: bool) -> Vec<(u32, u32)> {
-        let mut out: Vec<(u32, u32)> = Vec::new();
+        accept_overrides_indexed(list, n, variant_list, has_handover).into_iter().map(|(_, a, b)| (a, b)).collect()
+    }
+
+    /// [`accept_overrides`] with the index of the list entry each accepted range came from.
+    pub(crate) fn accept_overrides_indexed(list: &[Over], n: u32, variant_list: bool, has_handover: bool) -> Vec<(usize, u32, u32)> {
+        let mut out: Vec<(usize, u32, u32)> = Vec::new();
         let mut raw: Vec<(i64, i64)> = Vec::new();
-        for e in list {
+        for (idx, e) in list.iter().enumerate() {
             let (mut pos, mut count) = (e.position, e.count);
             if pos < 0 {
                 count += pos;
@@ -358,7 +363,7 @@ pub(crate) mod build_order {
                 continue;
             }
             raw.push((a, b));
-            out.push((pos as u32, b.min(n as i64).max(a) as u32));
+            out.push((idx, pos as u32, b.min(n as i64).max(a) as u32));
         }
         out
     }

@@ -311,6 +311,11 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     // Ours are glam (x, y, z, w); the save's are (w, x, y, z).
     let q = |r: [f32; 4]| [r[3], r[0], r[1], r[2]];
     let coupled = state.trailer.as_ref().is_some_and(|t| t.coupled);
+    // A desktop Quick Job take: the save as loaded still holds the earlier job (save_quick.rs).
+    if state.job.as_ref().is_some_and(crate::save_quick::is_taken) {
+        let trailer = state.trailer.as_ref().map(|t| Placement { pos: t.position, rot: q(t.orientation) });
+        crate::save_quick::apply(&mut game, |g| tear_down_delivered(g, false), trailer, coupled).unwrap_or_else(|e| eprintln!("save: the desktop take is not in this save (the save keeps its earlier job): {e:#}"));
+    }
     game.move_truck(Placement { pos: state.truck.position, rot: q(state.truck.orientation) }).map_err(err)?;
     if let Some(t) = &state.trailer {
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
@@ -1232,4 +1237,37 @@ mod career_tests {
         assert_eq!(Profile::open(&profile.dir).unwrap().distance_km, 19);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Tears down the save's job as stock does on a delivery (save-delivery.md 1.3): the delivery_log entry the
+/// economy booked, then the job cleared and its trailer handed over. Kept, not taken: every write starts
+/// from the save as loaded.
+fn tear_down_delivered(game: &mut wts_save::game::GameSave, coupled: bool) -> Result<()> {
+    let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
+    let noted = *DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = noted {
+        match game.job_log_entry(&r) {
+            Ok(Some(e)) => {
+                game.add_delivery_log_entry(e.0.clone(), true).map_err(err)?;
+                if let Some(p) = wts_save::game::ProfitEntry::delivery(&e) {
+                    game.add_profit_entry(p).map_err(err)?;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("save: no delivery_log entry for this job: {e}"),
+        }
+    }
+    game.finish_delivered_job(coupled).map_err(err)?;
+    Ok(())
+}
+
+static DEADLINE_NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The hard deadline is close (`play.rs`): the frame loop ends and the exit save is written.
+pub fn set_deadline_near() {
+    DEADLINE_NEAR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn deadline_near() -> bool {
+    DEADLINE_NEAR.load(std::sync::atomic::Ordering::Relaxed)
 }

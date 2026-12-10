@@ -717,6 +717,9 @@ impl Menu {
         if let Some((company, slot, _, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
             self.used.push((company.clone(), *slot, super::econ_hook::minute()));
+            if self.career && let Some((fj, _)) = job.save_info().0.stock {
+                crate::save_quick::record(c.vfs, company, *slot, super::econ_hook::minute(), &fj); // save_quick.rs: the saves hold this take
+            }
         }
         *c.job = None; // the delivered one
         (self.staged, self.built, self.placed, self.line, self.panel, self.open, self.phase, self.pickup) = (Some(job), None, false, None, false, false, Phase::ToTrailer, Some(to));
