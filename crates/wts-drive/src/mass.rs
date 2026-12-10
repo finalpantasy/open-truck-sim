@@ -1,4 +1,5 @@
 //! Mass and centre of mass rules of the behavior spec `mass-and-centre` (section 11, settled
+//! Parity: truck-physics-complete 6.7, 8.4.
 //! rules only). Pure functions: the truck and trailer set-up call them.
 //!
 //! Open: section 10 items 1, 3 to 6 (RUN lines not queued); the W900 axle z values and the
@@ -168,6 +169,7 @@ mod tests {
         (r[1..1 + nk].iter().map(|s| f(s)).collect(), nk, nw, r[7..11].iter().map(|s| f(s)).collect())
     }
 
+    // truck-physics-complete 6.7, 8.4
     #[test]
     fn s11_2_kerb_mass_rows() {
         let mut n = 0;
