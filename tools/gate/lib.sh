@@ -71,6 +71,19 @@ take_any_lock() {
     done
 }
 
+# One JSON line per gate run in $1 (run/gate-log.jsonl): when, mode, branch, outcome, fail class, step, minutes.
+# gate_log_line <file> <mode> <branch> <rc> <class> <step> <seconds>. Class: pass, killed, oom, or failed (the step
+# names lint, spec, identity, build ...). Never fails the gate.
+gate_log_line() {
+    local f=$1 mode=$2 br=$3 rc=$4 cls=$5 step=$6 secs=$7 res=fail
+    [ "$rc" -eq 0 ] && { res=pass; cls=pass; }
+    [ -n "$cls" ] || cls=failed
+    step=${step//\"/\'}; br=${br//\"/\'}
+    printf '{"time":"%s","mode":"%s","branch":"%s","result":"%s","class":"%s","step":"%s","exit":%s,"seconds":%s,"minutes":%s}\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S')" "$mode" "$br" "$res" "$cls" "$step" "$rc" "$secs" "$(awk -v s="$secs" 'BEGIN{printf "%.1f", s/60}')" >> "$f" 2>/dev/null || true
+    return 0
+}
+
 # The last line of every gate run (2026-12-08: a land-self exited 0 with no output and its commit was not on
 # main). gate_verdict <repo> <rc> <step> <mode> <tip>...: prints LANDED <main hash> when main in <repo> contains
 # every tip, else FAILED <step>; returns 0 only for LANDED (or a dry run that passed). <mode>: land or dry.

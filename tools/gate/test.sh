@@ -127,5 +127,19 @@ printf 'y\n' > "$C/f.rs"
 out=$(main_clean "$C"); rc=$?
 check "main_clean: a real edit stops the landing and is named" '[ $rc -eq 1 ] && echo "$out" | grep -q "f.rs  last written"'
 
+# 11. the gate log: one JSON line per run; a lock 2 h old is released only when its PID is dead
+. "$(dirname "$0")/lib.sh"
+GL="$T/gate-log.jsonl"
+gate_log_line "$GL" land claude/x 0 "" lint 125; gate_log_line "$GL" land claude/y 3 killed 'build "q"' 600
+check "gate log: pass line" 'sed -n 1p "$GL" | grep -q "\"result\":\"pass\",\"class\":\"pass\",\"step\":\"lint\",\"exit\":0,\"seconds\":125,\"minutes\":2.1"'
+check "gate log: fail class and minutes" 'sed -n 2p "$GL" | grep -q "\"result\":\"fail\",\"class\":\"killed\".*\"minutes\":10.0"'
+check "gate log: each line is one JSON object" '[ $(wc -l < "$GL") -eq 2 ] && ! grep -v "^{.*}$" "$GL" | grep -q .'
+mkdir "$T/i.lock"; echo "$dead $(( $(date +%s) - 7200 )) $boot old-dead" > "$T/i.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/i.lock' tester 1" >/dev/null
+check "2 h old lock, dead PID: released" '[ "$(awk "{print \$4}" "$T/i.lock/owner")" = tester ]'
+mkdir "$T/j.lock"; echo "$$ $(( $(date +%s) - 7200 )) $boot old-live" > "$T/j.lock/owner"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/j.lock' tester 1" >/dev/null; rc=$?
+check "2 h old lock, live PID: never deleted" '[ $rc -eq 124 ] && grep -q old-live "$T/j.lock/owner"'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1
