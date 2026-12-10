@@ -147,11 +147,10 @@ fn plain_int(s: &str) -> bool {
 
 fn scalar(s: &str, h: Option<Hint>) -> Value {
     let bits = |v: f32| v.to_bits();
-    if h == Some(Hint::Token) {
-        if let Some(t) = bsii::token_from_str(&unquote(s)) {
+    if h == Some(Hint::Token)
+        && let Some(t) = bsii::token_from_str(&unquote(s)) {
             return Value::Token(t);
         }
-    }
     if s.starts_with('"') {
         return Value::Str(unquote(s));
     }
@@ -164,26 +163,22 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
         if let Some((pos, rot)) = s.split_once(") (") {
             let p = floats(pos.trim_start_matches('('));
             let r = rot.strip_suffix(')').and_then(|r| r.split_once(';')).and_then(|(w, xyz)| Some((parse_float(w)?, floats(xyz)?)));
-            if let (Some(p), Some((w, xyz))) = (p, r) {
-                if p.len() == 3 && xyz.len() == 3 {
+            if let (Some(p), Some((w, xyz))) = (p, r)
+                && p.len() == 3 && xyz.len() == 3 {
                     return Value::Place(vec![bits(p[0]), bits(p[1]), bits(p[2]), bits(w), bits(xyz[0]), bits(xyz[1]), bits(xyz[2])]);
                 }
-            }
         }
         let inner = inner.strip_suffix(')').unwrap_or(inner);
-        if let Some((w, xyz)) = inner.split_once(';') {
-            if let (Some(w), Some(v)) = (parse_float(w), floats(xyz)) {
-                if v.len() == 3 {
+        if let Some((w, xyz)) = inner.split_once(';')
+            && let (Some(w), Some(v)) = (parse_float(w), floats(xyz))
+                && v.len() == 3 {
                     return Value::V4([bits(w), bits(v[0]), bits(v[1]), bits(v[2])]);
                 }
-            }
-        }
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 3 && parts.iter().all(|p| plain_int(p)) {
-            if let (Ok(a), Ok(b), Ok(c)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
+        if parts.len() == 3 && parts.iter().all(|p| plain_int(p))
+            && let (Ok(a), Ok(b), Ok(c)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
                 return Value::V3i([a, b, c]);
             }
-        }
         if let Some(v) = floats(inner) {
             match v.len() {
                 2 => return Value::V2([bits(v[0]), bits(v[1])]),
@@ -193,17 +188,15 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
         }
         return Value::Str(s.to_string());
     }
-    if s.starts_with('&') {
-        if let Some(f) = parse_float(s) {
+    if s.starts_with('&')
+        && let Some(f) = parse_float(s) {
             return Value::F32(bits(f));
         }
-    }
     if plain_int(s) {
-        if h == Some(Hint::Float) {
-            if let Some(f) = parse_float(s) {
+        if h == Some(Hint::Float)
+            && let Some(f) = parse_float(s) {
                 return Value::F32(bits(f));
             }
-        }
         if let Ok(v) = s.parse::<i64>() {
             return match v {
                 _ if h == Some(Hint::I64) => Value::I64(v),
@@ -219,11 +212,10 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
     if (s.starts_with('-') || s.starts_with(|c: char| c.is_ascii_digit())) && s.parse::<f32>().is_ok() {
         return Value::F32(bits(s.parse::<f32>().unwrap_or_default()));
     }
-    if s == "null" || s.starts_with("_nameless.") || s.contains('.') {
-        if let Some(id) = parse_id(s) {
+    if (s == "null" || s.starts_with("_nameless.") || s.contains('.'))
+        && let Some(id) = parse_id(s) {
             return Value::Id(id);
         }
-    }
     match bsii::token_from_str(s) {
         Some(t) => Value::Token(t),
         None => Value::Str(s.to_string()),

@@ -124,7 +124,7 @@ impl FrameTrace {
         );
         self.frame += 1;
         // `ots play` can end by `exit`, which skips the drop: hand the lines to the file about once a second.
-        if self.frame % 60 == 0 {
+        if self.frame.is_multiple_of(60) {
             let _ = self.out.flush();
         }
     }

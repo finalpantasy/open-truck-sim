@@ -144,8 +144,8 @@ impl GameSave {
         }
 
         // Section 6: progress and the screens a first truck unlocks.
-        if let Ok(gp) = self.first("game_progress") {
-            if self.has(gp, "owned_trucks") {
+        if let Ok(gp) = self.first("game_progress")
+            && self.has(gp, "owned_trucks") {
                 let mut list = match self.get(gp, "owned_trucks")? {
                     Value::StrArr(a) => a.clone(),
                     _ => vec![],
@@ -155,7 +155,6 @@ impl GameSave {
                 }
                 self.set(gp, "owned_trucks", Value::StrArr(list))?;
             }
-        }
         for s in FIRST_TRUCK_UNLOCKS {
             self.unlock_screen(s)?;
         }

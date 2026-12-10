@@ -314,7 +314,7 @@ impl World<'_> {
         }
         if c.adr_class != 0 {
             let bit = self.rules.adr_rank_classes.iter().position(|&k| k == c.adr_class);
-            if !bit.is_some_and(|b| self.skills.adr & (1 << b) != 0) {
+            if bit.is_none_or(|b| self.skills.adr & (1 << b) == 0) {
                 return false;
             }
         }

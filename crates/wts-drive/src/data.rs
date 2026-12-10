@@ -275,6 +275,16 @@ fn triple(text: &str) -> Option<[f32; 3]> {
     it.next().is_none().then_some(v)
 }
 
+/// `drivetrain_loss` is reset to 0 when negative, at or above the peak torque, or (secondary torque set) at or above `secondary_torque` (`truck-drivetrain` 3.2).
+fn loss_reset(loss: f32, torque: f32, secondary: f32) -> bool {
+    loss < 0.0 || loss >= torque || (secondary > 0.0 && loss >= secondary)
+}
+
+/// A non-empty `auxiliary_brakes` list replaces `engine_brake_positions` with its count (`truck-drivetrain` 3.2).
+fn brake_positions(file: u32, aux: usize) -> u32 {
+    if aux > 0 { aux as u32 } else { file }
+}
+
 fn suspension_class(chassis: &Unit) -> SuspensionClass {
     match chassis.get("suspension_class").map_or("heavy", str::trim).trim_matches('"') {
         "bus" => SuspensionClass::Bus,
@@ -517,7 +527,8 @@ impl TruckSpec {
             flywheel_inertia = 4.071505 * (volume / 12.0).max(0.2);
         }
         let mut drivetrain_loss = num(&e, "drivetrain_loss").unwrap_or(0.0);
-        if drivetrain_loss < 0.0 || drivetrain_loss >= torque_nm {
+        let secondary_torque = num(&e, "secondary_torque").unwrap_or(0.0);
+        if loss_reset(drivetrain_loss, torque_nm, secondary_torque) {
             drivetrain_loss = 0.0;
         }
         let rpm_idle = num(&e, "rpm_idle").unwrap_or(550.0).clamp(0.0, 1200.0);
@@ -543,7 +554,7 @@ impl TruckSpec {
             rpm_range_power: range("rpm_range_power", (1400.0, 1900.0)),
             rpm_range_engine_brake: range("rpm_range_engine_brake", (1500.0, 2500.0)),
             engine_brake: num(&e, "engine_brake").unwrap_or(1.0),
-            engine_brake_positions: num(&e, "engine_brake_positions").map_or(3, |v| v as u32),
+            engine_brake_positions: brake_positions(num(&e, "engine_brake_positions").map_or(3, |v| v as u32), e.all("auxiliary_brakes").count()),
             flywheel_inertia,
             drivetrain_loss,
             turbo: e.get("engine_aspiration").is_none_or(|v| v.trim().trim_matches('"') == "turbocharger"),
@@ -666,7 +677,7 @@ impl TruckSpec {
             gearbox,
             physics,
             tires,
-            cog_height: if cog < 0.0 { 0.9 } else { cog },
+            cog_height: crate::mass::load_cog_height(cog, 0, 1, false, false).0,
             air_resistance: num(&chassis, "air_resistance").ok().filter(|a| *a >= 0.0),
             max_steering_angle: if lock <= 0.0 || lock > 70.0 { 40.0 } else { lock },
             sway_bar_stiffness: num(&chassis, "sway_bar_stiffness").unwrap_or(1.0),
@@ -831,7 +842,18 @@ impl TrailerSpec {
 
         let limit = |key: &str| num(&chassis, key).ok().filter(|v| (0.0..=90.0).contains(v));
         let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
-        let offset = |key: &str, d: [f32; 3]| chassis.get(key).and_then(triple).unwrap_or(d);
+        // `cog_height` default after load (`mass-and-centre` 11.5): 0.9 for a truck distribution (forced when the chassis has powered
+        // axles and is not `powered_trailer`), else 1.0. The `weight_distribution` field below keeps the file value (other rules read it).
+        let wd_file = match chassis.get("weight_distribution").map_or("semitrailer", str::trim).trim_matches('"') {
+            "truck" => 0,
+            "trailer" => 2,
+            "spreader" => 3,
+            "perimeter" => 4,
+            _ => 1,
+        };
+        let powered_trailer = chassis.get("powered_trailer").is_some_and(|v| v.trim() == "true");
+        let cog = crate::mass::load_cog_height(cog, wd_file, chassis.all("powered_axle").count(), powered_trailer, false).0;
+        let offset =|key: &str, d: [f32; 3]| chassis.get(key).and_then(triple).unwrap_or(d);
         Ok(TrailerSpec {
             chassis: chassis.name.clone(),
             // Stock weighs the trailer by the chassis' `trailer_mass` (`tire-slip` fifth pass A3: 5,600 kg for the bottom dump, not the
@@ -840,7 +862,7 @@ impl TrailerSpec {
             gross_limit_kg: num(&def, "gross_trailer_weight_limit").unwrap_or(0.0),
             axles,
             kingpin,
-            cog_height: if cog < 0.0 { 1.0 } else { cog },
+            cog_height: cog,
             cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(20_000.0)),
             cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
             weight_distribution: match chassis.get("weight_distribution").map_or("semitrailer", str::trim).trim_matches('"') {
@@ -862,5 +884,27 @@ impl TrailerSpec {
     /// The heaviest cargo the trailer may carry, kg.
     pub fn max_cargo_kg(&self) -> f32 {
         (self.gross_limit_kg - self.mass_kg).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod load_rule_tests {
+    use super::*;
+
+    #[test]
+    fn s3_2_drivetrain_loss_reset_against_secondary_torque() {
+        assert!(!loss_reset(100.0, 2000.0, 0.0));
+        assert!(loss_reset(-1.0, 2000.0, 0.0));
+        assert!(loss_reset(2000.0, 2000.0, 0.0));
+        assert!(!loss_reset(300.0, 2000.0, 400.0));
+        assert!(loss_reset(400.0, 2000.0, 400.0));
+        assert!(!loss_reset(500.0, 2000.0, 0.0));
+    }
+
+    #[test]
+    fn s3_2_auxiliary_brakes_count_replaces_engine_brake_positions() {
+        assert_eq!(brake_positions(3, 0), 3);
+        assert_eq!(brake_positions(3, 5), 5);
+        assert_eq!(brake_positions(3, 3), 3);
     }
 }
