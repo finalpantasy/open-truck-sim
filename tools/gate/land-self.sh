@@ -244,6 +244,7 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
+    gate_log_start "$M/run/gate-log.jsonl" "$mode" "$b" $$
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
     [ -n "$msg" ] || msg=$(git log -1 --no-merges --format=%s main..HEAD)
     if [ "$mode" = land ]; then step=spec; spec_gate - . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1; step=checks; fi
@@ -283,6 +284,7 @@ step=checks
 [ $# -ge 1 ] || { echo "usage: just land-batch <branch>[=message] <branch>[=message] ..."; exit 1; }
 test "$(git -C "$M" branch --show-current)" = main || { echo "the main checkout is not on main: tell the coordinator"; exit 1; }
 main_clean "$M" || exit 1
+gate_log_start "$M/run/gate-log.jsonl" "$mode" batch $$
 names=(); msgs=(); dropped=()
 for a in "$@"; do
     n=${a%%=*}; m=""; [ "$n" = "$a" ] || m=${a#*=}
