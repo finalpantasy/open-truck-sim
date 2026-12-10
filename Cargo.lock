@@ -13620,6 +13620,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-oracle"
+version = "0.0.1"
+dependencies = [
+ "wts-economy",
+ "wts-rules",
+]
+
+[[package]]
 name = "wts-parity"
 version = "0.0.1"
 
