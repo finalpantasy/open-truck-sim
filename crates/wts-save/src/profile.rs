@@ -549,11 +549,7 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
 
 /// Writes `<target>.atomic`, then renames it over the target (spec `save-format.md` 9.1).
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut name = p.file_name().unwrap_or_default().to_os_string();
-    name.push(".atomic");
-    let tmp = p.with_file_name(name);
-    std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
-    std::fs::rename(&tmp, p).map_err(|e| Error::Io(p.into(), e))
+    crate::atomic::write_atomic(p, bytes, crate::atomic::Backup::Off).map_err(|e| Error::Io(p.into(), e))
 }
 
 /// The `config.cfg` of a new profile: the values `new-game.md` 2.5 and 3 measured for a fresh one. The game

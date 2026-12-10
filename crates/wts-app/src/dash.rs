@@ -191,13 +191,19 @@ impl Dash {
     /// Writes the text of each live widget to `self.key`, one per line in a fixed order:
     /// outside temperature, odometer, gear, trip meter, engine hours, compass, clock.
     fn values(&mut self, st: &TruckState, v: &Values) {
+        write_values(&mut self.key, self.driven, st, v);
+    }
+}
+
+/// [`Dash::values`]' text into `k` (cleared first): no allocation while `k` has room.
+pub(crate) fn write_values(k: &mut String, driven: f64, st: &TruckState, v: &Values) {
+    {
         use std::fmt::Write;
-        let miles = (self.driven / 1609.344) as u64;
+        let miles = (driven / 1609.344) as u64;
         let q = glam::Quat::from_array(st.orientation);
         let fwd = q * glam::Vec3::NEG_Z;
         let heading = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
         let compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((heading + 22.5) / 45.0) as usize % 8];
-        let k = &mut self.key;
         k.clear();
         let _ = write!(k, "70|F\n{miles}\n");
         let _ = match st.gear {
@@ -286,7 +292,8 @@ fn clock_minutes(hours: Option<f32>) -> u32 {
 
 #[cfg(test)]
 mod clock_tests {
-    use super::clock_minutes;
+    use super::{Values, clock_minutes};
+    use wts_drive::state::TruckState;
 
     #[test]
     fn dash_clock_follows_the_advisor_clock() {
@@ -297,5 +304,23 @@ mod clock_tests {
         crate::hud::clock_shown(14.5);
         assert_eq!(crate::hud::shown_hours(), Some(14.5));
         assert_eq!(clock_minutes(crate::hud::shown_hours().or(Some(9.0))), 870);
+    }
+
+    #[cfg(not(any(feature = "alloc-guard", feature = "dhat-heap", feature = "mem-sites")))]
+    #[test]
+    fn dash_values_allocate_nothing() {
+        let mut k = String::with_capacity(64);
+        let mut st = TruckState::default();
+        let v = Values { hours: Some(14.5) };
+        super::write_values(&mut k, 12345.0, &st, &v);
+        let n = crate::alloc_free_tests::allocs(|| {
+            for g in -2..40 {
+                st.gear = g;
+                st.orientation = [0.0, (g as f32) * 0.05, 0.0, 1.0];
+                super::write_values(&mut k, 1609.344 * f64::from(g + 3), &st, &v);
+                std::hint::black_box(&k);
+            }
+        });
+        assert_eq!(n, 0, "dash values allocated: {k:?}");
     }
 }

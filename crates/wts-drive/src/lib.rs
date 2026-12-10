@@ -21,6 +21,7 @@
 
 pub mod accessory_fields;
 pub mod collision;
+pub mod controls;
 pub mod coupling;
 pub mod data;
 pub mod mass;
@@ -32,6 +33,13 @@ mod trailer;
 pub mod truck;
 mod brake_torque;
 mod wheels;
+#[cfg(test)]
+mod drivetrain_tsv;
+pub mod drivetrain_search;
+pub mod drivetrain_ctl;
+pub mod drivetrain_engine;
+pub mod drivetrain_stall;
+pub mod drivetrain_window;
 
 pub use collision::{CollisionView, CollisionWorld, Hit, SectorCollision};
 pub use data::{TrailerChoice, TrailerSpec, TruckChoice, TruckSpec, trailer_wheel_part};

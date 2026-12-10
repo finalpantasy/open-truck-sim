@@ -387,7 +387,7 @@ fn standing(position: [f64; 3], heading: [f64; 2]) -> TruckState {
     TruckState { position, orientation: Quat::from_rotation_y(yaw).to_array(), ..TruckState::default() }
 }
 
-fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
+fn sim_thread(sim: &Sim, mut spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
     wts_trace::thread_name("play sim");
     let mut truck: Option<Truck> = None;
     loop {
@@ -398,6 +398,7 @@ fn sim_thread(sim: &Sim, spec: TruckSpec, mode: SteeringMode, mut hitch: Option<
                     return;
                 }
                 if let Some((position, heading)) = b.reset.take() {
+                    if let Some(s) = job_menu::company_truck::take_sim_spec() { spec = s; } // company truck hook (company_truck.rs): a desktop take drives the offer's truck
                     b.prev = standing(position, heading);
                     b.cur = b.prev;
                     b.done = 0;
@@ -1395,7 +1396,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
-    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -1567,7 +1568,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let mut gps_screen = gps::Gps::new(&vfs, c.game.join("bin/win_x64/eurotrucks2.exe").is_file()); // GPS screen hook
-    let TruckDraw { wheels, outside, inside, steering_wheel, mut cab, mut wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = shape;
+    let TruckDraw { mut wheels, mut outside, mut inside, mut steering_wheel, mut cab, mut wipers, mut eye, fov: mut eye_fov, pitch_down: mut eye_pitch, .. } = shape;
     // First-frame hook: the sky pictures, the lamps' flare pictures and the mirror sheet are made here, while the world loads, not in the first frame.
     day.prepare(&mut f.renderer, &f.jobs);
     flares.prepare(&mut f.renderer);
@@ -1961,7 +1962,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
-        f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        let (brake_lamp, reverse_lamp) = crate::lamp_hook::frame(crate::lamp_hook::power(crate::brakes::engine_running(), crate::brakes::cranking()), cur.brake, controls.brake, cur.gear); // lamp-wiring 3: power gate, all brake sources (lamp_hook.rs)
+        f.renderer.set_lamps(lights, low_beam, brake_lamp, reverse_lamp);
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
         f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
@@ -2049,7 +2051,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
-        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
+        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
         if let Some(w) = &mut wipers {
             w.emit_drops(&mut f.renderer, pos, rot, DVec3::from(cam.position), seated, weather.is_rain());
         }
@@ -2247,6 +2249,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 job_menu::Act::End => break,
                 job_menu::Act::None => {}
+            }
+            if let Some(d) = m.take_swap() { // company truck hook (company_truck.rs): its parts in the frame its chunk went in
+                (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
+                flares.prepare(&mut f.renderer);
+                TruckDraw { wheels, outside, inside, steering_wheel, cab, wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = d;
+                if let Some(w) = &mut wipers { w.init_gpu(&truck_vfs, &mut f.renderer, weather.is_rain()); }
             }
         }
         if let Some(name) = crate::career_hook::shot() {

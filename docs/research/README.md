@@ -44,6 +44,7 @@ Rules:
 | `../ideas.md` | Our own ideas with nine measurements on the gate route's 46 sectors. Tool: `crates/wts-lab-ideas`. | 2026-12-05 |
 | `../materials.md` | What each SCS material effect computes, from SCS Blender Tools, and where our shading differs. | 2026-12-05 |
 | `../bench.md` | Real-game baseline: frame times at 11 spots, load times. | 2026-12-05 |
+| `../graphics-options.md` | Design only, nothing measured: options and plumbing for anti-aliasing, shadows, volumetric fog and light shafts, and global illumination, each defaulting to the stock look, with candidate techniques, picks, hypothesis costs, parity gates and file lists. | 2026-12-09 |
 | `../bench-gpu.md` | Our GPU time per pass and per distance band at 5 spots and over the gate route; what Hi-Z culling would remove. Route times under load. | 2026-12-05 |
 | `../bench-load.md` | Load trace from process start to the first drivable frame at Barstow, warm and cold. All timings under load. | 2026-12-05 |
 | `../missing-materials.md` | Why 5,236 material names were not found (terrain paint-color suffix) and why two start spots dropped the truck. | 2026-12-05 |

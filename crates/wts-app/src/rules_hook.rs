@@ -47,6 +47,7 @@ pub struct Hook {
     start_liters: f32,
     told: usize,
     under: Under,
+    scale: wts_rules::fatigue::TimeScaleSetter,
 }
 
 /// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
@@ -104,7 +105,7 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
+        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -119,6 +120,7 @@ impl Hook {
                 println!("rules: save damage truck {:.1} %, trailer {:.1} %, cargo {:.1} %, fuel {:.1} l", v.truck_damage * 100.0, v.trailer_damage * 100.0, v.cargo_damage * 100.0, v.fuel_liters);
                 self.feed();
             }
+            Err(e) if e.is::<SaveAbsent>() => {} // a new profile has no save yet: nothing to read, defaults stay
             Err(e) => println!("rules: the save's damage was not read: {e}"),
         }
     }
@@ -140,7 +142,8 @@ impl Hook {
     /// Once a frame while the truck is simulated.
     pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
-        let scale = fuel::time_scale(s.speed, in_city, on_item);
+        // R5F-6: held = parking brake. Not wired yet: screen_open and multiplayer (no source here).
+        let scale = self.scale.update(&wts_rules::fatigue::ScaleSituation { held: s.flags & 2 != 0, speed_mps: s.speed, on_item, slow_item: in_city, multiplayer: false, screen_open: false });
         SCALE.store(scale.to_bits(), Relaxed);
         let input = RulesInput {
             dt,
@@ -180,9 +183,22 @@ impl Hook {
     }
 }
 
+/// The slot has no `game.sii` yet (a new profile before its first autosave).
+#[derive(Debug)]
+struct SaveAbsent;
+impl std::fmt::Display for SaveAbsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no save yet")
+    }
+}
+impl std::error::Error for SaveAbsent {}
+
 /// The wear of the save's driven truck and its trailer into `d`; returns the truck's `fuel_relative`.
 fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::DamageState) -> anyhow::Result<Option<f32>> {
     use wts_save::bsii::Value;
+    if !profile.join("save").join(slot).join("game.sii").is_file() {
+        return Err(SaveAbsent.into());
+    }
     let profile = wts_save::profile::Profile::open(profile).map_err(|e| anyhow::anyhow!("{e}"))?;
     let g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
     let player = g.first("player").map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -234,6 +250,23 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
 /// same truck, trailer, load and pedal script (5 s idle, then full throttle), no steering.
 /// It prints both sides and asserts nothing.
 /// Needs the install: `cargo test --release -p wts-app stock_fuel_run -- --ignored --nocapture`.
+#[cfg(test)]
+mod absent_save {
+    use super::*;
+
+    /// A new profile has no `game.sii`: that is the quiet case, not a read fault.
+    #[test]
+    fn an_empty_profile_has_no_save_yet() {
+        let dir = std::env::temp_dir().join(format!("ots-absent-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = wts_rules::damage::DamageState::default();
+        let e = saved_wear(&dir, "autosave", &mut d).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(e.is::<SaveAbsent>(), "got: {e}");
+    }
+}
+
 #[cfg(test)]
 mod stock_fuel {
     use std::sync::Arc;

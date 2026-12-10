@@ -551,6 +551,170 @@ impl Clock {
     }
 }
 
+// ---- Sun profile post-processing fields (spec sun-profile-post.md, settled rules only) ----
+
+/// Stock `low_intensity_minimum` and `low_intensity_maximum` (2^-29; spec S5d). The render-frame spec's 0 was wrong.
+pub const LOW_INTENSITY_STOCK: f32 = 1.907349e-9;
+/// Smallest value a log-mixed field counts as (2^-126; S2a).
+const LOG_FLOOR: f32 = 1.1754944e-38;
+
+/// The bloom, depth of field, colour grade, low-light and lightning fields of one keyframe (S1).
+/// `dof_filter_size` and the bloom blur kernel consumer are open (S5f, SP-3); lightning consumer open (SP-4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SunPost {
+    pub bloom_threshold: f32,
+    pub bloom_limit: f32,
+    pub bloom_intensity: f32,
+    pub bloom_standard_deviation: f32,
+    pub dof_start: f32,
+    pub dof_transition: f32,
+    pub dof_filter_size: f32,
+    pub color_balance: [f32; 3],
+    pub color_saturation: f32,
+    pub low_intensity_minimum: f32,
+    pub low_intensity_maximum: f32,
+    pub low_intensity_color: [f32; 3],
+    pub lightning_intensity: f32,
+}
+
+impl Default for SunPost {
+    fn default() -> Self {
+        SunPost {
+            bloom_threshold: 0.0,
+            bloom_limit: 0.0,
+            bloom_intensity: 0.0,
+            bloom_standard_deviation: 0.0,
+            dof_start: 0.0,
+            dof_transition: 0.0,
+            dof_filter_size: 0.0,
+            color_balance: [0.0; 3],
+            color_saturation: 1.0,
+            low_intensity_minimum: LOW_INTENSITY_STOCK,
+            low_intensity_maximum: LOW_INTENSITY_STOCK,
+            low_intensity_color: [1.0; 3],
+            lightning_intensity: 0.0,
+        }
+    }
+}
+
+/// S2: `t` clamped to 0..1 (below 0 or NaN gives 0).
+fn clamp_t(t: f32) -> f32 {
+    if t.is_nan() || t < 0.0 { 0.0 } else { t.min(1.0) }
+}
+
+/// S2a: `2^lerp(log2(max(a, 2^-126)), log2(max(b, 2^-126)), t)`; `t` already clamped.
+fn mix_log(a: f32, b: f32, t: f32) -> f32 {
+    let (la, lb) = (a.max(LOG_FLOOR).log2(), b.max(LOG_FLOOR).log2());
+    (la + (lb - la) * t).exp2()
+}
+
+/// S2b: `a + (b - a) t`.
+fn mix_lin(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Cvars that act after the mix (S3a, S3b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BloomCvars {
+    /// `g_bloom`, default 1.
+    pub bloom: f32,
+    /// `g_bloom_override`, default 0 (off).
+    pub override_on: bool,
+    /// `g_bloom_standard_deviation`, default 0.5.
+    pub standard_deviation: f32,
+}
+
+impl Default for BloomCvars {
+    fn default() -> Self {
+        BloomCvars { bloom: 1.0, override_on: false, standard_deviation: 0.5 }
+    }
+}
+
+impl SunPost {
+    /// Entry `variant` of a profile's gap fields (S1: plain copy).
+    pub fn from_profile(p: &Profile, variant: usize) -> Self {
+        let one = |k: &str| p.get::<1>(k, variant)[0];
+        SunPost {
+            bloom_threshold: one("bloom_threshold"),
+            bloom_limit: one("bloom_limit"),
+            bloom_intensity: one("bloom_intensity"),
+            bloom_standard_deviation: one("bloom_standard_deviation"),
+            dof_start: one("dof_start"),
+            dof_transition: one("dof_transition"),
+            dof_filter_size: one("dof_filter_size"),
+            color_balance: p.get::<3>("color_balance", variant),
+            color_saturation: one("color_saturation"),
+            low_intensity_minimum: one("low_intensity_minimum"),
+            low_intensity_maximum: one("low_intensity_maximum"),
+            low_intensity_color: p.get::<3>("low_intensity_color", variant),
+            lightning_intensity: one("lightning_intensity"),
+        }
+    }
+
+    /// S2: mix keyframe `a` (t = 0) towards `b` (t = 1). Also the weather re-mix (S2c, S3).
+    pub fn mix(a: &SunPost, b: &SunPost, t: f32) -> SunPost {
+        let t = clamp_t(t);
+        let v3 = |x: [f32; 3], y: [f32; 3]| std::array::from_fn(|i| mix_lin(x[i], y[i], t));
+        SunPost {
+            bloom_threshold: mix_log(a.bloom_threshold, b.bloom_threshold, t),
+            bloom_limit: mix_log(a.bloom_limit, b.bloom_limit, t),
+            bloom_intensity: mix_log(a.bloom_intensity, b.bloom_intensity, t),
+            bloom_standard_deviation: mix_lin(a.bloom_standard_deviation, b.bloom_standard_deviation, t),
+            dof_start: mix_lin(a.dof_start, b.dof_start, t),
+            dof_transition: mix_lin(a.dof_transition, b.dof_transition, t),
+            dof_filter_size: mix_lin(a.dof_filter_size, b.dof_filter_size, t),
+            color_balance: v3(a.color_balance, b.color_balance),
+            color_saturation: mix_lin(a.color_saturation, b.color_saturation, t),
+            low_intensity_minimum: mix_lin(a.low_intensity_minimum, b.low_intensity_minimum, t),
+            low_intensity_maximum: mix_lin(a.low_intensity_maximum, b.low_intensity_maximum, t),
+            low_intensity_color: v3(a.low_intensity_color, b.low_intensity_color),
+            lightning_intensity: mix_lin(a.lightning_intensity, b.lightning_intensity, t),
+        }
+    }
+
+    /// S3a, S3b: `g_bloom` scales the bloom intensity; an active `g_bloom_override` replaces the blur width
+    /// with `g_bloom_standard_deviation` clamped to 0.1..6.0. S3c (DOF freeze flag) is open.
+    pub fn with_cvars(mut self, cv: &BloomCvars) -> SunPost {
+        self.bloom_intensity *= cv.bloom;
+        if cv.override_on {
+            self.bloom_standard_deviation = cv.standard_deviation.clamp(0.1, 6.0);
+        }
+        self
+    }
+
+    /// S5a: constant row `(threshold, limit, intensity, untouched 0)`.
+    pub fn bloom_row(&self) -> [f32; 4] {
+        [self.bloom_threshold, self.bloom_limit, self.bloom_intensity, 0.0]
+    }
+    /// S5b: `(dof_start, 1 / max(dof_transition, 0.001), 0, 0)`.
+    pub fn dof_row(&self) -> [f32; 4] {
+        [self.dof_start, 1.0 / self.dof_transition.max(0.001), 0.0, 0.0]
+    }
+    /// S5c: `(color_balance.xyz, color_saturation)`.
+    pub fn color_row(&self) -> [f32; 4] {
+        let c = self.color_balance;
+        [c[0], c[1], c[2], self.color_saturation]
+    }
+    /// S5d: `(minimum, 1 / max(maximum - minimum, 0.0001), 0, 0)`.
+    pub fn low_intensity_row(&self) -> [f32; 4] {
+        let (mn, mx) = (self.low_intensity_minimum, self.low_intensity_maximum);
+        [mn, 1.0 / (mx - mn).max(0.0001), 0.0, 0.0]
+    }
+    /// S5e: `low_intensity_color` unchanged.
+    pub fn low_color_row(&self) -> [f32; 4] {
+        let c = self.low_intensity_color;
+        [c[0], c[1], c[2], 0.0]
+    }
+}
+
+impl Climate {
+    /// The mixed post-processing fields at a sun elevation (S2 on the bracketing keyframes), with `cv` applied.
+    pub fn sun_post_at(&self, elevation: f32, rising: bool, variant: usize, cv: &BloomCvars) -> Option<SunPost> {
+        let (a, b, t) = self.around(elevation, rising)?;
+        Some(SunPost::mix(&SunPost::from_profile(a, variant), &SunPost::from_profile(b, variant), t).with_cvars(cv))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +776,160 @@ mod tests {
             }
         }
         assert!(Climate::default().around(10.0, true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod sunpost_tests {
+    use super::*;
+
+    const MIX_BLOOM: &str = include_str!("../tests/data/sunpost-mix-bloom.tsv");
+    const MIX_MISC: &str = include_str!("../tests/data/sunpost-mix-misc.tsv");
+
+    fn rows(tsv: &str) -> Vec<Vec<&str>> {
+        tsv.lines().skip(1).filter(|l| !l.is_empty()).map(|l| l.split('\t').collect()).collect()
+    }
+    fn f(s: &str) -> f32 {
+        s.parse().unwrap()
+    }
+    /// Relative tolerance (spec: the game's log/exp carry about 3e-6), tiny absolute slack for zeros.
+    fn near(got: f32, want: f32, rel: f32) -> bool {
+        (got - want).abs() <= rel * want.abs().max(got.abs()) + 1e-30
+    }
+
+    fn check_mix(tsv: &str) -> usize {
+        let mut n = 0;
+        for r in rows(tsv) {
+            assert_eq!(r.len(), 52, "columns");
+            let v: Vec<f32> = r.iter().map(|s| f(s)).collect();
+            let pair = |i: usize| (v[1 + 2 * i], v[2 + 2 * i]);
+            let mk = |sel: fn((f32, f32)) -> f32| SunPost {
+                bloom_threshold: sel(pair(0)),
+                bloom_limit: sel(pair(1)),
+                bloom_intensity: sel(pair(2)),
+                bloom_standard_deviation: sel(pair(3)),
+                dof_start: sel(pair(4)),
+                dof_transition: sel(pair(5)),
+                dof_filter_size: sel(pair(6)),
+                color_balance: [sel(pair(7)), sel(pair(8)), sel(pair(9))],
+                color_saturation: sel(pair(10)),
+                low_intensity_minimum: sel(pair(11)),
+                low_intensity_maximum: sel(pair(12)),
+                low_intensity_color: [sel(pair(13)), sel(pair(14)), sel(pair(15))],
+                lightning_intensity: sel(pair(16)),
+            };
+            let m = SunPost::mix(&mk(|p| p.0), &mk(|p| p.1), v[0]);
+            let got = [
+                m.bloom_threshold, m.bloom_limit, m.bloom_intensity, m.bloom_standard_deviation, m.dof_start,
+                m.dof_transition, m.dof_filter_size, m.color_balance[0], m.color_balance[1], m.color_balance[2],
+                m.color_saturation, m.low_intensity_minimum, m.low_intensity_maximum, m.low_intensity_color[0],
+                m.low_intensity_color[1], m.low_intensity_color[2], m.lightning_intensity,
+            ];
+            for (i, g) in got.iter().enumerate() {
+                let want = v[35 + i];
+                let rel = if i < 3 { 1e-5 } else { 1e-6 };
+                assert!(near(*g, want, rel), "row {n} field {i}: got {g} want {want} (t={})", v[0]);
+            }
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn s2a_s2b_mix_bloom_rows() {
+        assert_eq!(check_mix(MIX_BLOOM), 8640);
+    }
+    #[test]
+    fn s2_mix_misc_rows() {
+        assert_eq!(check_mix(MIX_MISC), 1792);
+    }
+    #[test]
+    fn s2_clamp_t_and_zero_endpoint() {
+        let a = SunPost { bloom_threshold: 0.0, ..Default::default() };
+        let b = SunPost { bloom_threshold: 0.001, ..Default::default() };
+        assert!(near(SunPost::mix(&a, &b, -0.5).bloom_threshold, LOG_FLOOR, 1e-5));
+        assert!(near(SunPost::mix(&a, &b, 1.5).bloom_threshold, 0.001, 1e-5));
+        assert!(near(SunPost::mix(&a, &b, f32::NAN).bloom_threshold, LOG_FLOOR, 1e-5));
+        assert!(near(SunPost::mix(&a, &b, 0.5).bloom_threshold, 3.4285417e-21, 1e-5));
+    }
+    #[test]
+    fn s3a_g_bloom_multiplies_intensity() {
+        let p = SunPost { bloom_intensity: 0.2, bloom_standard_deviation: 3.0, ..Default::default() };
+        let q = p.with_cvars(&BloomCvars { bloom: 2.5, ..Default::default() });
+        assert_eq!(q.bloom_intensity, 0.5);
+        assert_eq!(q.bloom_standard_deviation, 3.0, "override off keeps the keyframe width");
+    }
+    #[test]
+    fn s3b_override_replaces_and_clamps_width() {
+        let p = SunPost { bloom_standard_deviation: 3.0, ..Default::default() };
+        let w = |sd: f32| p.with_cvars(&BloomCvars { bloom: 1.0, override_on: true, standard_deviation: sd }).bloom_standard_deviation;
+        assert_eq!(w(0.5), 0.5);
+        assert_eq!(w(0.0), 0.1);
+        assert_eq!(w(10.0), 6.0);
+        assert_eq!(BloomCvars::default().standard_deviation, 0.5);
+    }
+    #[test]
+    fn s5d_stock_low_intensity() {
+        assert_eq!(SunPost::default().low_intensity_row(), [1.907349e-9, 10000.0, 0.0, 0.0]);
+    }
+
+    /// Up-table rows: flags 1024 = view state present; flags 0 = no state (ERR for bloom/lowint/lowcolor,
+    /// zeros for dof/colour grade).
+    fn up_rows(tsv: &str, nin: usize, with: impl Fn(&[f32]) -> [f32; 4], no_state_zero: bool) -> usize {
+        let mut n = 0;
+        for r in rows(tsv) {
+            let flags = f(r[0]);
+            let ins: Vec<f32> = r[1..=nin].iter().map(|s| f(s)).collect();
+            if flags == 0.0 {
+                if no_state_zero {
+                    assert!(r[nin + 1..].iter().all(|s| f(s) == 0.0));
+                } else {
+                    assert!(r[nin + 1..].iter().all(|s| *s == "ERR"));
+                }
+                continue;
+            }
+            let got = with(&ins);
+            for (i, g) in got.iter().enumerate() {
+                let want = f(r[nin + 1 + i]);
+                assert!(near(*g, want, 1e-6), "{r:?} lane {i}: got {g}");
+            }
+            n += 1;
+        }
+        n
+    }
+    #[test]
+    fn s5a_bloom_row() {
+        let n = up_rows(include_str!("../tests/data/sunpost-up-bloom.tsv"), 3, |i| {
+            SunPost { bloom_threshold: i[0], bloom_limit: i[1], bloom_intensity: i[2], ..Default::default() }.bloom_row()
+        }, false);
+        assert_eq!(n, 36);
+    }
+    #[test]
+    fn s5b_dof_row() {
+        let n = up_rows(include_str!("../tests/data/sunpost-up-dof.tsv"), 2, |i| {
+            SunPost { dof_start: i[0], dof_transition: i[1], ..Default::default() }.dof_row()
+        }, true);
+        assert_eq!(n, 24);
+    }
+    #[test]
+    fn s5c_color_row() {
+        let n = up_rows(include_str!("../tests/data/sunpost-up-colorgrade.tsv"), 4, |i| {
+            SunPost { color_balance: [i[0], i[1], i[2]], color_saturation: i[3], ..Default::default() }.color_row()
+        }, true);
+        assert_eq!(n, 48);
+    }
+    #[test]
+    fn s5d_low_intensity_rows() {
+        let n = up_rows(include_str!("../tests/data/sunpost-up-lowint.tsv"), 2, |i| {
+            SunPost { low_intensity_minimum: i[0], low_intensity_maximum: i[1], ..Default::default() }.low_intensity_row()
+        }, false);
+        assert_eq!(n, 15);
+    }
+    #[test]
+    fn s5e_low_color_rows() {
+        let n = up_rows(include_str!("../tests/data/sunpost-up-lowcolor.tsv"), 3, |i| {
+            SunPost { low_intensity_color: [i[0], i[1], i[2]], ..Default::default() }.low_color_row()
+        }, false);
+        assert_eq!(n, 12);
     }
 }

@@ -171,3 +171,7 @@ parity *args:
 # Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
 parity-check:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check
+
+# Regenerate docs/media/progress.svg and code-by-crate.svg from docs/media/progress.tsv and the crates' line counts.
+charts:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-charts -- .

@@ -13406,6 +13406,7 @@ dependencies = [
  "anyhow",
  "backtrace",
  "bcdec_rs",
+ "bytemuck",
  "dhat",
  "fontdue",
  "glam 0.34.3",
@@ -13484,6 +13485,10 @@ version = "0.0.1"
 dependencies = [
  "wts-trace",
 ]
+
+[[package]]
+name = "wts-charts"
+version = "0.0.1"
 
 [[package]]
 name = "wts-cook"
@@ -13681,6 +13686,7 @@ dependencies = [
 name = "wts-rules"
 version = "0.0.1"
 dependencies = [
+ "rw-scsmap",
  "wts-formats",
 ]
 

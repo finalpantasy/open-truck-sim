@@ -10,6 +10,7 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use crate::brake_torque;
 use crate::collision::CollisionView;
 use crate::state::MAX_WHEELS;
+use crate::tire_slip;
 
 /// Length of a step, microseconds (2.1).
 pub const STEP_US: i64 = 16_666;
@@ -40,10 +41,6 @@ pub(crate) fn spring_curve(x: f32) -> f32 {
 
 pub(crate) fn approach(v: f32, target: f32, step: f32) -> f32 {
     if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
-}
-
-pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// Sign with zero for zero.
@@ -90,8 +87,6 @@ pub(crate) struct Wheel {
     pub rate_at: usize,
     /// Normal load the tire sees: the spring part of the wheel force only (`mass-and-centre` 6).
     pub load: f32,
-    /// The tire has broken away along the wheel and follows the sliding law (`WheelConsts::rolling_hold`).
-    pub sliding: bool,
     pub contact: bool,
     /// Sub-steps since the last probe hit.
     pub air: u32,
@@ -159,9 +154,6 @@ pub(crate) struct WheelConsts {
     pub viscous: [f32; 2],
     pub mu_k: [f32; 2],
     pub mu_s: [f32; 2],
-    /// Force along the wheel over spring load up to which a tire that rolls does not break away.
-    /// At or under the static coefficient it does nothing (`Tuning::rolling_hold`).
-    pub rolling_hold: f32,
     pub rolling: f32,
     pub crr_ratio: f32,
     pub wheel_viscous: f32,
@@ -300,7 +292,6 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let [d_x, d_y] = c.damping;
     let [c_x, c_y] = c.viscous;
     let ([mkx, mky], [msx, msy]) = (c.mu_k, c.mu_s);
-    let hold_on = c.rolling_hold > msx;
     let mut zy_new = [0.0f32; MAX_WHEELS];
     let mut slip_y = [0.0f32; MAX_WHEELS];
     let mut speed_x = [0.0f32; MAX_WHEELS];
@@ -320,18 +311,20 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
             b += 100.0 * t_b;
         }
         let t_c = if slow { 0.0 } else { t_b.copysign(w.omega) };
-        w.latch -= H;
+        // Latch timer (`tire-slip` Round 9 item 1): counts down while 0 or more; armed only when strictly negative.
+        if w.latch >= 0.0 {
+            w.latch -= H;
+        }
         if !(w.contact && w.load > 0.0) {
             // Off the ground (5.3, 5.4).
             if w.air > c.contact_hold {
                 w.z = [w.z[0] * 0.1, w.z[1] * 0.1];
-                w.sliding = false;
             }
             let mut w_new = (w.omega + H * (t_w - t_c) / inertia) / (1.0 + H * b / inertia);
             if !w.powered && t_b == 0.0 {
                 w_new = approach(w_new, 0.0, H);
             }
-            if w.latch <= 0.0 && w.omega * w_new < 0.0 {
+            if w.latch < 0.0 && w.omega * w_new < 0.0 {
                 w_new = 0.0;
                 w.latch = 0.2;
             }
@@ -347,21 +340,8 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         // The spec's longitudinal axis points backward: v_x = -(forward speed).
         let (v_x, v_y) = (-v.dot(along), v.dot(side));
         let (s_x, s_y) = (v_x + r * w.omega, v_y);
-        // Sliding ratio (5.3). A tire that has not broken away is held along the wheel
-        // (`rolling_hold`, ours): its longitudinal slip counts as none here.
-        let (small_x, small_y) = (s_x.abs() <= 0.001 || (hold_on && !w.sliding), s_y.abs() <= 0.001);
-        let q = if small_x && small_y {
-            0.0
-        } else if small_x {
-            mky * mky * s_y.abs() / (mky + (msy - mky) * (-0.25 * s_y.abs()).exp())
-        } else if small_y {
-            mkx * mkx * s_x.abs() / (mkx + (msx - mkx) * (-0.25 * s_x.abs()).exp())
-        } else {
-            let n_k = ((mkx * mkx * s_x).powi(2) + (mky * mky * s_y).powi(2)).sqrt();
-            let g_k = n_k / ((mkx * s_x).powi(2) + (mky * s_y).powi(2)).sqrt();
-            let g_st = ((msx * msx * s_x).powi(2) + (msy * msy * s_y).powi(2)).sqrt() / ((msx * s_x).powi(2) + (msy * s_y).powi(2)).sqrt();
-            n_k / (g_k + (g_st - g_k) * (-0.25 * (s_x * s_x + s_y * s_y).sqrt()).exp())
-        };
+        // Combined slip ratio (`tire-slip` section B). No rolling-hold or sliding flag (Round 9 item 2).
+        let q = tire_slip::slip_ratio_q(s_x, s_y, &tire_slip::Friction { kinetic: [mkx, mky], stat: [msx, msy] });
         let (sigma_x, sigma_y) = (k_x * q / (mkx * mkx), k_y * q / (mky * mky));
         zy_new[i] = (w.z[1] + H * s_y) / (1.0 + H * sigma_y);
         slip_y[i] = s_y;
@@ -379,60 +359,39 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let det = a11 * a22 - a12 * a21;
         let mut w_new = (b1 * a22 - a12 * b2) / det;
         let mut zx_new = (a11 * b2 - a21 * b1) / det;
-        // Zero-crossing latch.
-        if w.latch <= 0.0 && w.omega * w_new < 0.0 {
+        // Zero-crossing latch (`tire-slip` Round 9 items 1 and 4): strict sign change, armed timer. Under 1 m/s the preset is
+        // `low_speed_preset` (the driven form's V and B are not named in the spec: `tire-slip` Round 8 item 2, so the undriven
+        // form runs); from 1 m/s it is 0 without brake torque, else the lateral pair. The force has no damping term then.
+        let mut f_latched = None;
+        if w.latch < 0.0 && w.omega * w_new < 0.0 {
             w_new = 0.0;
             w.latch = 0.2;
-            // The preset takes the lateral pair of coefficients (`tire-slip` 1, as read in the game).
-            zx_new = if v_x.abs() >= 1.0 && t_b > 0.0 {
-                sign(v_x) * (mky + (msy - mky) * (-0.25 * v_x.abs()).exp()) / k_x
-            } else if fwd.y.abs() > 0.05 {
-                fwd.y / k_x
-            } else {
+            zx_new = if v_x.abs() < 1.0 {
+                tire_slip::low_speed_preset(fwd.y, None, k_x)
+            } else if t_b <= 0.0 {
                 0.0
+            } else {
+                sign(v_x) * ((msy - mky) * (-v_x.abs() / 4.0).exp() + mky) / k_x
             };
+            f_latched = Some(-load * (k_x * zx_new + c_x * v_x));
         }
-        let f_x = -load * (k_x * zx_new + d_x * (zx_new - w.z[0]) + c_x * (r * w_new + v_x));
-        // Brake hold.
-        if t_c != 0.0 && w_new * -v_x < 0.0 && t_b / r > f_x.abs() + t_rr.abs() / r {
-            w_new = 0.0;
-        }
+        let f_x = f_latched.unwrap_or_else(|| -load * (k_x * zx_new + d_x * (zx_new - w.z[0]) + c_x * (r * w_new + v_x)));
         w.omega = w_new;
         w.z[0] = zx_new;
-        if hold_on {
-            // Breaks away past the hold; grips again once the bristle carries less than sliding friction.
-            let carried = (k_x * zx_new).abs();
-            if carried > c.rolling_hold {
-                w.sliding = true;
-            } else if carried < mkx {
-                w.sliding = false;
-            }
-        }
         if w.powered {
             passed -= f_x * r;
         }
         acc.add(along * (-f_x * tire_fade), at);
     }
-    // Lateral coupling between the wheels of the non-steered axles, per side (5.3).
-    let any_fixed = wheels.iter().any(|w| !w.steered);
-    for right_side in [false, true] {
-        let in_group = |w: &Wheel, i: usize| touching[i] && w.right == right_side && (!w.steered || !any_fixed);
-        let (mut sum, mut count) = (0.0f32, 0.0f32);
-        for (i, w) in wheels.iter().enumerate() {
-            if in_group(w, i) {
-                sum += zy_new[i];
-                count += 1.0;
-            }
-        }
-        if count >= 2.0 {
-            let mean = sum / count;
-            for (i, w) in wheels.iter().enumerate() {
-                if in_group(w, i) {
-                    zy_new[i] += 0.25 * (mean - zy_new[i]);
-                }
-            }
+    // Side average (`tire-slip` Round 9 item 5): group = wheels on axles with no steered wheel (wheel i on axle i/2); empty = all.
+    let mut mask = 0u32;
+    for i in 0..n {
+        let steerable = wheels[i & !1].steered || wheels.get(i | 1).map_or(false, |w| w.steered);
+        if !steerable {
+            mask |= 1 << i;
         }
     }
+    tire_slip::side_average(&mut zy_new[..n], &touching[..n], mask);
     for i in 0..n {
         if !touching[i] {
             continue;
@@ -440,8 +399,8 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let w = &mut wheels[i];
         let (sin_a, cos_a) = w.angle.sin_cos();
         let side = right * cos_a - fwd * sin_a;
-        let m_y = if zy_new[i].abs() > 0.002 { 1.5 } else { 1.0 };
-        let f_y = -w.load * (m_y * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]);
+        // Chassis-type factor (Round 9 item 6): the chassis type is not read from the data yet, so it is 1 (type 0).
+        let f_y = -w.load * (tire_slip::lateral_stiffness_factor(zy_new[i]) * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]) * tire_slip::lateral_scale(0, n);
         w.z[1] = zy_new[i];
         acc.add(side * (f_y * tire_fade), pos + rot * w.mount - up * w.radius);
         // Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
@@ -550,7 +509,6 @@ mod tests {
             viscous: [0.1, 0.1],
             mu_k: [0.75, 0.79],
             mu_s: [0.9, 0.85],
-            rolling_hold: 0.0,
             rolling: 0.0,
             crr_ratio: 1.0,
             wheel_viscous: 0.0,

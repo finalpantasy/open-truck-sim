@@ -182,4 +182,43 @@ mod tests {
         p.set(&[[0.0, 0.0]]);
         assert_eq!(p.segs(), 0);
     }
+
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+    thread_local! { static COUNT: Cell<usize> = const { Cell::new(0) }; }
+    // SAFETY: forwards to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    /// Setting a route again (same or shorter) reuses the path's buffers: only a longer route than any before grows them.
+    #[test]
+    fn set_reuses_buffers_after_warm_up() {
+        let long: Vec<[f64; 2]> = (0..=2000).map(|i| [f64::from(i) * 10.0, 0.0]).collect();
+        let short: Vec<[f64; 2]> = (0..=500).map(|i| [f64::from(i) * 10.0, 5.0]).collect();
+        let mut p = Path::default();
+        p.set(&long);
+        let before = COUNT.with(Cell::get);
+        for _ in 0..20 {
+            p.set(&short);
+            p.set(&long);
+        }
+        let n = COUNT.with(Cell::get) - before;
+        assert_eq!(n, 0, "Path::set allocated {n} times after warm-up");
+    }
 }
