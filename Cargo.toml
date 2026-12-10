@@ -16,6 +16,7 @@ categories = ["game-engines", "games", "rendering::engine", "simulation"]
 wts-trace = { path = "crates/wts-trace" }
 wts-jobs = { path = "crates/wts-jobs" }
 wts-formats = { path = "crates/wts-formats" }
+wts-damage = { path = "crates/wts-damage" }
 wts-cook = { path = "crates/wts-cook" }
 wts-render = { path = "crates/wts-render" }
 wts-world = { path = "crates/wts-world" }
