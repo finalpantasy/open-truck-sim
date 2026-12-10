@@ -311,6 +311,7 @@ pub(crate) mod build_order {
             assert_eq!(validate(&c), Verdict::Build(1));
             c.item_flags = FLAG_PER_5M;
             c.length = 1.24;
+            c.stored = [0, 0]; // only the length gate fails; [1, 1] would also fail R1.5 and give OrderGap
             assert!(matches!(validate(&c), Verdict::Reject { why: Rejection::TooShort, .. }));
             c.length = 10.0;
             c.stored = [2, 2];
