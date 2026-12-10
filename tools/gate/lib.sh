@@ -144,6 +144,14 @@ gate_verdict() {
 }
 
 # No landing without a COMPLETE spec (docs/reverse-engineering.md section 5).
+# spec_line_files: stdin is commit text; prints the spec files named on "Spec:" lines, one per line. The first word
+# is always a file; later words (split on commas and spaces) count when they end in .md, so `Spec: a.md, b.md (R1-R4)`
+# names a.md and b.md.
+spec_line_files() {
+    awk '/^Spec:/ { sub(/^Spec:[ \t]*/, ""); n = split($0, w, /[ ,\t]+/); first = 1
+        for (i = 1; i <= n; i++) { if (w[i] == "") continue; if (first || w[i] ~ /\.md$/) print w[i]; first = 0 } }'
+}
+
 # spec_gate <spec-lint exe|-> <repo> <range> <no-spec reason> [spec...]
 # Specs: the ones given plus every "Spec: <file>" line in the range's commit messages. A branch with no system
 # spec gives a reason instead (--no-spec, or a "No-Spec: <reason>" line). With "-" for the exe only that
@@ -154,7 +162,7 @@ spec_gate() {
     shift 4
     SPEC_NOTE=""
     body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
-    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | sed -n 's/^Spec:[[:space:]]*\([^[:space:]]\{1,\}\).*/\1/p'; } | sort -u | sed '/^$/d')
+    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | spec_line_files; } | sort -u | sed '/^$/d')
     [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
     # A batch or partial landing (owner 12-10) names its rule ids in the reason; its commits' Spec: lines are kept
     # as a record and their specs may still be INCOMPLETE (settled rules may land before COMPLETE).
