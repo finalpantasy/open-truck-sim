@@ -340,3 +340,79 @@ above it. The finish line these runs are judged against is `docs/slice.md`.
 | **mean census** | **15.51** | -1.0 |
 | **mean slice** | **13.15** | -1.0 |
 | **mean all** | **13.64** | -1.0 |
+
+## 2026-12-10 14:36, main 9e00784f: fresh numbers after v0.0.1
+
+| Spot | dE | Change |
+|---|---|---|
+| `census/barstow` | 14.0 | -3.5 |
+| `census/desert_i15` | 10.9 | -0.6 |
+| `census/forest` | 17.6 | +0.2 |
+| `census/grade` | 8.2 | -2.4 |
+| `census/bridge` | 12.3 | -3.8 |
+| `census/tunnel` | 13.1 | -5.9 |
+| `census/interchange` | 11.4 | -0.6 |
+| `census/rest` | 9.4 | -1.1 |
+| `census/yard` | 8.9 | -5.7 |
+| `census/farmland` | 15.3 | -0.5 |
+| `census/main_street` | 6.7 | -9.0 |
+| `census/long_view` | 11.0 | -0.9 |
+| `census/los_angeles` | 24.0 | -1.6 |
+| `census/oakland` | 13.2 | -5.7 |
+| `slice/a00` | 11.3 | -10.0 |
+| `slice/a01` | 8.1 | -11.6 |
+| `slice/a02` | 9.3 | -4.5 |
+| `slice/a03` | 14.5 | +3.7 |
+| `slice/a04` | 10.4 | -4.7 |
+| `slice/a05` | 8.9 | -7.6 |
+| `slice/a06` | 5.2 | -13.1 |
+| `slice/a07` | 10.6 | -3.6 |
+| `slice/a08` | 6.0 | -9.9 |
+| `slice/a09` | 8.8 | -10.8 |
+| `slice/a10` | 10.6 | -9.7 |
+| `slice/a11` | 5.2 | -12.1 |
+| `slice/a12` | 6.9 | -11.4 |
+| `slice/a13` | 8.0 | -8.1 |
+| `slice/b04` | 5.5 | -5.5 |
+| `slice/b05` | 10.0 | -4.5 |
+| `slice/b06` | 8.8 | -3.8 |
+| `slice/b07` | 11.6 | -4.3 |
+| `slice/b08` | 10.7 | -5.3 |
+| `slice/b09` | 8.3 | -7.1 |
+| `slice/b10` | 14.9 | -1.8 |
+| `slice/b11` | 5.7 | -8.0 |
+| `slice/b12` | 14.2 | +3.1 |
+| `slice/b13` | 7.5 | -2.7 |
+| `slice/b14` | 8.8 | -1.4 |
+| `slice/b15` | 10.3 | -5.7 |
+| `slice/b16` | 8.0 | -2.0 |
+| `slice/b17` | 8.1 | -1.5 |
+| `slice/b18` | 8.9 | -1.0 |
+| `slice/b19` | 7.1 | -1.5 |
+| `slice/b20` | 12.8 | +1.3 |
+| `slice/b21` | 7.5 | -4.5 |
+| `slice/b22` | 7.9 | -3.0 |
+| `slice/b23` | 9.2 | -0.6 |
+| `slice/b24` | 8.7 | +0.3 |
+| `slice/b25` | 8.5 | -2.0 |
+| `slice/b26` | 8.6 | -0.6 |
+| `slice/b27` | 13.0 | +1.5 |
+| `slice/b28` | 10.7 | +0.9 |
+| `slice/b29` | 7.7 | -2.1 |
+| `slice/b30` | 7.3 | -3.1 |
+| `slice/b31` | 11.2 | -0.3 |
+| `slice/b32` | 8.3 | -2.4 |
+| `slice/b33` | 7.6 | -6.8 |
+| `slice/b34` | 9.1 | -2.7 |
+| `slice/b35` | 10.0 | -0.9 |
+| `slice/b36` | 8.6 | -2.0 |
+| `slice/b37` | 9.0 | -2.2 |
+| `slice/b38` | 10.1 | -1.7 |
+| `slice/b39` | 16.8 | -4.2 |
+| `slice/b40` | 9.7 | -0.3 |
+| `slice/b41` | 6.4 | -6.0 |
+| `slice/b42` | 8.7 | -2.9 |
+| `slice/b43` | 7.9 | -2.0 |
+| **mean census** | **12.57** | -2.9 |
+| **mean slice** | **9.21** | -3.9 |
+| **mean all** | **9.90** | -3.7 |
