@@ -37,6 +37,7 @@ pub mod fev;
 pub mod fev_play;
 pub mod fsb5;
 pub mod limiter;
+pub mod map_sound;
 pub mod measure;
 pub mod radio;
 pub mod mixer;
