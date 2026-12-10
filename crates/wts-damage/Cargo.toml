@@ -1,0 +1,10 @@
+[package]
+name = "wts-damage"
+description = "Truck, trailer and cargo damage, wear, repair price and insurance as pure rules (behavior spec damage-complete.md)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

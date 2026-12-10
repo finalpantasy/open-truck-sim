@@ -29,6 +29,7 @@ pub mod state;
 pub mod tire_slip;
 pub mod air_brake;
 pub mod phys_rules;
+pub mod phys_partial;
 mod trailer;
 pub mod truck;
 mod brake_torque;
