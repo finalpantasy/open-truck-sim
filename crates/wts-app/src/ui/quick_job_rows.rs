@@ -1,3 +1,4 @@
+//! Rules: desktop-jobs-complete.md R22, QJ4.
 //! Quick Job row texts the first screens left out (desktop-jobs-complete.md R22): line 2 with the state codes and line 3
 //! "Expected <day> <clock> - <day> <clock>" (the delivery window of job-offers.md 3.6a). Pure text, no drawing.
 //!
@@ -48,12 +49,14 @@ mod tests {
     /// WE3: take at 607, 381 km, urgency 0, driving 0 -> upper 1275 ("Mon 9:15 pm"), lower 875 (spec 3.6a steps 1-4).
     #[test]
     fn the_window_of_the_measured_row() {
+        // desktop-jobs-complete.md R22, QJ4: line 3, the delivery window of the measured row.
         assert_eq!(window(607, 381.0, 0, 0, 0), (875, 1275));
         assert_eq!(expected_text(875, 1275), "Expected Mon 2:35 pm - Mon 9:15 pm");
     }
 
     #[test]
     fn a_long_trip_adds_a_sleep_and_urgency_shortens_the_window() {
+        // desktop-jobs-complete.md R22, QJ4: the window with a sleep and with urgency.
         // 1000 km: t = 967, d = 967 > 840 -> one sleep of 600; w = 250 for urgency 1, lower = B - 62.
         let (lo, hi) = window(0, 1000.0, 0, 1, 0);
         assert_eq!((lo, hi), (967 + 600 - 62, 967 + 600 - 62 + 250));
@@ -61,6 +64,7 @@ mod tests {
 
     #[test]
     fn state_codes_follow_the_city() {
+        // desktop-jobs-complete.md R22, QJ4: line 2 state codes.
         assert_eq!(place_text("St. George", "UT"), "St. George (UT)");
         assert_eq!(place_text("Nowhere", ""), "Nowhere");
     }

@@ -1,3 +1,4 @@
+//! Rules: desktop-jobs-complete.md R15, R17, R18, R21, R21a, R21b, R22, R23, R24, QJ3, QJ4, QJ5, QJ7, QJ8, QJ10, QJ14.
 //! The Quick Job offer screen (`jobs.quick`, spec `desktop-jobs-complete.md` section 3): "QUICK JOB OFFERS", the offers of the
 //! discovered companies sorted by price (`g_cargo_sort` 0), five rows a page with a pager, a row's texts as R22 states them,
 //! a selected row enables Take Job. Drawn with the overlay and its own font (the stock layout `ui/quick_job.sii` is not read).
@@ -118,27 +119,62 @@ pub const SORTS: [(&str, bool); 18] = [
     ("Recipient", true),
 ];
 
-/// Sorts by `g_cargo_sort` mode `mode` (desktop-jobs-complete.md R21; ties as `job-offers-answers.md` 2.2 lists them).
-pub fn sort_offers(offers: &mut [Offer], mode: usize) {
+/// The row comparator of mode `mode` (desktop-jobs-complete.md R21a, QJ3): negative = `a` before `b`. Pay is the whole pay
+/// field; per distance is `(pay - fixed) / km` in single precision; ties follow `job-offers-answers.md` 2.2.
+pub fn compare_offers(a: &Offer, b: &Offer, mode: usize) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let per_km = |o: &Offer| (o.pay - o.fixed) / o.km.max(0.001);
+    let per_km = |o: &Offer| (o.pay.round() as f32 - o.fixed as f32) / (o.km as f32).max(0.001);
     let dest_exp = |a: &Offer, b: &Offer| city_cmp(&a.to_city, &b.to_city).then(a.expiry.cmp(&b.expiry));
     let orig_exp = |a: &Offer, b: &Offer| city_cmp(&a.from_city, &b.from_city).then(a.expiry.cmp(&b.expiry));
     let cargo_chain = |a: &Offer, b: &Offer| a.cargo.cmp(&b.cargo).then_with(|| orig_exp(a, b));
     let sender_chain = |a: &Offer, b: &Offer| city_cmp(&a.from_city, &b.from_city).then_with(|| dest_exp(a, b));
     let flip = |o: Ordering, desc: bool| if desc { o.reverse() } else { o };
     let desc = SORTS.get(mode).is_some_and(|s| s.1);
-    offers.sort_by(|a, b| match mode {
-        0 | 1 => flip(a.pay.total_cmp(&b.pay), desc).then_with(|| dest_exp(a, b)),
+    match mode {
+        0 | 1 => flip(a.pay.round().total_cmp(&b.pay.round()), desc).then_with(|| dest_exp(a, b)),
         2 | 3 => flip(per_km(a).total_cmp(&per_km(b)), desc).then_with(|| dest_exp(a, b)),
         4 | 5 => flip(a.expiry.cmp(&b.expiry), desc).then_with(|| orig_exp(a, b)),
         6 | 7 => flip(city_cmp(&a.from_city, &b.from_city), desc).then_with(|| dest_exp(a, b)),
         8 | 9 => flip(city_cmp(&a.to_city, &b.to_city), desc).then_with(|| orig_exp(a, b)),
-        10 | 11 => flip(a.km.total_cmp(&b.km), desc).then_with(|| cargo_chain(a, b)),
-        12 | 13 => flip(a.mass_kg.total_cmp(&b.mass_kg), desc).then_with(|| cargo_chain(a, b)),
+        10 | 11 => flip((a.km as f32).total_cmp(&(b.km as f32)), desc).then_with(|| cargo_chain(a, b)),
+        12 | 13 => flip((a.mass_kg as f32).total_cmp(&(b.mass_kg as f32)), desc).then_with(|| cargo_chain(a, b)),
         14 | 15 => flip(a.from_company.cmp(&b.from_company), desc).then_with(|| sender_chain(a, b)),
         _ => flip(a.to_company.cmp(&b.to_company), desc).then_with(|| sender_chain(a, b)),
-    });
+    }
+}
+
+/// Sorts by `g_cargo_sort` mode `mode` (desktop-jobs-complete.md R21, R21a).
+pub fn sort_offers(offers: &mut [Offer], mode: usize) {
+    offers.sort_by(|a, b| compare_offers(a, b, mode));
+}
+
+#[allow(dead_code)] // wired when the search box is drawn (R18 id 450)
+/// Search box filter (desktop-jobs-complete.md R21b, QJ5): an empty text matches; otherwise the text must be found as a substring
+/// of a field. Per character: case-blind; the sharp s counts as "ss" on both sides; a typed character without an accent matches
+/// the accented one too, but a typed accented character must match that accent. Never across a field boundary.
+pub fn search_matches(haystack: &str, needle: &str) -> bool {
+    // (base letter, accent kept as the lower-case character when the letter carries one)
+    let units = |s: &str| -> Vec<(char, Option<char>)> {
+        s.chars()
+            .flat_map(|c| if c == 'ß' { vec!['s', 's'] } else { vec![c] })
+            .map(|c| {
+                let l = c.to_lowercase().next().unwrap_or(c);
+                let b = base_letter(c);
+                (b, (b != l).then_some(l))
+            })
+            .collect()
+    };
+    let (h, n) = (units(haystack), units(needle));
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len()).any(|w| w.iter().zip(&n).all(|(hc, nc)| hc.0 == nc.0 && (nc.1.is_none() || nc.1 == hc.1)))
+}
+
+/// An offer passes the search box when the text is in its cargo, source company, source city, destination company or
+/// destination city (desktop-jobs-complete.md R21b).
+pub fn offer_matches(o: &Offer, text: &str) -> bool {
+    [&o.cargo, &o.from_company, &o.from_city, &o.to_company, &o.to_city].iter().any(|f| search_matches(f, text))
 }
 
  fn grouped(n: u64) -> String {
@@ -536,6 +572,7 @@ mod tests {
     /// The oracle table of the stock row comparator (economy-sort.tsv): pay a and b, the name words (8 bytes each, low byte first), expiries, result sign.
     #[test]
     fn the_price_sort_matches_the_stock_comparator_oracle_rows() {
+        // desktop-jobs-complete.md R21, R21a, QJ3: mode 0 on the stock comparator's rows.
         let name = |lo: u64, hi: u64| -> String {
             let bytes: Vec<u8> = lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()).take_while(|&b| b != 0).collect();
             String::from_utf8(bytes).unwrap()
@@ -572,6 +609,7 @@ mod tests {
 
     #[test]
     fn city_names_compare_without_case_or_accents() {
+        // desktop-jobs-complete.md R21a: the city compare (case, accent, sharp s).
         use std::cmp::Ordering::*;
         assert_eq!(city_cmp("Straße", "Strasse"), Equal);
         assert_eq!(city_cmp("É", "F"), Less);
@@ -583,6 +621,60 @@ mod tests {
     }
 
 
+    /// desktop-jobs-complete.md R21a, QJ3: 900 rows of the stock comparator (50 of every 500 in each of the 18 sort modes,
+    /// `oracle/proof/ocv-desk-sort0..17`): the sign of our comparator equals the stock result. Rows whose result is the
+    /// stub's fixed 7 (the cargo-name step, read from code only) are skipped.
+    #[test]
+    fn every_sort_mode_matches_the_stock_row_comparator() {
+        let text = |lo: &str, hi: &str| -> String {
+            let (lo, hi): (u64, u64) = (lo.parse().unwrap(), hi.parse().unwrap());
+            String::from_utf8(lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()).take_while(|&b| b != 0).collect()).unwrap_or_default()
+        };
+        let (mut checked, mut skipped) = (0, 0);
+        for line in include_str!("data/oracle_sort.tsv").lines().skip(1) {
+            let c: Vec<&str> = line.split('\t').collect();
+            let mode: usize = c[0].parse().unwrap();
+            let r: i64 = c[24].parse().unwrap();
+            if r == 7 {
+                skipped += 1;
+                continue;
+            }
+            let row = |o: usize, d: usize, co: usize, pay: usize, fixed: usize, km: usize, w: usize, e: usize| Offer {
+                id: 0,
+                cargo: text(c[co], c[co + 1]),
+                mass_kg: c[w].parse::<f32>().unwrap() as f64,
+                from_company: text(c[co], c[co + 1]),
+                from_city: text(c[o], c[o + 1]),
+                to_company: text(c[co], c[co + 1]),
+                to_city: text(c[d], c[d + 1]),
+                km: c[km].parse::<f32>().unwrap() as f64,
+                pay: c[pay].parse().unwrap(),
+                fixed: c[fixed].parse().unwrap(),
+                urgency: 0,
+                expiry: c[e].parse().unwrap(),
+                extra: Extra::default(),
+            };
+            // Columns: 2.. oa0 oa1 ob0 ob1 da0 da1 db0 db1 ca0 ca1 cb0 cb1 pa pb fa fb ka kb wa wb ea eb.
+            let a = row(2, 6, 10, 14, 16, 18, 20, 22);
+            let b = row(4, 8, 12, 15, 17, 19, 21, 23);
+            assert_eq!(compare_offers(&a, &b, mode), 0.cmp(&r).reverse(), "mode {mode} row {line}");
+            checked += 1;
+        }
+        assert_eq!((checked + skipped, checked > 700), (900, true));
+    }
+
+    /// desktop-jobs-complete.md R21b, QJ5: all 275 cases of the stock search filter (case, sharp s, accents, field boundaries).
+    #[test]
+    fn the_search_filter_matches_the_stock_table() {
+        let mut n = 0;
+        for line in include_str!("data/oracle_search.tsv").lines().skip(1) {
+            let c: Vec<&str> = line.split('\t').collect();
+            assert_eq!(search_matches(c[1], c[2]), c[3] == "1", "row {line:?}");
+            n += 1;
+        }
+        assert_eq!(n, 275);
+    }
+
     fn offer(id: usize, pay: f64, to: &str, expiry: u32) -> Offer {
         Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry, extra: Extra::default() }
     }
@@ -590,6 +682,7 @@ mod tests {
     /// Oracle rows of the stock pay-per-distance text (desktop-qjrow-perdist.tsv): pay, fixed, km, unit factor, text shown.
     #[test]
     fn pay_per_distance_matches_the_oracle_rows() {
+        // desktop-jobs-complete.md R22, QJ4: pay per distance on the oracle rows.
         let rows: [(f64, f64, f64, f32, &str); 96] = [
         (0.0, 0.0, 1.0, 1.0, "0.00"),
         (0.0, 0.0, 1.0, 0.6213712, "0.00"),
@@ -696,6 +789,7 @@ mod tests {
     /// WE2 (stock, measured): the first row's texts.
     #[test]
     fn row_texts_match_the_measured_first_row() {
+        // desktop-jobs-complete.md R22, QJ4, R23: the texts of the measured first row.
         let o = offer(0, 6621.0, "Ely", 868);
         assert_eq!(mass_text(o.mass_kg), "54,899 lb");
         assert_eq!(validity_text(o.expiry, 607), "4 h 21 min");
@@ -708,6 +802,7 @@ mod tests {
     /// R21 and `job-offers-answers.md` 2.2: mode 1 is price low first, 4 expiry soonest, 10 route length short first, 15 sender Z-A.
     #[test]
     fn every_sort_mode_orders_its_key() {
+        // desktop-jobs-complete.md R21, R21a: modes 1, 4, 10 and 15 order their key.
         let mut v = vec![offer(0, 1519.0, "Ely", 900), offer(1, 6621.0, "Ely", 868), offer(2, 2469.0, "Zion", 700)];
         v[2].km = 100.0;
         let ids = |m: usize, v: &mut Vec<Offer>| {
@@ -724,6 +819,7 @@ mod tests {
 
     #[test]
     fn validity_below_an_hour_has_no_hours() {
+        // desktop-jobs-complete.md R22, QJ4: line 4, hours only from 60 minutes.
         assert_eq!(validity_text(640, 607), "33 min");
         assert_eq!(validity_text(607, 607), "0 min");
     }
@@ -731,6 +827,7 @@ mod tests {
     /// R21: the five prices of page 1 in falling order; ties by destination A-Z, then the soonest expiry.
     #[test]
     fn sort_is_price_then_destination_then_expiry() {
+        // desktop-jobs-complete.md R21, QJ3: the five prices of page 1, ties by destination then expiry.
         let mut v = vec![offer(0, 1519.0, "Ely", 900), offer(1, 6621.0, "Ely", 868), offer(2, 2469.0, "Zion", 900), offer(3, 2469.0, "Alta", 950), offer(4, 2469.0, "Alta", 920)];
         sort_by_price(&mut v);
         assert_eq!(v.iter().map(|o| o.id).collect::<Vec<_>>(), vec![1, 4, 3, 2, 0]);
@@ -738,6 +835,7 @@ mod tests {
 
     #[test]
     fn five_rows_a_page_and_the_pager_clears_the_selection() {
+        // desktop-jobs-complete.md R18, QJ7: five rows a page.
         let mut q = QuickJob::new(607, true, false);
         q.set_offers((0..12).map(|i| offer(i, 1000.0 + i as f64, "Ely", 900)).collect());
         assert_eq!((q.pages(), q.page_rows().len()), (3, 5));
@@ -752,6 +850,7 @@ mod tests {
     /// R24 / economy B07: no row -> nothing; bit 3 clear -> no_cancel_first_job; a held job -> finish it first.
     #[test]
     fn the_take_guard_runs_in_the_spec_order() {
+        // desktop-jobs-complete.md R24, QJ10: guard order.
         assert_eq!(take_guard(false, false, true), Guard::Nothing);
         assert_eq!(take_guard(true, false, true), Guard::NoCancelFirstJob);
         assert_eq!(take_guard(true, true, true), Guard::JobHeld);
@@ -760,6 +859,7 @@ mod tests {
 
     #[test]
     fn take_is_off_until_a_row_is_selected_then_names_the_offer() {
+        // desktop-jobs-complete.md R23, R24, QJ8, QJ10: take needs a selected row.
         let mut q = QuickJob::new(607, true, false);
         q.set_offers(vec![offer(7, 3000.0, "Ely", 900), offer(9, 2000.0, "Ely", 900)]);
         assert_eq!(q.take(), Event::None);
