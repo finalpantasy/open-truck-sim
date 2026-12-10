@@ -1,9 +1,9 @@
 # Traffic model scenario report
 
 - Date (UTC): 2026-12-10
-- Commit: cf01c391
+- Commit: 665e85ec
 - Seeds: 1 to 3 (3 seeds)
-- Wall time: 17.6 s
+- Wall time: 15.4 s
 - A metric passes only if every seed passes. Mean, Min and Max are over seeds; Result names the worst failing seed.
 
 ## freeway
@@ -107,14 +107,14 @@ Complaint: 3 right of way (all-way stop, priority junction)
 | twsc: accepted gaps sampled, major left | 74.00 | 63.00 | 82.00 |  | none (reported) | count | INFO |
 | twsc: crashes | 0.33 | 0.00 | 1.00 |  | at most 0.00 | plan §4 complaint rule | FAIL (worst seed 1: 1.00) |
 | twsc: delay per vehicle | 62.92 | 48.20 | 85.87 | s | none (reported) | time over free flow, 500 veh/h major, 150 minor | INFO |
-| signal: red-run rate (Realistic) | 0.0043 | 0.0030 | 0.0063 |  | at most 0.0020 | plan §3.6: about 0.1 % of entering vehicles (US 0.05-0.6 %); limit doubled for sampling noise | FAIL (worst seed 3: 0.0063) |
-| signal: red-run rate (Stock) | 0.0003 | 0.00 | 0.0008 |  | none (reported) | Stock preset | INFO |
-| signal: share of entries on yellow (Realistic, logistic) | 0.07 | 0.06 | 0.07 |  | none (reported) | plan §3.6 stop-or-go on yellow | INFO |
+| signal: red-run rate (Realistic) | 0.0048 | 0.0039 | 0.0060 |  | at most 0.0020 | plan §3.6: about 0.1 % of entering vehicles (US 0.05-0.6 %); limit doubled for sampling noise | FAIL (worst seed 2: 0.0060) |
+| signal: red-run rate (Stock) | 0.00 | 0.00 | 0.00 |  | none (reported) | Stock preset | INFO |
+| signal: share of entries on yellow (Realistic, logistic) | 0.06 | 0.06 | 0.07 |  | none (reported) | plan §3.6 stop-or-go on yellow | INFO |
 | signal: share of entries on yellow (Stock, treat as red) | 0.03 | 0.03 | 0.04 |  | none (reported) | stock preset treats yellow as red | INFO |
-| signal: entries (Realistic) | 1317 | 1272 | 1341 | veh | none (reported) | count | INFO |
-| signal: crashes | 1.00 | 0.00 | 3.00 |  | at most 0.00 | plan §4 complaint rule | FAIL (worst seed 3: 3.00) |
-| signal: delay per vehicle (Realistic) | 31.02 | 26.70 | 34.77 | s | none (reported) | 350 veh/h per approach, 70 s cycle | INFO |
-| signal: delay per vehicle (Stock) | 35.17 | 27.86 | 45.39 | s | none (reported) | 350 veh/h per approach, 70 s cycle | INFO |
+| signal: entries (Realistic) | 1322 | 1267 | 1365 | veh | none (reported) | count | INFO |
+| signal: crashes | 0.00 | 0.00 | 0.00 |  | at most 0.00 | plan §4 complaint rule | PASS |
+| signal: delay per vehicle (Realistic) | 27.59 | 23.63 | 31.67 | s | none (reported) | 350 veh/h per approach, 70 s cycle | INFO |
+| signal: delay per vehicle (Stock) | 35.22 | 27.86 | 44.70 | s | none (reported) | 350 veh/h per approach, 70 s cycle | INFO |
 
 ## roundabout
 
@@ -216,22 +216,22 @@ Complaint: M3 one hour, no stuck or crashed cars
 | stuck timeout | 60.00 | 60.00 | 60.00 | s | none (reported) | Config::stuck_timeout_s | INFO |
 | vehicles | 342.67 | 339.00 | 348.00 |  | none (reported) | reported only | INFO |
 | vehicle-hours simulated | 341.54 | 337.09 | 348.00 | h | none (reported) | reported only | INFO |
-| sim seconds per wall second | 619.18 | 557.78 | 687.05 |  | none (reported) | wall clock of this build | INFO |
+| sim seconds per wall second | 700.20 | 684.69 | 724.50 |  | none (reported) | wall clock of this build | INFO |
 
 ## Summary
 
 | Scenario | Passes / total | Seconds |
 |---|---|---|
-| freeway | 5 / 8 | 11.5 |
-| onramp | 3 / 9 | 3.4 |
-| brakecheck | 7 / 7 | 0.2 |
-| allway | 6 / 9 | 2.0 |
+| freeway | 5 / 8 | 10.9 |
+| onramp | 3 / 9 | 3.2 |
+| brakecheck | 7 / 7 | 0.1 |
+| allway | 7 / 9 | 2.0 |
 | roundabout | 2 / 4 | 1.7 |
 | gridlock | 13 / 15 | 0.5 |
 | overtake2 | 5 / 5 | 0.3 |
 | complaint | 17 / 17 | 0.0 |
-| soak | 0 / 3 | 17.6 |
-| total | 58 / 77 | |
+| soak | 0 / 3 | 15.4 |
+| total | 59 / 77 | |
 
 ## Not yet measured
 

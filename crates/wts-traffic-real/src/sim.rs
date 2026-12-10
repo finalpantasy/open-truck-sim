@@ -833,10 +833,14 @@ impl World {
             // vehicle now arrives before `i` can clear (a queue released behind an opposing left turn). A gap
             // that merely shrinks as time passes stays taken; past the point of no return the turner goes.
             let b = self.fleet.driver[i].b_comf.max(0.1);
-            if !(self.roll_permit[i] && v * v < 2.0 * b * dist) {
+            let red = matches!(ln.stop, StopControl::Signal(k) if self.road.signals[k as usize].aspect(self.t) == Aspect::Red);
+            // A permit taken before the red does not cover entering on red while the driver can still stop
+            // comfortably (UVC 11-202(c)): it is dropped and the red decides.
+            let red_stop = red && v * v < 2.0 * b * dist;
+            if !red_stop && !(self.roll_permit[i] && v * v < 2.0 * b * dist) {
                 return None;
             }
-            if !self.gap_closed(i, nx, dist) {
+            if !red_stop && !self.gap_closed(i, nx, dist) {
                 return None;
             }
             self.permit[i] = false;
@@ -883,6 +887,12 @@ impl World {
                     }
                 }
                 Aspect::Red => {
+                    // A choice to go made on yellow covers the yellow only: a vehicle still short of its line
+                    // that can stop comfortably at red must stop (UVC 11-202(c)); it may still run the red.
+                    let b = p.b_comf.max(0.1);
+                    if self.sig_dec[i] == 2 && (v * v < 2.0 * b * dist || v < STOP_V) {
+                        self.sig_dec[i] = 0;
+                    }
                     if self.sig_dec[i] != 2 && self.sig_dec[i] < 3 && dist / v.max(0.1) <= RED_DECIDE_T {
                         let into = (self.t - sp.offset).rem_euclid(sp.cycle) - sp.green - sp.yellow;
                         let run = p.red_runner && conflict::runs_red(&self.prm.conflict, &mut self.rng, &p, into);
@@ -891,6 +901,21 @@ impl World {
                 }
             }
             if matches!(self.sig_dec[i], 2 | 4) {
+                // A left turn chosen on yellow (or red) still yields to oncoming traffic that constitutes an
+                // immediate hazard (UVC 11-402): the same rolling gap acceptance as on green.
+                if matches!(mv, Movement::MajorLeft | Movement::MinorLeft) && z != NONE {
+                    let r = self.gap_entry(i, Entry::Rolling, dist, nx, mv);
+                    if r.is_some() {
+                        return r;
+                    }
+                }
+                // Entering on yellow (or running the red) still yields to a vehicle lawfully within the
+                // intersection, such as a left turner clearing from the box (UVC 11-202(a)1 and (b)), while it
+                // can still stop comfortably; the choice to go stays (`sig_dec`) and is rechecked next step.
+                if z != NONE && let Some(b) = self.box_yield(i, nx, z, dist) {
+                    self.breaker.set_wait(i as VehId, b);
+                    return self.hold(i, dist);
+                }
                 self.permit[i] = true;
                 self.roll_permit[i] = false;
                 self.gap_used[i] = f32::INFINITY;
@@ -1090,8 +1115,9 @@ impl World {
             return None;
         }
         let (t_j, j, k) = self.conflict_time(i, z, ci, false);
-        if j == NONE || (self.sneak[j as usize] && !self.permit[j as usize]) {
-            // A left turner still waiting in the box (no gap yet) is not moving into the path.
+        if j == NONE || self.sneak_waiting(j as usize) {
+            // A left turner still waiting in the box (no gap yet, its phase still green) is not moving into
+            // the path.
             return None;
         }
         let zone = &self.road.zones[z as usize];
@@ -1107,15 +1133,40 @@ impl World {
         Some(j)
     }
 
+    /// The aspect of the signal on the approach `i` came from (a left turner waiting in the box).
+    fn own_aspect(&self, i: usize) -> Option<Aspect> {
+        let from = self.tail_from[i];
+        if from == NONE {
+            return None;
+        }
+        match self.road.lane(from).stop {
+            StopControl::Signal(k) => Some(self.road.signals[k as usize].aspect(self.t)),
+            _ => None,
+        }
+    }
+
+    /// A left turner waiting in the box for a gap while its own phase is still green (not yet clearing).
+    fn sneak_waiting(&self, j: usize) -> bool {
+        self.sneak[j] && !self.permit[j] && self.own_aspect(j) == Some(Aspect::Green)
+    }
+
     /// A left turner waiting in the box: gap acceptance from where it stands (same critical gap as at the
     /// line); it waits as a stopped virtual leader at its waiting point. Opposing vehicles held by their
     /// yellow or red no longer have the right to enter (`conflict_time`), so the gap opens at the end of
-    /// the green and it clears then.
+    /// the green and it clears then; once its own signal is red it clears without a gap.
     fn box_wait(&mut self, i: usize) -> Option<f32> {
         let cn = self.fleet.lane[i];
         let z = self.road.lane(cn).zone;
         let ci = self.conn_idx[cn as usize];
         if self.permit[i] || z == NONE || ci == u8::MAX {
+            return None;
+        }
+        if self.own_aspect(i) == Some(Aspect::Red) {
+            // Its phase is over: a left turner still in the box is lawfully within the intersection and
+            // clears (UVC 11-202(a)1; HCM 6th ed. ch. 19 sneakers); cross traffic yields to it (`box_yield`).
+            self.permit[i] = true;
+            self.gap_used[i] = f32::INFINITY;
+            self.breaker.clear_wait(i as VehId);
             return None;
         }
         let s = self.fleet.s[i];
@@ -1207,8 +1258,14 @@ impl World {
                         // waiting in the box (HCM 6th ed. ch. 19 sneaker) still yields to it.
                         StopControl::Signal(sg) => match self.road.signals[sg as usize].aspect(self.t) {
                             Aspect::Green => true,
-                            Aspect::Yellow => self.permit[j] || f.v[j] * f.v[j] >= 2.0 * f.driver[j].b_comf.max(0.1) * (fln.length - f.s[j]),
-                            Aspect::Red => self.permit[j],
+                            // A vehicle that has already chosen to go (`sig_dec` 2 on yellow, 4 running the
+                            // red) has the right too, even before its own line check sets its permit this step.
+                            Aspect::Yellow => {
+                                self.permit[j]
+                                    || self.sig_dec[j] == 2
+                                    || f.v[j] * f.v[j] >= 2.0 * f.driver[j].b_comf.max(0.1) * (fln.length - f.s[j])
+                            }
+                            Aspect::Red => self.permit[j] || matches!(self.sig_dec[j], 2 | 4),
                         },
                         _ => self.permit[j],
                     };
@@ -1469,7 +1526,7 @@ impl World {
             let j = id as usize;
             // A left turner waiting in the box for a gap (`sneak` without a permit) yields to the opposing
             // flow, right turners included (UVC 11-401): it does not reach the merge point ahead of `i`.
-            if j == i || self.opp[j] || self.intended(j) != m || (self.sneak[j] && !self.permit[j]) {
+            if j == i || self.opp[j] || self.intended(j) != m || self.sneak_waiting(j) {
                 continue;
             }
             return Some(self.nb(j, d_i - (pl.length - f.s[j]) - f.length[j]));
@@ -2860,12 +2917,33 @@ mod tests {
     }
 
     #[test]
+    fn a_sneaker_stranded_after_its_phase_clears_and_cross_traffic_yields() {
+        // Signal seed 3, t 3584.0: an arm 2 left turner still in the box when its phase (program 1) went
+        // red was ignored as "waiting" by arm 3 on green and was hit. Program 1 is red from t 69 to 105.
+        let mut w = world(road::four_way(ZoneControl::Signal, 200.0, 15.0), 8);
+        w.t = 75.0;
+        let s = w.spawn(16, 11.3, 0.0, VehClass::Car).unwrap() as usize;
+        w.sneak[s] = true;
+        w.tail_from[s] = 2;
+        w.reindex();
+        assert_eq!(w.own_aspect(s), Some(Aspect::Red));
+        assert!(!w.sneak_waiting(s), "a turner whose phase is over is not just waiting");
+        assert!(w.box_wait(s).is_none());
+        assert!(w.permit[s], "it clears without a gap (UVC 11-202(a)1)");
+        w.t = 45.0; // program 1 green: an ordinary sneaker waits for its gap
+        w.permit[s] = false;
+        assert!(w.sneak_waiting(s));
+    }
+
+    #[test]
     fn a_sneaker_waiting_for_a_gap_is_no_merge_leader_for_an_opposing_right_turn() {
         // Signal seed 4, t 320.6: an arm 2 right turner on green (exit shared with arm 0's left turn) took the
         // left turner waiting in the box as its merge leader and stopped at 9 m/s2; the car behind hit it.
         let mut w = world(road::four_way(ZoneControl::Signal, 200.0, 15.0), 8);
+        w.t = 40.0; // program 1 (arms 0 and 2) green from t 35 to 65
         let s = w.spawn(10, 2.4, 0.0, VehClass::Car).unwrap() as usize;
         w.sneak[s] = true;
+        w.tail_from[s] = 0;
         let i = w.spawn(2, 189.3, 2.4, VehClass::Car).unwrap() as usize;
         w.fleet.route_next[i] = 14;
         w.prio[i] = true;
