@@ -28,6 +28,8 @@ use wts_input::Controls;
 use crate::collision::CollisionView;
 use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
 use crate::drivetrain_ctl;
+use crate::air_brake;
+use crate::mass;
 use crate::drivetrain_engine::{self, Kind as EngineKind};
 use crate::drivetrain_search::{self, SearchIn};
 use crate::drivetrain_stall::{self, StallIn};
@@ -209,6 +211,8 @@ pub struct Tuning {
     pub cabin_suspension_stiffness: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
+    /// Nominal air pressure of the chassis (`brake-torque` 9.5); 0 (the default) leaves the air model off. `TruckSpec` does not carry it yet.
+    pub air_nominal: f32,
 }
 
 impl Default for Tuning {
@@ -254,6 +258,7 @@ impl Default for Tuning {
             anti_slip: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
+            air_nominal: 0.0,
         }
     }
 }
@@ -447,6 +452,8 @@ pub struct Truck {
     /// Fifth-wheel point, chassis frame (8.3).
     fifth_wheel: Vec3,
     trailer: Option<Trailer>,
+    /// Brake air pressure (`brake-torque` 9.5).
+    air: air_brake::AirState,
     /// Differential lock (4.5).
     diff_lock: bool,
     // Anti-slip (5.7): smoothed brake request per wheel, what is left after
@@ -514,21 +521,21 @@ impl Truck {
         // 2 to 4, which replaces 6.7's centre of mass): the kerb weights plus fuel in whole 2 kg,
         // the centre of mass where the axles carry exactly their kerb weights, at height
         // `cog_height / 2` at the default stability setting. The cabin's mass is not part of it.
-        let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
-        let fuel = if e.electric { 0.0 } else { (spec.tank_liters * tuning.fuel_fraction.clamp(0.0, 1.0) * 0.832 / 2.0).ceil() * 2.0 /* rounds UP to an even kg (ocv-mass-fuel, mass-and-centre 11.3) */ };
+        // `mass-and-centre` 11.3 (fuel), 11.4 (z_cg), 11.5 (k_cls, y_cg), 11.7 (inertia): through `mass.rs`.
+        let k_cls = mass::k_cls(matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport));
+        let kind = if e.electric { mass::FuelKind::Electric } else { mass::FuelKind::Diesel };
+        let fuel = mass::fuel_mass_for(kind, spec.tank_liters, tuning.fuel_fraction.clamp(0.0, 1.0), 0.0, 0.0);
         let mass = spec.mass_kg + fuel;
         let t = tuning.truck_stability;
-        let cog = spec.cog_height * (0.5 - k_cls * (t - 0.5));
-        let z_cg = spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0);
+        let cog = mass::truck_y_cg(spec.cog_height, k_cls, t);
+        let kerb: Vec<f32> = spec.axles.iter().map(|x| x.kerb_load_kg).collect();
+        let axle_z: Vec<f32> = spec.axles.iter().map(|x| x.z).collect();
+        let z_cg = mass::z_cg(&kerb, &axle_z, 2 * spec.axles.len()).filter(|z| z.is_finite()).unwrap_or(0.0);
         let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
-        let span = spec.axles.last().map_or(0.0, |x| x.z) - spec.axles.first().map_or(0.0, |x| x.z);
-        // ocv-mass-inertia-length: stock measures first wheel to last wheel; axles carry one z, so the same for stock trucks.
-        let len = 1.5 * span;
-        let inertia = Vec3::new(
-            mass / 12.0 * (len * len + 1.0) + mass * a * a + mass * z_cg * z_cg,
-            mass / 12.0 * (len * len + 6.25) + mass * z_cg * z_cg,
-            mass / 12.0 * 7.25 + mass * a * a,
-        );
+        // ocv-mass-inertia-length: first wheel to last wheel; axles carry one z, so the axle span for stock trucks.
+        let len = mass::inertia_length(&axle_z);
+        let inertia = mass::chassis_inertia(mass, len, a, z_cg);
+        let inertia = Vec3::new(inertia[0], inertia[1], inertia[2]);
 
         // Engine table, 3.1: one sample every 100 rev/min, scaled by the drivetrain loss.
         let last_point = e.curve.last().map_or(0.0, |p| p.0);
@@ -601,7 +608,6 @@ impl Truck {
                 viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
                 mu_k: tuning.mu_kinetic.map(|m| m * grip),
                 mu_s: tuning.mu_static.map(|m| m * grip),
-                rolling_hold: tuning.rolling_hold * grip,
                 rolling,
                 crr_ratio: tuning.crr_ratio,
                 wheel_viscous,
@@ -700,6 +706,7 @@ impl Truck {
             // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
             fifth_wheel: Vec3::new(0.0, spec.fifth_wheel[1], spec.fifth_wheel[2]),
             trailer: None,
+            air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
             slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
@@ -1381,6 +1388,29 @@ impl Truck {
     /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
         let _zone = tick_zone();
+        let mut input = input;
+        // Air pressure, once a tick and before the trailer (`brake-torque` 9.5; `brakes-shifts-coupling` 1.4): at or under 0.24
+        // the parking brake applies by itself. Off while the chassis nominal pressure is 0.
+        if self.tuning.air_nominal > 0.0 {
+            let running = self.engine_running();
+            air_brake::step(&mut self.air, &air_brake::AirInput {
+                nominal: self.tuning.air_nominal,
+                engine_running: running,
+                electric: self.spec.engine.electric,
+                engine_w: self.engine_omega,
+                engine_damage: 0.0,
+                leak_damage: 0.0,
+                service: self.brake_now.clamp(0.0, 1.0),
+                manual_trailer: 0.0,
+                trailer_state: if self.trailer.is_some() { 5 } else { 0 },
+                dt: DT,
+                time_factor: 1.0,
+                parking_level: if input.parking_brake { 1.0 } else { 0.0 },
+            });
+            if self.air.p <= air_brake::LOW_PRESSURE_PARK_APPLY {
+                input.parking_brake = true;
+            }
+        }
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);
@@ -1458,6 +1488,11 @@ impl Truck {
             self.substep(&input, view, &ground);
         }
         self.lock_fifth_wheel();
+        // Truck-trailer body collision switch (`item-collision-and-curves` 1.3), through `Trailer::update_articulation`.
+        let truck_rot = self.rot;
+        if let Some(tr) = self.trailer.as_mut() {
+            tr.update_articulation(truck_rot);
+        }
 
         // Brake temperature (5.6; behavior spec `brake-torque` 3.1): one explicit step a frame,
         // here a tick. Chassis speed times the brake level before the ABS gates, at the data
@@ -1618,8 +1653,8 @@ impl Truck {
         }
         // Electric engines brake too (3.8) but the helper value `X` is not read (open item: electric engine-brake helper): stubbed at 0, so no electric engine brake as before.
         let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
-        // TODO(q-brakes, BT-8): brake_torque::diesel_engine_brake adds the cold boost (3.4, not modeled: 0) and
-        // brake_torque::electric_engine_brake the electric path (motor torque `T_e` is open); the clutch rule is already here.
+        // `brake-torque` BT-8: 0 when the clutch pedal is above 0 (p > 0 here). Gaps: the cold boost needs an engine temperature the truck lacks (0 now), and
+        // the electric helper `T_e` is open (9.3). Fade is unclamped, K_b is max(0, intensity) and the ambient floor is in the tick: already in.
         let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_level, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
