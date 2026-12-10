@@ -1,6 +1,8 @@
 //! Load-time conversions of `.mat` attributes (specs/effects/material-constants.md sections 2 to 4): the stock
 //! parser clamps or converts each input as it stores it. Applied by `Material::parse` to the named attributes;
 //! `aux` rows stay raw (section 6: the conversion round-trips there).
+//! Source (public): the SCS modding wiki page "Material" for the attribute names; the clamp and conversion
+//! rules are stock behavior from specs/effects/material-constants.md, not from a public parser.
 
 /// Descriptor start values for attributes a `.mat` omits (material-constants.md section 3, [code]).
 /// PENDING game check (fix-batch-1210 "Materials"): the effect-file defaults (`common-inputs.md` 7: specular
