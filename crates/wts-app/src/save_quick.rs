@@ -43,6 +43,40 @@ pub fn is_taken(job: &crate::save::JobSave) -> bool {
     }
 }
 
+/// The cargo's trailer list, pairs of (variant unit, definition without `trailer_def.`), in file order
+/// (save-job-take.md 14 QJ-1, economy-complete.md 4.8): each `/def/cargo/<cargo>/*.sii` `trailer_def` names its variant.
+fn cargo_pairs(vfs: &Vfs, cargo: &str) -> Vec<(String, String)> {
+    let word = |v: &str| v.trim().trim_matches('"').to_string();
+    let folder = format!("/def/cargo/{}", cargo.strip_prefix("cargo.").unwrap_or(cargo));
+    let (mut files, _) = vfs.list(&folder);
+    files.sort();
+    let mut out = Vec::new();
+    for f in files.iter().filter(|f| f.ends_with(".sii") && !f.starts_with("model_")) {
+        for u in wts_formats::defs::units(vfs, &format!("{folder}/{f}")).into_iter().filter(|u| u.kind == "trailer_def") {
+            if let Some(variant) = u.get("trailer").map(word) {
+                out.push((variant, u.name.strip_prefix("trailer_def.").unwrap_or(&u.name).to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// QJ-1: the variant drawn from the cargo's list with the draw's tries. The stream of the economy's generator is
+/// not in a spec, so the draw uses the take seed (a stand-in, still uniform); the offer's definition stays what the
+/// menu showed (the accept test). `None` = the caller falls back to the first variant of the definition.
+fn draw_variant(vfs: &Vfs, o: &crate::save::stock_take::OfferIn, seed: u32) -> Option<String> {
+    let pairs = cargo_pairs(vfs, &o.cargo);
+    let want = o.trailer_definition.strip_prefix("trailer_def.").unwrap_or(&o.trailer_definition);
+    let mut x = seed | 1;
+    let rng = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    wts_save::game::draw_trailer_pair(pairs.len(), false, rng, |i| pairs[i].1 == want).map(|i| pairs[i].0.clone())
+}
+
 /// Takes the recorded offer into `game`. `tear_down` clears the job the save still holds first.
 pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Result<()>, trailer: Option<Placement>, coupled: bool) -> Result<()> {
     let g = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -69,10 +103,17 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
         Err(e) => {
             println!("save: the offer is not in the save ({e:#}); taking it from the market's values");
             let mut o = t.offer.clone();
-            o.variant = crate::save::stock_take::variant_of_def(&t.vfs, &o.trailer_definition)?;
+            let h = wts_save::game::take_seed(&[o.cargo.strip_prefix("cargo.").unwrap_or(&o.cargo), &o.company_truck, t.company.strip_prefix("company.volatile.").unwrap_or(&t.company), &o.target]);
+            o.variant = match draw_variant(&t.vfs, &o, h) {
+                Some(v) => v,
+                None => crate::save::stock_take::variant_of_def(&t.vfs, &o.trailer_definition)?,
+            };
+            // QJ-2: no fill-ratio entry in the stock economy (A-R8): 1.0, units = trunc(units x 1.0).
+            let fill = wts_save::game::quick_fill_ratio(None, || 1.0);
+            o.units = wts_save::game::quick_units(o.units, fill);
             o.trailer_definition = format!("trailer_def.{}", o.trailer_definition.strip_prefix("trailer_def.").unwrap_or(&o.trailer_definition));
             let take = crate::save::stock_take::build_runtime(&t.vfs, &rules, game, &inp, o.clone()).with_context(|| format!("quick take of {} slot {}", t.company, t.slot))?;
-            let rt = wts_save::game::RuntimeOffer { cargo: o.cargo, target: o.target, shortest_distance_km: o.km, ferry_time: o.ferry, ferry_price: 0, urgency: o.urgency, units_count: o.units, fill_ratio: 1.0 };
+            let rt = wts_save::game::RuntimeOffer { cargo: o.cargo, target: o.target, shortest_distance_km: o.km, ferry_time: o.ferry, ferry_price: 0, urgency: o.urgency, units_count: o.units, fill_ratio: fill };
             (take, Some(rt))
         }
     };

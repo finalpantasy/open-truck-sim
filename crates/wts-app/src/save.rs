@@ -168,7 +168,7 @@ pub struct SaveHook {
     /// write stock-format saves into its `quicksave`, `autosave_drive_N` and `autosave` slots.
     pub stock: Option<(PathBuf, String)>,
     /// Real seconds since the last `autosave_drive` write (stock's timer, menus-and-autosave.md 4.14).
-    pub drive_s: f64,
+    pub drive: wts_save::rules::DriveTimer,
     /// When the save was loaded: stock writes add the real minutes since then to the career.
     pub loaded_at: std::time::Instant,
     /// The job was delivered at the last frame (`None` before the first): the delivery autosave fires
@@ -199,19 +199,26 @@ pub enum StockSlot {
     JobLoaded,
 }
 
-/// Real seconds between `autosave_drive` writes (4.14; 120 s on special-transport jobs, which
-/// `ots` does not have yet).
-pub const DRIVE_AUTOSAVE_S: f64 = 300.0;
 
 impl StockSlot {
-    fn target(self, profile: &wts_save::profile::Profile) -> (String, &'static str) {
+    /// The rules trigger of the write (save-format-complete.md 5): the slot family and its rotation come from `rules`.
+    fn trigger(self) -> wts_save::rules::Trigger {
+        use wts_save::rules::Trigger;
         match self {
-            StockSlot::Quick => ("quicksave".into(), "OTS quick save"),
-            // Autosaves carry an empty name; the load list shows "- Autosave -" (4.13).
-            StockSlot::Exit | StockSlot::Delivery => ("autosave".into(), ""),
-            StockSlot::Drive => (profile.next_rotating_slot("autosave_drive"), ""),
-            StockSlot::Job | StockSlot::JobLoaded => (profile.next_rotating_slot("autosave_job"), ""),
+            StockSlot::Quick => Trigger::QuickKey,
+            StockSlot::Exit => Trigger::Quit,
+            StockSlot::Drive => Trigger::DriveTimer,
+            StockSlot::Delivery => Trigger::DeliveryContinue,
+            StockSlot::Job | StockSlot::JobLoaded => Trigger::TakeJob,
         }
+    }
+
+    fn target(self, profile: &wts_save::profile::Profile) -> (String, &'static str) {
+        let ty = self.trigger().slot_type();
+        let base = ty.base().unwrap_or("autosave");
+        let folder = if ty.slots() > 1 { profile.next_rotating_slot(base) } else { ty.folder(0, 0) };
+        // Autosaves carry an empty name; the load list shows "- Autosave -" (4.13).
+        (folder, if self == StockSlot::Quick { "OTS quick save" } else { "" })
     }
 }
 
@@ -306,6 +313,10 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
 pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: StockSlot) -> Result<PathBuf> {
     use wts_save::game::Placement;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // save-format-complete.md 5: a refused request writes no file, only a log line.
+    if let Some(r) = wts_save::rules::refusal(wts_save::rules::SaveContext { profile_selected: true, economy_exists: true, cutscene_playing: crate::career_hook::cinematic(), bus_stop_transition: false }) {
+        anyhow::bail!("save refused: {r:?}");
+    }
     let mut game = source_game(&profile, dir, source_slot, state)?;
     let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
     // Ours are glam (x, y, z, w); the save's are (w, x, y, z).
@@ -455,7 +466,7 @@ impl SaveHook {
             }
             stock = Some((PathBuf::from(dir), slot));
         }
-        Ok(Self { save_path, loaded, stock, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due })
+        Ok(Self { save_path, loaded, stock, drive: Default::default(), loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due })
     }
 
     /// Writes `state` synchronously (used once on exit).
@@ -488,12 +499,11 @@ impl SaveHook {
         if std::mem::take(&mut self.first_save_due) {
             return true;
         }
-        self.drive_s += dt;
-        if self.drive_s < DRIVE_AUTOSAVE_S {
-            return false;
+        if self.drive.tick(dt, true, false) {
+            self.drive.written();
+            return true;
         }
-        self.drive_s = 0.0;
-        true
+        false
     }
 
     /// True once, on the frame the job turns delivered (stock profiles only): the caller then hands
@@ -801,7 +811,7 @@ mod tests {
 
     #[test]
     fn drive_timer_fires_every_300_s_on_stock_profiles_only() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
+        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive: Default::default(), loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
         assert!(!(0..20_000).any(|_| h.drive_timer(1.0 / 60.0)));
         h.stock = Some((PathBuf::from("p"), "autosave".into()));
         let fired: Vec<usize> = (1..=40_000).filter(|_| h.drive_timer(1.0 / 60.0)).collect();
@@ -955,7 +965,7 @@ mod tests {
 
     #[test]
     fn delivery_autosave_fires_once_on_the_turn() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
+        let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive: Default::default(), loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
         // A save loaded with its job already delivered does not autosave again.
         assert!(!h.delivery_due(true));
         assert!(!h.delivery_due(false));
