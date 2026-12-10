@@ -764,8 +764,47 @@ pub fn plant_grey(x: f64, z: f64) -> u8 {
 const POLYGON_POINT_CAP: usize = 12288;
 
 /// Centre strips stay off until two gaps are answered by the reader: which road pieces R32 calls segments (we use the item's
-/// R1.3 sample count) and where the strip corners lie (we use +- the look's `road_offset`; no spec states it).
+/// R1.3 sample count; confirmed by ocv-csv). The corners now follow R32/R34 (Correction 12-10, third pass); the strip stays off
+/// until the open slot values (`v30`, `v34`, see [`strip_points`]) are settled.
 pub const CENTRE_STRIPS: bool = false;
+
+/// R32 (Correction 12-10, third pass): the two shifts from the centre line, `a = road_offset + minx(slot 0) - ext(slot 1)` on the
+/// right and `b = road_offset + minx(slot 3) - ext(slot 5)` on the left. `minx` = smallest shown-piece x of the slot model, `ext` =
+/// its shown-piece x extent; an empty slot gives 0 for both.
+fn strip_offsets(road_offset: f32, min0: f32, ext1: f32, min3: f32, ext5: f32) -> (f32, f32) {
+    (road_offset + min0 - ext1, road_offset + min3 - ext5)
+}
+
+/// R32: the 2(n+1) strip points from the n+1 sections `(C, X)` (centre point, unit right axis): `P(2i) = C + X a`,
+/// `P(2i+1) = C - X b`. `heights` = (slot0.v30 + slot1.v34, slot3.v34 + slot5.v34), added to y.
+fn strip_points(frames: &[(DVec3, DVec3)], a: f64, b: f64, h_right: f64, h_left: f64) -> Vec<DVec3> {
+    let mut out = Vec::with_capacity(frames.len() * 2);
+    for &(c, x) in frames {
+        out.push(c + x * a + DVec3::new(0.0, h_right, 0.0));
+        out.push(c - x * b + DVec3::new(0.0, h_left, 0.0));
+    }
+    out
+}
+
+/// R34 corner order: `[P(2i), P(2i+2), P(2i+1), P(2i+3)]` (zigzag strip order; c0-c2 and c1-c3 are the cross pairs).
+fn strip_quad(pts: &[DVec3], i: usize) -> [DVec3; 4] {
+    [pts[2 * i], pts[2 * i + 2], pts[2 * i + 1], pts[2 * i + 3]]
+}
+
+/// R34: each corner moves `off` metres toward its cross partner along the 3D line; a pair closer than 1e-5 m is left alone.
+fn pull_in(mut c: [DVec3; 4], off: f64) -> [DVec3; 4] {
+    if off > 0.0 {
+        for (i, j) in [(0, 2), (1, 3)] {
+            let d = c[i].distance(c[j]);
+            if d > 1e-5 {
+                let u = (c[j] - c[i]) / d;
+                c[i] += u * off;
+                c[j] -= u * off;
+            }
+        }
+    }
+    c
+}
 
 /// R35: the centre strip stream seed.
 fn centre_seed(item_seed: u32) -> u32 {
@@ -776,6 +815,7 @@ fn centre_seed(item_seed: u32) -> u32 {
 /// between the carriageways cut into 4 m segments, one stream `((seed + 673) x 333)` for the whole item, every plant hi.
 /// Open: the engine's segment length (only the draw order across segments depends on it, not which points are kept).
 fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache: &mut HashMap<String, Models>, dmaps: &mut HashMap<String, Option<DistMap>>, out: &mut Vec<Placement>, cap: usize) {
+    let mut ground_defs: Option<crate::sidewalk::GroundDefs> = None;
     for item in &map.items {
         if out.len() >= cap {
             return;
@@ -811,24 +851,34 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
         for s in &mut spheres {
             s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
         }
-        // R34: the offset pulls each corner toward the opposite one, narrowing the strip on both sides.
+        // R32 (ocv-csv, third pass): the slot extents. Slot 0 template_right, 1 right_edge_left, 3 template_left, 5 left_edge_right.
         let off = f64::from(d.center_vegetation_offset) * 0.1;
-        let strip_half = if off > 0.0 && 2.0 * half > 1e-5 { half - off } else { half };
-        // Segment count: roads-complete R1.3 sample count of the item (gap: that "segment" in R32 is this piece, not confirmed).
         let steps = crate::road_rules::sample_count(length as f32, item.header.flags, true, false, 1).max(1) as usize;
-        let edge = |i: usize| {
-            let (p, right, _, _) = crate::build::frame(a, b, i as f64 / steps as f64);
-            (p - right * strip_half, p + right * strip_half)
+        let decal = |m: &str| crate::build::is_decal(vfs, m);
+        let slot_template = |key: &str, lk: u64, var: u64| {
+            let m = look.get(key).and_then(|p| Model::load(vfs, p).ok());
+            m.map_or(0.0, |m| crate::build::template_range(&m, lk, var, &decal).min_x)
         };
+        let ground = ground_defs.get_or_insert_with(|| crate::sidewalk::GroundDefs::load(vfs));
+        let long = usize::from(length >= 10.0);
+        let slot_edge = |t: u64| {
+            if t == 0 {
+                return 0.0;
+            }
+            crate::build::edge_piece_pair(vfs, &ground.edges, &wts_formats::token_text(t)).map_or(0.0, |p| crate::terrain_rules::edge_model_extent(&p[long]))
+        };
+        let (min0, ext1) = (slot_template("template_right", r.right_template_look.0, r.right_template_variant.0), slot_edge(r.right_edge_left.0));
+        let (min3, ext5) = (slot_template("template_left", r.left_template_look.0, r.left_template_variant.0), slot_edge(r.left_edge_right.0));
+        let (sa, sb) = strip_offsets(half as f32, min0, ext1, min3, ext5);
+        let frames: Vec<(DVec3, DVec3)> = (0..=steps).map(|i| { let (p, right, _, _) = crate::build::frame(a, b, i as f64 / steps as f64); (p, right) }).collect();
+        // OPEN ocv-csv v30 / v34: the vertical record fields of the four slot models are not settled; 0 until the reader gives them.
+        let pts = strip_points(&frames, f64::from(sa), f64::from(sb), 0.0, 0.0);
         let cell = f64::from(d.center_vegetation_density) * 0.1;
         let (lo, hi) = SCALES[usize::from(d.center_vegetation_scale).min(8)];
         let mut mt = Mt19937::new(centre_seed(d.random_seed));
-        let mut prev = edge(0);
-        for i in 1..=steps {
-            let next = edge(i);
-            let (v0, v1, v2, v3) = (prev.0, next.0, prev.1, next.1);
-            prev = next;
-            let corners = [v0, v1, v2, v3];
+        for i in 0..steps {
+            let corners = pull_in(strip_quad(&pts, i), off);
+            let [v0, v1, v2, v3] = corners;
             let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
             let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
             if spheres.iter().any(|(c, rad, k)| *k == 1 && corners.iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
@@ -1091,6 +1141,61 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // R32 (ocv-csv, third pass): n quads from 2(n+1) points; sums a and b; empty slot 0; zigzag order; R34 pull-in.
+    fn frames(n: usize) -> Vec<(DVec3, DVec3)> {
+        (0..=n).map(|i| (DVec3::new(0.0, 1.0, i as f64 * 10.0), DVec3::X)).collect()
+    }
+
+    #[test]
+    fn r32_points_and_quads() {
+        let n = 4;
+        let pts = strip_points(&frames(n), 1.5, 2.0, 0.0, 0.0);
+        assert_eq!(pts.len(), 2 * (n + 1));
+        assert_eq!(pts[0], DVec3::new(1.5, 1.0, 0.0));
+        assert_eq!(pts[1], DVec3::new(-2.0, 1.0, 0.0));
+        // Zigzag corner order c0 = P(2i), c1 = P(2i+2), c2 = P(2i+1), c3 = P(2i+3).
+        let q = strip_quad(&pts, 1);
+        assert_eq!(q, [pts[2], pts[4], pts[3], pts[5]]);
+        assert_eq!((0..n).map(|i| strip_quad(&pts, i)).count(), n);
+    }
+
+    #[test]
+    fn r32_offset_sums_and_empty_slot() {
+        // a = 2.25 + (-0.5) - 1.0, b = 2.25 + (-0.25) - 0.5
+        assert_eq!(strip_offsets(2.25, -0.5, 1.0, -0.25, 0.5), (0.75, 1.5));
+        // An empty slot gives minx = ext = 0.
+        assert_eq!(strip_offsets(2.25, 0.0, 0.0, 0.0, 0.0), (2.25, 2.25));
+    }
+
+    #[test]
+    fn r32_no_strip_at_zero_road_offset() {
+        assert!(!crate::road_rules::builds_centre_strip(0.0));
+        assert!(crate::road_rules::builds_centre_strip(2.25));
+    }
+
+    #[test]
+    fn r32_heights_add_slot_terms() {
+        let pts = strip_points(&frames(1), 1.0, 1.0, 0.3, -0.2);
+        assert!((pts[0].y - 1.3).abs() < 1e-12 && (pts[1].y - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn r34_pull_in_moves_each_corner_toward_partner() {
+        let pts = strip_points(&frames(1), 2.0, 2.0, 0.0, 0.0);
+        let c = pull_in(strip_quad(&pts, 0), 0.5);
+        assert!((c[0].x - 1.5).abs() < 1e-12 && (c[2].x + 1.5).abs() < 1e-12);
+        assert!((c[1].x - 1.5).abs() < 1e-12 && (c[3].x + 1.5).abs() < 1e-12);
+        assert_eq!(pull_in(strip_quad(&pts, 0), 0.0), strip_quad(&pts, 0));
+    }
+
+    #[test]
+    fn r34_pull_in_skips_pairs_within_1e5() {
+        let pts = strip_points(&frames(1), 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(pull_in(strip_quad(&pts, 0), 0.5), strip_quad(&pts, 0));
+        let near = strip_points(&frames(1), 2e-6, 2e-6, 0.0, 0.0);
+        assert_eq!(pull_in(strip_quad(&near, 0), 0.5), strip_quad(&near, 0));
+    }
     use wts_formats::map::Node;
     use wts_formats::map::primitives::U16Tenths;
 

@@ -1,11 +1,11 @@
-cameras-complete	0	0
-cameras-mirrors-complete	8	1
+cameras-complete	26	23
+cameras-mirrors-complete	10	21
 coupling-complete	25	25
 damage-complete	15	4
-desktop-jobs-complete	23	12
+desktop-jobs-complete	43	33
 driving-controls-complete	11	1
-economy-complete	119	91
-firstjob-complete	45	29
+economy-complete	115	89
+firstjob-complete	65	32
 gps-complete	23	21
 hud-complete	20	14
 new-game-options-complete	8	0
@@ -16,7 +16,7 @@ save-format-complete	1	0
 sky-weather-complete	5	0
 sound-complete	11	12
 terrain-complete	13	5
-tolls-enforcement-complete	22	3
+tolls-enforcement-complete	50	56
 traffic-complete	13	4
 truck-dealer-complete	9	0
 truck-physics-complete	13	10

@@ -771,7 +771,8 @@ pub fn company_id(c: &CompanyIn) -> String {
 /// `hq_city`, the one whose destination company stands nearest in a straight line
 /// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
 /// `trs_whs` scored 1,000,000 m further (P3.1); ties go
-/// to the earlier company and slot. `None`: stock logs "Error generating first job!" and quits.
+/// to the earlier company and slot (firstjob-complete D R9, D R10, D R11, D R12, D R13, D R14, D-18, D-19, D-20, D-21).
+/// `None`: stock logs "Error generating first job!" and quits (D R23).
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
@@ -1057,6 +1058,7 @@ mod tests {
     }
 
     #[test]
+    // firstjob-complete D R11, D R14: straight-line distance, the earlier candidate wins a tie.
     fn first_job_is_the_nearest_destination_in_the_hq_city() {
         let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
         let mut cos = world(&cargoes);
