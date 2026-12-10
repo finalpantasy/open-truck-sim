@@ -94,6 +94,7 @@ mod reflection;
 mod parity_ids;
 mod pick;
 mod save;
+mod save_quick;
 mod shot;
 mod sign_route;
 mod cost_hook;

@@ -1129,7 +1129,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(deadline) = deadline {
         // The hard deadline: nothing below can keep the process alive past it.
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(deadline));
+            // Near the deadline the frame loop ends on its own, so the exit save is written (save.rs deadline_near).
+            std::thread::sleep(Duration::from_secs(deadline.saturating_sub(20)));
+            crate::save::set_deadline_near();
+            std::thread::sleep(Duration::from_secs(deadline.min(20)));
             eprintln!("ots play: hard deadline of {deadline} s reached, stopping");
             std::process::exit(3);
         });
@@ -1719,7 +1722,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::drive_port::start(); // drive port hook 1 of 3 (drive_port.rs)
     crate::cameras::load(&vfs, &truck_name); // cameras hook (cameras.rs): the stock camera units
     let wall = Instant::now();
-    while !app.quit && time_s < seconds {
+    while !app.quit && time_s < seconds && !crate::save::deadline_near() {
         let _alloc_guard = crate::perf_guard::Guard::new("play frame");
         let frame_start = Instant::now();
         let mut mark = frame_start;
