@@ -286,6 +286,6 @@ fn s7_3_planning_item_exempts_an_isolated_prefab_from_the_50_m_drop() {
     let (g, e) = yard(0);
     let mut t = under();
     t.pos = [400.0, 0.0, 0.0];
-    assert!(update(&g, &e, Some(0), 0, PREFAB, &t).drop == false);
+    assert!(!update(&g, &e, Some(0), 0, PREFAB, &t).drop);
     assert!(update(&g, &e, Some(0), 0, 0x555, &t).drop, "a different stored item: the 50 m test runs");
 }

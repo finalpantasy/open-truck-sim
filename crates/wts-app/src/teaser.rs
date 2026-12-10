@@ -156,7 +156,7 @@ impl Teaser {
     pub(super) fn read_preset(&mut self, vfs: &Vfs) -> Result<()> {
         if let Some(file) = &self.preset {
             // Every accessory of the preset, in its order; the paint unit may carry its own colour.
-            for u in units(&vfs, file.trim_start_matches('/')) {
+            for u in units(vfs, file.trim_start_matches('/')) {
                 let Some(path) = u.get("data_path").map(|p| p.trim().trim_matches('"').trim_start_matches('/').to_string()) else { continue };
                 if path.ends_with("/data.sii") {
                     continue;

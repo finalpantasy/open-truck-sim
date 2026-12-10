@@ -358,11 +358,10 @@ impl Assets {
                 if let Some(Slot::Have(held)) = slots.get(&keys[i]) {
                     out[i] = held.upgrade();
                 }
-                if out[i].is_none() {
-                    if let Some(e) = self.store.find(path).filter(|e| e.kind == k.kind) {
+                if out[i].is_none()
+                    && let Some(e) = self.store.find(path).filter(|e| e.kind == k.kind) {
                         todo.push((i, *e));
                     }
-                }
             }
         }
         todo.sort_by_key(|(_, e)| (e.pack, e.offset));
@@ -1470,7 +1469,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let loading = f.streamer.in_flight();
         peak_loaded = peak_loaded.max(loaded);
         peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
-        if n % 16 == 0 {
+        if n.is_multiple_of(16) {
             for (peak, now) in peak_usage.iter_mut().zip(f.renderer.arena_usage_now()) {
                 *peak = (*peak).max(now.0);
             }
