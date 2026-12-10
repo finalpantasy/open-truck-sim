@@ -31,6 +31,7 @@ pub struct Reach {
 
 /// Reach helper (21.5): time and end speed to cover `x` from `v0` toward goal speed `v1`.
 /// `a_eng` is the engine acceleration function (22.2); `brake` is `lerp(0.25, 0.10, s) x deceleration_limit`.
+/// traffic-complete 21.5
 pub fn reach(x: f32, v0: f32, v1: f32, a_eng: impl Fn(f32) -> f32, brake: f32) -> Reach {
     if x <= 0.0 {
         return Reach { t: 0.0, v_end: v0 };
@@ -51,12 +52,14 @@ pub fn reach(x: f32, v0: f32, v1: f32, a_eng: impl Fn(f32) -> f32, brake: f32) -
 }
 
 /// `a_eng(v) = engine_power x 700 / (max(v, 0.1) x total_mass)` (22.2).
+/// traffic-complete 22.2
 pub fn a_eng(engine_power: f32, mass: f32, v: f32) -> f32 {
     engine_power * 700.0 / (v.max(0.1) * mass)
 }
 
 /// The vehicle (23.1).
 #[derive(Clone, Copy, Debug)]
+/// traffic-complete 23.1
 pub struct Own {
     pub v: f32,
     pub a: f32,
@@ -135,11 +138,13 @@ pub struct Request {
 }
 
 /// D = 0.5 c^2 max(a, 0) + c v + (L - w48) / 2 + sd (23.2 step 1).
+/// traffic-complete 23.2
 pub fn d_margin(o: &Own) -> f32 {
     0.5 * CHANGE_TIME * CHANGE_TIME * o.a.max(0.0) + CHANGE_TIME * o.v + (o.length - o.w48) / 2.0 + o.safe_distance
 }
 
 /// The stretch handed to the rule checks (23.2 step 3): (start, end) on the lane.
+/// traffic-complete 23.2
 pub fn rule_stretch(o: &Own, r: &Request) -> (f32, f32) {
     let d = d_margin(o) + r.p5;
     let start = o.x - o.front - if r.forced { 0.0 } else { 10.0 };
@@ -148,6 +153,7 @@ pub fn rule_stretch(o: &Own, r: &Request) -> (f32, f32) {
 }
 
 /// The lane-change score (23.2): -1.0 no, 0.0 blocked now, else a value in (0, 1].
+/// traffic-complete 23.2
 pub fn score(o: &Own, t: &Target, r: &Request, follower: Option<&Neighbor>, leader: Option<&Neighbor>, c: &Checks) -> f32 {
     let d = d_margin(o);
     let dp = d + r.p5;
@@ -233,6 +239,7 @@ pub fn score(o: &Own, t: &Target, r: &Request, follower: Option<&Neighbor>, lead
 }
 
 /// The bar a score must reach to go: `s`, or `0.7 s` for a forced change (23.2 step 9, 24.5).
+/// traffic-complete 24.5
 pub fn bar(safety: f32, forced: bool) -> f32 {
     if forced { 0.7 * safety } else { safety }
 }
@@ -280,6 +287,7 @@ fn junction_ok(objects: u32, second: u32, self_listed: bool) -> bool {
 }
 
 /// Own-lane rule check (24.8). `lane_flags` is the own lane's flag word (index nibble = bits 4 to 7).
+/// traffic-complete 24.8
 pub fn own_rules_ok(items: &[Placed], stretch: (f32, f32), dir: i32, state_bit4: bool, state_bit9: bool, lane_flags: u32) -> bool {
     let mut allowed = false;
     for p in items.iter().filter(|p| p.overlaps(stretch)) {
@@ -302,6 +310,7 @@ pub fn own_rules_ok(items: &[Placed], stretch: (f32, f32), dir: i32, state_bit4:
 }
 
 /// Target-lane rule check (24.9): no property or lane-index rules.
+/// traffic-complete 24.9
 pub fn target_rules_ok(items: &[Placed], stretch: (f32, f32)) -> bool {
     items.iter().filter(|p| p.overlaps(stretch)).all(|p| match p.item {
         RuleItem::RoadBlock { blocks } => !blocks,
@@ -357,6 +366,7 @@ pub struct SearchLane<'a> {
 /// vehicle's extent `e` is taken and it is returned only when `gap - e < W` (strict); the result is `gap - e`.
 /// `cont` is the continuation flag: `next(rem)` searches the next lane (A) or previous lane (B) with the remaining window `rem` and returns
 /// (gap already reduced by the found vehicle's extent, that extent e); the extent is subtracted twice (24.2, ocv-lc3).
+/// traffic-complete 24.2
 pub fn search(lane: &SearchLane, method: Method, mask: u32, s: f32, w: f32, cont: bool, next: &mut dyn FnMut(f32) -> Option<(f32, f32)>) -> Option<f32> {
     if mask & 0xFFF == 0 {
         return None;
@@ -407,20 +417,24 @@ pub fn search(lane: &SearchLane, method: Method, mask: u32, s: f32, w: f32, cont
 }
 
 /// Leader search (method A): start `x - F`, window `lane length - x - R + 150` (R negative, so the rear value is added back as written in 24.2).
+/// traffic-complete 24.2
 pub fn leader_window(o: &Own, target_len: f32) -> (f32, f32) {
     (o.x - o.front, target_len - o.x + o.rear + 150.0)
 }
 
 /// Follower search (method B): start `x + R`, window `x + 100`.
+/// traffic-complete 24.2
 pub fn follower_window(o: &Own) -> (f32, f32) {
     (o.x + o.rear, o.x + 100.0)
 }
 
 // ---- direction function and gate (24.4, 24.5) ----
 
+/// traffic-complete 25 (the vehicle restriction word).
 /// The vehicle's plan-flag word (25.2). Bits 38 to 45 are the restriction bits; the stock code clears them at the start of every
 /// tick (see [`CLEAR_MASK`]) and the plan-event handler sets them again, so they live for one tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// traffic-complete 25.2, 25.3
 pub struct Restrict(pub u64);
 
 /// Bits cleared at the start of every vehicle tick (25.2).
@@ -451,6 +465,7 @@ impl Restrict {
 
 /// Lane-change score entry (25.5 rule 1, 23.2 step 2): "no" when state bit 0 is set or exactly bit 38 of {state bit 4, 38, 39, 40} is set.
 /// State bit 4 is never set in stock 1.62 (25.6 item 3).
+/// traffic-complete 25.5, 25.6
 pub fn state_forbids(state_bit0: bool, state_bit4: bool, plan: Restrict) -> bool {
     state_bit0 || (plan.bit(38) && !state_bit4 && !plan.bit(39) && !plan.bit(40))
 }
@@ -458,6 +473,7 @@ pub fn state_forbids(state_bit0: bool, state_bit4: bool, plan: Restrict) -> bool
 /// One `property` rule event's effect on the plan word (25.4 items 1 to 7 for ids 0, 2, 3, 14, 16, 17, 25). `d` is the signed
 /// distance to the event start, (p, q) the own lane's index and count nibbles, `oncoming` its bit 21.
 /// Bit 20 (overtake) is carried in the same word.
+/// traffic-complete 25.4
 pub fn property_event(mut w: Restrict, id: u32, d: f32, p: u32, q: u32, oncoming: bool) -> Restrict {
     match id {
         0 if d < 0.0 => w.0 &= !(1 << 20),
@@ -477,6 +493,7 @@ pub fn property_event(mut w: Restrict, id: u32, d: f32, p: u32, q: u32, oncoming
 /// (J5 stops when clear: returns None); `other_flag`: O's flag field nonzero; (po, qo) O's lane nibbles; (p, q) own; `m` the object mode;
 /// `speed` own speed. Returns the new word, or None when the rule says "stop".
 #[allow(clippy::too_many_arguments)]
+/// traffic-complete 25.4
 pub fn junction_event(mut w: Restrict, straight: bool, bit0: bool, other_flag: bool, po: u32, qo: u32, p: u32, q: u32, m: u32, speed: f32) -> Option<Restrict> {
     if straight {
         if !bit0 {
@@ -527,6 +544,7 @@ pub struct GateIn {
 }
 
 /// Gate(dir) (24.5). The caller computes `score` with forced = 0, p5 = 2.0, p6 = 2.0.
+/// traffic-complete 24.5
 pub fn gate(rs: &Restrict, g: &GateIn) -> bool {
     if g.dir == 0 {
         return true;
@@ -571,6 +589,7 @@ pub struct DirIn {
     pub state_free: bool,
 }
 
+/// traffic-complete 24.4
 pub fn direction(d: &DirIn, gate: &mut dyn FnMut(i32) -> bool) -> i32 {
     if d.state_low5 || d.state_bit8 {
         return 0;
@@ -660,6 +679,7 @@ pub struct Execution {
 }
 
 /// `front_vehicle` is (rear extent, length) of a vehicle in front in the own lane.
+/// traffic-complete 24.6
 pub fn execution(x: f32, v: f32, front_vehicle: Option<(f32, f32)>) -> Execution {
     let x0 = x + 0.3;
     let length = (v * CHANGE_TIME).max(10.0);
@@ -671,6 +691,7 @@ pub fn execution(x: f32, v: f32, front_vehicle: Option<(f32, f32)>) -> Execution
 }
 
 /// Return curve length (24.7): half the width margin plus extra plus `v x 2.5`.
+/// traffic-complete 24.7
 pub fn return_curve_length(width_margin: f32, extra: f32, v: f32) -> f32 {
     width_margin / 2.0 + extra + v * CHANGE_TIME
 }
@@ -696,6 +717,7 @@ pub struct ChildIn {
 
 /// Child lane-change task (type 1).
 #[derive(Clone, Copy, Debug)]
+/// traffic-complete 24.7
 pub struct ChangeTask {
     pub state: State,
     pub dir: i32,
@@ -756,6 +778,7 @@ impl ChangeTask {
 
 /// Route lane-change task (type 5, state 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// traffic-complete 24.3
 pub struct RouteTask {
     pub dir: i32,
     pub patience: f32,
@@ -897,6 +920,7 @@ mod tests {
 
     #[test]
     fn reach_cases_of_21_5() {
+        // traffic-complete 21.5
         let e = |_| 2.5;
         assert_eq!(reach(-1.0, 3.0, 10.0, e, 1.0), Reach { t: 0.0, v_end: 3.0 });
         assert_eq!(reach(20.0, 10.0, 10.0, e, 1.0), Reach { t: 2.0, v_end: 10.0 });
@@ -915,11 +939,13 @@ mod tests {
 
     #[test]
     fn a_eng_example() {
+        // traffic-complete 22.2
         assert!((a_eng(330.0, 10500.0, 10.0) - 2.2).abs() < 1e-6);
     }
 
     #[test]
     fn score_minus_one_causes() {
+        // traffic-complete 23.1, 23.2
         let t = Target { flags: 0, speed: 25.0 };
         let r = Request { dir: 1, forced: false, p5: 0.0, p6: 0.0 };
         assert_eq!(score(&own(), &t, &r, None, None, &Checks::default()), 1.0);
@@ -941,6 +967,7 @@ mod tests {
 
     #[test]
     fn forced_changes_only_leader_term_and_stretch() {
+        // traffic-complete 23.2
         let t = Target { flags: 0, speed: 25.0 };
         let l = Neighbor { v: 10.0, a: 0.0, gap: 5.0, lane_flags: 0, mp_owned: false };
         let nf = Request { dir: 1, forced: false, p5: 0.0, p6: 0.0 };
@@ -956,6 +983,7 @@ mod tests {
 
     #[test]
     fn bars() {
+        // traffic-complete 24.5
         assert_eq!(bar(0.5, false), 0.5);
         assert!((bar(0.5, true) - 0.35).abs() < 1e-6);
     }
@@ -965,6 +993,7 @@ mod tests {
     /// Oracle rows of ocv-lc2 r88/r89 (property and junction items); ret 1 = pass.
     #[test]
     fn oracle_rule_check_rows() {
+        // traffic-complete 24.8, 24.9
         let mut n = 0;
         for line in RULE_ROWS.lines() {
             let c: Vec<&str> = line.split('\t').collect();
@@ -1004,6 +1033,7 @@ mod tests {
 
     #[test]
     fn own_and_target_rules() {
+        // traffic-complete 24.8, 24.9
         use RuleItem::*;
         let at = |i| Placed { item: i, start: 0.0, end: 100.0 };
         let st = (10.0, 20.0);
@@ -1035,6 +1065,7 @@ mod tests {
 
     #[test]
     fn search_window_nearest_wins_and_continues() {
+        // traffic-complete 24.2
         let vs = [v(50.0, false), v(30.0, false), v(300.0, false)];
         let lane = SearchLane { len: 400.0, vehicles: &vs };
         let mut none = |_w: f32| None::<(f32, f32)>;
@@ -1079,6 +1110,7 @@ mod tests {
 
     #[test]
     fn windows() {
+        // traffic-complete 24.2
         let o = Own { front: 3.0, rear: -1.0, ..own() };
         assert_eq!(leader_window(&o, 500.0), (97.0, 500.0 - 100.0 - 1.0 + 150.0));
         assert_eq!(follower_window(&o), (99.0, 200.0));
@@ -1100,6 +1132,7 @@ mod tests {
 
     #[test]
     fn direction_function() {
+        // traffic-complete 24.4
         let mut yes = |_d: i32| true;
         let mut no = |_d: i32| false;
         assert_eq!(direction(&dirin(), &mut yes), 1); // keep right
@@ -1123,6 +1156,7 @@ mod tests {
 
     #[test]
     fn gate_rules() {
+        // traffic-complete 24.5
         let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: true, target_usable: true, own_usable: true, near_end: false, route_target: false, route_own: true };
         assert!(gate(&rs(), &g));
         assert!(!gate(&bits(&[45]), &g));
@@ -1148,6 +1182,7 @@ mod tests {
 
     #[test]
     fn execution_lengths() {
+        // traffic-complete 24.6
         let e = execution(100.0, 20.0, None);
         assert!((e.x0 - 100.3).abs() < 1e-4 && e.length == 50.0 && (e.curve_end - 150.3).abs() < 1e-4 && e.reservation == 40.0);
         let e = execution(0.0, 2.0, Some((1.0, 5.0)));
@@ -1161,6 +1196,7 @@ mod tests {
 
     #[test]
     fn child_task_state_machine() {
+        // traffic-complete 24.5
         // needs the manoeuvre timer >= 1 s
         let mut t = ChangeTask::new(1, false);
         t.tick(&ChildIn { age: 0.9, ..ci(1.0) }); // younger than 1 s
@@ -1185,6 +1221,7 @@ mod tests {
 
     #[test]
     fn child_task_forced_bar_failure_abort_return() {
+        // traffic-complete 24.5, 24.7
         let mut t = ChangeTask::new(-1, true);
         t.tick(&ci(0.36)); // 0.7 x 0.5 = 0.35
         assert_eq!(t.state, State::Start);
@@ -1219,6 +1256,7 @@ mod tests {
 
     #[test]
     fn route_task_patience_and_start() {
+        // traffic-complete 24.3
         let mut t = RouteTask::new(1);
         assert_eq!(t.tick(&ri(0.3)), RouteOut::Wait);
         assert_eq!(t.patience, 4.0);
@@ -1255,6 +1293,7 @@ mod plan_bit_tests {
 
     #[test]
     fn clear_mask_of_25_2() {
+        // traffic-complete 25.2, 25.3
         let cleared = [20, 21, 25, 27, 29, 30, 31, 34, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49];
         for b in 0..64u32 {
             let w = Restrict(1 << b).cleared();
@@ -1266,6 +1305,7 @@ mod plan_bit_tests {
     /// 25.5 rule 1 over all 2^4 combinations of state bit 4 and plan bits 38 to 40 (state bit 0 clear).
     #[test]
     fn score_entry_rule_over_all_combinations() {
+        // traffic-complete 25.5
         for m in 0..16u32 {
             let (s4, b38, b39, b40) = (m & 1 != 0, m & 2 != 0, m & 4 != 0, m & 8 != 0);
             let mut w = Restrict(0);
@@ -1283,6 +1323,7 @@ mod plan_bit_tests {
     /// 25.5 rules 2 and 4 over all 2^7 combinations of bits 38 to 45 except 42 (the unused one stays clear), both gate answers.
     #[test]
     fn direction_rules_over_all_bit_combinations() {
+        // traffic-complete 24.4, 25.5
         let nums = [38u32, 39, 40, 41, 43, 44, 45];
         for m in 0..128u32 {
             let list: Vec<u32> = nums.iter().enumerate().filter(|(i, _)| m >> i & 1 != 0).map(|(_, n)| *n).collect();
@@ -1309,6 +1350,7 @@ mod plan_bit_tests {
 
     #[test]
     fn property_events_with_lane_nibbles() {
+        // traffic-complete 25.4
         let pq = [(1, 1), (1, 2), (2, 2), (1, 3), (2, 3), (3, 3)];
         for (p, q) in pq {
             let w = property_event(Restrict(0), 16, 5.0, p, q, false);
@@ -1330,6 +1372,7 @@ mod plan_bit_tests {
 
     #[test]
     fn junction_steps_j5_j6() {
+        // traffic-complete 25.4
         let pq = [(1, 1), (1, 2), (2, 2), (1, 3), (2, 3), (3, 3)];
         for (po, qo) in pq {
             // J5: straight, bit 0 set, other flag set
