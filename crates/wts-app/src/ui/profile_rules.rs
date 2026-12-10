@@ -228,7 +228,7 @@ mod tests {
     use super::*;
 
     fn prof(name: &str, save: i64) -> Profile {
-        Profile { dir: PathBuf::from(folder_name(name)), name: name.into(), company_name: String::new(), logo: String::new(), male: true, map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 0, save_time: save, creation_time: save, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0 }
+        Profile { dir: PathBuf::from(folder_name(name)), name: name.into(), company_name: String::new(), logo: String::new(), male: true, map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 0, save_time: save, creation_time: save, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0, cached_stats: [0; 20] }
     }
 
     /// A 5 example 1: the lone profile RW with `save_time` 1700000000 is picked.

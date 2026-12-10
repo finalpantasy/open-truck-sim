@@ -7,6 +7,7 @@
 
 use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 
+use crate::brake_torque;
 use crate::collision::CollisionView;
 use crate::state::MAX_WHEELS;
 
@@ -202,11 +203,12 @@ pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
         let at = p.pos + p.rot * w.mount - p.up * w.radius;
         let v = p.linvel + p.angvel.cross(at - p.com_w);
         let v_f = v.dot(p.fwd * w.angle.cos() + p.right * w.angle.sin());
-        let rho = if v_f.abs() <= 0.5 { 1.0 } else { w.omega * w.radius_data / v_f };
-        if !w.abs_open {
-            w.abs_open = rho > 0.95;
-        } else if enabled {
-            w.abs_open = rho >= if w.right == yaws_right { 0.8 } else { 0.4 };
+        let rho = brake_torque::speed_ratio(w.omega, w.radius_data, v_f);
+        let was_open = w.abs_open;
+        // `abs_thresholds` gives (first, second) of a pair for the yaw sign; the right wheel is the second one.
+        let (first, second) = brake_torque::abs_thresholds(if yaws_right { -1.0 } else { 0.0 });
+        w.abs_open = brake_torque::abs_open_next(was_open, rho, if w.right { second } else { first }, enabled);
+        if was_open && enabled {
             // A wheel that has locked fully has its longitudinal bristle zeroed in the step its gate closes (`tire-slip` fourth pass 1).
             if !w.abs_open && rho.abs() < 0.02 {
                 w.z[0] = 0.0;
@@ -307,13 +309,10 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     for i in 0..n {
         let w = &mut wheels[i];
         let r = w.radius;
-        let curve = 1.0 + (c.curve_peak - 1.0) / (1.0 + w.omega.abs() * RPM / c.curve_rpm);
+        let curve = brake_torque::curve_factor(c.curve_peak, c.curve_rpm, w.omega);
         let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
         w.pressure = if asked > w.pressure { w.pressure + inp.rise * (asked - w.pressure) } else { asked };
-        let mut u_i = w.pressure;
-        if w.parking && inp.parking {
-            u_i = 1.0;
-        }
+        let u_i = brake_torque::wheel_level(w.pressure, w.parking, if inp.parking { 1.0 } else { 0.0 }, inp.parking);
         let t_b = u_i * w.brake * fade * curve;
         let (t_w, inertia, mut b) = if w.powered { (t_wheel, w.inertia + i_add, c.wheel_viscous + b_add) } else { (0.0, w.inertia, c.wheel_viscous) };
         let slow = w.omega.abs() < 0.01;
