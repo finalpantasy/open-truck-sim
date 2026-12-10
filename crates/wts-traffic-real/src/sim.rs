@@ -779,8 +779,11 @@ impl World {
         a_new
     }
 
+    /// Hold `i` at its line. A held vehicle has no priority to enter (a green taken earlier ends with the
+    /// yellow or red that holds it), so merge-leader scans (`committed`) no longer treat it as entering.
     fn hold(&mut self, i: usize, gap: f32) -> Option<f32> {
         self.held[i] = true;
+        self.prio[i] = false;
         Some(gap)
     }
 
@@ -810,12 +813,16 @@ impl World {
             return if must && dist + nl.length <= LOOK_AHEAD { Some(dist + nl.length) } else { None };
         }
         if self.permit[i] {
-            // A gap taken while rolling up (up to `ROLL_ZONE` before the line) stays open while the driver
-            // can still stop comfortably before the line: the decision is final at the line, not when the
-            // gap first looked good (HCM 6th ed. ch. 20 gap acceptance is the decision at the line; a queue
-            // released behind an opposing left turn can close the gap meanwhile).
+            // A gap taken while rolling up (up to `ROLL_ZONE` before the line) is accepted once (HCM 6th ed.
+            // ch. 19-20: the critical gap is the decision). Before the point of no return (the driver can
+            // still stop comfortably before the line) it is dropped only if it has closed: a conflicting
+            // vehicle now arrives before `i` can clear (a queue released behind an opposing left turn). A gap
+            // that merely shrinks as time passes stays taken; past the point of no return the turner goes.
             let b = self.fleet.driver[i].b_comf.max(0.1);
             if !(self.roll_permit[i] && v * v < 2.0 * b * dist) {
+                return None;
+            }
+            if !self.gap_closed(i, nx, dist) {
                 return None;
             }
             self.permit[i] = false;
@@ -918,7 +925,7 @@ impl World {
             self.breaker.set_wait(i as VehId, b);
             return self.hold(i, dist);
         }
-        let (gap_t, blocker, bk) = self.conflict_time(i, z, ci, mode != Entry::AllWay);
+        let (gap_t, blocker, _) = self.conflict_time(i, z, ci, mode != Entry::AllWay);
         let ok = if mode == Entry::AllWay {
             let zone = &self.road.zones[z as usize];
             let mine = zone.conflicts[ci as usize];
@@ -957,9 +964,10 @@ impl World {
             } else {
                 crit
             };
-            // HCM critical gaps are measured at the entry line, where the paths meet; here the conflict
-            // point lies `cross_s` into the connector, so the gap must also be one the vehicle can use.
-            conflict::accept(gap_t, thr) && (blocker == NONE || self.conflict_clear(i, cn, z, ci, bk, blocker, gap_t, dist))
+            // HCM critical gaps are measured at the entry line, where the paths meet; here each conflict
+            // point lies `cross_s` into the connector, so the gap must also be one the vehicle can use, against
+            // every conflicting stream at its own crossing (`streams_clear`).
+            conflict::accept(gap_t, thr) && self.streams_clear(i, cn, z, ci, dist, true)
         };
         if ok {
             self.permit[i] = true;
@@ -976,17 +984,54 @@ impl World {
         }
     }
 
+    /// A gap taken while rolling has closed: a conflicting vehicle (a new one, or the same one arriving
+    /// sooner) now reaches the conflict point before `i` can use it (`conflict_clear`). The critical gap is
+    /// not re-applied: the remaining gap shrinks with time by construction.
+    fn gap_closed(&self, i: usize, cn: LaneId, dist: f32) -> bool {
+        let z = self.road.lane(self.fleet.lane[i]).zone;
+        let ci = self.conn_idx[cn as usize];
+        if z == NONE || ci == u8::MAX {
+            return false;
+        }
+        !self.streams_clear(i, cn, z, ci, dist, true)
+    }
+
+    /// `i` clears every conflicting stream at that stream's own crossing point: for each conflicting
+    /// connector, the first vehicle to reach its crossing with `cn` (`conflict_time` on that connector
+    /// alone) must find `conflict_clear`. The nearest vehicle overall is not enough: a crossing further
+    /// into the box takes longer to clear, so a later vehicle there can still meet `i` (a minor through
+    /// movement crosses the near major lane first and the far one about 7 m later; HCM 6th ed. ch. 20
+    /// two-way stop: the minor vehicle crosses both major streams). No allocation.
+    fn streams_clear(&self, i: usize, cn: LaneId, z: u32, ci: u8, dist: f32, feeders: bool) -> bool {
+        let zone = &self.road.zones[z as usize];
+        for k in 0..zone.n as usize {
+            if (zone.conflicts[ci as usize] >> k) & 1 == 0 || zone.connectors[k] == NONE {
+                continue;
+            }
+            let (t_k, j_k, _) = self.conflict_time_in(i, z, ci, feeders, k);
+            if j_k != NONE && !self.conflict_clear(i, cn, z, ci, k, j_k, t_k, dist) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Time (s) until the nearest conflicting vehicle reaches the crossing with connector `ci` of zone
     /// `z` (0 when one occupies it), and who it is. `feeders` adds vehicles still on the lanes feeding
     /// the conflicting connectors that have the right to enter.
     fn conflict_time(&self, i: usize, z: u32, ci: u8, feeders: bool) -> (f32, VehId, usize) {
+        self.conflict_time_in(i, z, ci, feeders, usize::MAX)
+    }
+
+    /// `conflict_time` over conflicting connector slot `only` alone (`usize::MAX`: all of them).
+    fn conflict_time_in(&self, i: usize, z: u32, ci: u8, feeders: bool, only: usize) -> (f32, VehId, usize) {
         let f = &self.fleet;
         let zone = &self.road.zones[z as usize];
         let mut best = f32::INFINITY;
         let mut who = NONE;
         let mut wk = 0;
         for k in 0..zone.n as usize {
-            if (zone.conflicts[ci as usize] >> k) & 1 == 0 {
+            if (zone.conflicts[ci as usize] >> k) & 1 == 0 || (only != usize::MAX && k != only) {
                 continue;
             }
             let cj = zone.connectors[k];
@@ -994,9 +1039,17 @@ impl World {
                 continue;
             }
             let x = zone.cross_s[k][ci as usize];
+            // A merge point at the end of `cj` (a roundabout entry joining the ring): a vehicle on `cj` whose
+            // route leaves there (exits before the entry) never reaches the entry's path. HCM 6th ed. ch. 22
+            // counts as conflicting flow only the circulating flow passing in front of the entry.
+            let merge_end = x >= self.road.lane(cj).length - 0.5;
+            let my_next = self.road.lane(zone.connectors[ci as usize]).next;
             for &id in self.index.on_lane(cj) {
                 let j = id as usize;
                 if j == i || f.s[j] - f.length[j] >= x {
+                    continue;
+                }
+                if merge_end && my_next != NONE && self.intended(j) != my_next {
                     continue;
                 }
                 let t = if f.s[j] >= x { 0.0 } else { self.reach_t(j, x - f.s[j]) };
@@ -1171,9 +1224,11 @@ impl World {
         let f = &self.fleet;
         let mut from = f.lane[i];
         let ln = self.road.lane(from);
-        // A vehicle before its line keeps to the line rules (stop, yield, signal); braking there for a
-        // projected leader would leave it standing on a green it has already taken.
-        if ln.kind == LaneKind::Approach {
+        // A vehicle before its line that has not been let through (held, or waiting for a gap) keeps to the
+        // line rules; one with the right of way (green or major-road priority, no control) follows the merging foe
+        // ahead like any other leader, so a fast turner sees the other vehicle bound for its exit lane
+        // before it reaches the short connector.
+        if ln.kind == LaneKind::Approach && !(self.prio[i] || ln.stop == StopControl::None) {
             return None;
         }
         let mut d_i = ln.length - f.s[i];
@@ -1947,10 +2002,13 @@ impl World {
                     prev = j as VehId;
                 }
             }
-            // Vehicles near this lane's end against the first vehicle on each successor lane, where the two
-            // share road: that vehicle's body reaches back onto this lane (it came from here), or it is on the
-            // lane this vehicle is bound for. A vehicle turning off does not touch one that joined the lane
-            // it leaves from another lane (a roundabout exit and the entry at the same arm).
+            // Vehicles near this lane's end against the first vehicle on each successor lane: contact only where
+            // that vehicle's body reaches back onto this lane, i.e. it came from here (`tail_from`). Its body
+            // behind the successor's start lies on the lane it came from, so a vehicle that joined from another
+            // lane (an entrant at a merge, a truck from a roundabout entry) is never projected back along this
+            // one; when the two meet at the merge point, the follower's front crosses onto the successor and the
+            // same-lane check above sees it. A vehicle with no recorded entry lane (spawned or changed lanes onto
+            // the successor) is taken to reach back along the lane this vehicle is bound for.
             let ln = self.road.lanes[l];
             let ll = ln.length;
             for k in (st..en).rev() {
@@ -1968,10 +2026,8 @@ impl World {
                     }
                     let (ns, ne) = (self.index.start[x as usize] as usize, self.index.start[x as usize + 1] as usize);
                     let Some(j) = (ns..ne).map(|q| self.index.order[q] as usize).find(|&j| !self.opp[j]) else { continue };
-                    if j != b
-                        && (x == bound || self.tail_from[j] == l as LaneId)
-                        && self.fleet.s[b] > ll + self.fleet.s[j] - self.fleet.length[j]
-                    {
+                    let tail = if self.tail_from[j] != NONE { self.tail_from[j] } else if x == bound { l as LaneId } else { NONE };
+                    if j != b && tail == l as LaneId && self.fleet.s[b] > ll + self.fleet.s[j] - self.fleet.length[j] {
                         self.crash(j, b);
                     }
                 }
@@ -2538,6 +2594,40 @@ mod tests {
     }
 
     #[test]
+    fn rolling_gap_is_kept_while_it_shrinks_and_dropped_when_it_closes() {
+        // E left turn (connector 13) rolling at 3 m/s, 10 m before its line with a permit from a rolling gap.
+        let setup = |o_s: f32| {
+            let mut w = world(road::four_way(ZoneControl::Signal, 150.0, 15.0), 8);
+            let e = w.spawn(1, 140.0, 3.0, VehClass::Car).unwrap() as usize;
+            w.fleet.route_next[e] = 13;
+            w.spawn(3, o_s, 13.0, VehClass::Car).unwrap();
+            w.reindex();
+            w.permit[e] = true;
+            w.roll_permit[e] = true;
+            (w, e)
+        };
+        // Opposing car 150 m out at 13 m/s: the gap is still usable, so the permit stays (no re-test
+        // against the critical gap as the gap shrinks).
+        let (mut w, e) = setup(0.0);
+        assert!(w.stop_line(e).is_none());
+        assert!(w.permit[e]);
+        // Opposing car 10 m from its line at 13 m/s: it arrives before the turner can clear, and the
+        // turner can still stop comfortably, so the gap is dropped and it holds.
+        let (mut w, e) = setup(140.0);
+        assert!(w.stop_line(e).is_some());
+        assert!(!w.permit[e] && w.held[e]);
+    }
+
+    #[test]
+    fn a_held_vehicle_has_no_green_priority() {
+        let mut w = world(road::four_way(ZoneControl::Signal, 150.0, 15.0), 8);
+        let e = w.spawn(1, 140.0, 3.0, VehClass::Car).unwrap() as usize;
+        w.prio[e] = true;
+        w.hold(e, 10.0);
+        assert!(!w.prio[e]);
+    }
+
+    #[test]
     fn roundabout_entry_gap_counts_the_run_to_the_merge() {
         let mut w = world(road::roundabout(18.0, 4, 150.0, 13.4), 8);
         // Arm 0: approach 4, entry connector 12; zone 0 = [entry 12, ring piece 3].
@@ -2617,4 +2707,187 @@ mod tests {
             assert!(w.road.passing_at(0, *s), "pass started at {s} outside the zone");
         }
     }
+
+    // ---- detector geometry: bodies placed by hand, then one overlap pass (no driving) -------------
+
+    fn put_len(w: &mut World, lane: LaneId, s: f32, class: VehClass) -> usize {
+        let (length, mass, power) = body(class);
+        let sp = Spawn { lane, s, v: 0.0, class, length, mass, power, driver: DriverParams::default(), player: false };
+        w.fleet.spawn(sp).unwrap() as usize
+    }
+
+    fn put(w: &mut World, lane: LaneId, s: f32) -> usize {
+        put_len(w, lane, s, VehClass::Car)
+    }
+
+    /// Contacts the detector reports for the bodies as placed.
+    fn contacts(w: &mut World) -> usize {
+        w.events.clear();
+        w.reindex();
+        w.overlaps();
+        crashes(w)
+    }
+
+    #[test]
+    fn detector_same_lane() {
+        for (gap, want) in [(0.5, 0), (-0.5, 1)] {
+            let mut w = world(road::freeway(1, 500.0, 30.0), 4);
+            put(&mut w, 0, 100.0);
+            put(&mut w, 0, 100.0 + CAR_LENGTH + gap);
+            assert_eq!(contacts(&mut w), want, "gap {gap}");
+        }
+    }
+
+    /// Roundabout, 4 arms: entry 12 and ring piece 3 both feed ring piece 0 at its s = 0; ring 3 also
+    /// exits into outbound 8 at the same point.
+    fn rb() -> World {
+        world(road::roundabout(18.0, 4, 150.0, 13.4), 8)
+    }
+
+    #[test]
+    fn detector_across_a_lane_end() {
+        // The car ahead came from the entry; the entry car behind it is at the connector's end.
+        for (s_ahead, want) in [(3.0, 1), (CAR_LENGTH - 0.5, 1), (CAR_LENGTH + 0.5, 0)] {
+            let mut w = rb();
+            put(&mut w, 12, 10.0);
+            let j = put(&mut w, 0, s_ahead);
+            w.tail_from[j] = 12;
+            assert_eq!(contacts(&mut w), want, "car ahead at {s_ahead}");
+        }
+        // The same along the ring, also for a follower that exits there (the tail is on its lane).
+        let arc = rb().road.lane(3).length;
+        for exits in [false, true] {
+            for (s_back, want) in [(arc - 3.0, 0), (arc - 0.5, 1)] {
+                let mut w = rb();
+                let b = put(&mut w, 3, s_back);
+                if exits {
+                    w.fleet.route_next[b] = 8;
+                }
+                let j = put(&mut w, 0, 2.0);
+                w.tail_from[j] = 3;
+                assert_eq!(contacts(&mut w), want, "follower at {s_back}, exits {exits}");
+            }
+        }
+        // A truck ahead reaches 21 m back along its own lane.
+        let mut w = rb();
+        put(&mut w, 3, arc - 17.0);
+        let j = put_len(&mut w, 0, 0.3, VehClass::Truck);
+        w.tail_from[j] = 3;
+        assert_eq!(contacts(&mut w), 1, "car under the truck's trailer");
+    }
+
+    #[test]
+    fn detector_merge_point() {
+        let arc = rb().road.lane(3).length;
+        // Harness crash log (roundabout, t=333.5): a truck that just entered ring 0 from the entry and a car
+        // stopped 12.7 m into ring 3. The truck's body is on the entry, not on ring 3: no contact.
+        for s_ring in [7.8, 12.7, arc - 0.5] {
+            let mut w = rb();
+            put(&mut w, 3, s_ring);
+            let j = put_len(&mut w, 0, 0.3, VehClass::Truck);
+            w.tail_from[j] = 12;
+            assert_eq!(contacts(&mut w), 0, "entered truck, ring 3 car at {s_ring}");
+        }
+        // An exiting ring car never touches an entrant that joined ring 0 from the entry.
+        let mut w = rb();
+        let b = put(&mut w, 3, arc - 0.5);
+        w.fleet.route_next[b] = 8;
+        let j = put(&mut w, 0, 2.0);
+        w.tail_from[j] = 12;
+        assert_eq!(contacts(&mut w), 0, "exit vs entrant");
+        // A circulating car that crosses the merge point while the entrant's tail still covers it.
+        let mut w = rb();
+        let b = put(&mut w, 0, 0.3);
+        w.tail_from[b] = 3;
+        let j = put(&mut w, 0, 2.0);
+        w.tail_from[j] = 12;
+        assert_eq!(contacts(&mut w), 1, "circulating car into the entrant's tail at the merge");
+        // A vehicle with no recorded entry lane reaches back along the lane the follower is bound for.
+        let mut w = rb();
+        put(&mut w, 3, arc - 0.5);
+        put(&mut w, 0, 2.0);
+        assert_eq!(contacts(&mut w), 1, "unknown tail");
+        // Entry car at or short of the line and circulating cars on ring 3 short of the merge: apart.
+        for s_ring in [0.0, 8.0, 12.0, 17.0, arc - CAR_LENGTH - 0.5] {
+            for s_entry in [6.0, 10.0] {
+                let mut w = rb();
+                put(&mut w, 12, s_entry);
+                put(&mut w, 3, s_ring);
+                assert_eq!(contacts(&mut w), 0, "entry car at {s_entry}, ring 3 car at {s_ring}");
+            }
+        }
+    }
+
+    #[test]
+    fn detector_crossing_point() {
+        let fw = || world(road::four_way(ZoneControl::Priority, 150.0, 15.0), 8);
+        let (ck, xk, cm, xm) = crossing_pair(&fw());
+        for (sa, sb, want) in [
+            (xk + 1.0, xm + 1.0, 1),
+            (xk + CAR_LENGTH - 0.5, xm + CAR_LENGTH - 0.5, 1),
+            (xk - 0.5, xm + 1.0, 0),
+            (xk + CAR_LENGTH + 0.5, xm + 1.0, 0),
+            (xk + 1.0, xm - 0.5, 0),
+        ] {
+            let mut w = fw();
+            put(&mut w, ck, sa);
+            put(&mut w, cm, sb);
+            assert_eq!(contacts(&mut w), want, "at {sa} / {sb}");
+        }
+    }
+
+    /// Harness crash log (two-way stop, t=2541.8): a minor N through car took a 4.4 s gap to an E approach
+    /// car crossing its path 3.5 m in, and was hit 10.5 m in by a W through car arriving 0.1 s later.
+    #[test]
+    fn a_minor_through_gap_is_checked_against_each_stream_at_its_crossing() {
+        // Permit for N through (connector 9, slot 1) with E through (12, slot 4) and W through (18, slot 10)
+        // cars arriving at their crossings `margin_near` / `margin_far` s after N could clear each one.
+        let permit = |margin_near: f32, margin_far: f32| -> (bool, f32, f32, String) {
+            let mut w = world(road::four_way(ZoneControl::Priority, 150.0, 15.0), 8);
+            let z = w.road.zones[0];
+            let (a_max, dist) = (0.6f32, 1.9f32);
+            let arm = w.road.lane(0).length;
+            let i = w.spawn(0, arm - dist, 0.0, VehClass::Car).unwrap() as usize;
+            let d = &mut w.fleet.driver[i];
+            (d.a_max, d.gap_mult, d.v0_factor) = (a_max, 0.3, 1.0);
+            // Time for N to get its rear past a crossing `x` m into its connector on the run `conflict_clear` uses.
+            let clear = |w: &World, x: f32| {
+                let mut ego = Ego { v0: w.v0(i, 9), ..w.ego(i) };
+                let (mut d, mut t, dt) = (0.0f32, 0.0f32, w.cfg.dt);
+                while d < dist + x + CAR_LENGTH {
+                    let vn = (ego.v + w.follow(i, &ego, None, None) * dt).max(0.0);
+                    d += 0.5 * (ego.v + vn) * dt;
+                    ego.v = vn;
+                    t += dt;
+                }
+                t
+            };
+            let (t_e, t_w) = (clear(&w, z.cross_s[1][4]) + margin_near, clear(&w, z.cross_s[1][10]) + margin_far);
+            for (lane, k, t) in [(1 as LaneId, 4usize, t_e), (3, 10, t_w)] {
+                if !t.is_finite() {
+                    continue;
+                }
+                let v = 8.0;
+                let j = w.spawn(lane, arm - (v * t - z.cross_s[k][1]), v, VehClass::Car).unwrap() as usize;
+                w.fleet.driver[j].v0_factor = v / w.road.lane(lane).speed_limit; // cruising: arrives at v
+            }
+            w.reindex();
+            w.stopped[i] = true;
+            w.gap_entry(i, Entry::Stop, dist, 9, Movement::MinorThrough);
+            let why = [4usize, 10]
+                .map(|k| {
+                    let (t, j, _) = w.conflict_time_in(i, 0, 1, true, k);
+                    let c = j != NONE && w.conflict_clear(i, 9, 0, 1, k, j, t, dist);
+                    format!("slot {k}: t {t:.2} clear {c}")
+                })
+                .join(", ");
+            (w.permit[i], t_e, t_w, why)
+        };
+        let (ok, t_e, t_w, why) = permit(0.6, -0.6);
+        assert!(t_e < t_w, "the near stream's car is the first to arrive ({t_e} / {t_w})");
+        assert!(!ok, "the far stream's car arrives before N clears its crossing ({t_e} / {t_w}): {why}");
+        let (ok, t_e, _, why) = permit(0.6, f32::INFINITY);
+        assert!(ok, "the near stream cleared in time ({t_e}): {why}");
+    }
+
 }
