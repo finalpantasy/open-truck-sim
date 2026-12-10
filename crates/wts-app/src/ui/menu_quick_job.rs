@@ -629,11 +629,7 @@ mod tests {
 
 
     fn offer(id: usize, pay: f64, to: &str, expiry: u32) -> Offer {
-<<<<<<< HEAD
-        Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry }
-=======
         Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry, extra: Extra::default() }
->>>>>>> main
     }
 
     /// Oracle rows of the stock pay-per-distance text (desktop-qjrow-perdist.tsv): pay, fixed, km, unit factor, text shown.

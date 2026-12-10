@@ -461,11 +461,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         };
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
-<<<<<<< HEAD
-                        let yaw = ((mt.unit() * 255.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
-=======
                         let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
->>>>>>> main
                         // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
                         let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         if out.len() >= cap {
