@@ -75,11 +75,11 @@ pub const NODE_CITY: u32 = 1 << 24;
 
 impl Params {
     /// tc of an item from the flags of its first node (section 4): bit 25 → the slow value; else, with
-    /// the corrections switch on and node type bits 0xa00 → 15; else the normal value. Floored at 3.
+    /// the corrections switch on and node type bits (mask 0xff00) equal 0xa00 → 15; else the normal value. Floored at 3.
     pub fn tc(&self, node0_flags: u32) -> f32 {
         let tc = if node0_flags & NODE_SLOW != 0 {
             self.tc_slow
-        } else if let Some(v) = self.tc_corrections.filter(|_| node0_flags & 0xa00 == 0xa00) {
+        } else if let Some(v) = self.tc_corrections.filter(|_| node0_flags & 0xff00 == 0xa00) {
             v
         } else {
             self.tc_normal
@@ -111,8 +111,11 @@ pub mod flag {
 pub fn base_speed(known_class: bool, limit: Option<f32>, lowest: Option<f32>, v_max: f32) -> f32 {
     let vmax = v_max.max(V_MIN);
     if known_class {
-        match limit.filter(|&v| v > 0.01) {
-            Some(v) => v.clamp(V_MIN, vmax),
+        // Spec 16.3 O4 (oracle gps-time.tsv): a class the country lists with a limit <= 0.01 runs at vmax;
+        // only a class absent from the country's list gets the 30 km/h no-limit speed.
+        match limit {
+            Some(v) if v > 0.01 => v.clamp(V_MIN, vmax),
+            Some(_) => vmax,
             None => vmax.min(V_UNKNOWN),
         }
     } else {
@@ -174,7 +177,8 @@ pub fn ground(p: &Params, l: f32, tc: f32, v0: f32, flags: u32) -> Ground {
     let t_fast = d / p.v_fast;
     let r = if t_fast > 0.0 { (t / t_fast).max(1.0) } else { 1.0 };
     let mut m = r;
-    if flags & flag::ROUNDABOUT != 0 {
+    // Spec 16.3 O5: a GPS-avoid item (prefab with nav mode avoid) skips the roundabout multiplier.
+    if flags & flag::ROUNDABOUT != 0 && flags & flag::GPS_AVOID == 0 {
         m *= p.roundabout.max(1.0);
     }
     let a = if flags & flag::GPS_AVOID != 0 {
@@ -188,14 +192,68 @@ pub fn ground(p: &Params, l: f32, tc: f32, v0: f32, flags: u32) -> Ground {
     Ground { t, t_fast, cost }
 }
 
-/// Land ↔ ferry cost (section 4): 0.36 x v_fast x tc x L / 3, at least L.
-pub fn land_ferry(p: &Params, l: f32, tc: f32) -> f32 {
-    l.max(0.36 * p.v_fast * tc * l / DIVISOR)
+/// Mode-3 multiplier on slow-time items and the city multiplier (stock `map_data`: 5 and 1; route-advisor 2.1).
+pub const MODE3_SLOW: f32 = 5.0;
+pub const MODE3_CITY: f32 = 1.0;
+
+impl Params {
+    /// The special profile of mode 5 (route-advisor 2.1, 2.4): the defaults with maximum speed 25 and the
+    /// city/slow-time speed factor 3.0 in both sets.
+    pub fn special_profile(&self) -> Params {
+        Params {
+            v_fast: 25.0,
+            routing: Set { city_or_slow: 3.0, ..ROUTING },
+            time: Set { city_or_slow: 3.0, ..TIME },
+            ..*self
+        }
+    }
 }
 
-/// Ferry ↔ ferry cost (section 4): 60 x T x v_fast / 3 = 612 T in stock, at least L.
-pub fn ferry(p: &Params, l: f32, minutes: f32) -> f32 {
-    l.max(60.0 * minutes * p.v_fast / DIVISOR)
+/// Ground-edge cost in any routing mode (route-advisor 2.2 step 7, oracle gps-edgecost.tsv): modes 0-2 are
+/// the time model of [`ground`] (bus and car: pass their `v_fast` in `p`), mode 5 the same with
+/// [`Params::special_profile`], mode 3 distance with slow x5 (city x1), mode 4 plain distance.
+pub fn ground_mode(p: &Params, mode: u8, l: f32, tc: f32, v0: f32, flags: u32) -> f32 {
+    match mode {
+        3 | 4 => {
+            let d = tc * l;
+            let mut m = 1.0f32;
+            if mode == 3 {
+                if flags & flag::CITY != 0 {
+                    m *= MODE3_CITY.max(1.0);
+                }
+                if flags & flag::SLOW != 0 {
+                    m *= MODE3_SLOW.max(1.0);
+                }
+            }
+            if flags & flag::ROUNDABOUT != 0 && flags & flag::GPS_AVOID == 0 {
+                m *= p.roundabout.max(1.0);
+            }
+            let a = if flags & flag::GPS_AVOID != 0 {
+                p.gps_avoid.max(0.0)
+            } else if flags & flag::SPECIAL != 0 {
+                if flags & flag::CITY != 0 { p.special_city } else { p.special }
+            } else {
+                0.0
+            };
+            l.max((d * m + a) / DIVISOR)
+        }
+        5 => ground(&p.special_profile(), l, tc, v0, flags).cost,
+        _ => ground(p, l, tc, v0, flags).cost,
+    }
+}
+
+/// Land ↔ ferry cost (section 4, 16.3 O3): tc' = max(tc of the ferry item, tc of the land item, 3); modes 0-2
+/// and 5: max(L, 0.36 x v_fast x tc' x L / 3); modes 3 and 4: max(L, tc' x L / 3).
+pub fn land_ferry(p: &Params, mode: u8, l: f32, tc_ferry: f32, tc_land: f32) -> f32 {
+    let tc = tc_ferry.max(tc_land).max(3.0);
+    if matches!(mode, 3 | 4) { l.max(tc * l / DIVISOR) } else { l.max(0.36 * p.v_fast * tc * l / DIVISOR) }
+}
+
+/// Ferry ↔ ferry cost (section 4, 16.3 O2): modes 0-2 and 5 max(612 T, tc_normal x L / 3, L) where
+/// 612 = 60 x v_fast / 3; modes 3 and 4 max(L, tc_normal x L / 3) (T unused).
+pub fn ferry(p: &Params, mode: u8, l: f32, minutes: f32) -> f32 {
+    let far = p.tc_normal * l / DIVISOR;
+    if matches!(mode, 3 | 4) { l.max(far) } else { (60.0 * minutes * p.v_fast / DIVISOR).max(far).max(l) }
 }
 
 /// Entry time (8.1): the time set on the entry distance.
@@ -242,7 +300,7 @@ mod tests {
     #[test]
     fn s4_base_speed_class_without_limit_is_30_kmh() {
         assert_eq!(base_speed(true, None, None, 30.6), V_UNKNOWN);
-        assert_eq!(base_speed(true, Some(0.0), None, 30.6), V_UNKNOWN);
+        assert_eq!(base_speed(true, Some(0.0), None, 30.6), 30.6, "listed with limit 0: vmax (16.3 O4)");
     }
 
     #[test]
@@ -338,15 +396,15 @@ mod tests {
     fn s4_land_ferry_cost() {
         // stock log: L 38.313316 → 2813.729980.
         let p = Params::default();
-        assert!((land_ferry(&p, 38.313_316, 20.0) - 2_813.73).abs() < 0.008);
+        assert!((land_ferry(&p, 0, 38.313_316, 20.0, 20.0) - 2_813.73).abs() < 0.008);
     }
 
     #[test]
     fn s12_11_ferry_cost_612_t() {
         let p = Params::default();
-        assert!((ferry(&p, 157.75, 35.0) - 21_420.0).abs() < 0.01);
-        assert!((ferry(&p, 157.75, 15.0) - 9_180.0).abs() < 0.01);
-        assert_eq!(ferry(&p, 0.0, 0.0), 0.0, "self edge");
+        assert!((ferry(&p, 0, 157.75, 35.0) - 21_420.0).abs() < 0.01);
+        assert!((ferry(&p, 0, 157.75, 15.0) - 9_180.0).abs() < 0.01);
+        assert_eq!(ferry(&p, 0, 0.0, 0.0), 0.0, "self edge");
     }
 
     /// Barstow edge 1 (e232.tsv): 3,383.436 m at 55 mph rural freeway → 152.8996 s.

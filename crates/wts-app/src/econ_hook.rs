@@ -49,6 +49,8 @@ struct Account {
 pub struct Ticket {
     /// What the offer shows.
     pub pay: i64,
+    /// The row's own fixed part of that pay (desktop-jobs-complete R22).
+    pub fixed: i64,
     job: Delivered,
     booked: bool,
     window: Countdown,
@@ -134,8 +136,9 @@ impl Account {
         let inputs = JobInputs { kind, units: o.units, distance_km: km, urgency: u32::from(o.urgency), ferry_price: i64::from(o.ferry_price), cargo };
         let window = window_minutes(km, o.ferry_time, inputs.urgency, self.driving) as f32;
         let total = self.price(&inputs);
+        let fixed = pay(&self.defs, &inputs, self.money.level(&self.defs), &self.money.skills).fixed;
         let job = Delivered { job: inputs, distance_xp_km: 0.0, minutes_late: 0.0, cargo_damage_pct: 0.0, parked: None, double_trailer: false, parked_at_load: false };
-        Ticket { pay: total, job, booked: false, window: Countdown { left: window, hours: None }, started: false, loaded: false, ferry_time: o.ferry_time, driven_km: 0.0 }
+        Ticket { pay: total, fixed, job, booked: false, window: Countdown { left: window, hours: None }, started: false, loaded: false, ferry_time: o.ferry_time, driven_km: 0.0 }
     }
 
     /// The take, once: the limits read the driving minutes, then a company truck starts them again.
@@ -262,7 +265,9 @@ pub fn price_list(vfs: &Vfs, defs: &wts_freight::defs::Defs, offers: &mut [wts_f
     let a = held.as_ref().unwrap_or(&fresh);
     for o in offers {
         if let Some(c) = defs.cargoes.get(&o.cargo) {
-            o.pay = a.ticket(cargo_pay(c), o).pay as f64;
+            let t = a.ticket(cargo_pay(c), o);
+            o.pay = t.pay as f64;
+            QUICK_FIXED.store(t.fixed, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -471,4 +476,11 @@ mod tests {
         assert_eq!(a.game_min(Some(10.5)), 2 * 1440 + 630);
         assert_eq!(a.game_min(Some(1.0)), 3 * 1440 + 60);
     }
+}
+
+/// The fixed part of the last priced quick-job row (350 at stock settings), for the row's pay per distance.
+static QUICK_FIXED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(350);
+
+pub fn quick_fixed() -> f64 {
+    QUICK_FIXED.load(std::sync::atomic::Ordering::Relaxed) as f64
 }

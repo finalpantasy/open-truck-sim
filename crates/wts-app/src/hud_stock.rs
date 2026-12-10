@@ -88,9 +88,13 @@ pub fn blend(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// (warning + N) < trunc(F x |v| x 3.6), the TRUNCATED speed; the ramp t = (F x v_kmh - (warning + N)) / (F x 8.04672)
 /// uses the UNROUNDED speed and is not clamped.
 pub fn speed_colour(mps: f32, limit: Option<u32>, warning: i32, factor: f32) -> [u8; 4] {
+    speed_colour_kmh(mps.abs() * 3.6, limit, warning, factor)
+}
+
+/// [`speed_colour`] from the unrounded speed in km/h (the oracle tables feed km/h directly).
+pub fn speed_colour_kmh(v_kmh: f32, limit: Option<u32>, warning: i32, factor: f32) -> [u8; 4] {
     let Some(limit) = limit.filter(|_| warning >= 0) else { return WHITE };
     let threshold = i64::from(limit) + i64::from(warning);
-    let v_kmh = mps.abs() * 3.6;
     if threshold >= (factor * v_kmh) as i64 {
         return WHITE;
     }
@@ -270,7 +274,7 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
     let day = DAYS[((local / 1440) % 7) as usize];
     let (h, m) = ((local % 1440) / 60, local % 60);
     let _ = if metric {
-        write!(out, "{day} {h:02}:{m:02}")
+        write!(out, "{day} {h}:{m:02}")
     } else {
         let h12 = if h % 12 == 0 { 12 } else { h % 12 };
         write!(out, "{day} {h12}:{m:02} {}", if h < 12 { "am" } else { "pm" })
@@ -1103,6 +1107,9 @@ mod hud_complete_tests {
     #[test]
     fn s10_9_slot_4_values_and_groups() {
         assert_eq!([damage_percent(0.0799), damage_percent(0.0251), damage_percent(0.0)], [7, 2, 0]);
+        // damage-effects.md 15.1 rule 10: truncation of the 32-bit float product, no rounding: 0.29 + 0.01 shows 29.
+        let core = 0.29_f32 + 0.01_f32;
+        assert_eq!([damage_percent(core), damage_percent(0.1501), damage_percent(0.999), damage_percent(1.0), damage_percent(0.441)], [29, 15, 99, 100, 44]);
         // Coupled or uncoupled (the reference survives): all three groups.
         assert_eq!(damage_groups(true, true, 18_869.5, true), [true, true, true]);
         assert_eq!(damage_groups(true, true, 0.0, true), [true, true, true]);
