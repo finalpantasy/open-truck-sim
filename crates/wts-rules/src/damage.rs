@@ -19,33 +19,23 @@ pub const T_BODY: usize = 0;
 pub const T_CHASSIS: usize = 1;
 pub const T_WHEELS: usize = 2;
 
-/// Contacts at or under this normal speed do nothing.
-const MIN_SPEED_MPS: f32 = 1.38;
-/// No further contact damage for this long after a damaging contact.
-const COOLDOWN_S: f32 = 0.4;
-const TRAILER_COOLDOWN_S: f32 = 0.5;
-/// Engine and transmission are hit only by a bigger blow.
-const DRIVETRAIN_MIN: f32 = 0.02;
 /// A group-2 body with a mass value up to this (inclusive) is a light object.
 const LIGHT_MASS: f32 = 0.175;
-const LIGHT_FACTOR: f32 = 0.08;
 /// AI traffic body value below this (strict) is a car or light pickup.
 const CAR_VALUE_LIMIT: f32 = 3000.0;
-const CAR_FACTOR: f32 = 0.4;
 /// Wheel lift value at or above which a wheel index wears nothing.
 const LIFT_SKIP: f32 = 0.5;
 
 /// `g = 1 + 1e-6 * (whole km + fraction)` of one vehicle's integrity odometer (15.1 rule 6).
 fn age_of(odometer_km: f64) -> f32 {
-    1.0 + 1e-6 * odometer_km as f32
+    wts_damage::integrity_factor(odometer_km as f32)
 }
 
 /// Direction factor `s` (15.1 rule 3): `h = 1 - 2 (x^2 + z^2)` is the vertical part of the truck's up axis;
 /// `6 - 5h` for `h > 0` (side factor and 1), `6 + 5|h|` for `h <= 0` (side and roof factor).
 pub fn direction_factor(d: &RulesDefs, quat_x: f32, quat_z: f32) -> f32 {
-    let (side, roof) = (d.damage.side_damage_factor, d.damage.roof_damage_factor);
     let h = 1.0 - 2.0 * (quat_x * quat_x + quat_z * quat_z);
-    if h > 0.0 { side + (1.0 - side) * h } else { side - (roof - side) * h }
+    wts_damage::direction_factor(h, d.damage.side_damage_factor, d.damage.roof_damage_factor)
 }
 
 /// Wheel wear steps of one wheel index (15.1 rule 8): every qualifying accessory (wheel or tire type with an index)
@@ -73,10 +63,6 @@ pub struct DamageState {
     pub trailer_odometer_km: f64,
     /// The trailer's own contact cooldown (0.5 s, spec 3.5).
     trailer_cooldown_s: f32,
-}
-
-fn add(v: &mut f32, x: f32) {
-    *v = (*v + x).clamp(0.0, 1.0);
 }
 
 impl Default for DamageState {
@@ -109,8 +95,7 @@ impl DamageState {
     /// Quick travel with a trailer (9.1, measured check 16): refused when its core is above 0.2 or its wheels
     /// (or core) above 0.6; otherwise the trailer comes along coupled at the truck-only price.
     pub fn trailer_may_quick_travel(&self) -> bool {
-        let wheels = (self.trailer[T_WHEELS] + self.trailer_unfixable[T_WHEELS]).min(1.0);
-        self.trailer_total() <= 0.2 && wheels.max(self.trailer_total()) <= 0.6
+        wts_damage::quick_travel_trailers(&[self.trailer_parts()])
     }
 
     /// `g` of the truck's own integrity odometer (15.1 rule 6).
@@ -122,47 +107,85 @@ impl DamageState {
         age_of(self.trailer_odometer_km)
     }
 
-    /// The size `d` of one contact before the part ratios (15.1 rules 1 to 4), 0.0 when the contact is skipped.
-    /// Gates (a) ignore flag and (b) the hit timer are the caller's (`step`); here (c) groups 3 and 16, (d) strict
-    /// `v > 1.38`, (e) the scripted-group skip, then impulse, direction and `d = s * e * coef`.
-    pub fn contact_size(d: &RulesDefs, coef: f32, c: &Contact) -> f32 {
-        let (a, b) = (c.a, c.b);
-        if [a.group, b.group].iter().any(|g| matches!(g, 3 | 16)) {
-            return 0.0;
+        /// The spec-built crate's data block for these defs (damage-complete.md section 2).
+    fn data(d: &RulesDefs) -> wts_damage::Data {
+        let k = &d.damage;
+        wts_damage::Data {
+            side: k.side_damage_factor,
+            roof: k.roof_damage_factor,
+            truck_coefficient: k.truck_damage_coef,
+            trailer_coefficient: k.trailer_damage_coef,
+            dragged_coefficient: k.dragged_trailer_damage_coef,
+            truck_to_trailer: k.truck_to_trailer_dmg,
+            ..Default::default()
         }
-        let v = c.normal_speed_mps.abs();
-        if !(v > MIN_SPEED_MPS) {
-            return 0.0;
-        }
-        // 1e: skipped only when all three hold: a scripted group (19..=21), the script test true, a record with flag byte 0.
-        let scripted = [a.group, b.group].iter().any(|g| matches!(g, 19..=21));
-        if scripted && c.script_test && c.script_flag == Some(0) {
-            return 0.0;
-        }
-        let mut e = v * v;
-        // A group-2 body with mass value at most 0.175 (inclusive; a static body, mass 0, qualifies).
-        if [a, b].iter().any(|x| x.group == 2 && x.mass <= LIGHT_MASS) {
-            e *= LIGHT_FACTOR;
-        }
-        // Each AI traffic body (either shape, so up to twice) in groups 4, 5, 22 with body value strictly under 3000.
-        for x in [a, b] {
-            if matches!(x.group, 4 | 5 | 22) && x.ai_vehicle_value.is_some_and(|val| val < CAR_VALUE_LIMIT) {
-                e *= CAR_FACTOR;
-            }
-        }
-        direction_factor(d, c.quat_x, c.quat_z) * e * coef
     }
 
-    /// Spread on the truck (spec 3.4).
-    fn spread_truck(&mut self, d: &RulesDefs, size: f32) {
-        let g = self.age();
-        for n in 0..5 {
-            if (n == ENGINE || n == TRANSMISSION) && size <= DRIVETRAIN_MIN {
-                continue;
-            }
-            add(&mut self.truck[n], size * d.damage.truck_ratio[n] * g);
-            add(&mut self.truck_unfixable[n], size * d.damage.truck_unfixable_ratio[n] * g);
+    /// Light-object flag and soft-vehicle count of a contact (damage-complete.md DC-01 steps 4 to 6), `None` when the
+    /// scripted-group skip (step 6) applies. Gates 1 and 2 are `wts_damage::contact_skipped`.
+    fn factors(c: &Contact) -> Option<(bool, u32)> {
+        let (a, b) = (c.a, c.b);
+        let scripted = [a.group, b.group].iter().any(|g| matches!(g, 19..=21));
+        if scripted && c.script_test && c.script_flag == Some(0) {
+            return None;
         }
+        // A group-2 body with mass value at most 0.175 (inclusive; a static body, mass 0, qualifies).
+        let light = [a, b].iter().any(|x| x.group == 2 && x.mass <= LIGHT_MASS);
+        // Each AI traffic body (either shape, so up to twice) in groups 4, 5, 22 with body value strictly under 3000.
+        let soft = [a, b].iter().filter(|x| matches!(x.group, 4 | 5 | 22) && x.ai_vehicle_value.is_some_and(|val| val < CAR_VALUE_LIMIT)).count() as u32;
+        Some((light, soft))
+    }
+
+    /// Up-axis vertical part `h` from the body quaternion x and z.
+    fn up(c: &Contact) -> f32 {
+        1.0 - 2.0 * (c.quat_x * c.quat_x + c.quat_z * c.quat_z)
+    }
+
+    /// The truck's `d` for one contact (DC-01 steps 2 to 8), 0.0 when skipped. Gates 1 (ignore) and the hit timer
+    /// are the caller's (`step`).
+    pub fn contact_size(d: &RulesDefs, _coef: f32, c: &Contact) -> f32 {
+        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], false) {
+            return 0.0;
+        }
+        let Some((light, soft)) = Self::factors(c) else { return 0.0 };
+        wts_damage::truck_contact_damage(&Self::data(d), c.normal_speed_mps.abs(), Self::up(c), light, soft).unwrap_or(0.0)
+    }
+
+    /// The trailer's `d_t` for one contact (DC-02): no speed gate, group 16 not skipped, `e` carries the coefficient.
+    pub fn trailer_contact_size(d: &RulesDefs, c: &Contact) -> f32 {
+        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], true) {
+            return 0.0;
+        }
+        let Some((light, soft)) = Self::factors(c) else { return 0.0 };
+        wts_damage::trailer_contact_damage(&Self::data(d), c.normal_speed_mps.abs(), Self::up(c), light, soft)
+    }
+
+    fn truck_parts(&self) -> wts_damage::TruckDamage {
+        let p = |n: usize| wts_damage::Part { damage: self.truck[n], unfixable: self.truck_unfixable[n] };
+        wts_damage::TruckDamage { cabin: p(CABIN), chassis: p(CHASSIS), engine: p(ENGINE), transmission: p(TRANSMISSION), wheels: p(WHEELS) }
+    }
+    fn set_truck(&mut self, t: &wts_damage::TruckDamage) {
+        for (n, p) in [(CABIN, t.cabin), (CHASSIS, t.chassis), (ENGINE, t.engine), (TRANSMISSION, t.transmission), (WHEELS, t.wheels)] {
+            self.truck[n] = p.damage;
+            self.truck_unfixable[n] = p.unfixable;
+        }
+    }
+    fn trailer_parts(&self) -> wts_damage::TrailerDamage {
+        let p = |n: usize| wts_damage::Part { damage: self.trailer[n], unfixable: self.trailer_unfixable[n] };
+        wts_damage::TrailerDamage { body: p(T_BODY), chassis: p(T_CHASSIS), wheels: p(T_WHEELS), cargo: self.cargo }
+    }
+    fn set_trailer(&mut self, t: &wts_damage::TrailerDamage) {
+        for (n, p) in [(T_BODY, t.body), (T_CHASSIS, t.chassis), (T_WHEELS, t.wheels)] {
+            self.trailer[n] = p.damage;
+            self.trailer_unfixable[n] = p.unfixable;
+        }
+    }
+
+    /// Spread on the truck (DC-03).
+    fn spread_truck(&mut self, _d: &RulesDefs, size: f32) {
+        let mut t = self.truck_parts();
+        t.spread(size, self.age());
+        self.set_truck(&t);
     }
 
     // TODO(RUN DC-2 / DC-05): the identity of the "body value under 3000" (`ai_vehicle_value`) is narrowed, not settled; the
@@ -173,39 +196,35 @@ impl DamageState {
     /// Spread on the trailer with `size`, then the cargo with `cargo_size` (spec 3.5): the truck's `d` on a truck hit,
     /// the trailer's `d_t` on its own, so `truck_to_trailer_dmg` reaches cargo once. Returns the cargo damage added.
     fn hit_trailer(&mut self, d: &RulesDefs, size: f32, cargo_size: f32, fragility: f32) -> f32 {
-        let g = self.trailer_age();
-        for n in 0..3 {
-            add(&mut self.trailer[n], size * d.damage.trailer_ratio[n] * g);
-            add(&mut self.trailer_unfixable[n], size * d.damage.trailer_unfixable_ratio[n] * g);
-        }
+        let mut t = self.trailer_parts();
+        t.spread(size, self.trailer_age());
+        self.set_trailer(&t);
+        // DC-06: default fragility 0.001; `D` is the trailer body value.
         let f = if fragility > 0.0 { fragility } else { 0.001 };
-        let worn = (self.trailer[T_BODY] + self.trailer_unfixable[T_BODY]).clamp(0.0, 1.0);
-        let cargo = f * cargo_size * d.damage.truck_to_trailer_dmg * d.damage.cargo_damage_ratio * (1.0 + 2.0 * worn);
-        add(&mut self.cargo, cargo);
+        let cargo = wts_damage::cargo_damage_gain(&Self::data(d), f, cargo_size, t.body.value()) * d.damage.cargo_damage_ratio;
+        self.cargo = wts_damage::add_cargo(self.cargo, cargo);
         cargo
     }
 
     fn contact(&mut self, d: &RulesDefs, c: &Contact, i: &RulesInput, events: &mut Vec<RulesEvent>) {
-        let share = d.damage.truck_to_trailer_dmg;
         let (truck, trailer);
         let mut cargo = 0.0;
         if let Some(w) = c.drag_speed_mps {
             // 15.1 rule 9: `d_t = km/h * 2e-5` per call, only above 1 km/h.
-            let kmh = w.abs() * 3.6;
-            if !(kmh > 1.0) {
-                return;
-            }
-            trailer = kmh * d.damage.dragged_trailer_damage_coef;
-            cargo = self.hit_trailer(d, trailer, trailer, i.cargo_fragility);
-            truck = trailer * share;
-            self.spread_truck(d, truck);
-        } else if c.on_trailer {
-            trailer = Self::contact_size(d, d.damage.trailer_damage_coef, c);
+            trailer = wts_damage::dragged_trailer_damage(&Self::data(d), w.abs() * 3.6);
             if trailer <= 0.0 {
                 return;
             }
             cargo = self.hit_trailer(d, trailer, trailer, i.cargo_fragility);
-            truck = if i.trailer_attached { trailer * share } else { 0.0 };
+            truck = wts_damage::spillover(&Self::data(d), trailer);
+            self.spread_truck(d, truck);
+        } else if c.on_trailer {
+            trailer = Self::trailer_contact_size(d, c);
+            if trailer <= 0.0 {
+                return;
+            }
+            cargo = self.hit_trailer(d, trailer, trailer, i.cargo_fragility);
+            truck = if i.trailer_attached { wts_damage::spillover(&Self::data(d), trailer) } else { 0.0 };
             self.spread_truck(d, truck);
         } else {
             truck = Self::contact_size(d, d.damage.truck_damage_coef, c);
@@ -214,15 +233,15 @@ impl DamageState {
             }
             self.new_severity += truck;
             self.spread_truck(d, truck);
-            trailer = if i.trailer_attached { truck * share } else { 0.0 };
+            trailer = if i.trailer_attached { wts_damage::spillover(&Self::data(d), truck) } else { 0.0 };
             if i.trailer_attached {
                 cargo = self.hit_trailer(d, trailer, truck, i.cargo_fragility);
             }
         }
         if c.on_trailer || c.drag_speed_mps.is_some() {
-            self.trailer_cooldown_s = TRAILER_COOLDOWN_S;
+            self.trailer_cooldown_s = wts_damage::TRAILER_HIT_TIMER;
         } else {
-            self.hit_timer_s = COOLDOWN_S;
+            self.hit_timer_s = wts_damage::TRUCK_HIT_TIMER;
         }
         events.push(RulesEvent::Hit { truck, trailer, cargo });
     }
@@ -232,24 +251,22 @@ impl DamageState {
     /// `wheel_wear_steps`; stock is 1). The trailer wears with its own `g`.
     /// TODO(RUN DW-1): what raises this call and with which `n` is open (damage-effects.md 15.5 item 1); `step` calls it
     /// once per whole km crossed with `n` = the km crossed, which is a placeholder cadence, not a settled rule.
-    pub fn wear(&mut self, d: &RulesDefs, n: u32, trailer: bool, wheel_steps: u32) {
-        let st = n as f32 * self.age();
-        for p in 0..5 {
-            let steps = if p == WHEELS { wheel_steps as f32 } else { 1.0 };
-            add(&mut self.truck[p], st * d.damage.truck_wear[p] * steps);
-            add(&mut self.truck_unfixable[p], st * d.damage.truck_wear_unfixable[p] * steps);
-        }
+    pub fn wear(&mut self, _d: &RulesDefs, n: u32, trailer: bool, wheel_steps: u32) {
+        let g = self.age();
+        let mut t = self.truck_parts();
+        // Wheels take `wheel_steps` wheel steps (DC-07); cabin and chassis rates are 0.
+        t.wear(n as f32, g, wheel_steps as f32);
+        self.set_truck(&t);
         if trailer {
-            let st = n as f32 * self.trailer_age();
-            for p in 0..3 {
-                add(&mut self.trailer[p], st * d.damage.trailer_wear[p]);
-                add(&mut self.trailer_unfixable[p], st * d.damage.trailer_wear_unfixable[p]);
-            }
+            let mut t = self.trailer_parts();
+            t.wear(n as f32, self.trailer_age());
+            self.set_trailer(&t);
         }
     }
 
     pub fn step(&mut self, d: &RulesDefs, i: &RulesInput, events: &mut Vec<RulesEvent>) {
-        // Not floored at 0: a timer of exactly 0 still blocks (15.1 rule 1b). Bounded so it cannot run off.
+        // DC-01 step 1: a hit is skipped unless the timer is below 0, so a timer of exactly 0 blocks. The crate's `contact_skipped`
+        // blocks only above 0 (reader question 12-10 damage-hook); the spec text and the measured table agree with this.
         self.hit_timer_s = (self.hit_timer_s - i.dt).max(-1.0);
         self.trailer_cooldown_s = (self.trailer_cooldown_s - i.dt).max(0.0);
         let before = self.odometer_km.floor();
@@ -263,7 +280,7 @@ impl DamageState {
             self.wear(d, whole, i.trailer_attached, 1);
         }
         if let Some(c) = &i.contact {
-            // (a) ignore flag, (b) hit timer strictly below 0 (trailer hits: their own 0.5 s timer).
+            // (a) ignore flag, (b) hit timer (trailer hits: their own 0.5 s timer).
             let open = if c.on_trailer || c.drag_speed_mps.is_some() { self.trailer_cooldown_s <= 0.0 } else { self.hit_timer_s < 0.0 };
             if !c.ignore && open {
                 self.contact(d, c, i, events);
@@ -275,8 +292,8 @@ impl DamageState {
     /// transmission, `wheel_prices` one per wheel or tyre accessory.
     pub fn repair_cost(&self, prices: [f32; 4], wheel_prices: &[f32]) -> i64 {
         let part = |n: usize, price: f32| {
-            let f = self.truck[n].min(1.0 - self.truck_unfixable[n]);
-            if f >= 0.01 { (price * f) as i64 } else { 0 }
+            let p = wts_damage::Part { damage: self.truck[n], unfixable: self.truck_unfixable[n] };
+            wts_damage::repair_cost(f64::from(price), wts_damage::repair_fraction(&p))
         };
         (0..4).map(|n| part(n, prices[n])).sum::<i64>() + wheel_prices.iter().map(|p| part(WHEELS, *p)).sum::<i64>()
     }
@@ -297,8 +314,8 @@ impl DamageState {
     /// Total restoration of the truck (not the trailers): refused, changing nothing, when `balance` is below the
     /// price; otherwise all damage and unfixable wear and the integrity odometer go to 0. Not insured.
     pub fn restore_truck(&mut self, accessory_prices: &[f32], balance: i64, events: &mut Vec<RulesEvent>) -> bool {
-        let price = crate::insurance::restoration_price(accessory_prices);
-        if balance < price {
+        let price = wts_damage::restoration_price(&accessory_prices.iter().map(|&p| f64::from(p)).collect::<Vec<_>>());
+        if wts_damage::restoration_refused(balance, price) {
             return false;
         }
         self.truck = [0.0; 5];
@@ -599,5 +616,18 @@ mod tests {
         assert_eq!(ev, vec![RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: 520 }]);
         assert_eq!(s.truck, [0.0; 5]);
         assert_eq!(s.truck_unfixable[WHEELS], 0.05);
+    }
+
+    /// damage-complete.md DC-02: a trailer contact has no 1.38 m/s gate and `d_t = s * v^2 * coef * coef`.
+    #[test]
+    fn trailer_contact_has_no_speed_gate_and_squares_the_coefficient() {
+        let d = spec_defs();
+        let c = Contact { on_trailer: true, ..upright(1.0) };
+        let dt = DamageState::trailer_contact_size(&d, &c);
+        near(dt, 1.0 * d.damage.trailer_damage_coef * d.damage.trailer_damage_coef);
+        // group 16 is skipped for the truck, not for the trailer.
+        let g16 = Contact { b: ContactBody { group: 16, ..Default::default() }, ..upright(10.0) };
+        assert_eq!(DamageState::contact_size(&d, 0.0, &g16), 0.0);
+        assert!(DamageState::trailer_contact_size(&d, &g16) > 0.0);
     }
 }

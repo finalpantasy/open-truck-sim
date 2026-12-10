@@ -1,5 +1,6 @@
 //! Pure HUD text rules checked against the oracle tables of `wts-re/specs/hud-complete.md` ("Oracle tables" and
-//! "Corrections 2026-12-10 night"): sections 4.1-4.5, 4.9, 5.4, 6.1. Every rule here was produced by the stock function
+//! "Corrections 2026-12-10 night"). Rules: hud-complete.md 4.1, hud-complete.md 4.2, hud-complete.md 4.3,
+//! hud-complete.md 4.4, hud-complete.md 4.5, hud-complete.md 4.9, hud-complete.md 5.4, hud-complete.md 6.1. Every rule here was produced by the stock function
 //! and tabulated in `hud_oracle/*.tsv` (inputs and outputs only; text columns decoded, runtime tokens kept as `@@x@@`).
 
 use std::fmt::Write;
@@ -127,6 +128,7 @@ mod tests {
 
     #[test]
     fn wm_time_hud_complete_4_9() {
+        // hud-complete.md 4.9
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/wm-time.tsv")) {
             let want = norm(unq(r[1]).trim_start_matches("L|"));
@@ -140,6 +142,7 @@ mod tests {
 
     #[test]
     fn break_hud_complete_4_5() {
+        // hud-complete.md 4.5
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/break.tsv")) {
             let (x, y) = (f32s(r[0]), r[1].parse::<i64>().unwrap());
@@ -158,6 +161,7 @@ mod tests {
 
     #[test]
     fn tacho_speed_hud_complete_4_3() {
+        // hud-complete.md 4.3 and hud-complete.md 4.1
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/tacho-speed.tsv")) {
             let (v, nn, sh, warn, f) = (f32s(r[0]), r[1].parse().unwrap(), r[2] == "1", r[3].parse().unwrap(), f32s(r[4]));
@@ -174,6 +178,7 @@ mod tests {
 
     #[test]
     fn map_speed_hud_complete_4_1_to_4_3() {
+        // hud-complete.md 4.1, hud-complete.md 4.2, hud-complete.md 4.3
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/map-speed.tsv")) {
             let (v, l, cache, warn, f) = (f32s(r[0]), f32s(r[1]), r[2].parse().unwrap(), r[3].parse().unwrap(), f32s(r[4]));
@@ -189,6 +194,7 @@ mod tests {
 
     #[test]
     fn time_left_hud_complete_5_4() {
+        // hud-complete.md 5.4
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/timeleft.tsv")) {
             let (now, dl, real) = (r[0].parse().unwrap(), r[1].parse().unwrap(), r[2] == "1");
@@ -208,6 +214,7 @@ mod tests {
 
     #[test]
     fn distance_hud_complete_4_9_with_o_d1_o_d2() {
+        // hud-complete.md 4.9
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/wm-dist.tsv")) {
             let (m, miles) = (r[0].parse::<f64>().unwrap(), r[1] == "1");
@@ -230,6 +237,7 @@ mod tests {
 
     #[test]
     fn clock_hud_complete_4_4() {
+        // hud-complete.md 4.4
         const NAMES: [(&str, &str); 7] = [("monday", "Mon"), ("tuesday", "Tue"), ("wednesday", "Wed"), ("thursday", "Thu"), ("friday", "Fri"), ("saturday", "Sat"), ("sunday", "Sun")];
         let mut n = 0;
         for r in rows(include_str!("hud_oracle/clock.tsv")) {

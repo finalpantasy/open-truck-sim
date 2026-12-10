@@ -14,6 +14,7 @@
 //! debug window; `docs/research/bevy-crates.md` row 1 has the reasoning. The cost is measured in
 //! `run/done/claude-ots-egui-ui.md`.
 
+pub mod hud_rules;
 mod input;
 mod paint;
 mod screens;
