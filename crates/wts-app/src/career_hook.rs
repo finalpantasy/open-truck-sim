@@ -114,6 +114,7 @@ struct Flow {
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
 pub fn take(args: &mut Vec<String>) {
+    first_job_truck(args);
     let mut value = |name: &str| args.iter().position(|a| a == name).map(|i| {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i))
@@ -134,6 +135,27 @@ pub fn take(args: &mut Vec<String>) {
     let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, waiting: false, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
+    }
+}
+
+/// A first job started from a profile with no `--truck` drives the profile's brand (economy-complete B08, the Truck Preference
+/// pick): the same two arguments the menu's finish passes, the folder as the brand with its first `_` a `.`.
+fn first_job_truck(args: &mut Vec<String>) {
+    if !args.iter().any(|a| a == "--first-job") || args.iter().any(|a| a == "--truck") {
+        return;
+    }
+    let dir = ["--profile", "--career-profile"].iter().find_map(|f| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)));
+    let Some(brand) = dir.and_then(|d| wts_save::profile::Profile::open(std::path::Path::new(d)).ok()).filter(|p| p.saves().is_empty()).map(|p| p.brand.clone()) else { return };
+    push_brand_truck(args, &brand);
+}
+
+fn push_brand_truck(args: &mut Vec<String>, brand: &str) {
+    if brand.is_empty() {
+        return;
+    }
+    args.extend(["--truck".to_string(), brand.replacen('_', ".", 1)]);
+    if !args.iter().any(|a| a == "--truck-preset") {
+        args.extend(["--truck-preset".to_string(), format!("def/vehicle/truck_desktop/{brand}.sii")]);
     }
 }
 
@@ -866,6 +888,16 @@ pub fn truck_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_job_brand_truck_args() {
+        let mut a = vec!["--first-job".to_string()];
+        push_brand_truck(&mut a, "peterbilt_389");
+        assert_eq!(a[1..], ["--truck", "peterbilt.389", "--truck-preset", "def/vehicle/truck_desktop/peterbilt_389.sii"]);
+        let mut b = Vec::new();
+        push_brand_truck(&mut b, "");
+        assert!(b.is_empty());
+    }
 
     /// C 2.4 / E 2.11 measured: 0 before the intro ends, 4 after it, 12 at Continue, 108 after the garage intro.
     #[test]

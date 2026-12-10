@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod bank;
+pub mod dealer;
 pub mod defs;
 pub mod delivery;
 pub mod drivers;

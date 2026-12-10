@@ -1465,10 +1465,12 @@ impl Truck {
         // Anti-slip, one evaluation a step (5.7).
         if self.tuning.anti_slip {
             let n = self.wheel_count;
+            let mut driven_spin = false;
             for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
                 let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
                 let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
                 let wanted = if w.powered && rho > 1.04 { 0.3 } else { 0.0 };
+                driven_spin |= wanted > 0.0;
                 *request = 0.5 * (*request + wanted);
             }
             for i in (0..n).step_by(2) {
@@ -1476,8 +1478,9 @@ impl Truck {
                 self.slip_extra[i] = self.slip_request[i] - small;
                 self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
             }
-            let ratio = if self.torque_sent > 1.0 { (self.torque_passed / self.torque_sent).clamp(0.2, 1.0) } else { 1.0 };
-            self.throttle_limit = if ratio < self.throttle_limit { ratio } else { self.throttle_limit + 0.05 * (ratio - self.throttle_limit) };
+            // truck-physics-complete N1: target 1 without a spinning driven wheel; 1 at m >= 0.99.
+            let target = if self.torque_sent > 1.0 { crate::phys_partial::antislip_target(true, false, driven_spin, self.torque_passed, self.torque_sent) } else { 1.0 };
+            self.throttle_limit = crate::phys_partial::antislip_step(self.throttle_limit, target);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
