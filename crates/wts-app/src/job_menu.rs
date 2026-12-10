@@ -212,7 +212,7 @@ pub(super) struct Ctx<'a> {
     pub dt: f64,
     /// The vehicle bodies within some metres of a point (spawn_sweep.rs): a job is not taken when one
     /// stands where its trailer would be made.
-    pub bodies: &'a dyn Fn([f64; 3], f64, &mut Vec<super::spawn_sweep::Body>),
+    pub bodies: &'a dyn Fn([f64; 3], f64, [f64; 3], &mut Vec<super::spawn_sweep::Body>),
 }
 
 type Built = Result<(TrailerDraw, Hitch)>;
@@ -495,7 +495,7 @@ impl Menu {
                 if !slots.is_empty() {
                     // By the price the player sees; a stable sort keeps the expiry order of equal rows.
                     let mut both: Vec<_> = std::mem::take(&mut l.offers).into_iter().zip(slots).collect();
-                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| l.sites[a.0.dest].city.cmp(&l.sites[b.0.dest].city)));
+                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| crate::ui::menu_quick_job::city_cmp(&l.sites[a.0.dest].city, &l.sites[b.0.dest].city)));
                     (l.offers, slots) = both.into_iter().unzip();
                 }
                 cargo_title(&vfs, ""); // read the texts here, not at the take
@@ -521,6 +521,7 @@ impl Menu {
                 to_city: crate::ui::menu_quick_job::city_title(&l.sites[o.dest].city),
                 km: o.map_km,
                 pay: o.pay,
+                fixed: super::econ_hook::quick_fixed(),
                 urgency: o.urgency,
                 expiry: self.slots.get(n).map_or(0, |s| s.2),
             })
@@ -615,7 +616,7 @@ impl Menu {
         // The game's test before it makes the trailer (`trailer-parking.md` L5, Answers 2 B3): a vehicle
         // body in its box, swept down from 5 m above, and the job is not taken; the offer stays listed.
         let mut near = Vec::new();
-        (c.bodies)(job.stand.0, SWEEP_REACH_M, &mut near);
+        (c.bodies)(job.stand.0, SWEEP_REACH_M, c.truck.position, &mut near);
         let swept = super::spawn_sweep::Body::of_model(job.stand.0, job.start.1, job.trailer_box.0, job.trailer_box.1);
         if let Some(i) = super::spawn_sweep::first_hit(&swept, &near) {
             let at = near[i].center;

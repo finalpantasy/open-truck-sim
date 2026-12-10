@@ -77,6 +77,12 @@ land-self *args:
 spec-lint *args:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin spec-lint -- "$@"
 
+# Did my landing finish? The last gate run of each branch named (all when none): RUNNING, DIED (killed with no
+# verdict: run it again) or its logged result. Read this, not your wrapper's exit code.
+[positional-arguments]
+land-status *branches:
+    bash -c '. tools/gate/lib.sh; land_status "${OTS_MAIN:-A:/dev/world-truck-sim}/run/gate-log.jsonl" "$@"' land-status "$@"
+
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
     bash tools/gate/land-self.sh --dry-run
