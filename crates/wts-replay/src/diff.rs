@@ -2,6 +2,22 @@
 
 use serde_json::{Value, json};
 
+/// Per-channel tolerance for the first-divergence report, in the unit of [`CHANNELS`] (same order). PROVISIONAL:
+/// no stock-vs-stock recording pair (same truck, same inputs, two runs) exists in run/replay yet, so these are not
+/// measured noise. Replace each value with the largest difference between two stock runs once such a pair is
+/// recorded, and drop this note. `brake_air` is never compared (our sim has no value).
+pub const TOLERANCE: [f64; 9] = [
+    0.5,           // speed, m/s
+    150.0,         // rpm
+    0.5,           // gear: any different gear is a divergence
+    0.05,          // fuel_used, l
+    1.0,           // pos_x, m
+    1.0,           // pos_y, m
+    1.0,           // pos_z, m
+    1.0,           // heading, deg
+    f64::INFINITY, // brake_air, psi
+];
+
 /// One stock simulation tick. Stock ticks about 30 times a second; `t` is seconds since the first tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
@@ -190,6 +206,43 @@ pub fn compare(rec: &[Sample], ours: &[Ours]) -> Vec<Row> {
     rows
 }
 
+/// The first moment ours leaves [`TOLERANCE`] on any modelled channel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Divergence {
+    pub channel: &'static str,
+    pub unit: &'static str,
+    pub t: f64,
+    /// Index of the stock tick at or before `t`.
+    pub tick: usize,
+    pub stock: f64,
+    pub ours: f64,
+    pub tolerance: f64,
+}
+
+/// Walks our frames in time order and returns the first (frame, channel) outside tolerance; ties go to the channel order.
+pub fn first_divergence(rec: &[Sample], ours: &[Ours]) -> Option<Divergence> {
+    let fuel0 = rec.first()?.fuel;
+    for o in ours {
+        let v = channel_values(&stock_at(rec, o.t), fuel0, o);
+        for (c, (name, unit, _)) in CHANNELS.iter().enumerate() {
+            let (st, Some(our)) = v[c] else { continue };
+            let d = if *name == "heading" { turns_delta(st / 360.0, our / 360.0) * 360.0 } else { st - our }.abs();
+            if d > TOLERANCE[c] {
+                let tick = rec.partition_point(|s| s.t <= o.t).saturating_sub(1);
+                return Some(Divergence { channel: name, unit, t: o.t, tick, stock: st, ours: our, tolerance: TOLERANCE[c] });
+            }
+        }
+    }
+    None
+}
+
+pub fn divergence_line(d: &Option<Divergence>) -> String {
+    match d {
+        Some(d) => format!("first divergence: {} at {:.2} s (stock tick {}): stock {:.3} {u}, ours {:.3} {u}, tolerance {} {u}", d.channel, d.t, d.tick, d.stock, d.ours, d.tolerance, u = d.unit),
+        None => "first divergence: none, every modelled channel stays inside tolerance".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +277,17 @@ mod tests {
         assert!(!rows.iter().find(|r| r.channel == "brake_air").unwrap().modelled);
         let fuel = rows.iter().find(|r| r.channel == "fuel_used").unwrap();
         assert!(fuel.max_abs < 1e-9, "same burn: {}", fuel.max_abs);
+    }
+
+    #[test]
+    fn first_divergence_is_earliest_frame_and_skips_unmodelled() {
+        let rec: Vec<Sample> = (0..10).map(|i| s(f64::from(i), 5.0, 0.0)).collect();
+        let mk = |i: i32, speed: f64| Ours { t: f64::from(i), speed, rpm: 800.0, gear: 1.0, fuel_used: None, pos: [f64::from(i), 0.0, 0.0], heading_deg: 180.0, pedals: [0.0; 3], flags: 0 };
+        let ok: Vec<Ours> = (0..10).map(|i| mk(i, 5.2)).collect();
+        assert_eq!(first_divergence(&rec, &ok), None, "inside tolerance; fuel not modelled is skipped");
+        let bad: Vec<Ours> = (0..10).map(|i| mk(i, if i < 4 { 5.2 } else { 7.0 })).collect();
+        let d = first_divergence(&rec, &bad).unwrap();
+        assert_eq!((d.channel, d.tick), ("speed", 4));
+        assert!((d.t - 4.0).abs() < 1e-9 && (d.ours - 7.0).abs() < 1e-9);
     }
 }
