@@ -1,6 +1,9 @@
 //! Bookkeeping for streamed scene chunks: free ranges inside the shared GPU
 //! arrays, and the public handle and memory report.
 
+/// Holes the free list holds before it has to grow (the heap is touched once, at creation).
+const FREE_LISTED: usize = 512;
+
 /// Free ranges of one GPU array, in elements. First fit, neighbours merge on free.
 #[derive(Debug, Default)]
 pub struct Ranges {
@@ -11,7 +14,12 @@ pub struct Ranges {
 
 impl Ranges {
     pub fn new(cap: u32) -> Self {
-        Ranges { free: if cap > 0 { vec![(0, cap)] } else { Vec::new() }, cap }
+        // Room for FREE_LISTED holes up front: freeing and allocating during streaming then never grows the list.
+        let mut free = Vec::with_capacity(FREE_LISTED);
+        if cap > 0 {
+            free.push((0, cap));
+        }
+        Ranges { free, cap }
     }
 
     pub fn cap(&self) -> u32 {

@@ -406,3 +406,38 @@ wts-loadtrace report warm w1.tsv w2.tsv w3.tsv -- cold c1.tsv c2.tsv c3.tsv
 ots diff before.png after.png diff.png
 cargo test --release -p wts-cook --test material_roundtrip -- --nocapture
 ```
+
+## CPU-only load benchmark: `ots load-bench` (2026-12-10)
+
+`ots load-bench --spot barstow [--radius M] [--runs N] [--cook DIR] [--sector-cache DIR]` (crates/wts-app/src/load_bench.rs)
+does the CPU side of a warm start with no window, no GPU and no renderer: opens the game archives, world defs, the cooked
+store and the sector builder; reads and decodes the sector packages within the radius (default 5,500 m, 14 sectors at the
+Barstow spot) from the sector cache (read only; a missing file is an error, nothing is built or written); then reads and
+decodes what the chunks would send up: baked models, generated meshes (curve recipes bent on the CPU), material blobs and
+their textures (every mip level copied, as the chunk does). It stops where the staging copy begins. Phases run one after
+another on the game's job pool (31 workers here), so each has its own wall time; in the game they overlap. The checksum is
+a sum over assets of a hash of the bytes produced, independent of job order; every run must match or the command fails.
+Its own cost (thread time spent hashing) is printed; at about 1.8 s of thread time over 31 workers it adds roughly 60 ms to
+the wall times below.
+
+First measurement, release (LTO off, 16 codegen units, incremental, the queue's profile), 4 runs, machine shared with other
+jobs (median, min to max):
+
+| phase | ms | what |
+|---|---:|---|
+| game archives | 183 (127 to 214) | |
+| world defs | 138 (118 to 161) | |
+| store + builder open | 15 | |
+| sector files read | 96 (80 to 128) | 14 files, 777 MiB |
+| sector packages decoded | 133 (119 to 151) | |
+| models read+decode | 132 (125 to 160) | 4,193 models, 956 MiB |
+| generated meshes (bend) | 347 (284 to 413) | 25,573 meshes, 5,564 recipes |
+| materials read+parse | 40 (34 to 59) | 11,663 blobs |
+| textures read+decode | 663 (637 to 700) | 3,819 textures, 3,170 MiB of mips |
+| **total** | **1,776 (1,601 to 1,809)** | checksum 2b1bd57141da2f25 in all 4 runs |
+
+Reading: textures are 37 % of the CPU start, the bend 20 %, the archive and def reads together 18 %. The 3.1 GiB of
+texture mips is zstd plus unshuffle plus the per-level copy into `CookedTexture`; the unshuffle already has fixed-size
+copy loops. Not measured: overlap between phases (the game's wall time is shorter than the sum), a cold disk cache, other
+spots. No engine speedup landed with this tool: the textures and bend fixes that fit are in wts-app/fly.rs (the per-level
+copy, where a mapped view could be handed on) and the bend in wts-world, both outside this task's files.
