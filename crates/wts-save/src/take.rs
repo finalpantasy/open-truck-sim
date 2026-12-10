@@ -398,7 +398,7 @@ fn scalar_as(raw: &str, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64
             _ => Bool(u8::from(int(&v)? != 0)),
         },
         0x37 => Ordinal(ordinals.iter().find(|o| o.1 == unq(raw)).map(|o| o.0).or_else(|| raw.parse().ok())?),
-        0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e => match v {
+        0x39..=0x3e => match v {
             Id(i) => Id(i),
             Token(t) => Id(bsii::Id::Named(vec![t])),
             Str(s) if s.is_empty() => Id(bsii::Id::Named(vec![])),
@@ -1022,6 +1022,13 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// The parked test's point (save-job-take.md 14.1 step 2): the trailer origin moved `z_rear` along
+/// its local +z (backwards), so the trailer's rear is what must sit on the loading spot.
+pub fn rear_point(pos: [f64; 3], rot: [f32; 4], z_rear: f32) -> [f64; 3] {
+    let f = forward(rot);
+    [pos[0] - f64::from(f[0] * z_rear), pos[1] - f64::from(f[1] * z_rear), pos[2] - f64::from(f[2] * z_rear)]
+}
+
 #[cfg(test)]
 mod pickup_tests {
     use super::*;
@@ -1041,11 +1048,4 @@ mod pickup_tests {
         assert!(!parked_at([100.0, 5.0, 200.0], yaw(10.5), &spot));
         assert!(!parked_at([100.0, 5.0, 200.0], yaw(180.0), &spot));
     }
-}
-
-/// The parked test's point (save-job-take.md 14.1 step 2): the trailer origin moved `z_rear` along
-/// its local +z (backwards), so the trailer's rear is what must sit on the loading spot.
-pub fn rear_point(pos: [f64; 3], rot: [f32; 4], z_rear: f32) -> [f64; 3] {
-    let f = forward(rot);
-    [pos[0] - f64::from(f[0] * z_rear), pos[1] - f64::from(f[1] * z_rear), pos[2] - f64::from(f[2] * z_rear)]
 }

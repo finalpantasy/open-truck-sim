@@ -213,7 +213,7 @@ impl Ctx {
             req.memory_type_bits & (1 << i) != 0 && f.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) && !f.intersects(avoid)
         };
         let mem_type = (0..mem.memory_type_count).find(|&i| fits(i, vk::MemoryPropertyFlags::HOST_VISIBLE)).or_else(|| (0..mem.memory_type_count).find(|&i| fits(i, vk::MemoryPropertyFlags::empty())));
-        let Some(mem_type) = mem_type.filter(|_| SPARSE_PAGE % req.alignment.max(1) == 0) else {
+        let Some(mem_type) = mem_type.filter(|_| SPARSE_PAGE.is_multiple_of(req.alignment.max(1))) else {
             unsafe { self.device.destroy_buffer(buf, None) };
             bail!("{name}: no device memory type for a sparse buffer (alignment {})", req.alignment);
         };
