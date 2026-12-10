@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "conflict": { "yellow_rule": "treat_as_red" },
+  "fault": { "enabled": false, "insurance": "stock", "waive_fine": false },
+  "avoid": { "enabled": false }
+}
