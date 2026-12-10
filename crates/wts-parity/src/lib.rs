@@ -24,7 +24,8 @@ impl Item {
         let zeros_ok = self.sep.is_empty() && !self.prefix.is_empty() && self.num.bytes().all(|c| c.is_ascii_digit());
         let num = if zeros_ok { self.num.trim_start_matches('0') } else { self.num.as_str() };
         let num = if num.is_empty() { "0" } else { num };
-        format!("{}{}{}", self.prefix, if self.prefix.is_empty() { "" } else { self.sep }, num)
+        let sep = if self.prefix.is_empty() { "" } else if num.contains('.') { " " } else { self.sep };
+        format!("{}{}{}", self.prefix, sep, num)
     }
 }
 
@@ -147,8 +148,11 @@ pub fn expand_range(a: &Item, b: &Item) -> Vec<Item> {
 /// Parse the reference list that follows a spec name. Returns every expanded item, and whether any item parsed.
 pub fn parse_refs(s: &str) -> Vec<Item> {
     let s = s.strip_prefix(".md").unwrap_or(s);
-    let s = s.trim_start_matches(['`', '"', ' ']);
+    let s = s.trim_start_matches(['`', '"', ' ', ':']);
     let s = ["sections ", "section ", "rule "].iter().find_map(|w| s.strip_prefix(w)).unwrap_or(s);
+    let rule_word = s.len() > 7 && s.as_bytes()[0].is_ascii_uppercase() && s[1..].starts_with(" rule ");
+    let owned;
+    let s = if rule_word { owned = format!("{}{}", &s[..1], &s[7..]); owned.as_str() } else { s };
     let mut rest = s.trim_start_matches([' ', '\u{a7}', '(']);
     let mut out: Vec<Item> = Vec::new();
     let mut first = true;
@@ -204,6 +208,31 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
 
 /// Rule keys of one spec text (grammar in the module doc).
 pub fn parse_rules(text: &str) -> BTreeSet<String> {
+    parse_rules_with(text, &[])
+}
+
+/// Per-spec rule id families that are defined in bullets (`- **TP-12** ...`) and not only in tables and headings.
+/// Specs not listed here count tables and numbered headings only.
+pub fn bullet_prefixes(spec: &str) -> &'static [&'static str] {
+    match spec {
+        "cameras-complete" => &["ICL", "ICD", "ICP", "ICM", "ICR", "ICH", "HL", "AC"],
+        "cameras-mirrors-complete" => &["CM", "R"],
+        "damage-complete" => &["DC", "DMG"],
+        "new-game-options-complete" => &["NGO", "NGOD", "NGOF", "NGOR", "NGOP", "NGOS", "NGOA"],
+        "sky-weather-complete" => &["SW"],
+        "sound-complete" => &["SC", "MS", "VL"],
+        "tolls-enforcement-complete" => &["TER", "TGR", "FINE", "O", "T", "F", "G", "B", "M"],
+        "truck-physics-complete" => &["TP", "IS"],
+        "save-format-complete" => &["SFC"],
+        "vegetation-complete" => &["R", "V", "VEGC"],
+        "desktop-jobs-complete" => &["R"],
+        "roads-complete" => &["R", "O"],
+        _ => &[],
+    }
+}
+
+/// Same as [`parse_rules`] plus bullet-defined ids whose prefix is in `bullets`.
+pub fn parse_rules_with(text: &str, bullets: &[&str]) -> BTreeSet<String> {
     let mut rules = BTreeSet::new();
     let mut part = String::new();
     for line in text.lines() {
@@ -227,16 +256,23 @@ pub fn parse_rules(text: &str) -> BTreeSet<String> {
             if it.prefix.is_empty() && !part.is_empty() {
                 it.prefix = part.clone();
                 it.sep = " ";
-            } else if !it.prefix.is_empty() {
-                it.sep = " ";
             }
             rules.insert(it.key());
         } else if let Some(row) = line.strip_prefix('|') {
-            let cell = row.split('|').next().unwrap_or("").trim().trim_matches('*').trim();
+            let cell = row.split('|').next().unwrap_or("").trim().trim_matches(['*', '`']).trim();
             if let Some((it, n)) = parse_item(cell)
                 && n == cell.len() && !it.prefix.is_empty() && it.sep.is_empty() {
                     rules.insert(it.key());
+                } else if !cell.contains("..") && !cell.contains([',', ' ']) && cell.contains(['-', '\u{2013}']) && cell.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.,\xe2\x80\x93 ".contains(&c)) {
+            // a row naming a range of rules: `R1.1-R1.5`
+            for it in parse_refs(cell) {
+                if !it.prefix.is_empty() {
+                    rules.insert(it.key());
                 }
+            }
+        }
+        } else if let Some(it) = bullet_rule(line).filter(|it| bullets.contains(&it.prefix.as_str())) {
+            rules.insert(it.key());
         }
     }
     rules
@@ -484,6 +520,28 @@ pub fn drops(base: &BTreeMap<String, (usize, usize)>, now: &BTreeMap<String, (us
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bullet_ids_only_for_listed_prefixes() {
+        let text = "- **TP-12** a rule\n- **ZZ-3** not listed\nR25. plain line\n";
+        assert!(parse_rules(text).is_empty());
+        let r = parse_rules_with(text, &["TP", "R"]);
+        assert!(r.contains("TP12") && r.contains("R25") && !r.contains("ZZ3"));
+    }
+
+    #[test]
+    fn range_row_and_dotted_ids_match_citations() {
+        let r = parse_rules("| R1.1-R1.3 | topic |\n### DC-02 Title\n");
+        assert!(r.contains("R 1.2") && r.contains("DC2"));
+        let c = parse_refs(" R1.2 and DC-02");
+        assert!(c.iter().any(|i| i.key() == "R 1.2") && c.iter().any(|i| i.key() == "DC2"));
+    }
+
+    #[test]
+    fn e_rule_n_and_colon_after_name() {
+        assert_eq!(parse_refs("E rule 2)")[0].key(), "E2");
+        assert_eq!(parse_refs("`: NGO-F1/F2")[0].key(), "NGOF1");
+    }
+
 
     fn keys(s: &str) -> Vec<String> {
         parse_refs(s).iter().map(Item::key).collect()
@@ -581,4 +639,26 @@ mod tests {
         let now = parse_baseline("a\t5\t1\n");
         assert_eq!(drops(&base, &now), ["a: tested 2 -> 1", "b: implemented 1 -> 0", "b: tested 1 -> 0"]);
     }
+}
+
+/// A rule defined at the start of a bullet, numbered item or plain line: `- **TP-12** text`, `TP-12: text`.
+fn bullet_rule(line: &str) -> Option<Item> {
+    let mut t = line.trim_start();
+    loop {
+        let n = t.len();
+        t = t.trim_start_matches(['-', '*', '`', '[', ' ']);
+        let d = t.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if d > 0 && t[d..].starts_with(". ") {
+            t = &t[d + 2..];
+        }
+        if t.len() == n {
+            break;
+        }
+    }
+    let (it, n) = parse_item(t)?;
+    if it.prefix.is_empty() || !it.sep.is_empty() {
+        return None;
+    }
+    let body = &t[n..];
+    if body.is_empty() || body.starts_with([' ', ':', '.', ')', ']', '`', '*', '|', '\u{2014}', '\u{2013}']) { Some(it) } else { None }
 }

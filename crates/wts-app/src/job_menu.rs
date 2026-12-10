@@ -271,6 +271,8 @@ pub(super) struct Menu {
     city: &'static str,
     seed: u64,
     play_script: bool,
+    /// The run is scripted (`--script`): a job made here is driven by the script, in a career too (where `play_script` is off).
+    pub drive_script: bool,
     loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize, u32, Option<String>)>)>>>,
     /// Per offer: the company (`<token>.<city>`) and the index in its `job_offer[]` the offer sits in.
     slots: Vec<(String, usize, u32, Option<String>)>,
@@ -454,6 +456,7 @@ impl Menu {
             city: crate::career_hook::hq_city().unwrap_or("barstow"),
             seed: a.seed,
             play_script,
+            drive_script: play_script,
             loading: None,
             slots: Vec::new(),
             names: HashMap::new(),
@@ -657,7 +660,7 @@ impl Menu {
         let Some(l) = self.loaded.as_ref() else { return Ok(()) };
         let Some(n) = self.rows.get(row).map(|r| r.offer) else { return Ok(()) };
         let Some(o) = l.offers.get(n) else { return Ok(()) };
-        let job = Job::from_loaded(l, freight::Args::from_save(self.city.into(), self.seed, n + 1), &c.common.map, c.vfs, c.jobs, c.graph, c.spec, self.play_script)?;
+        let job = Job::from_loaded(l, freight::Args::from_save(self.city.into(), self.seed, n + 1), &c.common.map, c.vfs, c.jobs, c.graph, c.spec, self.drive_script)?;
         // The game's test before it makes the trailer (`trailer-parking.md` L5, Answers 2 B3): a vehicle
         // body in its box, swept down from 5 m above, and the job is not taken; the offer stays listed.
         let mut near = Vec::new();
