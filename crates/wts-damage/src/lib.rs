@@ -27,11 +27,20 @@ pub struct Data {
     pub truck_to_trailer: f32,
     pub car_to_cargo: f32,
     pub cargo_ratio: f32,
+    /// Damage and unfixable ratios, truck cabin/chassis/engine/transmission/wheel (section 2 table).
+    pub truck_ratio: [(f32, f32); 5],
+    pub trailer_ratio: [(f32, f32); 3],
+    /// Wear per km (damage, unfixable): truck cabin/chassis/engine/transmission/wheel; trailer body/chassis/wheel.
+    pub truck_wear: [(f32, f32); 5],
+    pub trailer_wear: [(f32, f32); 3],
 }
 
 impl Default for Data {
     fn default() -> Data {
-        Data { side: 6.0, roof: 11.0, truck_coefficient: 0.0007, trailer_coefficient: 0.0007, dragged_coefficient: 2e-5, truck_to_trailer: 0.2, car_to_cargo: 0.8, cargo_ratio: 1.0 }
+        Data { side: 6.0, roof: 11.0, truck_coefficient: 0.0007, trailer_coefficient: 0.0007, dragged_coefficient: 2e-5, truck_to_trailer: 0.2, car_to_cargo: 0.8, cargo_ratio: 1.0,
+            truck_ratio: TRUCK_RATIOS, trailer_ratio: TRAILER_RATIOS,
+            truck_wear: [(0.0, 0.0), (0.0, 0.0), WEAR_ENGINE, WEAR_TRANSMISSION, WEAR_WHEEL],
+            trailer_wear: [(0.0, 0.0), (0.0, 0.0), WEAR_WHEEL] }
     }
 }
 
@@ -80,7 +89,11 @@ pub struct TruckDamage {
 impl TruckDamage {
     /// DC-03 truck spread: engine and transmission only when `d > 0.02` (strict).
     pub fn spread(&mut self, d: f32, g: f32) {
-        let r = TRUCK_RATIOS;
+        self.spread_with(d, g, &Data::default());
+    }
+    /// As [`spread`](Self::spread) with the ratios of `data` (the def files).
+    pub fn spread_with(&mut self, d: f32, g: f32, data: &Data) {
+        let r = data.truck_ratio;
         self.cabin.add(d, r[0].0, r[0].1, g);
         self.chassis.add(d, r[1].0, r[1].1, g);
         if d > 0.02 {
@@ -107,9 +120,16 @@ impl TruckDamage {
     }
     /// DC-07 truck wear for `n` whole game km of the integrity odometer (cabin and chassis rates are 0).
     pub fn wear(&mut self, n: f32, g: f32, lifted_wheel_fraction_worn: f32) {
-        wear_step(&mut self.engine, n, WEAR_ENGINE, g);
-        wear_step(&mut self.transmission, n, WEAR_TRANSMISSION, g);
-        wear_step(&mut self.wheels, n * lifted_wheel_fraction_worn, WEAR_WHEEL, g);
+        self.wear_with(n, g, lifted_wheel_fraction_worn, &Data::default());
+    }
+    /// As [`wear`](Self::wear) with the rates of `data`.
+    pub fn wear_with(&mut self, n: f32, g: f32, lifted_wheel_fraction_worn: f32, data: &Data) {
+        let w = data.truck_wear;
+        wear_step(&mut self.cabin, n, w[0], g);
+        wear_step(&mut self.chassis, n, w[1], g);
+        wear_step(&mut self.engine, n, w[2], g);
+        wear_step(&mut self.transmission, n, w[3], g);
+        wear_step(&mut self.wheels, n * lifted_wheel_fraction_worn, w[4], g);
     }
 }
 
@@ -124,7 +144,11 @@ pub struct TrailerDamage {
 impl TrailerDamage {
     /// DC-03 trailer spread: no 0.02 gate.
     pub fn spread(&mut self, d: f32, g: f32) {
-        let r = TRAILER_RATIOS;
+        self.spread_with(d, g, &Data::default());
+    }
+    /// As [`spread`](Self::spread) with the ratios of `data`.
+    pub fn spread_with(&mut self, d: f32, g: f32, data: &Data) {
+        let r = data.trailer_ratio;
         self.body.add(d, r[0].0, r[0].1, g);
         self.chassis.add(d, r[1].0, r[1].1, g);
         self.wheels.add(d, r[2].0, r[2].1, g);
@@ -134,7 +158,14 @@ impl TrailerDamage {
     }
     /// DC-07 trailer wear: wheels only (body and chassis rates are 0).
     pub fn wear(&mut self, n: f32, g: f32) {
-        wear_step(&mut self.wheels, n, WEAR_WHEEL, g);
+        self.wear_with(n, g, &Data::default());
+    }
+    /// As [`wear`](Self::wear) with the rates of `data`.
+    pub fn wear_with(&mut self, n: f32, g: f32, data: &Data) {
+        let w = data.trailer_wear;
+        wear_step(&mut self.body, n, w[0], g);
+        wear_step(&mut self.chassis, n, w[1], g);
+        wear_step(&mut self.wheels, n, w[2], g);
     }
 }
 

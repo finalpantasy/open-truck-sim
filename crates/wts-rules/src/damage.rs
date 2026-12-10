@@ -117,6 +117,11 @@ impl DamageState {
             trailer_coefficient: k.trailer_damage_coef,
             dragged_coefficient: k.dragged_trailer_damage_coef,
             truck_to_trailer: k.truck_to_trailer_dmg,
+            cargo_ratio: k.cargo_damage_ratio,
+            truck_ratio: std::array::from_fn(|i| (k.truck_ratio[i], k.truck_unfixable_ratio[i])),
+            trailer_ratio: std::array::from_fn(|i| (k.trailer_ratio[i], k.trailer_unfixable_ratio[i])),
+            truck_wear: std::array::from_fn(|i| (k.truck_wear[i], k.truck_wear_unfixable[i])),
+            trailer_wear: std::array::from_fn(|i| (k.trailer_wear[i], k.trailer_wear_unfixable[i])),
             ..Default::default()
         }
     }
@@ -182,9 +187,9 @@ impl DamageState {
     }
 
     /// Spread on the truck (DC-03).
-    fn spread_truck(&mut self, _d: &RulesDefs, size: f32) {
+    fn spread_truck(&mut self, d: &RulesDefs, size: f32) {
         let mut t = self.truck_parts();
-        t.spread(size, self.age());
+        t.spread_with(size, self.age(), &Self::data(d));
         self.set_truck(&t);
     }
 
@@ -197,11 +202,11 @@ impl DamageState {
     /// the trailer's `d_t` on its own, so `truck_to_trailer_dmg` reaches cargo once. Returns the cargo damage added.
     fn hit_trailer(&mut self, d: &RulesDefs, size: f32, cargo_size: f32, fragility: f32) -> f32 {
         let mut t = self.trailer_parts();
-        t.spread(size, self.trailer_age());
+        t.spread_with(size, self.trailer_age(), &Self::data(d));
         self.set_trailer(&t);
         // DC-06: default fragility 0.001; `D` is the trailer body value.
         let f = if fragility > 0.0 { fragility } else { 0.001 };
-        let cargo = wts_damage::cargo_damage_gain(&Self::data(d), f, cargo_size, t.body.value()) * d.damage.cargo_damage_ratio;
+        let cargo = wts_damage::cargo_damage_gain(&Self::data(d), f, cargo_size, t.body.value());
         self.cargo = wts_damage::add_cargo(self.cargo, cargo);
         cargo
     }
@@ -251,15 +256,15 @@ impl DamageState {
     /// `wheel_wear_steps`; stock is 1). The trailer wears with its own `g`.
     /// TODO(RUN DW-1): what raises this call and with which `n` is open (damage-effects.md 15.5 item 1); `step` calls it
     /// once per whole km crossed with `n` = the km crossed, which is a placeholder cadence, not a settled rule.
-    pub fn wear(&mut self, _d: &RulesDefs, n: u32, trailer: bool, wheel_steps: u32) {
+    pub fn wear(&mut self, d: &RulesDefs, n: u32, trailer: bool, wheel_steps: u32) {
         let g = self.age();
         let mut t = self.truck_parts();
         // Wheels take `wheel_steps` wheel steps (DC-07); cabin and chassis rates are 0.
-        t.wear(n as f32, g, wheel_steps as f32);
+        t.wear_with(n as f32, g, wheel_steps as f32, &Self::data(d));
         self.set_truck(&t);
         if trailer {
             let mut t = self.trailer_parts();
-            t.wear(n as f32, self.trailer_age());
+            t.wear_with(n as f32, self.trailer_age(), &Self::data(d));
             self.set_trailer(&t);
         }
     }
@@ -629,5 +634,29 @@ mod tests {
         let g16 = Contact { b: ContactBody { group: 16, ..Default::default() }, ..upright(10.0) };
         assert_eq!(DamageState::contact_size(&d, 0.0, &g16), 0.0);
         assert!(DamageState::trailer_contact_size(&d, &g16) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod def_source_tests {
+    use super::*;
+    use crate::defs::fixture::defs;
+
+    /// damage-complete.md section 2: ratios and wear rates come from `damage_data.sii` (RulesDefs), not constants.
+    #[test]
+    fn ratios_and_wear_follow_the_defs() {
+        let mut d = defs();
+        d.damage.truck_ratio[CHASSIS] = 0.5;
+        d.damage.truck_wear[ENGINE] = 1e-3;
+        d.damage.trailer_ratio[T_BODY] = 0.25;
+        let mut s = DamageState::default();
+        s.spread_truck(&d, 0.1);
+        assert!((s.truck[CHASSIS] - 0.05).abs() < 1e-6, "{}", s.truck[CHASSIS]);
+        let mut s = DamageState::default();
+        s.wear(&d, 10, false, 1);
+        assert!((s.truck[ENGINE] - 0.01).abs() < 1e-6, "{}", s.truck[ENGINE]);
+        let mut s = DamageState::default();
+        s.hit_trailer(&d, 0.1, 0.0, 0.0);
+        assert!((s.trailer[T_BODY] - 0.025).abs() < 1e-6, "{}", s.trailer[T_BODY]);
     }
 }

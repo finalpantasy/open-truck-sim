@@ -509,18 +509,18 @@ impl RingApi {
                 return None;
             }
             macro_rules! get {
-                ($name:literal) => {
-                    std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress(module, $name.as_ptr().cast())?)
+                ($name:literal, $ty:ty) => {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(GetProcAddress(module, $name.as_ptr().cast())?)
                 };
             }
             Some(RingApi {
-                create: get!(c"CreateIoRing"),
-                close: get!(c"CloseIoRing"),
-                build_read: get!(c"BuildIoRingReadFile"),
-                submit: get!(c"SubmitIoRing"),
-                pop: get!(c"PopIoRingCompletion"),
-                set_event: get!(c"SetIoRingCompletionEvent"),
-                query: get!(c"QueryIoRingCapabilities"),
+                create: get!(c"CreateIoRing", CreateIoRingFn),
+                close: get!(c"CloseIoRing", CloseIoRingFn),
+                build_read: get!(c"BuildIoRingReadFile", BuildReadFn),
+                submit: get!(c"SubmitIoRing", SubmitFn),
+                pop: get!(c"PopIoRingCompletion", PopFn),
+                set_event: get!(c"SetIoRingCompletionEvent", SetEventFn),
+                query: get!(c"QueryIoRingCapabilities", QueryFn),
             })
         }
     }

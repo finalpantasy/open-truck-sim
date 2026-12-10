@@ -52,7 +52,7 @@ fn main() {
     println!("|---|---|---|---|---|---|---|");
     for period_us in [0u64, 2000, 8000, 16000] {
         for chunk in [1usize, 8, 32] {
-            let frames = if period_us == 0 { 3000 } else { (3_000_000 / period_us) as usize };
+            let frames = 3_000_000u64.checked_div(period_us).map_or(3000, |n| n as usize);
             let mut wall = Vec::with_capacity(frames);
             let cpu0 = process_cpu_seconds();
             let mut next = Instant::now();
