@@ -1,6 +1,6 @@
 cameras-complete	0	0
 cameras-mirrors-complete	1	1
-coupling-complete	1	0
+coupling-complete	25	25
 damage-complete	2	2
 desktop-jobs-complete	12	2
 driving-controls-complete	6	0
@@ -14,7 +14,7 @@ roads-complete	13	3
 rules-complete	2	1
 save-format-complete	1	0
 sky-weather-complete	0	0
-sound-complete	1	1
+sound-complete	11	2
 terrain-complete	13	5
 tolls-enforcement-complete	1	1
 traffic-complete	13	4
