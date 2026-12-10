@@ -168,12 +168,11 @@ impl Cache {
         let stamp = xxh3_64(stamp_text.as_bytes());
         let file = self.file("models", name, "wtsm");
         let meta_file = file.with_extension("meta");
-        if let (Ok(b), Ok(meta)) = (std::fs::read(&file), std::fs::read_to_string(&meta_file)) {
-            if let Some(mesh) = CookedMesh::from_bytes(&b, stamp) {
+        if let (Ok(b), Ok(meta)) = (std::fs::read(&file), std::fs::read_to_string(&meta_file))
+            && let Some(mesh) = CookedMesh::from_bytes(&b, stamp) {
                 self.models_hit.fetch_add(1, Ordering::Relaxed);
                 return Ok(parse_meta(&meta, mesh));
             }
-        }
         let mut model = Model::load(vfs, pmd)?;
         if let Some(c) = clip {
             crate::posed::pose(&mut model, &wts_formats::anim::Clip::load(vfs, c)?, 0);
@@ -225,12 +224,11 @@ impl Cache {
         let stamp_text = format!("{:?}|{}", vfs.stamp(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?, self.texture_max);
         let stamp = xxh3_64(stamp_text.as_bytes());
         let file = self.file("textures", tobj, "wtst");
-        if let Ok(b) = std::fs::read(&file) {
-            if let Some(t) = CookedTexture::from_bytes(&b, stamp) {
+        if let Ok(b) = std::fs::read(&file)
+            && let Some(t) = CookedTexture::from_bytes(&b, stamp) {
                 self.textures_hit.fetch_add(1, Ordering::Relaxed);
                 return Ok(t);
             }
-        }
         let t = cook_texture(&vfs.texture(tobj, self.texture_max)?)?;
         write_atomic(&file, &t.to_bytes(stamp))?;
         self.textures_cooked.fetch_add(1, Ordering::Relaxed);

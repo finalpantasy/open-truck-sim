@@ -44,7 +44,7 @@ impl KmTable {
 }
 
 thread_local! {
-    static SCRATCH: RefCell<(Vec<(f32, f32)>, BinaryHeap<Reverse<(u32, u32)>>)> = RefCell::new((Vec::new(), BinaryHeap::new()));
+    static SCRATCH: RefCell<(Vec<(f32, f32)>, BinaryHeap<Reverse<(u32, u32)>>)> = const { RefCell::new((Vec::new(), BinaryHeap::new())) };
 }
 
 /// Scaled metres (the sum of D = tc x L) along the cheapest route by `cost` (per edge: the search cost

@@ -470,7 +470,9 @@ fn read_cities(vfs: &Vfs) -> Vec<City> {
     let jobs = wts_jobs::Jobs::new(4);
     let Ok(areas) = wts_nav::build::cities(vfs, &jobs, "") else { return Vec::new() };
     // `/def/city.sii` and every `/def/city.<dlc>.sii` (each includes one file per city).
-    let names: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city").into_iter().filter_map(|(token, u)| Some((token, u.get("city_name")?.to_string()))).collect();
+    // Localized name via the locale table, plain `city_name` as fallback (crate::city_names).
+    let locale = super::screen::Locale::load(vfs);
+    let names: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city").into_iter().map(|(token, u)| (token, crate::city_names::CityNames::from_unit(&u).display(&locale))).filter(|(_, n)| !n.is_empty()).collect();
     if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") {
         println!("ots ui: {} city names, {} city areas", names.len(), areas.len());
     }

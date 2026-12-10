@@ -417,7 +417,7 @@ impl Tex {
         self.mips[..levels].iter().sum()
     }
     fn aspect(&self) -> usize {
-        ((f64::from(self.w.max(1)) / f64::from(self.h.max(1))).log2().round() as i32).clamp(-4, 4) as usize + 4 - 0
+        ((f64::from(self.w.max(1)) / f64::from(self.h.max(1))).log2().round() as i32).clamp(-4, 4) as usize + 4
     }
 }
 
