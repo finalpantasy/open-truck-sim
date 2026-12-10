@@ -28,6 +28,7 @@ use wts_input::Controls;
 use crate::collision::CollisionView;
 use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
 use crate::drivetrain_ctl;
+use crate::air_brake;
 use crate::mass;
 use crate::drivetrain_engine::{self, Kind as EngineKind};
 use crate::drivetrain_search::{self, SearchIn};
@@ -210,6 +211,8 @@ pub struct Tuning {
     pub cabin_suspension_stiffness: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
+    /// Nominal air pressure of the chassis (`brake-torque` 9.5); 0 (the default) leaves the air model off. `TruckSpec` does not carry it yet.
+    pub air_nominal: f32,
 }
 
 impl Default for Tuning {
@@ -255,6 +258,7 @@ impl Default for Tuning {
             anti_slip: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
+            air_nominal: 0.0,
         }
     }
 }
@@ -448,6 +452,8 @@ pub struct Truck {
     /// Fifth-wheel point, chassis frame (8.3).
     fifth_wheel: Vec3,
     trailer: Option<Trailer>,
+    /// Brake air pressure (`brake-torque` 9.5).
+    air: air_brake::AirState,
     /// Differential lock (4.5).
     diff_lock: bool,
     // Anti-slip (5.7): smoothed brake request per wheel, what is left after
@@ -700,6 +706,7 @@ impl Truck {
             // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
             fifth_wheel: Vec3::new(0.0, spec.fifth_wheel[1], spec.fifth_wheel[2]),
             trailer: None,
+            air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
             slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
@@ -1381,6 +1388,29 @@ impl Truck {
     /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
         let _zone = tick_zone();
+        let mut input = input;
+        // Air pressure, once a tick and before the trailer (`brake-torque` 9.5; `brakes-shifts-coupling` 1.4): at or under 0.24
+        // the parking brake applies by itself. Off while the chassis nominal pressure is 0.
+        if self.tuning.air_nominal > 0.0 {
+            let running = self.engine_running();
+            air_brake::step(&mut self.air, &air_brake::AirInput {
+                nominal: self.tuning.air_nominal,
+                engine_running: running,
+                electric: self.spec.engine.electric,
+                engine_w: self.engine_omega,
+                engine_damage: 0.0,
+                leak_damage: 0.0,
+                service: self.brake_now.clamp(0.0, 1.0),
+                manual_trailer: 0.0,
+                trailer_state: if self.trailer.is_some() { 5 } else { 0 },
+                dt: DT,
+                time_factor: 1.0,
+                parking_level: if input.parking_brake { 1.0 } else { 0.0 },
+            });
+            if self.air.p <= air_brake::LOW_PRESSURE_PARK_APPLY {
+                input.parking_brake = true;
+            }
+        }
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);
@@ -1458,6 +1488,11 @@ impl Truck {
             self.substep(&input, view, &ground);
         }
         self.lock_fifth_wheel();
+        // Truck-trailer body collision switch (`item-collision-and-curves` 1.3), through `Trailer::update_articulation`.
+        let truck_rot = self.rot;
+        if let Some(tr) = self.trailer.as_mut() {
+            tr.update_articulation(truck_rot);
+        }
 
         // Brake temperature (5.6; behavior spec `brake-torque` 3.1): one explicit step a frame,
         // here a tick. Chassis speed times the brake level before the ABS gates, at the data
@@ -1618,8 +1653,8 @@ impl Truck {
         }
         // Electric engines brake too (3.8) but the helper value `X` is not read (open item: electric engine-brake helper): stubbed at 0, so no electric engine brake as before.
         let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
-        // TODO(q-brakes, BT-8): brake_torque::diesel_engine_brake adds the cold boost (3.4, not modeled: 0) and
-        // brake_torque::electric_engine_brake the electric path (motor torque `T_e` is open); the clutch rule is already here.
+        // `brake-torque` BT-8: 0 when the clutch pedal is above 0 (p > 0 here). Gaps: the cold boost needs an engine temperature the truck lacks (0 now), and
+        // the electric helper `T_e` is open (9.3). Fade is unclamped, K_b is max(0, intensity) and the ambient floor is in the tick: already in.
         let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_level, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
