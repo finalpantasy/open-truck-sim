@@ -95,6 +95,8 @@ check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate
 out=$(sg plain ""); rc=$?
 check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
 check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
+check "spec: a partial: reason lands over an INCOMPLETE Spec: line and names it" 'sg says-open "partial: open.md R1 R2" >/dev/null && [ "$SPEC_NOTE" = "no-spec: partial: open.md R1 R2 (specs named: open.md)" ]'
+check "spec: a batch: reason lands over Spec: lines" 'sg says-open "batch: a b c" >/dev/null'
 check "spec: a missing file is refused" '! sg plain "" nope.md >/dev/null'
 printf 'Status: COMPLETE\n' > "$T/outside.md"
 check "spec: a file outside the spec folder is refused" '! sg plain "" ../outside.md >/dev/null'
