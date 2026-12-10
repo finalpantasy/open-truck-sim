@@ -97,8 +97,7 @@ fn delta(item: &Item, l: &Pos) -> [f32; 3] {
 }
 
 /// MS-6: ambient weight A and reverb weight R of one item for the listener `l`.
-/// Point distance is the 3D squared compare against M squared, inclusive (the spec says "distance"; the oracle
-/// rows keep the listener at the item's height, so both readings agree there).
+/// Point distance is the 3D squared compare against M squared, inclusive (MS-12).
 pub fn weights(item: &Item, l: &Pos) -> (f32, f32) {
     let [dx, dy, dz] = delta(item, l);
     let m = item.max_dist;
@@ -298,7 +297,7 @@ pub fn clamp_reverb(p: ReverbParams) -> ReverbParams {
 /// MS-10: the one-shot layer's timer and count rule.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OneShotLayer {
-    /// Starts at 0 (`[inferred]`: the initial value is not stated); falls by dt while >= 0.
+    /// Starts at 0 with the system (MS-13), set to 1.0 when a one-shot starts, falls by dt while >= 0; never random.
     pub timer: f32,
 }
 
@@ -854,6 +853,26 @@ mod tests {
         // Clamps.
         let c = clamp_reverb([5.0, 400.0, -1.0, 5.0, 500.0, 0.0, 0.0, 5000.0, -50.0, 99999.0, 0.0, 30.0, -99.0]);
         assert_eq!(c, [100.0, 300.0, 0.0, 20.0, 100.0, 0.0, 0.0, 1000.0, -36.0, 20000.0, 0.0, 20.0, -80.0]);
+    }
+
+    // MS-12: point distance is 3D, inclusive at M.
+    #[test]
+    fn ms12_point_distance_is_3d() {
+        let mut p = item(Kind::Point, [0.0, 0.0], 5.0, 0.0, 2);
+        p.reverb = Some(ReverbRef { id: 7, ceiling: false });
+        assert_eq!(weights(&p, &at(3.0, 0.0, 4.0)).1, 0.3); // 5 m, flat, inclusive
+        assert_eq!(weights(&p, &at(4.0, 4.0, 0.0)).1, 0.0); // 4 m across and 4 m up: 5.66 m
+        assert_eq!(weights(&p, &at(0.0, 3.0, 4.0)).1, 0.3); // 3 m up and 4 m across: exactly M
+    }
+
+    // MS-13: the one-shot timer starts at 0, no random phase; the first start is the second update.
+    #[test]
+    fn ms13_one_shot_timer_starts_at_zero() {
+        let mut l = OneShotLayer::default();
+        assert_eq!(l.timer, 0.0);
+        assert!(!l.update(0.016, true, 4, 0));
+        assert!(l.timer < 0.0);
+        assert!(l.update(0.016, true, 4, 0));
     }
 
     #[test]
