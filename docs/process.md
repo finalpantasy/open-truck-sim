@@ -784,3 +784,4 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 12-10 night: a checker set RW_GAME_HOME from $PWD and its key presses reached another lane's game; homes must be absolute paths, checked with game state before the first press.
 - 2026-12-10: cold test builds kept hitting the 580 s queue limit (cabtoys 9x, drivetrain 10x). Fix: CARGO_PROFILE_TEST_LTO=false, CARGO_PROFILE_{TEST,DEV}_CODEGEN_UNITS=16, CARGO_INCREMENTAL=1, RUSTC_WRAPPER= (sccache refuses incremental); q-assists tests then ran in minutes.
 - 12-10: a worker reported LANDED with another branch's hash (800655f6 was replay-diverge, not blk-takejob) because workers shared one scratchpad log name. Fix: land-self output goes to a log named after the branch; verify a landing with `git branch --merged main` before writing DONE.
+- 2026-12-10: sector cache dropped per-vertex extras (to_bytes/from_bytes Baked arm); fixed, BUILDER_VERSION 100->101, round-trip test now covers extras.
