@@ -63,6 +63,7 @@ mod diag; // session log and panic report (docs/diagnostics.md)
 mod fly;
 mod gputimes;
 mod hud;
+mod profile_truck; // first job truck from the profile brand (economy-complete B08)
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod first_gate;
 mod jobs_popup;

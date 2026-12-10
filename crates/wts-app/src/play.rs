@@ -1182,8 +1182,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => truck_name,
     };
     // first job hook (first_gate.rs, row 33): a profile whose save has no truck of its own drives its brand: the truck folder of
-    // `truck_desktop/<brand>.sii` and that file as the preset, not a string swap of the brand.
-    let truck_name = match crate::save::take_brand_fallback().and_then(|b| crate::career_hook::desktop_truck(&vfs, &b)) {
+    // `truck_desktop/<brand>.sii` and that file as the preset, not a string swap of the brand. Profile truck hook (profile_truck.rs, B08): else the brand of a --profile with no save.
+    let truck_name = match crate::save::take_brand_fallback().or_else(|| crate::profile_truck::brand(save_hook.stock.as_ref().map(|s| s.0.as_path()), truck_arg_given, save_hook.loaded.is_some())).and_then(|b| crate::career_hook::desktop_truck(&vfs, &b)) {
         Some((_, _)) if truck_arg_given => truck_name,
         Some((truck, file)) => {
             if teaser.preset.is_none() {
