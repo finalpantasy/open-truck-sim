@@ -17,6 +17,7 @@ pub mod option_files;
 pub mod options;
 pub mod game;
 pub mod profile;
+pub mod rules;
 pub mod text;
 
 pub use container::{decode, Encoding, Error};
