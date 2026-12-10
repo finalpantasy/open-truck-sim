@@ -13691,6 +13691,8 @@ dependencies = [
  "aes",
  "cbc",
  "flate2",
+ "getrandom 0.3.4",
+ "sha1",
  "thiserror 2.0.21",
 ]
 

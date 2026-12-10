@@ -136,7 +136,7 @@ pub fn mesh_pack_with(blob: &[u8], mask: u32) -> Option<Vec<u8>> {
 /// Rebuilds the flat blob from a [`mesh_pack`] stream. `out` is the whole
 /// blob (its length comes from the index) and must be 4-byte aligned.
 pub fn mesh_unpack(stream: &[u8], out: &mut [u8]) -> Result<()> {
-    ensure!(stream.len() >= PREFIX + size_of::<MeshHeader>() && out.as_ptr() as usize % 4 == 0, "mesh stream cut short or output not aligned");
+    ensure!(stream.len() >= PREFIX + size_of::<MeshHeader>() && (out.as_ptr() as usize).is_multiple_of(4), "mesh stream cut short or output not aligned");
     let u = |at: usize| u32::from_le_bytes([stream[at], stream[at + 1], stream[at + 2], stream[at + 3]]) as usize;
     let lens = [u(0), u(4), u(8)];
     let mask = u(12);

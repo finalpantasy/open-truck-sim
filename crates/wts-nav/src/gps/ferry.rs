@@ -32,7 +32,7 @@ pub(crate) fn add(edges: &mut Vec<GEdge>, nodes: &[GNode], ferries: &[GItem], fi
             let n = &nodes[x as usize];
             let l = chord(g, x);
             let tc = port_tc;
-            let c = cost::land_ferry(p, l, tc);
+            let c = cost::land_ferry(p, 0, l, tc, tc);
             let dist = tc * l;
             // 2.6 (pass 11): ferry -> land enters the state that leaves away from the port prefab (backward when
             // the port prefab is the node's forward item, else forward); land -> ferry leaves from the state that
@@ -51,7 +51,7 @@ pub(crate) fn add(edges: &mut Vec<GEdge>, nodes: &[GNode], ferries: &[GItem], fi
             let Some(&j) = port_of.get(&conn.to) else { continue };
             let h = ferries[j].node0;
             let l = chord(g, h);
-            let mut e = blank(g * 2 + FWD, h * 2 + FWD, item, ekind::FERRY, l, cost::ferry(p, l, conn.minutes));
+            let mut e = blank(g * 2 + FWD, h * 2 + FWD, item, ekind::FERRY, l, cost::ferry(p, 0, l, conn.minutes));
             e.s = conn.km * 1000.0;
             e.dist = f64::from(conn.km) * 1000.0;
             e.time = f64::from(conn.minutes) * 60.0;

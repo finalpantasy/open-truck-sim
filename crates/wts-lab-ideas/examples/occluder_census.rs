@@ -734,7 +734,7 @@ fn main() -> Result<()> {
     let top20: Vec<usize> = ranked(2).into_iter().take(20).collect();
     let table = |title: &str, list: &[usize], k: usize| {
         println!("\n{title}");
-        println!("{:>3} {:>7} {:>8} {:>8} {:>8} {:>7}  {}", "#", "copies", "wide m", "deep m", "tall m", "solid %", "model");
+        println!("{:>3} {:>7} {:>8} {:>8} {:>8} {:>7}  model", "#", "copies", "wide m", "deep m", "tall m", "solid %");
         for (i, &m) in list.iter().enumerate() {
             let n = f64::from(copies[m][0]);
             println!("{:>3} {:>7} {:>8.1} {:>8.1} {:>8.1} {:>7.0}  {}", i + 1, copies[m][k], sums[m][0] / n, sums[m][1] / n, sums[m][2] / n, 100.0 * sums[m][3] / n, intern.model_names[m]);
@@ -884,7 +884,7 @@ fn main() -> Result<()> {
                         // Stretch state: seen past terrain, sets hiding it at every spot (with
                         // and without terrain's help), and the first box that hid it.
                         let (mut seg, mut seen_terr, mut comb, mut strict, mut who) = (u32::MAX, false, 0xffu8, 0xffu8, [u32::MAX; 2]);
-                        let mut close = |v: &mut Vis, seg: u32, seen_terr: bool, comb: u8, strict: u8, who: [u32; 2]| {
+                        let close = |v: &mut Vis, seg: u32, seen_terr: bool, comb: u8, strict: u8, who: [u32; 2]| {
                             let s = seg as usize;
                             v.seg_in[s] += 1;
                             if !seen_terr {

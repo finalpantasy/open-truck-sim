@@ -966,7 +966,7 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
                 let psi_want = v_tail.atan2(look).clamp(-PSI_MAX, PSI_MAX);
                 let phi_want = (phi_plan + (-2.0 * (psi_want - nose)).clamp(-PHI_MAX, PHI_MAX)).clamp(-hitch_max, hitch_max);
                 let delta = (steer_plan + 1.6 * (phi - phi_want)).clamp(-rig.max_steer, rig.max_steer);
-                if s.tick % 30 == 0 && std::env::var_os("OTS_RIG_TRACE").is_some() {
+                if s.tick.is_multiple_of(30) && std::env::var_os("OTS_RIG_TRACE").is_some() {
                     println!(
                         "rig trace: {near}/{end} axles {:.2} m off, tail {:+.2} m right of its line, {:.0} m to go; nose {:+.1}, hitch {:+.1} wanted {:+.1} planned {:+.1}; plan steers {:+.1}; wheel {:+.1} asked {:+.1} degrees; {:.2} m/s",
                         dist(pts[near].q),
@@ -1422,7 +1422,7 @@ impl Job {
                     self.tail_wait += 1;
                     return Some(stand);
                 }
-                let grid = self.leave_grid.get_or_insert_with(|| None);
+                let grid = self.leave_grid.get_or_insert(None);
                 if let Some(g) = grid.as_ref() {
                     let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
                     let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer), turn: self.trailer_turn_m };
@@ -1500,11 +1500,10 @@ impl Job {
                             self.leave_back = Some(LeaveBack { from: me, f, back, presses: 0, wait: 0.0, backed: false });
                         }
                         self.leave_turn = Some(plan.map(|(_, d, right, sw, end)| (me, f, d, right, sw, end.1.then_some(end.0))));
-                        if behind && plan.is_none() {
-                            if self.rig_plans < RIG_PLANS {
+                        if behind && plan.is_none()
+                            && self.rig_plans < RIG_PLANS {
                                 (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
                             }
-                        }
                     }
                     // Standing against something with the throttle open: straight back a few metres, then the way
                     // out is planned again from where the rig stands.
@@ -1628,11 +1627,10 @@ impl Job {
                             (false, None) => "not open, and no point on the lane's axis before it is either".to_string(),
                         });
                         println!("job: the lane starts at {:.1}, {:.1} along {:.2}, {:.2}; the truck is at {:.1}, {:.1} facing {:.2}, {:.2}, its trailer's tail at {:.1}, {:.1}", a[0], a[1], dx, dz, me[0], me[1], f[0], f[1], self.tail[0], self.tail[1]);
-                        if !open && stage.is_none() {
-                            if self.rig_plans < RIG_PLANS {
+                        if !open && stage.is_none()
+                            && self.rig_plans < RIG_PLANS {
                                 (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
                             }
-                        }
                         self.leave_stage = Some(stage);
                         if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                             println!("{}", g.text([a[0], a[1]], 36.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0]), ("Stage", stage.unwrap_or(me))]));
@@ -1682,11 +1680,10 @@ impl Job {
                             // grid of the way out), and only as far out as the truck's way stays clear: at
                             // American Lines (1:1) a full swing put the truck's side on a bollard outside the turn.
                             let behind = line.at((self.tracker.along - 2.0).max(0.0)).unwrap_or(me);
-                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M) {
-                                if let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
+                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M)
+                                && let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
                                     return Some(pursue(target, WIDE_SPEED));
                                 }
-                            }
                         }
                     }
                 }
@@ -1723,12 +1720,11 @@ impl Job {
                     self.leg = match self.aim {
                         Some(spot) => {
                             let grid = self.yard_grid.take().flatten();
-                            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
-                                if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
+                            if std::env::var_os("OTS_JOB_DEBUG").is_some()
+                                && let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
                                     println!("{}", g.text([spot.position[0], spot.position[2]], 40.0, &[("Truck", [s.position[0], s.position[2]]), ("tail", self.tail), ("Place", [spot.position[0], spot.position[2]]), ("axis", [spot.position[0] + ax[0] * 10.0, spot.position[2] + ax[1] * 10.0])]));
                                 }
-                            }
                             self.back_grid = grid.clone();
                             self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
@@ -1798,11 +1794,10 @@ impl Job {
                     if l.contains("-> Recover") {
                         self.recovers += 1;
                     }
-                    if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
-                        if let Some(map) = b.trace_map() {
+                    if (l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall"))
+                        && let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
-                    }
                 }
                 // The yard driver goes round the same recovery (American Lines, 9:1: blocked 48.8 m out every
                 // time), or stands against something: a way with the trailer from where the rig stands.

@@ -1,6 +1,6 @@
 //! SII text (`SiiNunit`). Emission rules match game-written text saves (`g_save_format 2`):
 //! CRLF lines, `kind : id {`, one-space-indented `key: value`, arrays as `key: N` plus
-//! `key[i]: v`, integral floats as integers and the rest as `&` + IEEE-754 hex, placements as
+//! `key[i]: v`, whole floats as C `%g` (R3) and the rest as `&` + IEEE-754 hex, placements as
 //! `(x, y, z) (w; x, y, z)` with absolute f32 coordinates.
 //!
 //! [`TextDoc`] keeps every line of a text file so edits touch only the lines they change.
@@ -9,14 +9,51 @@ use std::fmt::Write;
 
 use crate::bsii::{self, Document, Id, Value};
 
-/// Float as the game writes it in text.
+/// Float as the game writes it in text: whole values strictly within ±8000001 as C `%g`
+/// (6 significant digits), everything else as `&` + IEEE-754 hex (save-format R3).
 pub fn float_text(bits: u32) -> String {
     let v = f32::from_bits(bits);
-    if v.is_finite() && v == v.trunc() && v.abs() < 1e7 && !(v == 0.0 && v.is_sign_negative()) {
-        format!("{}", v as i64)
+    if v == v.floor() && v > -8000001.0 && v < 8000001.0 {
+        c_g6(v as f64)
     } else {
         format!("&{bits:08x}")
     }
+}
+
+/// C `printf("%g")` of a whole-valued `f64` with |v| < 2^63 (6 significant digits,
+/// ties round up (half away from zero, as the game's writer does, ocv-save-flt), exponent of at least two digits).
+fn c_g6(v: f64) -> String {
+    let neg = v.is_sign_negative();
+    let n = v.abs() as u64;
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    let digits = n.to_string();
+    if digits.len() <= 6 {
+        out.push_str(&digits);
+        return out;
+    }
+    let mut exp = digits.len() - 1;
+    let (head, rest) = digits.split_at(6);
+    let mut m: u32 = head.parse().unwrap();
+    let r = rest.as_bytes();
+    if r[0] >= b'5' {
+        m += 1;
+        if m == 1_000_000 {
+            m = 100_000;
+            exp += 1;
+        }
+    }
+    let ms = m.to_string();
+    let ms = ms.trim_end_matches('0');
+    out.push_str(&ms[..1]);
+    if ms.len() > 1 {
+        out.push('.');
+        out.push_str(&ms[1..]);
+    }
+    let _ = write!(out, "e+{exp:02}");
+    out
 }
 
 pub fn quote_str(s: &str) -> String {
@@ -26,7 +63,12 @@ pub fn quote_str(s: &str) -> String {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if c.is_ascii() => o.push(c),
+            '\r' => o.push_str("\\r"),
+            '\n' => o.push_str("\\n"),
+            c if (' '..='~').contains(&c) => o.push(c),
+            c if c.is_ascii() => {
+                let _ = write!(o, "\\x{:02x}", c as u8);
+            }
             // Game-written text escapes every non-ASCII UTF-8 byte as \xNN.
             c => {
                 let mut b = [0u8; 4];
@@ -190,11 +232,10 @@ impl TextDoc {
                 } else if let Some((k, v)) = t.split_once(':') {
                     u.attrs.push((i, k.trim().to_string(), v.trim().to_string()));
                 }
-            } else if let Some(h) = t.strip_suffix('{') {
-                if let Some((k, id)) = h.split_once(" : ") {
+            } else if let Some(h) = t.strip_suffix('{')
+                && let Some((k, id)) = h.split_once(" : ") {
                     cur = Some(TextUnit { kind: k.trim().into(), id: id.trim().into(), line: i, attrs: vec![] });
                 }
-            }
         }
         TextDoc { lines, units }
     }
@@ -235,13 +276,52 @@ impl TextUnit {
     }
 }
 
-/// Parses a text float: integer, decimal, or `&hex`.
+/// Parses a text float the way the game reads it (save-format 13.4): `&hex` (C `strtoul`
+/// base 16, clamped to 32 bits), `$hex` (same, bytes swapped), otherwise `strtod` rounded
+/// to f32 with one optional trailing `f`. An empty string reads as 0.
 pub fn parse_float(s: &str) -> Option<f32> {
-    let s = s.trim();
-    if let Some(h) = s.strip_prefix('&') {
-        return u32::from_str_radix(h, 16).ok().map(f32::from_bits);
+    let s = s.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    if s.is_empty() {
+        return Some(0.0);
     }
-    s.parse().ok()
+    let hex_bits = |h: &str| -> Option<u32> {
+        let (neg, h) = match h.as_bytes().first() {
+            Some(b'-') => (true, &h[1..]),
+            Some(b'+') => (false, &h[1..]),
+            _ => (false, h),
+        };
+        let h = h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")).unwrap_or(h);
+        if !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut v: u64 = 0;
+        for c in h.bytes() {
+            v = (v * 16 + (c as char).to_digit(16).unwrap() as u64).min(u32::MAX as u64);
+        }
+        let v = v as u32;
+        Some(if neg { v.wrapping_neg() } else { v })
+    };
+    if let Some(h) = s.strip_prefix('&') {
+        return hex_bits(h).map(f32::from_bits);
+    }
+    if let Some(h) = s.strip_prefix('$') {
+        return hex_bits(h).map(|b| f32::from_bits(b.swap_bytes()));
+    }
+    let strtod = |t: &str| -> Option<f32> {
+        let (neg, u) = match t.as_bytes().first() {
+            Some(b'-') => (true, &t[1..]),
+            Some(b'+') => (false, &t[1..]),
+            _ => (false, t),
+        };
+        if let Some(h) = u.strip_prefix("0x").or_else(|| u.strip_prefix("0X")) {
+            if !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()) {
+                let v = u64::from_str_radix(h, 16).ok()? as f64;
+                return Some(if neg { -v } else { v } as f32);
+            }
+        }
+        t.parse::<f64>().ok().map(|d| d as f32)
+    };
+    strtod(s).or_else(|| s.strip_suffix('f').and_then(|t| if t.is_empty() { Some(0.0) } else { strtod(t) }))
 }
 
 /// Text of an [`Id`] back to the binary form.

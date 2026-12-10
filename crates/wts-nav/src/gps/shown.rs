@@ -10,7 +10,7 @@ pub const NO_PROVIDER_SPEED: f64 = 17.2;
 pub const MILES_PER_KM: f64 = 0.621_371;
 /// Yards per metre on the map panel below one mile (8.3).
 pub const YARDS_PER_M: f64 = 1.093_613_3;
-/// The panel shows yards (miles) or metres (km) below these many metres (8.3).
+/// The panel shows yards (miles) or metres (km) while the floored metres are at most these (8.3, oracle gps-paneldist).
 pub const PANEL_MILE_M: f64 = 1609.0;
 pub const PANEL_KM_M: f64 = 999.0;
 /// Per-frame match window: entries looked at ahead of and behind the last match (7.3).
@@ -168,14 +168,14 @@ pub enum PanelUnit {
     Metres,
 }
 
-/// The map panel's distance: metres floored, then truncated in the unit; below one mile yards (trunc(m x
-/// 1.0936133)), below 999 m metres in km units (8.3).
+/// The map panel's distance: metres floored, then truncated in the unit; up to 1,609 m yards (trunc(m x
+/// 1.0936133)), up to 999 m metres in km units (8.3).
 pub fn panel_distance(metres: f64, miles: bool) -> (u64, PanelUnit) {
     let m = metres.max(0.0).floor();
     match miles {
-        true if m < PANEL_MILE_M => ((m * YARDS_PER_M) as u64, PanelUnit::Yards),
+        true if m <= PANEL_MILE_M => ((m * YARDS_PER_M) as u64, PanelUnit::Yards),
         true => ((m * 0.001 * MILES_PER_KM) as u64, PanelUnit::Miles),
-        false if m < PANEL_KM_M => (m as u64, PanelUnit::Metres),
+        false if m <= PANEL_KM_M => (m as u64, PanelUnit::Metres),
         false => ((m * 0.001) as u64, PanelUnit::Km),
     }
 }
@@ -354,7 +354,10 @@ mod tests {
         assert_eq!(panel_distance(335_702.4, true), (208, PanelUnit::Miles));
         // 11.3: 256.21 m -> floor 256 x 1.0936133 = 279.97 -> 279 yd.
         assert_eq!(panel_distance(256.21, true), (279, PanelUnit::Yards));
-        assert_eq!(panel_distance(1609.0, true).1, PanelUnit::Miles);
+        assert_eq!(panel_distance(1609.9, true), (1759, PanelUnit::Yards), "cut-off on whole metres, oracle gps-paneldist");
+        assert_eq!(panel_distance(1610.0, true), (1, PanelUnit::Miles));
+        assert_eq!(panel_distance(999.9, false), (999, PanelUnit::Metres));
+        assert_eq!(panel_distance(1000.0, false), (1, PanelUnit::Km));
         assert_eq!(panel_distance(998.9, false), (998, PanelUnit::Metres));
         assert_eq!(panel_distance(1500.0, false), (1, PanelUnit::Km));
     }
