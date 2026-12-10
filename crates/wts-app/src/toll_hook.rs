@@ -8,7 +8,7 @@
 use wts_rules::tollgate::{GateType, HookupClass, RouteRecord, TriggerDef};
 use wts_rules::tolls::{Activation, DistanceToll, Gate, JobContext, MapAction, Payment, pay_step, MAP_SCALE};
 
-pub const HELP: &str = "  --toll-gate X,Y,Z,KIND,TOLL (or here,KIND,TOLL)  toll hook: a test tollgate at a world point (KIND one_time|start|end|oversize); activates by itself in range\n";
+pub const HELP: &str = "  --toll-world  toll hook: the map's own toll sites (Trigger items), read around the truck\n  --toll-gate X,Y,Z,KIND,TOLL (or here,KIND,TOLL)  toll hook: a test tollgate at a world point (KIND one_time|start|end|oversize); activates by itself in range\n";
 
 /// Radius of a test gate's circle, metres, and its speed window in km/h before conversion. Test data, not stock.
 const RADIUS: f32 = 10.0;
@@ -22,6 +22,8 @@ struct Placed {
     entered: bool,
     /// Already activated during this stay in the circle.
     fired: bool,
+    /// A map toll site (wts-world tollgate.rs): its polygon is the volume instead of the circle.
+    site: Option<wts_world::tollgate::Site>,
 }
 
 pub struct TollHook {
@@ -30,6 +32,8 @@ pub struct TollHook {
     start_pos: Option<[f64; 3]>,
     pub balance: i64,
     pub paid: Vec<i32>,
+    /// `--toll-world`: the map's own toll sites, read around the truck (stand-ins listed in wts-world tollgate.rs).
+    finder: Option<wts_world::tollgate::Finder>,
 }
 
 /// Takes every `--toll-gate` out of `args`.
@@ -46,7 +50,9 @@ pub fn from_args(args: &mut Vec<String>) -> Option<TollHook> {
             }
         }
     }
-    (!gates.is_empty()).then(|| TollHook { gates, toll: DistanceToll::default(), start_pos: None, balance: 0, paid: Vec::new() })
+    let world = args.iter().position(|a| a == "--toll-world").map(|i| args.remove(i)).is_some();
+    let finder = world.then(|| wts_world::tollgate::Finder::new(std::env::var("WTS_GAME").unwrap_or_else(|_| crate::DEFAULT_GAME.into()).into(), "usa"));
+    (!gates.is_empty() || world).then(|| TollHook { gates, toll: DistanceToll::default(), start_pos: None, balance: 0, paid: Vec::new(), finder })
 }
 
 fn parse(v: &str, node: u64) -> Option<Placed> {
@@ -69,7 +75,19 @@ fn parse(v: &str, node: u64) -> Option<Placed> {
     let mut def = TriggerDef::defaults(HookupClass::Tollgate);
     (def.distance, def.length, def.width, def.max_speed, def.one_way) = (RADIUS, 0.0, 0.0, MAX_KMH, false);
     def.validate().then_some(())?;
-    Some(Placed { pos, def, gate, node, entered: false, fired: false })
+    Some(Placed { pos, def, gate, node, entered: false, fired: false, site: None })
+}
+
+/// A gate for a map toll site: type and toll from the item (T3), speed window open (stand-in, RUN TG-R1).
+fn place_site(s: wts_world::tollgate::Site, node: u64) -> Placed {
+    use wts_world::tollgate::Kind;
+    let mut gate = Gate::default();
+    gate.override_with(match s.kind { Kind::OneTime => MapAction::OneTime(s.toll), Kind::Start => MapAction::Start(s.toll), Kind::End => MapAction::End(s.toll) });
+    let mut def = TriggerDef::defaults(HookupClass::Tollgate);
+    (def.distance, def.length, def.width, def.max_speed, def.one_way) = (RADIUS, 0.0, 0.0, MAX_KMH, false);
+    let n = s.corners.len() as f64;
+    let pos = [s.corners.iter().map(|c| c[0]).sum::<f64>() / n, 0.0, s.corners.iter().map(|c| c[1]).sum::<f64>() / n];
+    Placed { pos, def, gate, node, entered: false, fired: false, site: Some(s) }
 }
 
 impl TollHook {
@@ -77,11 +95,21 @@ impl TollHook {
     pub fn frame(&mut self, truck: [f64; 3], speed: f32) -> Vec<String> {
         let mut out = Vec::new();
         for g in self.gates.iter_mut().filter(|g| g.pos[0].is_nan()) { g.pos = truck; }
+        if let Some(f) = self.finder.as_mut() { // map toll sites; a bobtail truck (no trailer count here), so only class-0 sites stand
+            let new = f.poll(truck[0], truck[2]);
+            for s in new.into_iter().filter(|s| s.passes(0)) {
+                if !self.gates.iter().any(|g| g.site.as_ref().is_some_and(|o| o.uid == s.uid)) {
+                    let g = place_site(s, self.gates.len() as u64);
+                    self.gates.push(g);
+                }
+            }
+        }
         for i in 0..self.gates.len() {
             let g = &mut self.gates[i];
             let rel = [(truck[0] - g.pos[0]) as f32, (truck[1] - g.pos[1]) as f32, (truck[2] - g.pos[2]) as f32];
+            if let Some(s) = &g.site { g.entered = s.contains(truck[0], truck[2]); } else {
             let Some(d2) = g.def.distance_sq([0.0; 3], [0.0, 0.0, 0.0, 1.0], &[rel]) else { continue };
-            g.entered = g.def.circle_latch(g.entered, d2);
+            g.entered = g.def.circle_latch(g.entered, d2); }
             if !g.entered {
                 g.fired = false;
                 continue;

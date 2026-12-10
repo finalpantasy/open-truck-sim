@@ -1445,6 +1445,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         cfg,
         index,
         tracked: std::collections::HashMap::with_capacity(1024),
+        cover_radii: None,
+        cover_waiting: usize::MAX,
         generation: 0,
         prepared: head.as_ref().map_or_else(|| Handoff::new(256), |h| h.prepared.clone()),
         early: head.clone(), // loading hook 4 of 5
@@ -2096,7 +2098,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if let Some(o) = hud.overlay() {
             crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)
-            let streamed = crate::career_hook::active() && f.not_drawn(cam_pos) == 0;
+            let streamed = crate::career_hook::active() && if crate::career_hook::loading() { f.square_pending(cam_pos, 4000.0, true) == 0 } else { f.square_pending(cam_pos, 0.0, false); f.not_drawn(cam_pos) == 0 }; // R29a: the Loading cover waits for the 4000 m square
             crate::career_hook::frame(&vfs, o, &mut f.renderer, presenter.extent(), streamed); // career hook (career_hook.rs)
             if crate::controls::paused() && pause_menu.is_none() {
                 pause_menu = crate::ui::menu_pause::Pause::new(&vfs, o, &mut f.renderer).ok(); // stock pause menu hook (ui/menu_pause.rs)
