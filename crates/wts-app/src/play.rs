@@ -1450,6 +1450,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        late_tally: Vec::with_capacity(256),
         stages: std::collections::HashMap::with_capacity(1024),
         paced: false,
         driving: false,
@@ -2131,9 +2132,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
         }
-        if crate::desktop_wait::armed() {
-            crate::desktop_wait::report(f.not_drawn(cam_pos)); // desktop-wait hook: the desktop closes when none are missing
-        }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
@@ -2146,6 +2144,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let span = if last_check.is_nan() { dt } else { time_s - last_check };
             last_check = time_s;
             if late {
+                f.tally_late(time_s, span); // late summary (fly.rs)
                 *(if stalled { &mut late_stalled_s } else { &mut late_s }) += span;
                 if late_frames + late_stalled <= 16 {
                     println!("late frame at {time_s:.2} s ({:.0} ms after the frame before, {:.0} mph{}):{}", dt * 1e3, last.speed * 2.237, if stalled { ", within 16 s of a frame over 250 ms" } else { "" }, f.late_detail(cam_pos));
@@ -2339,6 +2338,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("materials not in the store, by name: {}", names.iter().map(String::as_str).collect::<Vec<_>>().join(", "));
         }
     }
+    println!("{}", f.late_summary()); // every late sector, not only the first 16 lines
     println!("{}", f.head_start_line()); // stream2: how far ahead of need the sectors were drawn
     collide.summary(); // collision hook
     println!("stream, worst on the main thread since launch (start-up included): streamer update {:.3} ms, sectors in and out {:.3} ms, finished chunks {:.3} ms, plant ring {:.3} ms", f.stream_worst[0], f.stream_worst[1], f.stream_worst[2], f.stream_worst[3]);
