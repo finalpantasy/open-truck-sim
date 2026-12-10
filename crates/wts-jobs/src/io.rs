@@ -586,6 +586,7 @@ impl Io {
 
     /// Reads `len` bytes at `offset` into `buf`, then runs `f` with the
     /// result as a job named `name` in class `class`.
+    #[allow(clippy::too_many_arguments)] // a read request: file, range, buffer, class, name, completion
     pub fn read_then<F>(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, class: Priority, name: &'static str, f: F)
     where
         F: FnOnce(ReadDone) + Send + 'static,
