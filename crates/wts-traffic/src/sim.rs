@@ -667,7 +667,7 @@ impl Sim {
     /// Stock spawning (traffic-complete 5.1 to 5.3, 4.2; part A 3.3 to 3.5): one [`crate::timers::RuleTimer`] per
     /// rule, ticked every 0.1 s while the rule's vehicle type is under its count limit; its expiry walks the groups
     /// of registered points (`rule_points`) and tries the spawn at each ([`Sim::attempt_point`]). Ours: the pool
-    /// size caps the global limit (stock 50 x g_traffic), scaled by the crash calm (3.5; idle until junction slots
+    /// size caps the global limit (stock 50 x g_traffic), the crash calm scales only the per-rule limit (4.2, 4.3; idle until junction slots
     /// report); there is no model wait (the pool's models are loaded), so no `ModelNotReady` result.
     fn spawn_by_rules(&mut self, player: &Player, dt: f32) {
         let Some(density) = self.density.take() else { return };
@@ -676,15 +676,16 @@ impl Sim {
         while self.timer_acc >= crate::timers::TICK && ticks < 10 {
             self.timer_acc -= crate::timers::TICK;
             ticks += 1;
-            // trunc as in 3.5, after the calm scale [inferred: the order of trunc and scale is not stated].
-            let global = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(self.kinds.len());
+            // traffic-complete 4.3, 6.5 step 2: the global test uses G unscaled; crash calm reaches only the per-rule L (4.2: Gs = trunc(G f_calm)).
+            let global = global_limit(G_TRAFFIC).min(self.kinds.len());
+            let gs = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(self.kinds.len());
             let m = speed_factor(self.zones.player_speed());
-            self.run_pending(player, &density, global);
+            self.run_pending(player, &density, global, gs);
             for (r, rule) in density.rules.iter().enumerate() {
                 let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
                 let (f, n) = rule.at(self.hour);
                 // 5.2 step 2: only the rule's type count gates the timer; the global count is checked per attempt.
-                let gate = live < count_limit(n, G_TRAFFIC, f32::INFINITY, global);
+                let gate = live < count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
                 let mut timer = std::mem::take(&mut self.timers[r]);
                 let mut rs = self.random() | 1;
                 let mut rng = || (xorshift(&mut rs) >> 8 & 0x7FFF) as u16;
@@ -744,7 +745,7 @@ impl Sim {
 
     /// 6.4 on each 0.1 s tick: every record tries its spot again, outside its rule's timer and spending no token, under
     /// the same limits. A retry-class result leaves it; any other result takes 1 off its count.
-    fn run_pending(&mut self, player: &Player, density: &Density, global: usize) {
+    fn run_pending(&mut self, player: &Player, density: &Density, global: usize, gs: usize) {
         let cands = &self.candidates;
         self.pending.retain_lanes(|l| cands.contains(&l));
         let mut i = 0;
@@ -754,7 +755,7 @@ impl Sim {
             let live = self.cars.iter().filter(|c| c.alive).count();
             let of_type = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[rec.rule]).count();
             let (_, n) = rule.at(self.hour);
-            let limited = live >= global || of_type >= count_limit(n, G_TRAFFIC, f32::INFINITY, global);
+            let limited = live >= global || of_type >= count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
             let result = if limited { Spawn::Fail } else { self.try_spawn_at_s(player, rec.lane, Some(rec.pos), Some(rule.truck), Some((rec.rule, rule.tags.as_str()))) };
             let before = self.pending.records.len();
             self.pending.settle(i, result == Spawn::Retry);
