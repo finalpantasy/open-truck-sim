@@ -1,7 +1,7 @@
 //! Driver controls as rules: what the brake, parking-brake, trailer-brake, engine-brake, retarder, diff-lock,
-//! Parity: truck-physics-complete 4.9.4, 4.10.
+//! Parity: driving-controls-complete 2, 2.1, 2.2, 2.3, 3, 3.3, 5, 6, 7, 8, 8.2, 8.3, 8.4, 9, 9.2, 9.3; truck-physics-complete 4.9.4, 4.10.
 //! gearbox, lift-axle and coupling controls do to the truck state. Behavior spec
-//! `driving-controls-complete.md` (ATS 1.62, status INCOMPLETE): only its settled rules (tagged code, data or
+//! the behavior spec for driving controls (ATS 1.62, status INCOMPLETE): only its settled rules (tagged code, data or
 //! measured) are built here, each cited by section. Open parts are stubs that name their stock-game check
 //! (`RUN DRV-01` .. `DRV-05`) and take the open value from the caller until the check comes back.
 //!
@@ -76,7 +76,7 @@ pub fn park_at_setup(saved: bool, park_brake_init: bool) -> bool {
 
 // ---- 4. Manual trailer brake ----------------------------------------------------------------------------
 
-// Built in `crate::coupling::manual_brake_step` (coupling-complete); spec 4 agrees.
+// Built in `crate::coupling::manual_brake_step` (the coupling spec); spec 4 agrees.
 
 // ---- 5. Engine brake and retarder -------------------------------------------------------------------------
 
@@ -512,7 +512,7 @@ pub fn truck_lift_refused(last_liftable: bool, overload: bool) -> bool {
 
 // ---- 10. Coupling ----------------------------------------------------------------------------------------
 
-// Built in `crate::coupling` from coupling-complete.md, which section 10 only summarizes.
+// Built in `crate::coupling` from the coupling spec, which section 10 only summarizes.
 
 #[cfg(test)]
 mod tests {
@@ -528,6 +528,7 @@ mod tests {
     }
 
     // truck-physics-complete 4.9.4, 4.10
+    // driving-controls-complete 2, 2.1
     #[test]
     fn brake_key_ramp_acceptance() {
         // 0.3: keyboard brake from 0 on a diesel truck: 0.75 after 1 s, full after 1.33 s; release 1 to 0 in 0.05 s.
@@ -543,6 +544,7 @@ mod tests {
         assert_eq!(brake_pedal(1.3, 0.0), 1.0);
     }
 
+    // driving-controls-complete 2, 2.2, 2.3
     #[test]
     fn service_and_trailer_levels() {
         assert_eq!(pedal_inputs(0.2, 0.7, true), (0.7, 0.2));
@@ -555,11 +557,13 @@ mod tests {
         assert_eq!(trailer_brake_level(0.5, 0.0, 1.0), 1.5);
     }
 
+    // driving-controls-complete 3, 3.3
     #[test]
     fn parking_brake_setup() {
         assert!(!park_at_setup(false, false) && park_at_setup(false, true) && park_at_setup(true, false));
     }
 
+    // driving-controls-complete 5
     #[test]
     fn engine_brake_w900_three_positions() {
         // 0.3: W900, 3 positions, levels 1/3, 2/3, 1.
@@ -583,6 +587,7 @@ mod tests {
         assert_eq!(retarder_step(1, 3, true), 2);
     }
 
+    // driving-controls-complete 6
     #[test]
     fn diff_lock_gate() {
         // 0.3: diff lock key at 6 km/h refused; release works at any speed.
@@ -591,6 +596,7 @@ mod tests {
         assert_eq!(diff_lock_key(true, 30.0), Ok(false));
     }
 
+    // driving-controls-complete 7
     #[test]
     fn gearbox_cvar() {
         assert_eq!(Gearbox::from_cvar(-2), Ok(Gearbox::SimpleAutomatic));
@@ -598,6 +604,7 @@ mod tests {
         assert!(Gearbox::from_cvar(4).is_err());
     }
 
+    // driving-controls-complete 8, 8.2, 8.3
     #[test]
     fn real_automatic_and_sequential() {
         assert_eq!(real_auto_button(R_DRIVE, R_REVERSE, 2.0, 1.5), R_DRIVE);
@@ -619,6 +626,7 @@ mod tests {
         assert_eq!(reverses_allowed(2, 1.0), 1);
     }
 
+    // driving-controls-complete 8, 8.4
     #[test]
     fn hshifter_request_path() {
         assert_eq!(hshifter_slot(&[false, false, true, true]), 3);
@@ -722,6 +730,7 @@ mod tests {
         assert_eq!(auto_clutch_target(-1, 850.0, 0.0, false), -1, "throttle plays no part");
     }
 
+    // driving-controls-complete 9, 9.2, 9.3
     #[test]
     fn lift_overload_acceptance() {
         // driving-controls-complete DRV-05: the mass argument is the first trailer's own body mass; thresholds as 9.2.
