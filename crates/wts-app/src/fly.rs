@@ -842,6 +842,8 @@ struct Flight {
     garbage: Vec<Garbage>,
     need: Vec<SectorId>,
     worst_update_ms: f64,
+    /// Sectors needed and not drawn in a checked frame, one record each (`tally_late`); sized at start, never grows in a frame.
+    late_tally: Vec<LateSector>,
     /// Per sector, the streamer clock when its package arrived, when its chunk went to the renderer, when the
     /// chunk was first seen drawn, and when the sector first came inside the load radius (NaN until it happens).
     stages: HashMap<SectorId, [f64; 4]>,
@@ -910,6 +912,48 @@ impl Flight {
                 " [queued {:.2} s ago at {:.0} m from the camera, waited {:.2} s for a load slot, load {:.2} s, prepare {:.2} s, upload so far {:.2} s; {} loads in flight, {} queued, {:.1} MiB waiting for upload]",
                 now - st[0], st[3], st[1] - st[0], st[2] - st[1], sg[1] - sg[0], now - sg[1], self.streamer.in_flight(), self.streamer.queued_count(), self.renderer.pending_upload_bytes() as f64 / 1048576.0
             );
+        }
+        s
+    }
+
+    /// Adds this checked frame to the late record of every needed sector not drawn (after [`Self::not_drawn`]).
+    /// `span` is the run time this check stands for. Nothing is allocated unless a new sector turns up
+    /// (the list is sized at the start; a full list drops the newcomers).
+    pub(crate) fn tally_late(&mut self, time_s: f64, span: f64) {
+        for id in &self.need {
+            let state = match self.tracked.get(id) {
+                Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c) => continue,
+                Some(Tracked::Chunk(_)) => "uploading",
+                Some(Tracked::Preparing(_)) => "preparing",
+                None => "not asked for",
+            };
+            let stamps = self.streamer.stamps(*id).unwrap_or([f64::NAN; 4]);
+            let mut stages = self.stages.get(id).copied().unwrap_or([f64::NAN; 4]);
+            if stages[1].is_nan() {
+                stages[1] = self.streamer.now(); // not handed over yet: prepare so far
+            }
+            if let Some(r) = self.late_tally.iter_mut().find(|r| r.id == *id) {
+                (r.last_s, r.late_s, r.frames, r.stamps, r.stages, r.last_state) = (time_s, r.late_s + span, r.frames + 1, stamps, stages, state);
+            } else if self.late_tally.len() < self.late_tally.capacity() {
+                self.late_tally.push(LateSector { id: *id, first_s: time_s, last_s: time_s, late_s: span, frames: 1, stamps, stages, last_state: state });
+            }
+        }
+    }
+
+    /// The summary of every late sector of the run (the late-frame lines are capped at 16): count, first and
+    /// last time, then each sector worst first, with where its time went (queue wait, load, prepare, upload).
+    pub(crate) fn late_summary(&self) -> String {
+        if self.late_tally.is_empty() {
+            return "late sectors: none".into();
+        }
+        let mut v = self.late_tally.clone();
+        v.sort_by(|a, b| b.late_s.total_cmp(&a.late_s));
+        let first = v.iter().map(|r| r.first_s).fold(f64::INFINITY, f64::min);
+        let last = v.iter().map(|r| r.last_s).fold(f64::NEG_INFINITY, f64::max);
+        let mut s = format!("late sectors: {} sectors, first late at {first:.2} s, last at {last:.2} s; worst first (sector: seconds late over frames, first-last time, state at the end, queue wait / load / prepare s; last stamps):", v.len());
+        for r in v.iter().take(24) {
+            let (st, sg) = (r.stamps, r.stages);
+            s += &format!("\n  ({}, {}): {:.2} s over {} frames, {:.2}-{:.2} s, {}, waited {:.2} / load {:.2} / prepare {:.2} s so far, {:.0} m from the camera", r.id.x, r.id.z, r.late_s, r.frames, r.first_s, r.last_s, r.last_state, st[1] - st[0], st[2] - st[1], sg[1] - sg[0], st[3]);
         }
         s
     }
@@ -1317,6 +1361,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        late_tally: Vec::with_capacity(256),
         stages: HashMap::with_capacity(1024),
         paced: false,
         driving: false,
@@ -1831,4 +1876,19 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
             );
         }
     }
+}
+
+/// One sector's late record for the run summary (`Fly::tally_late`).
+#[derive(Clone, Copy)]
+pub(crate) struct LateSector {
+    id: SectorId,
+    first_s: f64,
+    last_s: f64,
+    late_s: f64,
+    frames: u64,
+    /// Streamer stamps at the last late frame: queued, load began, package back, camera distance (streamer clock, m).
+    stamps: [f64; 4],
+    /// Stage stamps at the last late frame: package back, handed to the renderer, drawn, needed.
+    stages: [f64; 4],
+    last_state: &'static str,
 }
