@@ -6,11 +6,13 @@
 use crate::access::{Access, OwnVehicles};
 use crate::bank::{Bank, Reason};
 
-/// Section 2.3: `first_dealer_unlock_delay`, seconds `[data]`.
+/// Section 2.3: `first_dealer_unlock_delay`, seconds `[data]`. The stock value, for tests; a run reads
+/// it from the install (`tutorial_hints.rs` in wts-app).
 pub const FIRST_DEALER_DELAY_S: f32 = 180.0;
-/// Section 2.5: `truck_count_for_online` `[data]`.
+/// Section 2.5: `truck_count_for_online` of the stock `economy_data.sii` `[data]`. The stock value;
+/// [`online_unlocked`] takes the install's value.
 pub const TRUCKS_FOR_ONLINE: u32 = 3;
-/// Section 4.3 `[measured]`: money of a new profile.
+/// Section 1 step 1 `[measured]`: money of a new profile.
 pub const NEW_PROFILE_MONEY: i64 = 1_500;
 
 /// Why a purchase is refused (sections 1.5, 6.1).
@@ -24,13 +26,15 @@ pub enum Refused {
     NoGarageSpace,
 }
 
-/// Section 1.5 / 5.1 (R10): Purchase is enabled when `price <= balance` and `level >= required`.
+/// Section 1 step 5 / 4.1 / 5.1 (R10): Purchase is enabled when `price <= balance` and
+/// `level >= required`. The level is tested first: 4.1 gives the button the text
+/// "Available from Level N" whenever the level is too low, whatever the balance.
 pub fn check_purchase(price: i64, required_level: u32, balance: i64, player_level: u32) -> Result<(), Refused> {
-    if price > balance {
-        return Err(Refused::TooExpensive);
-    }
     if player_level < required_level {
         return Err(Refused::LevelTooLow);
+    }
+    if price > balance {
+        return Err(Refused::TooExpensive);
     }
     Ok(())
 }
@@ -55,13 +59,15 @@ impl GarageSize {
 }
 
 /// Section 6.1: the first free slot index of a garage whose slots are `occupied` (true = taken), or
-/// `None` when every slot of its size is taken. Section 6.2: the first truck goes to the HQ
-/// garage's first free vehicle slot.
+/// `None` when every slot of its size is taken. Section 6.2 says only "a free vehicle slot of the
+/// HQ garage" for the first truck; the lowest index is what `wts_save`'s `buy_first_truck` takes
+/// (its step 6), not a rule this spec states.
 pub fn first_free_slot(size: GarageSize, occupied: &[bool]) -> Option<usize> {
     (0..size.vehicle_slots()).find(|&i| !occupied.get(i).copied().unwrap_or(false))
 }
 
-/// Section 6.1: any free vehicle slot in any owned garage (`(size, occupied)` pairs).
+/// Section 6.1: any free vehicle slot in any owned garage (`(size, occupied)` pairs). The caller
+/// passes owned garages only (status bit 2 set).
 pub fn has_free_slot(garages: &[(GarageSize, Vec<bool>)]) -> bool {
     garages.iter().any(|(s, o)| first_free_slot(*s, o).is_some())
 }
@@ -87,20 +93,23 @@ pub fn pay_for_truck(bank: &mut Bank, b: &Buyer, price: i64, required_level: u32
 }
 
 /// Section 8 + `job-offers.md` 5a.3: after the buy the own-truck rules run (Freight Market,
-/// External Contracts) and the Truck Manager and recruitment map open.
+/// External Contracts) and `overview.compman_w`, the Truck Manager and the recruitment map open.
 pub fn truck_bought(access: &mut Access, own: OwnVehicles) {
     access.own_vehicles(OwnVehicles { truck: true, ..own });
     access.truck_acquired();
+    access.unlock("overview.compman_w");
 }
 
-/// Section 2.4 (R05): open when `floor(m/1440) mod 7 != 6` and `480 <= m mod 1440 < 1080`.
+/// Section 2.4 (R05): open when `floor(m/1440) mod 7 != 6` and `480 <= m mod 1440 < 1080`. Gates
+/// the drive-in prompt only; "Visit selected dealer" opens the showroom at any hour.
 pub fn is_open(game_min: u32) -> bool {
     game_min / 1440 % 7 != 6 && (480..1080).contains(&(game_min % 1440))
 }
 
-/// Section 2.5 (R07): "Buy online" needs `player.trucks` count at least 3.
-pub fn online_unlocked(trucks_owned: u32) -> bool {
-    trucks_owned >= TRUCKS_FOR_ONLINE
+/// Section 2.5 (R07): "Buy online" needs `player.trucks` count at least `truck_count_for_online`
+/// (`economy_data.sii`; 3 in stock, [`TRUCKS_FOR_ONLINE`]).
+pub fn online_unlocked(trucks_owned: u32, truck_count_for_online: u32) -> bool {
+    trucks_owned >= truck_count_for_online
 }
 
 /// Section 2.3 step 3: the brand is the Truck Preference value cut at the first underscore; empty
@@ -139,6 +148,8 @@ mod tests {
         assert_eq!(check_purchase(126_705, 0, 126_705, 0), Ok(()));
         assert_eq!(check_purchase(100, 3, 1_000, 2), Err(Refused::LevelTooLow));
         assert_eq!(check_purchase(100, 3, 1_000, 3), Ok(()));
+        // 4.1: too low a level names the level even when the money is short too.
+        assert_eq!(check_purchase(2_000, 3, 1_000, 2), Err(Refused::LevelTooLow));
     }
 
     #[test]
@@ -189,6 +200,7 @@ mod tests {
         assert!(!access.is_locked("jobs.company"));
         assert!(!access.is_locked("screen.truckman"));
         assert!(!access.is_locked("screen.recruit_map"));
+        assert!(!access.is_locked("overview.compman_w"));
         // Reloading the save with the truck owned keeps it open (rule 1 then 2).
         access.on_load(OwnVehicles { truck: true, ..Default::default() });
         assert!(!access.is_locked("jobs.company"));
@@ -213,7 +225,7 @@ mod tests {
 
     #[test]
     fn td_2_5_and_2_3_small_rules() {
-        assert!(!online_unlocked(2) && online_unlocked(3));
+        assert!(!online_unlocked(2, TRUCKS_FOR_ONLINE) && online_unlocked(3, TRUCKS_FOR_ONLINE));
         assert_eq!(brand_of_preference("volvo_vnr_e"), "volvo");
         assert_eq!(brand_of_preference(""), "");
         assert_eq!(FIRST_DEALER_DELAY_S, 180.0);
