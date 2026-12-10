@@ -2125,9 +2125,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
         }
-        if crate::desktop_wait::armed() {
-            crate::desktop_wait::report(f.not_drawn(cam_pos)); // desktop-wait hook: the desktop closes when none are missing
-        }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
             late_checks += 1;
