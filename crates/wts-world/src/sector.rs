@@ -1039,7 +1039,9 @@ mod tests {
         q.decode_mesh(1, &mut a);
         assert_eq!((a.vertices.len(), a.indices.len(), a.meshlets.len(), a.submeshes.len()), (12, 18, 1, 1));
         assert_eq!(bytemuck::cast_slice::<_, u8>(&a.vertices), bytemuck::cast_slice::<_, u8>(&b.vertices));
-        assert_eq!((&a.indices, a.min, a.max), (&b.indices, [0.0, 0.0, -6.0], [1.0, 0.0, 0.0]));
+        // The road curve (road-node-roll 3.2) evaluates a cubic, so positions carry f64 rounding of about 1e-11 m.
+        assert_eq!(&a.indices, &b.indices);
+        assert!(a.min.iter().zip([0.0, 0.0, -6.0]).chain(a.max.iter().zip([1.0, 0.0, 0.0])).all(|(x, y)| (x - y).abs() < 1e-5), "{:?} {:?}", a.min, a.max);
         assert_eq!((q.mesh_vertex_count(0), q.mesh_vertex_count(1), q.mesh_is_recipe(1)), (3, 12, true));
         assert!(q.info.cached && q.info.items == 7 && q.info.missing == ["x"]);
         assert!(SectorPackage::from_bytes(&bytes, 43).is_none(), "another key");
