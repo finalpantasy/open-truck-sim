@@ -51,6 +51,9 @@ const YIELD_V: f32 = 3.0;
 const STOP_ZONE: f32 = 5.0;
 /// Major-road lefts and permissive signal lefts check the gap while rolling within this distance (m).
 const ROLL_ZONE: f32 = 30.0;
+/// A left turner waiting in the box stops this far (m) short of the opposing path: half the 3.5 m lane
+/// spacing of `road::four_way`, so its front is at the edge of the opposing lane.
+const SNEAK_MARGIN: f32 = 1.75;
 /// Speed floor (m/s) when turning a distance into a time to the crossing.
 const GAP_V_MIN: f32 = 0.5;
 /// Turn signal shown 1-3 s before a signalled change (plan §3.3, Gothenburg signalling study); a change
@@ -201,6 +204,10 @@ pub struct World {
     tail_from: Vec<LaneId>,
     /// The permit came from a gap taken while rolling (`Entry::Rolling`): rechecked until the line.
     roll_permit: Vec<bool>,
+    /// Permitted signal left that pulls into the box at the head of its queue to wait for a gap there
+    /// (`sneak_go` on the approach, `sneak` once on the connector; HCM 6th ed. ch. 19 "sneakers").
+    sneak_go: Vec<bool>,
+    sneak: Vec<bool>,
     lc_rear_gap: Vec<f32>,
     pend_rear_gap: Vec<f32>,
     /// The last lane change was a merge (ramp / lane drop); `pend_merged` is the one about to apply.
@@ -356,6 +363,8 @@ impl World {
             lc_from: vec![NONE; n],
             tail_from: vec![NONE; n],
             roll_permit: vec![false; n],
+            sneak_go: vec![false; n],
+            sneak: vec![false; n],
             lc_rear_gap: vec![f32::INFINITY; n],
             pend_rear_gap: vec![f32::INFINITY; n],
             merged: vec![false; n],
@@ -434,6 +443,8 @@ impl World {
         self.lc_from[i] = NONE;
         self.tail_from[i] = NONE;
         self.roll_permit[i] = false;
+        self.sneak_go[i] = false;
+        self.sneak[i] = false;
         self.lc_rear_gap[i] = f32::INFINITY;
         self.pend_rear_gap[i] = f32::INFINITY;
         self.merged[i] = false;
@@ -793,6 +804,9 @@ impl World {
         let ln = *self.road.lane(lane);
         let (s, v) = (self.fleet.s[i], self.fleet.v[i]);
         let dist = ln.length - s;
+        if self.sneak[i] {
+            return self.box_wait(i);
+        }
         let nx = self.intended(i);
         if nx == NONE {
             // A merge lane with nowhere to go: its end is a wall (the merge model decides when to leave).
@@ -838,7 +852,21 @@ impl World {
                 Aspect::Green => {
                     self.sig_dec[i] = 0;
                     if matches!(mv, Movement::MajorLeft | Movement::MinorLeft) && z != NONE {
-                        return self.gap_entry(i, Entry::Rolling, dist, nx, mv);
+                        let r = self.gap_entry(i, Entry::Rolling, dist, nx, mv);
+                        if r.is_some() && dist <= STOP_ZONE && self.sneak_ok(i, nx, z) {
+                            // No gap yet: the first left turner pulls into the box and waits there.
+                            self.held[i] = false;
+                            self.permit[i] = true;
+                            self.roll_permit[i] = false;
+                            self.sneak_go[i] = true;
+                            self.gap_used[i] = f32::INFINITY;
+                            return None;
+                        }
+                        return r;
+                    }
+                    if z != NONE && let Some(b) = self.box_yield(i, nx, z, dist) {
+                        self.breaker.set_wait(i as VehId, b);
+                        return self.hold(i, dist);
                     }
                     if let Some(b) = self.box_blocker(i, nx) {
                         self.breaker.set_wait(i as VehId, b);
@@ -1016,6 +1044,99 @@ impl World {
         true
     }
 
+    /// Where a permitted left turner waits in the box on connector `cn` (slot `ci` of zone `z`): short of
+    /// the first crossing with a movement released by the same signal program (the opposing flow), by
+    /// `SNEAK_MARGIN`. Infinite when no such crossing exists.
+    fn sneak_point(&self, cn: LaneId, z: u32, ci: u8) -> f32 {
+        let zone = &self.road.zones[z as usize];
+        let fd = self.feeder[cn as usize];
+        let prog = if fd == NONE { None } else if let StopControl::Signal(k) = self.road.lane(fd).stop { Some(k) } else { None };
+        let mut w = f32::INFINITY;
+        for k in 0..zone.n as usize {
+            let cj = zone.connectors[k];
+            if (zone.conflicts[ci as usize] >> k) & 1 == 0 || cj == NONE {
+                continue;
+            }
+            let fj = self.feeder[cj as usize];
+            if fj != NONE && prog.is_some() && matches!(self.road.lane(fj).stop, StopControl::Signal(q) if Some(q) == prog) {
+                w = w.min(zone.cross_s[ci as usize][k]);
+            }
+        }
+        w - SNEAK_MARGIN
+    }
+
+    /// The head left turner at a green may pull into the box (HCM 6th ed. ch. 19 permitted left: turners
+    /// waiting in the intersection clear at the end of the green, when the opposing flow stops): its
+    /// connector is empty (one waits at a time), the far side has room (`box_blocker`), and its whole body
+    /// fits between the line and the waiting point.
+    fn sneak_ok(&self, i: usize, cn: LaneId, z: u32) -> bool {
+        let ci = self.conn_idx[cn as usize];
+        if ci == u8::MAX || !self.index.on_lane(cn).is_empty() || self.box_blocker(i, cn).is_some() {
+            return false;
+        }
+        let w = self.sneak_point(cn, z, ci);
+        w.is_finite() && w >= self.fleet.length[i]
+    }
+
+    /// On a green, yield to a vehicle lawfully within the intersection (UVC 11-202(a)1): a vehicle already
+    /// on a conflicting connector (a left turner clearing from the box) that is not past the crossing before
+    /// `i` gets there, when `i` cannot clear ahead of it (`conflict_clear`) and can still stop comfortably
+    /// before its line. Returns that vehicle.
+    fn box_yield(&self, i: usize, cn: LaneId, z: u32, dist: f32) -> Option<VehId> {
+        let ci = self.conn_idx[cn as usize];
+        let v = self.fleet.v[i];
+        let b = self.fleet.driver[i].b_comf.max(0.1);
+        if ci == u8::MAX || v * v >= 2.0 * b * dist {
+            return None;
+        }
+        let (t_j, j, k) = self.conflict_time(i, z, ci, false);
+        if j == NONE || (self.sneak[j as usize] && !self.permit[j as usize]) {
+            // A left turner still waiting in the box (no gap yet) is not moving into the path.
+            return None;
+        }
+        let zone = &self.road.zones[z as usize];
+        let ju = j as usize;
+        // `j` clears the crossing (its rear past it) before `i` can reach it at full acceleration: no conflict.
+        let t_clear = self.reach_t(ju, (zone.cross_s[k][ci as usize] - self.fleet.s[ju] + self.fleet.length[ju]).max(0.0));
+        let a_i = self.fleet.driver[i].a_max.max(0.1);
+        let d_i = dist + zone.cross_s[ci as usize][k];
+        let t_i = ((v * v + 2.0 * a_i * d_i).sqrt() - v) / a_i;
+        if t_clear <= t_i || self.conflict_clear(i, cn, z, ci, k, j, t_j, dist) {
+            return None;
+        }
+        Some(j)
+    }
+
+    /// A left turner waiting in the box: gap acceptance from where it stands (same critical gap as at the
+    /// line); it waits as a stopped virtual leader at its waiting point. Opposing vehicles held by their
+    /// yellow or red no longer have the right to enter (`conflict_time`), so the gap opens at the end of
+    /// the green and it clears then.
+    fn box_wait(&mut self, i: usize) -> Option<f32> {
+        let cn = self.fleet.lane[i];
+        let z = self.road.lane(cn).zone;
+        let ci = self.conn_idx[cn as usize];
+        if self.permit[i] || z == NONE || ci == u8::MAX {
+            return None;
+        }
+        let s = self.fleet.s[i];
+        let w = self.sneak_point(cn, z, ci);
+        let (gap_t, blocker, _) = self.conflict_time(i, z, ci, true);
+        let p = self.fleet.driver[i];
+        let heavy = self.fleet.class[i] == VehClass::Truck;
+        let mv = self.road.lane(cn).movement;
+        let crit = self.models.gap.critical_gap(&self.prm, mv, heavy, 0.0, &p, self.fleet.wait_t[i]);
+        if conflict::accept(gap_t, crit) && self.streams_clear(i, cn, z, ci, -s, true) {
+            self.permit[i] = true;
+            self.gap_used[i] = gap_t;
+            self.breaker.clear_wait(i as VehId);
+            return None;
+        }
+        if blocker != NONE {
+            self.breaker.set_wait(i as VehId, blocker);
+        }
+        if w.is_finite() { self.hold(i, (w - s).max(0.0)) } else { None }
+    }
+
     /// Time (s) until the nearest conflicting vehicle reaches the crossing with connector `ci` of zone
     /// `z` (0 when one occupies it), and who it is. `feeders` adds vehicles still on the lanes feeding
     /// the conflicting connectors that have the right to enter.
@@ -1081,7 +1202,14 @@ impl World {
                     }
                     let has_right = match fln.stop {
                         StopControl::None => true,
-                        StopControl::Signal(sg) => self.permit[j] || self.road.signals[sg as usize].aspect(self.t) == Aspect::Green,
+                        // On yellow, a vehicle that can no longer stop comfortably before its line enters
+                        // lawfully (UVC 11-202(b): yellow warns, it does not forbid entry), so a left turner
+                        // waiting in the box (HCM 6th ed. ch. 19 sneaker) still yields to it.
+                        StopControl::Signal(sg) => match self.road.signals[sg as usize].aspect(self.t) {
+                            Aspect::Green => true,
+                            Aspect::Yellow => self.permit[j] || f.v[j] * f.v[j] >= 2.0 * f.driver[j].b_comf.max(0.1) * (fln.length - f.s[j]),
+                            Aspect::Red => self.permit[j],
+                        },
                         _ => self.permit[j],
                     };
                     let d = fln.length - f.s[j] + base;
@@ -1102,8 +1230,59 @@ impl World {
                 base += fln.length;
                 fl = self.back[fl as usize];
             }
+            // Other connectors joining `cj` before the crossing (the upstream roundabout entry joining the
+            // ring piece in front of this entry): their vehicles become circulating flow before they pass
+            // this entry, so they are conflicting flow too (HCM 6th ed. ch. 22: the conflicting flow is
+            // every vehicle circulating in front of the entry). `feeder` follows one predecessor only.
+            if let Some((t, id)) = self.joining_first(i, cj, x)
+                && t < best
+            {
+                best = t;
+                who = id;
+                wk = k;
+            }
         }
         (best, who, wk)
+    }
+
+    /// The first vehicle bound for `cj` on a connector joining it other than its `feeder`, or committed to
+    /// that connector on the lane before it (`committed`: past or allowed past its own line), and its time
+    /// to reach `x` m into `cj` (`reach_t`). None past `LOOK_AHEAD`. No allocation.
+    fn joining_first(&self, i: usize, cj: LaneId, x: f32) -> Option<(f32, VehId)> {
+        let f = &self.fleet;
+        let mut best: Option<(f32, VehId)> = None;
+        for &p in &self.preds[cj as usize] {
+            if p == NONE || p == self.feeder[cj as usize] || self.road.lane(p).kind != LaneKind::Connector {
+                continue;
+            }
+            let pl = self.road.lane(p);
+            let mut found = None;
+            if let Some(&id) = self.index.on_lane(p).iter().rev().find(|&&id| id as usize != i && !self.opp[id as usize]) {
+                found = Some((id, pl.length - f.s[id as usize] + x));
+            } else if self.pred[p as usize] != NONE {
+                let q = self.pred[p as usize];
+                let ql = self.road.lane(q);
+                for &id in self.index.on_lane(q).iter().rev() {
+                    let j = id as usize;
+                    if j == i || self.opp[j] || self.intended(j) != p {
+                        continue;
+                    }
+                    if self.committed(j, ql) {
+                        found = Some((id, ql.length - f.s[j] + pl.length + x));
+                    }
+                    break;
+                }
+            }
+            if let Some((id, d)) = found
+                && d <= LOOK_AHEAD
+            {
+                let t = self.reach_t(id as usize, d);
+                if best.is_none_or(|(b, _)| t < b) {
+                    best = Some((t, id));
+                }
+            }
+        }
+        best
     }
 
     /// Can vehicle `i`, `dist` m before the line of connector `cn`, use a gap of `t_j` s before the conflicting
@@ -1118,7 +1297,8 @@ impl World {
         let x = zone.cross_s[ci as usize][k];
         let merge = x >= self.road.lane(cn).length - 0.5;
         let len = self.fleet.length[i];
-        let target = dist.max(0.0) + x + if merge { 0.0 } else { len };
+        // `dist` is negative for a vehicle already past its line (a left turner waiting in the box).
+        let target = (dist + x).max(0.0) + if merge { 0.0 } else { len };
         let mut ego = Ego { v0: self.v0(i, cn), ..self.ego(i) };
         let dt = self.cfg.dt;
         let (mut d, mut t) = (0.0f32, 0.0f32);
@@ -1287,7 +1467,9 @@ impl World {
         let k = g.partition_point(|&id| f.s[id as usize] <= pl.length - d_i);
         for &id in &g[k..] {
             let j = id as usize;
-            if j == i || self.opp[j] || self.intended(j) != m {
+            // A left turner waiting in the box for a gap (`sneak` without a permit) yields to the opposing
+            // flow, right turners included (UVC 11-401): it does not reach the merge point ahead of `i`.
+            if j == i || self.opp[j] || self.intended(j) != m || (self.sneak[j] && !self.permit[j]) {
                 continue;
             }
             return Some(self.nb(j, d_i - (pl.length - f.s[j]) - f.length[j]));
@@ -1886,6 +2068,8 @@ impl World {
         self.fleet.lane[i] = to;
         self.permit[i] = false;
         self.roll_permit[i] = false;
+        self.sneak[i] = self.sneak_go[i] && fl.kind == LaneKind::Approach && tl.kind == LaneKind::Connector;
+        self.sneak_go[i] = false;
         self.stopped[i] = false;
         self.gap_used[i] = f32::INFINITY;
         self.sig_dec[i] = 0;
@@ -2654,6 +2838,63 @@ mod tests {
             n += crashes(&w);
         }
         assert_eq!(n, 0, "entry crashes");
+    }
+
+    #[test]
+    fn a_sneaker_yields_to_an_opposing_car_that_cannot_stop_on_yellow() {
+        // Signal seed 3, t 837.4: at yellow onset an opposing truck 7 m out at 7.7 m/s lost its right to
+        // enter in the gap scan (no permit, not green), the left turner waiting in the box went, and the truck,
+        // unable to stop, entered into it. Arm 0 left = connector 10, arm 2 through = connector 15 (program 1,
+        // yellow from t 65 to 69).
+        let mut w = world(road::four_way(ZoneControl::Signal, 200.0, 15.0), 8);
+        w.t = 66.0;
+        let i = w.spawn(10, 6.0, 0.0, VehClass::Car).unwrap() as usize;
+        w.sneak[i] = true;
+        let j = w.spawn(2, 193.0, 7.7, VehClass::Car).unwrap();
+        w.fleet.route_next[j as usize] = 15;
+        w.reindex();
+        let ci = w.conn_idx[10];
+        assert_eq!(w.conflict_time(i, 0, ci, true).1, j, "cannot stop: it still has the right to enter");
+        w.fleet.v[j as usize] = 1.0;
+        assert_eq!(w.conflict_time(i, 0, ci, true).1, NONE, "can stop: it no longer has the right");
+    }
+
+    #[test]
+    fn a_sneaker_waiting_for_a_gap_is_no_merge_leader_for_an_opposing_right_turn() {
+        // Signal seed 4, t 320.6: an arm 2 right turner on green (exit shared with arm 0's left turn) took the
+        // left turner waiting in the box as its merge leader and stopped at 9 m/s2; the car behind hit it.
+        let mut w = world(road::four_way(ZoneControl::Signal, 200.0, 15.0), 8);
+        let s = w.spawn(10, 2.4, 0.0, VehClass::Car).unwrap() as usize;
+        w.sneak[s] = true;
+        let i = w.spawn(2, 189.3, 2.4, VehClass::Car).unwrap() as usize;
+        w.fleet.route_next[i] = 14;
+        w.prio[i] = true;
+        w.reindex();
+        assert_eq!(w.road.lane(10).next, w.road.lane(14).next, "arm 0 left and arm 2 right share an exit");
+        assert!(w.merge_leader(i).is_none_or(|n| n.id != s as VehId));
+        w.permit[s] = true;
+        assert_eq!(w.merge_leader(i).map(|n| n.id), Some(s as VehId), "once it has its gap it merges first");
+    }
+
+    #[test]
+    fn a_car_entering_upstream_is_conflicting_flow_at_the_next_entry() {
+        // Roundabout seed 3, t 3257.5: a truck at arm 1's yield line (approach 5, entry 13; zone 1 =
+        // [entry 13, ring piece 0]) took a gap while a car on arm 0's entry connector 12 was 3 m from joining
+        // ring piece 0, 31 m before arm 1's merge point. Ring 0's `feeder` is ring piece 3, so the car was
+        // not seen; the truck pulled out in front of it and the car stopped hard on the ring.
+        let mut w = world(road::roundabout(18.0, 4, 150.0, 13.4), 8);
+        let e = w.spawn(5, 146.7, 0.0, VehClass::Truck).unwrap() as usize;
+        let c = w.spawn(12, 7.3, 5.3, VehClass::Car).unwrap();
+        w.reindex();
+        let (t, who, _) = w.conflict_time(e, 1, 0, true);
+        assert_eq!(who, c, "the car joining the ring upstream is the conflicting vehicle");
+        assert!(t < 6.0, "it reaches the merge point in about 5 s, got {t}");
+        let mut n = 0;
+        for _ in 0..300 {
+            w.step();
+            n += crashes(&w);
+        }
+        assert_eq!(n, 0, "no contact on the ring");
     }
 
     #[test]
