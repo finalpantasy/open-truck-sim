@@ -31,6 +31,7 @@ serde_json = { workspace = true }
 fontdue = "0.9"
 bcdec_rs = "0.2"
 wts-render = { workspace = true }
+bytemuck = { workspace = true }
 wts-stream = { workspace = true }
 wts-bench = { path = "../wts-bench" }
 wts-bus = { path = "../wts-bus" }

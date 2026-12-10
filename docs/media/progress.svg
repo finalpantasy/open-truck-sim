@@ -1,42 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
-<rect width="900" height="430" rx="14" fill="#0d1117"/>
-<text x="32" y="44" fill="#e6edf3" font-size="20" font-weight="700">Open Truck Sim progress</text>
-<text x="32" y="66" fill="#8b949e" font-size="13">2026-12-09 · one cell per item in the README checklist · a milestone is done only when its outside check passes</text>
-<g font-size="12" fill="#8b949e">
-<rect x="560" y="32" width="14" height="14" rx="3" fill="#3fb950"/><text x="580" y="44">works</text>
-<rect x="640" y="32" width="14" height="14" rx="3" fill="#d29922"/><text x="660" y="44">partly</text>
-<rect x="720" y="32" width="14" height="14" rx="3" fill="#30363d"/><text x="740" y="44">not started</text>
-</g>
-
-<g font-size="15" fill="#e6edf3" font-weight="600">
-<text x="32" y="118">M0</text><text x="32" y="172">M1</text><text x="32" y="226">M2</text><text x="32" y="280">M3</text><text x="32" y="334">M4</text><text x="32" y="388">M5</text>
-</g>
-<g font-size="13" fill="#8b949e">
-<text x="72" y="118">One map spot renders</text><text x="72" y="172">Stream the whole map</text><text x="72" y="226">Drive one truck</text><text x="72" y="280">Living world</text><text x="72" y="334">The game</text><text x="72" y="388">Past the stock games</text>
-</g>
-
-<!-- cells: x starts 250, total width 520 -->
-<g>
-<!-- M0: 6 works -->
-<g fill="#3fb950"><rect x="250" y="100" width="82" height="26" rx="5"/><rect x="337" y="100" width="82" height="26" rx="5"/><rect x="424" y="100" width="82" height="26" rx="5"/><rect x="511" y="100" width="82" height="26" rx="5"/><rect x="598" y="100" width="82" height="26" rx="5"/><rect x="685" y="100" width="85" height="26" rx="5"/></g>
-<!-- M1: 4 works, 1 partly -->
-<g fill="#3fb950"><rect x="250" y="154" width="100" height="26" rx="5"/><rect x="355" y="154" width="100" height="26" rx="5"/><rect x="460" y="154" width="100" height="26" rx="5"/><rect x="565" y="154" width="100" height="26" rx="5"/></g>
-<rect x="670" y="154" width="100" height="26" rx="5" fill="#d29922"/>
-<!-- M2: 4 works, 2 partly -->
-<g fill="#3fb950"><rect x="250" y="208" width="82" height="26" rx="5"/><rect x="337" y="208" width="82" height="26" rx="5"/><rect x="424" y="208" width="82" height="26" rx="5"/><rect x="511" y="208" width="82" height="26" rx="5"/></g>
-<g fill="#d29922"><rect x="598" y="208" width="82" height="26" rx="5"/><rect x="685" y="208" width="85" height="26" rx="5"/></g>
-<!-- M3: 6 partly -->
-<g fill="#d29922"><rect x="250" y="262" width="82" height="26" rx="5"/><rect x="337" y="262" width="82" height="26" rx="5"/><rect x="424" y="262" width="82" height="26" rx="5"/><rect x="511" y="262" width="82" height="26" rx="5"/><rect x="598" y="262" width="82" height="26" rx="5"/></g>
-<rect x="685" y="262" width="85" height="26" rx="5" fill="#d29922"/>
-<!-- M4: 5 partly, 2 not started -->
-<g fill="#d29922"><rect x="250" y="316" width="70" height="26" rx="5"/><rect x="325" y="316" width="70" height="26" rx="5"/><rect x="400" y="316" width="70" height="26" rx="5"/><rect x="475" y="316" width="70" height="26" rx="5"/><rect x="550" y="316" width="70" height="26" rx="5"/></g>
-<g fill="#30363d"><rect x="625" y="316" width="70" height="26" rx="5"/><rect x="700" y="316" width="70" height="26" rx="5"/></g>
-<!-- M5: 1 partly, 5 not started -->
-<rect x="250" y="370" width="82" height="26" rx="5" fill="#d29922"/>
-<g fill="#30363d"><rect x="337" y="370" width="82" height="26" rx="5"/><rect x="424" y="370" width="82" height="26" rx="5"/><rect x="511" y="370" width="82" height="26" rx="5"/><rect x="598" y="370" width="82" height="26" rx="5"/><rect x="685" y="370" width="85" height="26" rx="5"/></g>
-</g>
-
-<g font-size="13" fill="#e6edf3" text-anchor="end">
-<text x="868" y="118">6 of 6</text><text x="868" y="172">4 of 5</text><text x="868" y="226">4 of 6</text><text x="868" y="280">0 of 6</text><text x="868" y="334">0 of 7</text><text x="868" y="388">0 of 6</text>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 444" width="900" height="444" font-family="Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-label="Open Truck Sim progress">
+<title>Open Truck Sim progress</title>
+<rect width="900" height="444" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="32" y="44" fill="#1f2328" font-size="20" font-weight="700">Open Truck Sim progress</text>
+<text x="32" y="66" fill="#57606a" font-size="13">One cell per item in each milestone. A milestone is done only when its outside check passes.</text>
+<rect x="560" y="32" width="14" height="14" rx="3" fill="#2da44e"/><text x="580" y="44" fill="#57606a" font-size="12">works</text>
+<rect x="640" y="32" width="14" height="14" rx="3" fill="#bf8700"/><text x="660" y="44" fill="#57606a" font-size="12">partly</text>
+<rect x="720" y="32" width="14" height="14" rx="3" fill="#d0d7de"/><text x="740" y="44" fill="#57606a" font-size="12">not started</text>
+<text x="32" y="108" fill="#1f2328" font-size="15" font-weight="600">M0</text><text x="72" y="108" fill="#57606a" font-size="13">One map spot renders</text>
+<rect x="250" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="337" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="424" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="511" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="598" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="685" y="90" width="82" height="26" rx="5" fill="#2da44e"/>
+<text x="868" y="108" fill="#1f2328" font-size="13" text-anchor="end">6 of 6</text>
+<text x="32" y="162" fill="#1f2328" font-size="15" font-weight="600">M1</text><text x="72" y="162" fill="#57606a" font-size="13">Stream the whole map</text>
+<rect x="250" y="144" width="100" height="26" rx="5" fill="#2da44e"/>
+<rect x="355" y="144" width="100" height="26" rx="5" fill="#2da44e"/>
+<rect x="460" y="144" width="100" height="26" rx="5" fill="#2da44e"/>
+<rect x="565" y="144" width="100" height="26" rx="5" fill="#2da44e"/>
+<rect x="670" y="144" width="100" height="26" rx="5" fill="#bf8700"/>
+<text x="868" y="162" fill="#1f2328" font-size="13" text-anchor="end">4 of 5, 1 partly</text>
+<text x="32" y="216" fill="#1f2328" font-size="15" font-weight="600">M2</text><text x="72" y="216" fill="#57606a" font-size="13">Drive one truck</text>
+<rect x="250" y="198" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="337" y="198" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="424" y="198" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="511" y="198" width="82" height="26" rx="5" fill="#2da44e"/>
+<rect x="598" y="198" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="685" y="198" width="82" height="26" rx="5" fill="#bf8700"/>
+<text x="868" y="216" fill="#1f2328" font-size="13" text-anchor="end">4 of 6, 2 partly</text>
+<text x="32" y="270" fill="#1f2328" font-size="15" font-weight="600">M3</text><text x="72" y="270" fill="#57606a" font-size="13">Living world</text>
+<rect x="250" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="337" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="424" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="511" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="598" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="685" y="252" width="82" height="26" rx="5" fill="#bf8700"/>
+<text x="868" y="270" fill="#1f2328" font-size="13" text-anchor="end">0 of 6, 6 partly</text>
+<text x="32" y="324" fill="#1f2328" font-size="15" font-weight="600">M4</text><text x="72" y="324" fill="#57606a" font-size="13">The game</text>
+<rect x="250" y="306" width="70" height="26" rx="5" fill="#bf8700"/>
+<rect x="325" y="306" width="70" height="26" rx="5" fill="#bf8700"/>
+<rect x="400" y="306" width="70" height="26" rx="5" fill="#bf8700"/>
+<rect x="475" y="306" width="70" height="26" rx="5" fill="#bf8700"/>
+<rect x="550" y="306" width="70" height="26" rx="5" fill="#bf8700"/>
+<rect x="625" y="306" width="70" height="26" rx="5" fill="#d0d7de"/>
+<rect x="700" y="306" width="70" height="26" rx="5" fill="#d0d7de"/>
+<text x="868" y="324" fill="#1f2328" font-size="13" text-anchor="end">0 of 7, 5 partly</text>
+<text x="32" y="378" fill="#1f2328" font-size="15" font-weight="600">M5</text><text x="72" y="378" fill="#57606a" font-size="13">Past the stock games</text>
+<rect x="250" y="360" width="82" height="26" rx="5" fill="#bf8700"/>
+<rect x="337" y="360" width="82" height="26" rx="5" fill="#d0d7de"/>
+<rect x="424" y="360" width="82" height="26" rx="5" fill="#d0d7de"/>
+<rect x="511" y="360" width="82" height="26" rx="5" fill="#d0d7de"/>
+<rect x="598" y="360" width="82" height="26" rx="5" fill="#d0d7de"/>
+<rect x="685" y="360" width="82" height="26" rx="5" fill="#d0d7de"/>
+<text x="868" y="378" fill="#1f2328" font-size="13" text-anchor="end">0 of 6, 1 partly</text>
 </svg>

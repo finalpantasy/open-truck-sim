@@ -1,0 +1,8 @@
+# Milestone items by state; edit when an item changes, then run `just charts`. Source: README alt text 2026-12-09.
+milestone	name	works	partly	not_started
+M0	One map spot renders	6	0	0
+M1	Stream the whole map	4	1	0
+M2	Drive one truck	4	2	0
+M3	Living world	0	6	0
+M4	The game	0	5	2
+M5	Past the stock games	0	1	5

@@ -94,4 +94,18 @@ mod tests {
         stuck.report(&mut f);
         assert_eq!(f.len(), 1);
     }
+
+    #[cfg(not(any(feature = "alloc-guard", feature = "dhat-heap", feature = "mem-sites")))]
+    #[test]
+    fn stall_frame_allocates_nothing() {
+        let mut s = Stall::default();
+        let st = state(1.0, 0.1);
+        s.frame(&st, 1.0 / 60.0, 0.0, 0.0, 0);
+        let n = crate::alloc_free_tests::allocs(|| {
+            for i in 0..2000 {
+                s.frame(&st, 1.0 / 60.0, f64::from(i) / 60.0, i as f32 * 0.01, 3);
+            }
+        });
+        assert_eq!(n, 0, "Stall::frame allocated");
+    }
 }

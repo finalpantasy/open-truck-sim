@@ -11,7 +11,6 @@
 //! number is CPU time, not wall time. GPU pass times come in through
 //! [`gpu_time`] (Vulkan timestamp queries) and are kept the same way.
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -21,23 +20,64 @@ pub mod cost;
 pub mod load;
 pub mod threads;
 
+/// One zone's slot. Slots stay in the table after [`reset`] (dead, history
+/// cleared, capacity kept) so that a zone's first insertion in a frame does
+/// not allocate.
+struct Zone {
+    name: &'static str,
+    live: bool,
+    /// Time this frame in ns.
+    ns: u64,
+    /// Calls this frame.
+    calls: u32,
+    /// Per-frame ms.
+    ms: Vec<f32>,
+}
+
 struct Recorder {
-    /// Zone name: (time this frame in ns, calls this frame, per-frame ms).
-    zones: BTreeMap<&'static str, (u64, u32, Vec<f32>)>,
+    /// Sorted by zone name (the report order).
+    zones: Vec<Zone>,
+    /// Spare histories made by [`prewarm`], handed to new zones.
+    spare: Vec<Vec<f32>>,
     frames: u32,
     last_mark: Option<Instant>,
     frame_ms: Vec<f32>,
 }
 
 static RECORDER: Mutex<Recorder> = Mutex::new(Recorder {
-    zones: BTreeMap::new(),
+    zones: Vec::new(),
+    spare: Vec::new(),
     frames: 0,
     last_mark: None,
     frame_ms: Vec::new(),
 });
 
+/// Zone slots made ahead by [`prewarm`].
+const PREWARM_ZONES: usize = 192;
+/// Frames of history each prewarmed zone (and the frame list) can take without growing.
+const PREWARM_FRAMES: usize = 16384;
+
+/// Reserves the recorder's tables once (zone slots, one history per zone,
+/// the frame list), so that recording during frames does not allocate until
+/// a zone count or a frame count passes these sizes. [`init`] calls it.
+pub fn prewarm() {
+    let mut r = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
+    if r.zones.capacity() < PREWARM_ZONES {
+        let extra = PREWARM_ZONES - r.zones.len();
+        r.zones.reserve_exact(extra);
+    }
+    if r.frame_ms.capacity() < PREWARM_FRAMES {
+        let extra = PREWARM_FRAMES - r.frame_ms.len();
+        r.frame_ms.reserve_exact(extra);
+    }
+    while r.spare.len() + r.zones.len() < PREWARM_ZONES {
+        r.spare.push(Vec::with_capacity(PREWARM_FRAMES));
+    }
+}
+
 /// Starts the Tracy client (on demand) and names the calling thread.
 pub fn init(thread_name: &str) {
+    prewarm();
     let c = tracy_client::Client::start();
     c.set_thread_name(thread_name);
 }
@@ -53,9 +93,22 @@ pub fn thread_name(name: &str) {
 pub fn record(name: &'static str, ns: u64) {
     let mut r = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     let frames = r.frames as usize;
-    let z = r.zones.entry(name).or_insert_with(|| (0, 0, vec![0.0; frames]));
-    z.0 += ns;
-    z.1 += 1;
+    let i = match r.zones.binary_search_by(|z| z.name.cmp(name)) {
+        Ok(i) => i,
+        Err(i) => {
+            let ms = r.spare.pop().unwrap_or_default();
+            r.zones.insert(i, Zone { name, live: false, ns: 0, calls: 0, ms });
+            i
+        }
+    };
+    let z = &mut r.zones[i];
+    if !z.live {
+        z.live = true;
+        z.ms.clear();
+        z.ms.resize(frames, 0.0);
+    }
+    z.ns += ns;
+    z.calls += 1;
 }
 
 /// A GPU pass time for the open frame, from timestamp queries.
@@ -76,17 +129,22 @@ pub fn frame_mark() {
     }
     r.last_mark = Some(now);
     r.frames += 1;
-    for z in r.zones.values_mut() {
-        z.2.push(z.0 as f32 / 1e6);
-        z.0 = 0;
-        z.1 = 0;
+    for z in r.zones.iter_mut().filter(|z| z.live) {
+        z.ms.push(z.ns as f32 / 1e6);
+        z.ns = 0;
+        z.calls = 0;
     }
 }
 
 /// Forgets every frame so far (call after warm-up frames).
 pub fn reset() {
     let mut r = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    r.zones.clear();
+    for z in r.zones.iter_mut() {
+        z.live = false;
+        z.ns = 0;
+        z.calls = 0;
+        z.ms.clear();
+    }
     r.frames = 0;
     r.frame_ms.clear();
     r.last_mark = None;
@@ -123,8 +181,8 @@ fn stats(name: &'static str, v: &[f32]) -> ZoneStats {
 pub fn report() -> Vec<ZoneStats> {
     let r = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = vec![stats("frame (wall, mark to mark)", &r.frame_ms)];
-    for (name, z) in &r.zones {
-        out.push(stats(name, &z.2));
+    for z in r.zones.iter().filter(|z| z.live) {
+        out.push(stats(z.name, &z.ms));
     }
     out
 }
