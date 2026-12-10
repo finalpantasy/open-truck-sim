@@ -321,6 +321,414 @@ pub fn daytime_hours(minute_of_day: u32, last: Option<u32>) -> Option<f32> {
     (last != Some(minute_of_day)).then(|| minute_of_day as f32 / 60.0)
 }
 
+/// MS-5: the fields of one `sound_item_data` unit the rules read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundUnit {
+    /// Hash token of the unit name after its prefix (`ambient.plain_norm` -> `plain_norm`), made by the caller.
+    pub token: u64,
+    /// Unit name with its prefix, `ambient.*` or `sound.*`.
+    pub name: String,
+    /// `sound_path`: bank file and event, split at `#` ([`split_sound_path`]).
+    pub event: Option<(String, String)>,
+    /// `sound_sfx` (the one-shot layer) and its `sfx_count`.
+    pub sfx: Option<(String, String)>,
+    pub sfx_count: u32,
+    pub max_dist: f32,
+}
+
+/// MS-5: one `sound_item_reverb` unit: the 13 numbers and the `ceiling` flag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReverbUnit {
+    pub token: u64,
+    pub name: String,
+    pub params: ReverbParams,
+    pub ceiling: bool,
+}
+
+/// MS-5: the keys of a reverb unit, in the [`ReverbParams`] order.
+pub const REVERB_KEYS: [&str; 13] = [
+    "decay_time", "early_delay", "late_delay", "hf_reference", "hf_decay_ratio", "diffusion", "density",
+    "low_shelf_frequency", "low_shelf_gain", "high_cut", "early_late_mix", "wet_level", "dry_level",
+];
+
+/// MS-5: `"/sound/world/ambients/city.bank#ambient/city/entertainment"` to the archive path of the bank
+/// (`sound/world/ambients/city.bank`) and the event path (`event:/ambient/city/entertainment`). The `event:/` form
+/// is how [`crate::fev_play::load_event`] names events (public FMOD Studio convention).
+pub fn split_sound_path(s: &str) -> Option<(String, String)> {
+    let (bank, event) = s.trim().split_once('#')?;
+    let (bank, event) = (bank.trim_start_matches('/'), event.trim_start_matches('/'));
+    (!bank.is_empty() && !event.is_empty()).then(|| (bank.to_string(), format!("event:/{event}")))
+}
+
+/// The loaded unit lists (MS-2). A unit's id is its index in its list.
+#[derive(Clone, Debug, Default)]
+pub struct Units {
+    pub sound: Vec<SoundUnit>,
+    pub reverb: Vec<ReverbUnit>,
+}
+
+impl Units {
+    /// MS-2: the first unit with this token among the units of the item kind's prefix: kind 1 reads `ambient.*`,
+    /// kinds 0 and 2 read `sound.*`. `None` is the "Unable to find" case: the item is disabled.
+    pub fn sound_id(&self, kind: Kind, token: u64) -> Option<u32> {
+        let prefix = if kind == Kind::Ambient { "ambient." } else { "sound." };
+        self.sound.iter().position(|u| u.token == token && u.name.starts_with(prefix)).map(|i| i as u32)
+    }
+
+    /// MS-2: the first `reverb.*` unit with this token.
+    pub fn reverb_id(&self, token: u64) -> Option<ReverbRef> {
+        self.reverb.iter().position(|u| u.token == token).map(|i| ReverbRef { id: i as u32, ceiling: self.reverb[i].ceiling })
+    }
+
+    /// The id of the unit with this full name (`ambient.def_city`), for the defaults of [`Context`].
+    pub fn sound_by_name(&self, name: &str) -> Option<u32> {
+        self.sound.iter().position(|u| u.name == name).map(|i| i as u32)
+    }
+
+    pub fn reverb_by_name(&self, name: &str) -> Option<u32> {
+        self.reverb.iter().position(|u| u.name == name).map(|i| i as u32)
+    }
+}
+
+/// A Sound item as the map file stores it (MS-1), before the unit lookup.
+#[derive(Clone, Copy, Debug)]
+pub struct RawItem {
+    pub flags: u32,
+    pub sound_token: u64,
+    pub reverb_token: u64,
+    /// Width, then height; maps below version 885 have none (the caller passes 100 x 100, MS-1).
+    pub area: [f32; 2],
+    /// Node position in 1/256 m, and node quaternion (w, x, y, z).
+    pub position: [i32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// MS-1 to MS-4: a loaded item, or `None` when its kind is not a map-sound kind or the sound token has no unit (MS-2:
+/// disabled). The reverb token is optional: a failed reverb lookup leaves the item without a reverb unit. A point
+/// sound with a missing reverb token is normal (MS-1: only 66 of 11,491 carry one).
+pub fn build_item(raw: &RawItem, units: &Units) -> Option<Item> {
+    let kind = Kind::from_flags(raw.flags)?;
+    // A kind-2 item names a reverb only (397 of 398): it has no sound to look up (MS-1).
+    let unit = if kind == Kind::Reverb && raw.sound_token == 0 { None } else { Some(units.sound_id(kind, raw.sound_token)?) };
+    let (tx, ox) = split_fixed(raw.position[0]);
+    let (tz, oz) = split_fixed(raw.position[2]);
+    Some(Item {
+        kind,
+        pos: Pos { tile: [tx, tz], off: [ox, oz], y: fixed_y(raw.position[1]) },
+        yaw: yaw_of(raw.rotation[0], raw.rotation[2]),
+        area: raw.area,
+        max_dist: unit.map_or(0.0, |u| units.sound[u as usize].max_dist),
+        unit: unit.unwrap_or(u32::MAX),
+        reverb: units.reverb_id(raw.reverb_token),
+        alive: true,
+    })
+}
+
+
+// ---- Playing (MS-7 to MS-11 on a live audio handle) ----
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use crate::fev_play::EventInstance;
+use crate::mixer::{Handle, Spatial, VoiceParams};
+
+/// One event template: a bank file and an event path, as `sound_path` names them (MS-5).
+type EventKey = (String, String);
+
+enum Slot {
+    /// Asked of the loader thread, not back yet.
+    Loading,
+    Ready(Box<EventInstance>),
+    /// The bank, the event or its samples are not in the install: the items of the unit stay silent (MS-6 `alive` off).
+    Failed,
+}
+
+/// One playing instance: an ambient unit, a point sound item or a one-shot.
+struct Playing {
+    inst: EventInstance,
+    vol: f32,
+    target: f32,
+    /// The voices were stopped (volume and target both 0): the next target above 0 restarts the event.
+    idle: bool,
+}
+
+/// What the player did on one frame, for the tests and the status line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub ambients: usize,
+    pub points: usize,
+    pub one_shots: usize,
+    pub reselected: bool,
+}
+
+/// Plays the map's ambient areas, point sounds and the one-shot layer, and keeps the reverb numbers (MS-6..MS-11).
+///
+/// Banks are read and decoded on a loader thread; the main thread only starts, moves and stops voices. Items with no
+/// loaded event are treated as not alive (MS-6), so they take no weight until the event is there.
+///
+/// Open rules, kept as stated inputs: which sectors' items are active (MS-RUN-1: the caller passes the items it
+/// loaded), the city and no-precipitation tests (MS-RUN-2: `Context`), the one-shot's position (MS-RUN-3: it plays
+/// from the listener) and the reverb DSP (out of scope, spec 10 header: the numbers are tracked in [`MapPlayer::reverb`]
+/// and not applied to the mixer).
+pub struct MapPlayer {
+    units: Arc<Units>,
+    items: Vec<Item>,
+    ctx: Context,
+    slots: HashMap<EventKey, Slot>,
+    request: Sender<EventKey>,
+    reply: Receiver<(EventKey, Option<EventInstance>)>,
+    ambients: HashMap<u32, Playing>,
+    points: HashMap<usize, Playing>,
+    oneshots: Vec<EventInstance>,
+    layer: OneShotLayer,
+    /// The listener the last selection ran for (the spec's 1 m gate).
+    gate: Option<Pos>,
+    selection: Selection,
+    reverb: ReverbState,
+    last_minute: Option<u32>,
+    daytime: f32,
+}
+
+impl MapPlayer {
+    /// `read` reads one archive file by path (the bank, and its `.guids` file next to it). `default_reverb` is the
+    /// unit the plain default names (`reverb.default`); `None` leaves the 13 numbers at 0 until a unit applies.
+    pub fn new(units: Units, items: Vec<Item>, ctx: Context, read: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> MapPlayer {
+        let (request, wanted) = channel::<EventKey>();
+        let (back, reply) = channel();
+        let spawned = std::thread::Builder::new().name("map-sound-load".into()).spawn(move || {
+            // One decoded bank at a time; a request for an event of the same bank re-reads it (banks are small next to a frame budget on this thread).
+            while let Ok(key) = wanted.recv() {
+                let inst = read(&key.0).and_then(|bytes| {
+                    let guids = String::from_utf8_lossy(&read(&format!("{}.guids", key.0))?).into_owned();
+                    crate::fev_play::load_event(&bytes, &guids, &key.1).ok().map(|(_, i)| i)
+                });
+                if back.send((key, inst)).is_err() {
+                    break;
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("map sound: no loader thread ({e}); map sounds stay silent");
+        }
+        let start = units.reverb_by_name("reverb.default").map_or([0.0; 13], |i| units.reverb[i as usize].params);
+        MapPlayer {
+            units: Arc::new(units),
+            items,
+            ctx,
+            slots: HashMap::new(),
+            request,
+            reply,
+            ambients: HashMap::new(),
+            points: HashMap::new(),
+            oneshots: Vec::new(),
+            layer: OneShotLayer::default(),
+            gate: None,
+            selection: Selection::default(),
+            reverb: ReverbState::new(start),
+            last_minute: None,
+            daytime: 0.0,
+        }
+    }
+
+    /// The camera-area answers (MS-RUN-2, open): the caller sets them when it can tell.
+    pub fn set_context(&mut self, ctx: Context) {
+        self.ctx = ctx;
+        self.gate = None;
+    }
+
+    /// The reverb numbers now (MS-8). Not applied to the mixer.
+    pub fn reverb(&self) -> &ReverbParams {
+        &self.reverb.current
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Replaces the item list (sectors loaded or dropped): point instances stop, ambients keep fading.
+    pub fn set_items(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.gate = None;
+        for p in self.points.values_mut() {
+            p.target = 0.0;
+        }
+    }
+
+    fn want(&mut self, key: &EventKey) {
+        if !self.slots.contains_key(key) {
+            self.slots.insert(key.clone(), Slot::Loading);
+            if self.request.send(key.clone()).is_err() {
+                self.slots.insert(key.clone(), Slot::Failed);
+            }
+        }
+    }
+
+    fn collect(&mut self) {
+        while let Ok((key, inst)) = self.reply.try_recv() {
+            self.slots.insert(key, inst.map_or(Slot::Failed, |i| Slot::Ready(Box::new(i))));
+        }
+    }
+
+    /// Sets `alive` of every item from the unit's slot: an item whose event failed to load takes no weight (MS-6).
+    fn refresh_alive(&mut self) {
+        for it in &mut self.items {
+            if it.unit == u32::MAX {
+                continue;
+            }
+            let failed = self.units.sound[it.unit as usize].event.as_ref().is_some_and(|k| matches!(self.slots.get(k), Some(Slot::Failed))) || self.units.sound[it.unit as usize].event.is_none();
+            it.alive = !failed;
+        }
+    }
+
+    /// One frame. `listener` is the camera as a map position (MS-3); `minute_of_day` drives `daytime` (MS-11).
+    /// `audio` is the live handle of the session.
+    pub fn frame(&mut self, audio: &mut Handle, listener: Pos, minute_of_day: u32, dt: f32) -> Frame {
+        self.collect();
+        let mut out = Frame::default();
+        // MS-7: the pass runs when the listener moved 1 m (or the items changed); between, the targets stand.
+        let moved = self.gate.is_none_or(|g| {
+            let dx = (g.tile[0] - listener.tile[0]) as f32 * 512.0 + g.off[0] - listener.off[0];
+            let dz = (g.tile[1] - listener.tile[1]) as f32 * 512.0 + g.off[1] - listener.off[1];
+            dx * dx + dz * dz + (g.y - listener.y).powi(2) >= 1.0
+        });
+        if moved {
+            self.refresh_alive();
+            self.selection = select(&self.items, &listener, &self.ctx);
+            self.gate = Some(listener);
+            out.reselected = true;
+            let mut keys: Vec<EventKey> = Vec::new();
+            for &(u, _) in &self.selection.ambients {
+                keys.extend(self.units.sound[u as usize].event.clone());
+            }
+            for (i, on) in self.selection.point_on.iter().enumerate() {
+                if *on > 0.0 && self.items[i].unit != u32::MAX {
+                    keys.extend(self.units.sound[self.items[i].unit as usize].event.clone());
+                }
+            }
+            if let Some(&(u, _)) = self.selection.ambients.first() {
+                keys.extend(self.units.sound[u as usize].sfx.clone());
+            }
+            for k in keys {
+                self.want(&k);
+            }
+            // Reverb numbers: MS-8 targets.
+            let unit = match self.selection.reverb {
+                ReverbChoice::Plain => self.units.reverb_by_name("reverb.default"),
+                ReverbChoice::NoPrecip => self.units.reverb_by_name("reverb.noweather"),
+                ReverbChoice::Unit(id) => Some(id),
+            };
+            if let Some(id) = unit {
+                self.reverb.set_target(self.units.reverb[id as usize].params);
+            }
+        }
+        self.reverb.step(dt);
+        // MS-11.
+        if let Some(h) = daytime_hours(minute_of_day, self.last_minute) {
+            self.last_minute = Some(minute_of_day);
+            self.daytime = h;
+        }
+        // Ambient targets: the selected units get their weight, every other playing one goes to 0.
+        for p in self.ambients.values_mut() {
+            p.target = 0.0;
+        }
+        for &(u, w) in &self.selection.ambients.clone() {
+            let Some(key) = self.units.sound[u as usize].event.clone() else { continue };
+            if let Some(Slot::Ready(t)) = self.slots.get(&key) {
+                let p = self.ambients.entry(u).or_insert_with(|| Playing { inst: (**t).clone(), vol: 0.0, target: 0.0, idle: true });
+                p.target = w;
+            }
+        }
+        let daytime = self.daytime;
+        let center = |gain: f32, vol: f32, pitch: f32| VoiceParams { gain: gain * vol, pitch, ..VoiceParams::default() };
+        self.ambients.retain(|_, p| {
+            p.vol = fade(p.vol, p.target, dt);
+            if p.vol <= 0.0 && p.target <= 0.0 {
+                if !p.idle {
+                    p.inst.stop(audio, 0.05);
+                    p.idle = true;
+                }
+                return true;
+            }
+            if p.idle || p.inst.finished() {
+                p.inst.restart();
+                p.idle = false;
+            }
+            p.inst.set_parameter("daytime", daytime);
+            p.inst.advance(dt);
+            let vol = p.vol;
+            p.inst.apply(audio, &|g, pitch| center(g, vol, pitch));
+            true
+        });
+        out.ambients = self.ambients.values().filter(|p| !p.idle).count();
+        // Point sounds: 1 inside M, else 0, with the same fade (MS-7 step 1, MS-9); 3D at the item.
+        for (i, on) in self.selection.point_on.clone().into_iter().enumerate() {
+            if self.items.get(i).is_none_or(|it| it.unit == u32::MAX) {
+                continue;
+            }
+            let u = self.items[i].unit;
+            let Some(key) = self.units.sound[u as usize].event.clone() else { continue };
+            if let Some(Slot::Ready(t)) = self.slots.get(&key) {
+                if on > 0.0 || self.points.contains_key(&i) {
+                    let p = self.points.entry(i).or_insert_with(|| Playing { inst: (**t).clone(), vol: 0.0, target: 0.0, idle: true });
+                    p.target = on;
+                }
+            }
+        }
+        let items = &self.items;
+        let units = &self.units;
+        self.points.retain(|&i, p| {
+            let Some(it) = items.get(i) else {
+                p.inst.stop(audio, 0.05);
+                return false;
+            };
+            p.vol = fade(p.vol, p.target, dt);
+            if p.vol <= 0.0 && p.target <= 0.0 {
+                p.inst.stop(audio, 0.05);
+                return false;
+            }
+            if p.idle || p.inst.finished() {
+                p.inst.restart();
+                p.idle = false;
+            }
+            p.inst.advance(dt);
+            let at = [
+                f64::from(it.pos.tile[0]) * 512.0 + f64::from(it.pos.off[0]),
+                f64::from(it.pos.y),
+                f64::from(it.pos.tile[1]) * 512.0 + f64::from(it.pos.off[1]),
+            ];
+            let (vol, max) = (p.vol, units.sound[it.unit as usize].max_dist);
+            let min = p.inst.min_distance.max(1.0);
+            p.inst.apply(audio, &|g, pitch| VoiceParams {
+                gain: g * vol,
+                pitch,
+                spatial: Some(Spatial { position: at, min_distance: min, max_distance: max, ..Spatial::default() }),
+                ..VoiceParams::default()
+            });
+            true
+        });
+        out.points = self.points.len();
+        // MS-10: the one-shot layer follows the first (largest) ambient entry.
+        self.oneshots.retain(|o| !o.finished());
+        let first = self.selection.ambients.first().map(|e| e.0);
+        let sfx = first.and_then(|u| self.units.sound[u as usize].sfx.clone().map(|k| (k, self.units.sound[u as usize].sfx_count)));
+        let want = self.layer.update(dt, sfx.is_some(), sfx.as_ref().map_or(0, |s| s.1), self.oneshots.len() as u32);
+        if want && let Some((k, _)) = sfx && let Some(Slot::Ready(t)) = self.slots.get(&k) {
+            let mut o = (**t).clone();
+            o.restart();
+            self.oneshots.push(o);
+        }
+        for o in &mut self.oneshots {
+            o.advance(dt);
+            // MS-RUN-3 (position not read): plays from the listener.
+            o.apply(audio, &|g, pitch| VoiceParams { gain: g, pitch, ..VoiceParams::default() });
+        }
+        out.one_shots = self.oneshots.len();
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +873,53 @@ mod tests {
         assert!(!m.update(0.1, true, 0, 0));
         assert_eq!(daytime_hours(90, None), Some(1.5));
         assert_eq!(daytime_hours(90, Some(90)), None);
+    }
+
+    fn units() -> Units {
+        let su = |name: &str, token: u64, max_dist: f32| SoundUnit { token, name: name.into(), event: None, sfx: None, sfx_count: 0, max_dist };
+        Units {
+            sound: vec![su("sound.village", 7, 100.0), su("ambient.plain_norm", 7, 150.0), su("ambient.def_city", 9, 150.0)],
+            reverb: vec![ReverbUnit { token: 5, name: "reverb.tunel_big".into(), params: [0.0; 13], ceiling: true }],
+        }
+    }
+
+    #[test]
+    fn ms2_lookup_uses_the_kind_prefix() {
+        let u = units();
+        // Same token 7 in two lists: kind 1 takes the ambient.* unit, kind 0 the sound.* one.
+        assert_eq!(u.sound_id(Kind::Ambient, 7), Some(1));
+        assert_eq!(u.sound_id(Kind::Point, 7), Some(0));
+        assert_eq!(u.sound_id(Kind::Reverb, 7), Some(0));
+        assert_eq!(u.sound_id(Kind::Point, 8), None);
+        assert_eq!(u.reverb_id(5), Some(ReverbRef { id: 0, ceiling: true }));
+        assert_eq!(u.sound_by_name("ambient.def_city"), Some(2));
+    }
+
+    #[test]
+    fn ms5_sound_path_splits_bank_and_event() {
+        assert_eq!(
+            split_sound_path("/sound/world/ambients/city.bank#ambient/city/entertainment"),
+            Some(("sound/world/ambients/city.bank".into(), "event:/ambient/city/entertainment".into()))
+        );
+        assert_eq!(split_sound_path("nothing"), None);
+    }
+
+    #[test]
+    fn ms1_to_4_item_building() {
+        let u = units();
+        // Stock row: pos Fixed(454377), 0, Fixed(625068), yaw 0, ambient plain_norm.
+        let raw = RawItem { flags: 1, sound_token: 7, reverb_token: 5, area: [685.0, 523.0], position: [454377, 0, 625068], rotation: [1.0, 0.0, 0.0, 0.0] };
+        let it = build_item(&raw, &u).unwrap();
+        assert_eq!(it.kind, Kind::Ambient);
+        assert_eq!((it.unit, it.max_dist), (1, 150.0));
+        assert_eq!(it.pos.tile, [3, 4]);
+        assert!((it.pos.off[0] - (454377 - 3 * 131072) as f32 / 256.0).abs() < 1e-3);
+        assert_eq!(it.reverb.map(|r| r.id), Some(0));
+        // Unknown sound token: disabled. Kind 3: not a map sound.
+        assert!(build_item(&RawItem { sound_token: 99, ..raw }, &u).is_none());
+        assert!(build_item(&RawItem { flags: 3, ..raw }, &u).is_none());
+        // A reverb area with no sound token loads with no unit.
+        let rv = build_item(&RawItem { flags: 2, sound_token: 0, ..raw }, &u).unwrap();
+        assert_eq!((rv.kind, rv.unit), (Kind::Reverb, u32::MAX));
     }
 }
