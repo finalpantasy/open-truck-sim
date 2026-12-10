@@ -1,4 +1,5 @@
 //! The automatic gearbox controller states and clutch rates (truck-drivetrain 4.8).
+//! Parity: truck-physics-complete 4.8.
 //!
 //! States: 0 idle, 1 wait, 2 declutch, 3 engage. Open: the manual class may
 //! differ where a virtual answer enters; the converter lock-inhibit rule (open
@@ -143,6 +144,7 @@ mod tests {
 
     const DIESEL: Kind = Kind { electric: false, converter: false };
 
+    // truck-physics-complete 4.8
     #[test]
     fn s4_8_close_rate_oracle_rows() {
         let t = Table::parse(include_str!("../tests/data/drivetrain-closerate.tsv"));

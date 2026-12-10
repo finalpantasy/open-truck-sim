@@ -1,4 +1,5 @@
 //! Driver controls as rules: what the brake, parking-brake, trailer-brake, engine-brake, retarder, diff-lock,
+//! Parity: truck-physics-complete 4.9.4, 4.10.
 //! gearbox, lift-axle and coupling controls do to the truck state. Behavior spec
 //! `driving-controls-complete.md` (ATS 1.62, status INCOMPLETE): only its settled rules (tagged code, data or
 //! measured) are built here, each cited by section. Open parts are stubs that name their stock-game check
@@ -525,6 +526,7 @@ mod tests {
         v
     }
 
+    // truck-physics-complete 4.9.4, 4.10
     #[test]
     fn brake_key_ramp_acceptance() {
         // 0.3: keyboard brake from 0 on a diesel truck: 0.75 after 1 s, full after 1.33 s; release 1 to 0 in 0.05 s.

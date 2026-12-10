@@ -1,4 +1,5 @@
 //! Automatic shifting: the gear search (truck-drivetrain 4.7).
+//! Parity: truck-physics-complete 4.7.
 //!
 //! The search decides direction by itself from `rpm_e < down_n`; "upshift when
 //! `rpm_e > up`" is the caller's trigger. The search can jump several gears (-5
@@ -142,6 +143,7 @@ mod tests {
         gear_search(&input, |j| w.get(&key(j)).copied().unwrap_or((f32::NAN, f32::NAN)), |j| uphill_stop(live[j as usize - 1] / live[gear as usize - 1], live[gear as usize - 1], 3.55, 0.5, 2237.0, thr, 26_096.0, sin_grade))
     }
 
+    // truck-physics-complete 4.7
     #[test]
     fn s4_7_gear_search_downshift_rows() {
         let (t, w) = (Table::parse(include_str!("../tests/data/ocv-dt-gearsearch.tsv")), windows());

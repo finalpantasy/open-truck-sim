@@ -1,4 +1,5 @@
 //! Brake air pressure and the retarder level (spec `brake-torque.md` 9.5 and
+//! Parity: truck-physics-complete 3.9.
 //! `brakes-shifts-coupling.md` 1.4/1.5).
 //!
 //! Air pressure never scales or delays service-brake torque; it only drives the
@@ -204,6 +205,7 @@ mod tests {
             && ok(s.applied, c[22]) && s.park_latch == c[23] && ok(s.trailer_p, c[25]) && ok(s.held_app, c[24])
     }
 
+    // truck-physics-complete 3.9
     #[test]
     fn s9_5_air_pressure_update_oracle_rows() {
         let r = rows(AIR);
