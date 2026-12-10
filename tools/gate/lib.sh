@@ -146,8 +146,13 @@ spec_gate() {
     body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
     specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | sed -n 's/^Spec:[[:space:]]*\([^[:space:]]\{1,\}\).*/\1/p'; } | sort -u | sed '/^$/d')
     [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
+    # A batch or partial landing (owner 12-10) names its rule ids in the reason; its commits' Spec: lines are kept
+    # as a record and their specs may still be INCOMPLETE (settled rules may land before COMPLETE).
     if [ -n "$specs" ] && [ -n "$why" ]; then
-        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one"; return 1
+        case "$why" in
+            partial:*|batch:*) SPEC_NOTE="no-spec: $why (specs named: $(echo $specs))"; return 0 ;;
+        esac
+        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one, or start the reason with \"partial:\" or \"batch:\" and name the rule ids"; return 1
     fi
     if [ -z "$specs" ]; then
         [ -n "${why// /}" ] || { echo "REFUSED: name the spec this implements (--spec <file under A:/dev/wts-re/specs>, or a \"Spec: <file>\" line in a commit), or --no-spec \"<why none applies>\""; return 1; }

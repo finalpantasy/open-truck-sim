@@ -88,7 +88,7 @@ report_fail() {
     local rc=$1 log=$2 what=$3
     if [ "$rc" -eq 124 ]; then
         infra=1; fclass=killed
-        echo "GATE KILLED: $what hit the 580 s queue cap (starved queue or a big rebuild). Nothing is retried; run just land-self again: slot $slot keeps what it built."
+        echo "GATE KILLED: $what hit its time limit (build ${GATE_BUILD_S} s, each job simulation ${GATE_SIM_S} s; starved queue or a big rebuild). Nothing is retried; run just land-self again: slot $slot keeps what it built."
     elif grep -qiE "memory allocation of [0-9]+ bytes failed|out of memory|STATUS_NO_MEMORY|0xc0000017|paging file is too small" "$log"; then
         infra=1; fclass=oom
         echo "GATE OUT OF MEMORY: $what (exit $rc). The PC ran out of memory, not your code: run just land-self again once fewer builds run."
@@ -102,11 +102,17 @@ report_fail() {
 # The gate, one queue job (one wait in the FIFO instead of four): every test target in scope (the compile
 # check), the land ots.exe that is copied to the desktop build after a landing, then (sims=1) both job
 # simulations side by side, each with its own sector cache. The build stops the job with exit 90.
+# Limits (owner 12-10: the gate build step is exempt from the 10-minute rule): the build gets GATE_BUILD_S
+# (1200 s) in all, each job simulation GATE_SIM_S (580 s); the queue job's cap covers both plus a minute.
+GATE_BUILD_S=${OTS_GATE_BUILD_S:-1200}; GATE_SIM_S=580
 gate_job() {
-    local name=$1 sims=$2 rc=0 i=0 js job seed bad=0 log="$L/$1.log" sh="$L/$1.sh"
+    local name=$1 sims=$2 rc=0 i=0 js job seed bad=0 log="$L/$1.log" sh="$L/$1.sh" cap=$((GATE_BUILD_S + 60)) src
+    [ "$sims" = 1 ] && cap=$((GATE_BUILD_S + GATE_SIM_S + 60))
     {
         echo "date +%s > $L/t0; cd $S"
-        echo "{ cargo test --profile land $scope --all-targets --no-run --color never && cargo test --profile land -p wts-app --no-run --color never --message-format=json-render-diagnostics > $L/tests.json && cargo build --profile land -p wts-app --color never; } > $L/build.log 2>&1 || exit 90"
+        echo "B=\$(( \$(cat $L/t0) + $GATE_BUILD_S ))"
+        echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
+        echo "{ lim cargo test --profile land $scope --all-targets --no-run --color never && lim cargo test --profile land -p wts-app --no-run --color never --message-format=json-render-diagnostics > $L/tests.json && lim cargo build --profile land -p wts-app --color never; } > $L/build.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 90; }"
         echo "echo BUILD OK >> $L/build.log; date +%s > $L/t1"
         if [ "$sims" = 1 ]; then
             echo "exe=\$(jq -r 'select(.reason==\"compiler-artifact\" and .target.name==\"ots\" and .profile.test==true) | .executable // empty' $L/tests.json | tail -n 1)"
@@ -114,13 +120,13 @@ gate_job() {
             echo "cd crates/wts-app"
             for js in ${gate_jobs//,/ }; do
                 i=$((i + 1))
-                echo "OTS_SIM_JOBS='$js' OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE='$CARGO_TARGET_DIR/land-sim-cache-$i' \"\$exe\" sim_jobs_env --ignored --nocapture > '$L/sim$i.log' 2>&1 &"
+                echo "( OTS_SIM_JOBS='$js' OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE='$CARGO_TARGET_DIR/land-sim-cache-$i' timeout $GATE_SIM_S \"\$exe\" sim_jobs_env --ignored --nocapture > '$L/sim$i.log' 2>&1; echo \$? > '$L/sim$i.rc' ) &"
             done
             echo "wait; date +%s > $L/t2"
         fi
     } > "$sh"
-    rm -f "$L/t0" "$L/t1" "$L/t2"; local t=$(date +%s)
-    spira-tool heavy --cpu -n "$name" -t 580 -- "$(cygpath -m "$BASH")" "$sh" > "$log" 2>&1 || rc=$?
+    rm -f "$L/t0" "$L/t1" "$L/t2" "$L"/sim*.rc; local t=$(date +%s)
+    spira-tool heavy --cpu -n "$name" -t "$cap" -- "$(cygpath -m "$BASH")" "$sh" > "$log" 2>&1 || rc=$?
     if [ "$(awk '{print $1}' "$L/owner" 2>/dev/null)" != "$$" ]; then
         infra=1; fclass=killed; echo "GATE KILLED: another gate took slot $slot over while this one ran (its files are gone): run it again"; return 1
     fi
@@ -139,9 +145,9 @@ gate_job() {
         grep -hE "##### job|^error|panicked" "$L/sim$i.log" 2>/dev/null || true
         grep -q "job $job seed $seed: Ok(Delivered)" "$L/sim$i.log" 2>/dev/null && continue
         bad=1
-        if [ $rc -eq 124 ]; then
+        if [ "$(cat "$L/sim$i.rc" 2>/dev/null)" = 124 ] || [ $rc -eq 124 ]; then
             infra=1; fclass=killed
-            echo "GATE KILLED: job simulation $job seed $seed hit the 580 s queue cap before it finished (starved queue): not a failed delivery. Run just land-self again."
+            echo "GATE KILLED: job simulation $job seed $seed hit its ${GATE_SIM_S} s limit before it finished (starved queue): not a failed delivery. Run just land-self again."
         else
             echo "job simulation did not deliver (job $job seed $seed, no window): fix it or tell the coordinator"
             echo "--- last 20 lines of simulation $i ---"; tail -n 20 "$L/sim$i.log" 2>/dev/null || true
@@ -193,7 +199,12 @@ after_land() {
     echo "$now" > "$M/run/main-watch.stamp"
     echo "main watch is due (drawing changed: $(echo $drawn)): running the window drive check on $h"
     shots="$M/run/watch-shots/$h"; mkdir -p "$shots"; rc=0
-    spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/land/ots.exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+    # The watch runs a copy of ots.exe, so the gate slot is free for the next landing while it waits for the GPU
+    # (12-10: two finished landings held slots 2 and 3 for 1.5 h in the GPU queue).
+    local exe="$G/watch-$h.exe"
+    if cp "$CARGO_TARGET_DIR/land/ots.exe" "$exe"; then release_slot; else exe="$CARGO_TARGET_DIR/land/ots.exe"; fi
+    spira-tool heavy --gpu -n "wts-drive-run-$h" -t 240 -- "$exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+    [ "$exe" = "$G/watch-$h.exe" ] && rm -f "$exe"
     out=$(grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" "$shots/out.txt" "$shots/err.txt" || true); echo "$out"
     if [ $rc -eq 124 ] && ! echo "$out" | grep -q "PLAY "; then
         echo "main watch KILLED at the 240 s queue cap before the drive ended: not a failure; the next landing runs it again"; rm -f "$M/run/main-watch.stamp"
