@@ -13,9 +13,10 @@ Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, 
 allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
 ## Reverse engineering first (owner 2026-12-08)
-Read `docs/reverse-engineering.md` before any RE or implementation work. No code for a system until its
-spec says `Status: COMPLETE`: one full read with a coverage table, every number tagged code/data/measured,
-worked examples checked against the running game. Gaps go back to the reader; never tune to match.
+Read `docs/reverse-engineering.md` before any RE or implementation work. Code only from a spec
+with one full read and a coverage table. Settled rules (tagged code/data/measured) may be built before
+`Status: COMPLETE` (owner 12-09); open rules stay stubs citing their RUN id. Land those with
+`--no-spec "partial: <spec> <rule ids>"`. Gaps go back to the reader; never tune to match.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
