@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "conflict": { "yellow_rule": "logistic" },
+  "fault": { "enabled": true, "insurance": "full", "waive_fine": true },
+  "avoid": { "enabled": true }
+}
