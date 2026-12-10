@@ -3,7 +3,7 @@ cameras-mirrors-complete	10	21
 coupling-complete	25	25
 damage-complete	15	4
 desktop-jobs-complete	43	33
-driving-controls-complete	11	1
+driving-controls-complete	22	19
 economy-complete	116	89
 firstjob-complete	65	28
 gps-complete	23	21
@@ -17,8 +17,8 @@ sky-weather-complete	5	0
 sound-complete	13	14
 terrain-complete	13	5
 tolls-enforcement-complete	50	56
-traffic-complete	13	4
+traffic-complete	46	31
 truck-dealer-complete	9	0
-truck-physics-complete	46	38
+truck-physics-complete	48	39
 vegetation-complete	23	18
 world-items-complete	14	3

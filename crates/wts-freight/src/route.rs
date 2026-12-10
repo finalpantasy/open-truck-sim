@@ -204,12 +204,19 @@ pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut Rou
     let at = match GPS.get().and_then(Option::as_ref) {
         Some(gps) => match gps_locate::locate(gps, &TruckIn { pos: position, ..TruckIn::default() }) {
             gps_locate::Loc::Node { node, .. } => gps.node_pos(node),
-            gps_locate::Loc::None => return None,
+            gps_locate::Loc::None => position,
         },
         None => position,
     };
-    let from = graph.nearest_with(at, 1.0, eflag::MAIN)?;
-    search(graph, from, to, scratch)
+    let first = graph.nearest_with(at, 1.0, eflag::MAIN);
+    let found = first.and_then(|from| search(graph, from, to, scratch));
+    if found.is_some() {
+        return found;
+    }
+    // The GPS node of a truck on a prefab or in a yard can sit on a lane with no way on to the target (loaded save at
+    // -108537, -9331, run/playthrough-1210c r4: 8 m off, 90 lanes looked at, none leads out): the lane under the truck starts the route.
+    let own = graph.nearest_with(position, 0.0, eflag::MAIN)?;
+    search(graph, own, to, scratch)
 }
 
 /// Where the truck is on a [`Line`].

@@ -3,7 +3,7 @@
 //! (company, offer slot, economy minute); every stock write then starts from the save as loaded,
 //! tears down the job the save still holds (save-delivery.md 1.3) and takes the offer into it, so
 //! the autosave, the quicksave and the exit save hold the job the player drives.
-//! Open (not stated by a spec, left empty or at a stand-in): the target's unload spots (targets None),
+//! Open (not stated by a spec, left at a stand-in): the unload spots' rotation (identity),
 //! the tank size when the truck parts name none.
 
 use anyhow::{Context, Result};
@@ -24,13 +24,16 @@ struct Taken {
     key: (String, String, String),
     /// The offer itself: the save has no record of a generated market (a new career's save has `job_offer: 0`).
     offer: crate::save::stock_take::OfferIn,
+    ferry_price: u32,
+    targets: [Option<[f64; 3]>; 3],
 }
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 
 /// The job menu calls this when a desktop take is made: `company` is `<company>.<city>` of the slot.
-pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn) {
-    let t = Taken { vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer };
+/// `ferry_price` is the offer's (QJ-3); `targets` the target company's easy, medium and hard unload spot positions (QJ-4, none = empty).
+pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn, ferry_price: u32, targets: [Option<[f64; 3]>; 3]) {
+    let t = Taken { ferry_price, targets, vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer };
     *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
 }
 
@@ -89,7 +92,7 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
         slot: t.slot,
         now: t.now,
         first_job_truck: None,
-        targets: [None, None, None],
+        targets: t.targets.map(|p| p.map(|pos| Placement { pos, rot: [1.0, 0.0, 0.0, 0.0] })),
         truck_pose: None,
         trailer_pose: trailer.unwrap_or(Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] }),
         trailer_attached: coupled,
@@ -113,7 +116,7 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
             o.units = wts_save::game::quick_units(o.units, fill);
             o.trailer_definition = format!("trailer_def.{}", o.trailer_definition.strip_prefix("trailer_def.").unwrap_or(&o.trailer_definition));
             let take = crate::save::stock_take::build_runtime(&t.vfs, &rules, game, &inp, o.clone()).with_context(|| format!("quick take of {} slot {}", t.company, t.slot))?;
-            let rt = wts_save::game::RuntimeOffer { cargo: o.cargo, target: o.target, shortest_distance_km: o.km, ferry_time: o.ferry, ferry_price: 0, urgency: o.urgency, units_count: o.units, fill_ratio: fill };
+            let rt = wts_save::game::RuntimeOffer { cargo: o.cargo, target: o.target, shortest_distance_km: o.km, ferry_time: o.ferry, ferry_price: t.ferry_price, urgency: o.urgency, units_count: o.units, fill_ratio: fill };
             (take, Some(rt))
         }
     };
