@@ -71,6 +71,8 @@ pub struct CareerStart {
     pub driver_pool: Vec<AiDriver>,
     /// The used-truck stock built at Truck Preference Yes (C 2.8); `None` before it (the first-load save holds 0 offers, next time 0).
     pub used: Option<UsedStock>,
+    /// `economy.relations[20]`: the profile's `cached_stats` (save-format.md 13.1 load rule); zeros for a profile made by hand.
+    pub relations: [u8; 20],
 }
 
 /// One offer of `used_vehicle_assortment` (truck-dealer.md 2.5, firstjob-complete C 2.8): the `vehicle` unit first, then its accessories.
@@ -199,7 +201,7 @@ pub fn game_text(s: &CareerStart) -> String {
     for f in ["total_distances_by_mode", "total_game_times_by_mode", "total_real_times_by_mode"] {
         e.push_str(&array(f, &zeros(3)));
     }
-    e.push_str(&array("relations", &zeros(20)));
+    e.push_str(&array("relations", &s.relations.iter().map(|b| b.to_string()).collect::<Vec<_>>()));
     t.push_str(&unit("economy", &econ, &e));
     t.push_str(&unit("bank", &bank, &format!(" money_account: {}\n", s.money)));
 
@@ -409,7 +411,7 @@ mod tests {
     #[test]
     fn first_save_flags_take_the_career_bits() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let mut g = game(&start).unwrap();
         assert_eq!(g.player_flags(), Some(0));
         g.or_player_flags(4).unwrap();
@@ -442,7 +444,7 @@ mod tests {
     fn garage_driver_and_log_units_follow_the_spec() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let pool = vec![AiDriver { index: 3, xp: 1234, skills: [1, 2, 0, 0, 1, 0] }, AiDriver { index: 4, xp: 500, skills: [0; 6] }];
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec!["reno".into(), "bakersfield".into()], driver_pool: pool, used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec!["reno".into(), "bakersfield".into()], driver_pool: pool, used: None, relations: [0; 20] };
         let text = game_text(&start);
 
         // Unowned garage: 0 in each array, then status, profit_log, productivity; its log has history_age 14.
@@ -476,11 +478,24 @@ mod tests {
         assert_eq!(value(unit_text(&text, "profit_log", value(unit_text(&text, "driver_player", "driver.10"), "profit_log")), "history_age"), "8");
     }
 
+    #[test]
+    fn s13_1_economy_relations_are_the_profiles_cached_stats() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let mut rel = [0u8; 20];
+        for (i, b) in rel.iter_mut().enumerate() {
+            *b = (i as u8) * 11 + 3;
+        }
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: rel };
+        let text = game_text(&start);
+        assert!(text.contains(" relations: 20\n relations[0]: 3\n relations[1]: 14\n"));
+        assert!(text.contains(" relations[19]: 212\n"));
+    }
+
     /// C 2.5 unit placement: visited cities and last_visited_city in the economy unit; hq_city and the driver arrays in the player unit.
     #[test]
     fn visited_cities_are_economy_fields_and_hq_is_a_player_field() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let text = game_text(&start);
         let econ = text.split("economy : ").nth(1).unwrap().split("
 }

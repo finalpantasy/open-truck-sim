@@ -72,6 +72,7 @@ const RED: u32 = 2;
 
 /// The stop line the fine uses lies this far past the start of the signalled curve (measured on the real game,
 /// enforcement.md 8.12 of 2026-12-08: the same place at 2.2 to 6.4 m/s, with or without a trailer).
+/// The spec's plain rule puts the line at the curve start itself; the 1.4 m is open question 9.26 Q1.
 pub const STOP_LINE_PAST_CURVE_M: f32 = 1.4;
 
 /// `g_hud_speed_limit` (enforcement.md 9.18.2): 0 hides the limit, 1 uses the truck's own speed class
@@ -113,6 +114,26 @@ pub fn enforced_limit(lane_limit: f32, max_limit: f32, hud: HudLimit, special_tr
     l
 }
 
+/// Lane flag word bit 21: the lane runs against the truck's direction (enforcement.md 9.30.8, speedlim-5).
+pub const LANE_FLAG_WRONG_WAY: u32 = 1 << 21;
+
+/// Speeding threshold T = max(1.1 L, L + 5 mph) (enforcement.md 3.1).
+pub fn speeding_threshold(limit_mps: f32) -> f32 {
+    (limit_mps * 1.1).max(limit_mps + 2.2352)
+}
+
+/// Offence 6 (enforcement.md 3.1, 9.30.8 speedlim-4): reported only when L > 0 and the signed forward speed is at
+/// least T. Returns the overspeed argument `v - L` (not `v - T`).
+pub fn speeding_report(limit_mps: f32, speed_mps: f32) -> Option<f32> {
+    (limit_mps > 0.0 && speed_mps >= speeding_threshold(limit_mps)).then(|| speed_mps - limit_mps)
+}
+
+/// Offence 2 (enforcement.md 9.30.8 speedlim-5): lane flag bit 21 and signed forward speed >= 20 km/h. L plays no part.
+/// Not covered by the oracle: with lane-count nibble 0x10 the game first scans the lane list for two element kinds and may skip the report.
+pub fn wrong_way_report(lane_flags: u32, speed_mps: f32) -> bool {
+    lane_flags & LANE_FLAG_WRONG_WAY != 0 && speed_mps >= 5.555_556
+}
+
 /// Pending red-light entries (spec 2.4, offence 5). `red_light_detection_range` is not used.
 #[derive(Clone, Debug)]
 pub struct RedLights {
@@ -132,7 +153,14 @@ impl RedLights {
     /// from the front bumper is below `1.0 - lz`, `lz` the tractor's own length (P1 - P0 of its collision box z
     /// extents, rules.md 2.4.1). A trailer changes nothing.
     pub fn frame(&mut self, gates: &[Gate], speed_mps: f32, lz: f32) -> bool {
-        let line = |g: &Gate| g.d + STOP_LINE_PAST_CURVE_M;
+        self.frame_at(gates, speed_mps, lz, STOP_LINE_PAST_CURVE_M)
+    }
+
+    /// [`Self::frame`] with the stop line `line_offset` metres past each gate's `d`. The spec's plain pass
+    /// (enforcement.md 9.30.8, speedlim-6) is offset 0: entry `d` against `1.0 - lz` as given. The 1.4 m of
+    /// `frame` is the measured fire point (open question 9.26 Q1).
+    pub fn frame_at(&mut self, gates: &[Gate], speed_mps: f32, lz: f32, line_offset: f32) -> bool {
+        let line = |g: &Gate| g.d + line_offset;
         self.pending.retain_mut(|(light, d)| match gates.iter().find(|g| g.light == *light) {
             Some(g) if g.state == RED => {
                 *d = line(g);
@@ -459,5 +487,73 @@ mod tests {
         assert_eq!(s.scale(0, &wheels, &[], &t), WeighResult::DamagedHeavy);
         let (core, w) = damage_values(&VehicleDamage::default(), &[wheels, VehicleDamage::default()]);
         assert!((core - 0.0).abs() < 1e-6 && (w - 0.35).abs() < 1e-6);
+    }
+
+    // Columns of tests/data/speedlim-frame-*.tsv (enforcement.md 9.30.8; "-" = no report):
+    // offence: L, v, flags, dt, report_id (6), overspeed, report_dt.
+    // wrongway: L, v, flags, dt, report_id (2), report_dt.
+    // redlight: d, P0, P1, state, dt, count_after, report_id (5), report_arg.
+    const OFF_REPORT_ID: usize = 4;
+    const OFF_OVERSPEED: usize = 5;
+    const OFF_REPORT_DT: usize = 6;
+    const WW_REPORT_ID: usize = 4;
+    const RL_COUNT_AFTER: usize = 5;
+    const RL_REPORT_ID: usize = 6;
+    fn rows(tsv: &'static str) -> impl Iterator<Item = (usize, Vec<&'static str>)> {
+        tsv.lines().enumerate().skip(1).map(|(n, l)| (n + 1, l.split('\t').collect()))
+    }
+    fn f(x: &str) -> f32 {
+        x.parse().unwrap()
+    }
+
+    #[test]
+    fn s9_30_8_speedlim_4_offence_6_rows() {
+        let mut n = 0;
+        for (line, c) in rows(include_str!("../tests/data/speedlim-frame-offence.tsv")) {
+            let got = speeding_report(f(c[0]), f(c[1]));
+            if c[OFF_REPORT_ID] == "6" {
+                assert!((got.expect("report") - f(c[OFF_OVERSPEED])).abs() < 1e-4, "row {line}");
+                assert_eq!(f(c[OFF_REPORT_DT]), f(c[3]));
+            } else {
+                assert!(got.is_none(), "row {line}: unexpected report");
+            }
+            n += 1;
+        }
+        assert_eq!(n, 72);
+    }
+
+    #[test]
+    fn s9_30_8_speedlim_5_offence_2_rows() {
+        let mut n = 0;
+        for (line, c) in rows(include_str!("../tests/data/speedlim-frame-wrongway.tsv")) {
+            let flags: u32 = c[2].parse().unwrap();
+            assert_eq!(wrong_way_report(flags, f(c[1])), c[WW_REPORT_ID] == "2", "row {line}");
+            n += 1;
+        }
+        assert_eq!(n, 70);
+    }
+
+    #[test]
+    fn s9_30_8_speedlim_6_offence_5_rows() {
+        let mut n = 0;
+        for (line, c) in rows(include_str!("../tests/data/speedlim-frame-redlight.tsv")) {
+            let (d, p0, p1) = (f(c[0]), f(c[1]), f(c[2]));
+            let state: u32 = c[3].parse().unwrap();
+            let mut r = RedLights::default();
+            r.pending.push((9, d));
+            let fired = r.frame_at(&[Gate { light: 9, state, d }], 1.0, p1 - p0, 0.0);
+            assert_eq!(fired, c[RL_REPORT_ID] == "5", "row {line}");
+            assert_eq!(r.pending.len(), c[RL_COUNT_AFTER].parse::<usize>().unwrap(), "row {line}");
+            n += 1;
+        }
+        assert_eq!(n, 180);
+    }
+
+    #[test]
+    fn s3_1_threshold_is_the_larger_of_ten_percent_and_five_mph() {
+        assert!((speeding_threshold(11.176) - 13.4112).abs() < 1e-4);
+        assert!((speeding_threshold(26.8224) - 29.5046).abs() < 1e-3);
+        assert_eq!(speeding_report(0.0, 50.0), None);
+        assert_eq!(speeding_report(-1.0, 50.0), None);
     }
 }
