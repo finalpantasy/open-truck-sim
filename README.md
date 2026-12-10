@@ -41,7 +41,7 @@ The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress
 
-![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 5 of 7 partly, M5 1 of 6](docs/media/progress.svg)
+![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5 with 1 partly, M2 4 of 6 with 2 partly, M3 has 6 items partly working, M4 5 of 7 partly, M5 1 of 6 partly](docs/media/progress.svg)
 
 You can drive the stock truck around the stock ATS map today. A new career starts the way it does in the stock game: profile, home city, truck choice, the first quick job with its intro, the delivery results and the company name and logo. The desktop opens on Escape, and its Quick Job screen lists offers you can take. Saves use the stock format: stock saves load in Open Truck Sim, and saves written by Open Truck Sim load in the real game (checked for quick job and Freight Market takes and for trailer purchases). Job pay, XP, deadlines and the bank follow rules read from the stock game; pay and fuel prices match 238 values taken from it. It is not a full game yet: mods, two-player sessions and most of the desktop's other screens are still to come. All 20 scripted test jobs deliver.
 
@@ -118,9 +118,9 @@ It is written for SCS engineers, modders and other engine writers. The ideas and
 
 ### Where the code is
 
-![Bar chart of lines of Rust per crate: wts-app 52,124, wts-world 15,866, wts-render 12,952, wts-audio 10,349, wts-drive 8,447 and fifteen smaller crates shown](docs/media/code-by-crate.svg)
+![Bar chart of lines of Rust per crate: wts-app 50,610, wts-world 18,821, wts-render 12,175, wts-drive 11,416, wts-audio 9,666, wts-nav 8,156, wts-save 7,855, wts-traffic-real 7,459 and 26 smaller crates 61,258 together](docs/media/code-by-crate.svg)
 
-About 178,600 lines of Rust in 32 crates, plus about 2,650 lines of GLSL.
+About 187,400 lines of Rust in 34 crates, plus about 2,500 lines of GLSL.
 
 ## What is Open Truck Sim?
 
