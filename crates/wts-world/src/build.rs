@@ -641,9 +641,9 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 /// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
 pub(crate) const COPY_LENGTH: f32 = 15.0;
 
-/// Copies on a road piece of `length` metres: `ceil(length / unit)` (unit = 15 m x `template_repeat`), at least one.
+/// Copies on a road piece of `length` metres: `max(1, ceil(length x 1/15 in f32) div repeat)` (spec road-template-joins correction 2026-12-10; `unit` = 15 m x `template_repeat`).
 pub(crate) fn copy_count(length: f64, unit: f32) -> usize {
-    ((length / f64::from(unit)).ceil() as usize).max(1)
+    crate::road_rules::template_copies(length as f32, (unit / COPY_LENGTH).round().max(1.0) as u32) as usize
 }
 
 /// Bends a road template along a road (see the module doc).

@@ -197,8 +197,24 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
 
 /// The route from the lane of the drivable network nearest to `position`.
 pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
-    search(graph, graph.nearest_with(position, 1.0, eflag::MAIN)?, to, scratch)
+    // The nearest lane of the network can reach it only through hidden items, which the planner never enters
+    // (world-content-2.md 22.1; the yard of the 12-09 playthrough: lane 98 m off, no route, while the lanes
+    // beside the yard exit had one). So the next nearest lanes are tried in turn, within `START_REACH_M`.
+    let mut tried: Vec<u32> = Vec::new();
+    while tried.len() < START_LANES {
+        let from = graph.nearest_excluding(position, 1.0, eflag::MAIN, &tried).filter(|h| tried.is_empty() || h.distance <= START_REACH_M)?;
+        tried.push(from.edge);
+        if let Some(route) = search(graph, from, to, scratch) {
+            return Some(route);
+        }
+    }
+    None
 }
+
+/// The most lanes `search_from` starts from before it gives up.
+const START_LANES: usize = 12;
+/// How far from the position a lane after the nearest may be, metres.
+const START_REACH_M: f32 = 250.0;
 
 /// Where the truck is on a [`Line`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -448,6 +464,22 @@ fn item_tc(gps: &GpsGraph, state: u32, item: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 12-09 playthrough: the lane nearest the Bakersfield rail yard (98 m off) reaches Stockton only through hidden
+    /// items; the replan must start from a lane that does. Reads the player's cached lane graph; skipped without one.
+    #[test]
+    fn replan_from_a_yard_finds_a_route_when_the_nearest_lane_has_none() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Some(path) = wts_nav::cache::path_for(&game).ok().filter(|p| p.is_file()) else { return };
+        let g = wts_nav::cache::load(&path).expect("lane graph");
+        let mut scratch = RouteScratch::default();
+        let to = g.nearest_with([-108344.4, 0.0, -9349.3], 0.0, eflag::MAIN).expect("destination lane");
+        let truck = [-105402.1, 3.4, 5968.1];
+        let nearest = g.nearest_with(truck, 1.0, eflag::MAIN).expect("start lane");
+        // Beside the destination lane too: the road's other lane carries the route (see wts-nav route).
+        let to = std::iter::once(to).chain(g.beside(to, 0.0).into_iter().flatten()).find(|t| search(&g, nearest, *t, &mut scratch).is_none() && search_from(&g, truck, *t, &mut scratch).is_some());
+        assert!(to.is_some(), "no destination lane the nearest start fails on but search_from reaches");
+    }
 
     fn bent() -> Line {
         // 100 m east, then 50 m south.
