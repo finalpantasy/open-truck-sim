@@ -119,7 +119,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     // The game's vehicle-body sweep before it makes the trailer (spawn_sweep.rs, trailer-parking spec L5);
     // the sim has no traffic, so only parked hookup vehicles count.
     let mut near = Vec::new();
-    super::spawn_sweep::parked_bodies(&store, job.stand.0, 40.0, &|id| builder_ground.build(id).ok().map(Arc::new), &mut near);
+    super::spawn_sweep::parked_bodies(&store, job.stand.0, 40.0, job.stand.0, &|id| builder_ground.build(id).ok().map(Arc::new), &mut near);
     let swept = super::spawn_sweep::Body::of_model(job.stand.0, job.start.1, tr.body_min, tr.body_max);
     match super::spawn_sweep::first_hit(&swept, &near) {
         Some(i) => anyhow::bail!("job: the trailer could not be created: a vehicle body at {:?} stands in its box ({} within 40 m)", near[i].center, near.len()),
