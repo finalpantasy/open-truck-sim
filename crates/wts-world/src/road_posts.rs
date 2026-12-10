@@ -116,7 +116,7 @@ fn places(curve: &CurveRec, post: &Post) -> Vec<(DVec3, DQuat)> {
     lattice(post.length, post.spacing, post.shift)
         .into_iter()
         .map(|s| {
-            let (p, right, _up, fwd) = curve.frame_road((s / post.length).clamp(0.0, 1.0));
+            let (p, right, _up, fwd) = curve.frame_road(s / post.length); // t is not clamped (road-node-roll 6.3)
             let pos = p + right * post.lateral + DVec3::Y * post.height;
             let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
             (pos, heading(flat, post.flips))

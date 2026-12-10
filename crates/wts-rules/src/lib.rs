@@ -21,6 +21,7 @@ pub mod input;
 pub mod insurance;
 pub mod service;
 pub mod stations;
+pub mod tollgate;
 
 pub use events::{MoneyReason, RulesEvent};
 pub use input::RulesInput;

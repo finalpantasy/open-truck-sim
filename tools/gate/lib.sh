@@ -84,6 +84,37 @@ gate_log_line() {
     return 0
 }
 
+# The start line of a run (2026-12-10: two land-selfs were killed outright, so no exit trap ran, no verdict was
+# printed and no line was logged; their callers saw exit 0 from their own wrapper). A start line with no later
+# line for the branch, whose PID is gone, is a run that died. gate_log_start <file> <mode> <branch> <pid>
+gate_log_start() {
+    local f=$1 mode=$2 br=${3//\"/\'} pid=$4
+    printf '{"time":"%s","mode":"%s","branch":"%s","result":"running","pid":%s}\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$mode" "$br" "$pid" >> "$f" 2>/dev/null || true
+    return 0
+}
+
+# land_status <file> [branch...]: the last run of each branch (all branches when none given), one line each:
+# RUNNING (PID alive), DIED (PID gone, no verdict: nothing landed unless main already has the tip; run it again),
+# or the logged result and step. Exit 1 when any of them DIED.
+land_status() {
+    local f=$1 br line pid died=0
+    shift
+    [ -f "$f" ] || { echo "no gate log at $f"; return 0; }
+    if [ $# -eq 0 ]; then set -- $(sed -n 's/.*"branch":"\([^"]*\)".*/\1/p' "$f" | awk '!s[$0]++'); fi
+    for br in "$@"; do
+        line=$(grep -F "\"branch\":\"$br\"," "$f" | tail -n 1)
+        [ -n "$line" ] || { echo "$br: no gate run logged"; continue; }
+        case "$line" in
+            *'"result":"running"'*)
+                pid=$(echo "$line" | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
+                if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$br: RUNNING (PID $pid) $line"
+                else echo "$br: DIED (PID $pid gone, no verdict; nothing landed unless main has its tip): run just land-self again. $line"; died=1; fi ;;
+            *) echo "$br: $(echo "$line" | sed -n 's/.*"result":"\([^"]*\)".*"step":"\([^"]*\)".*/\1 at \2/p') $line" ;;
+        esac
+    done
+    return $died
+}
+
 # The last line of every gate run (2026-12-08: a land-self exited 0 with no output and its commit was not on
 # main). gate_verdict <repo> <rc> <step> <mode> <tip>...: prints LANDED <main hash> when main in <repo> contains
 # every tip, else FAILED <step>; returns 0 only for LANDED (or a dry run that passed). <mode>: land or dry.

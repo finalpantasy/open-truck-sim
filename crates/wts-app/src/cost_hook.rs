@@ -25,18 +25,17 @@ impl CostHook {
     pub fn finish(&self, r: &wts_trace::threads::Report) {
         let tsv = Cost::from_report(r).tsv();
         print!("{tsv}");
-        if let Some(p) = &self.path {
-            if let Err(e) = std::fs::write(p, &tsv) {
+        if let Some(p) = &self.path
+            && let Err(e) = std::fs::write(p, &tsv) {
                 eprintln!("cost report: cannot write {p}: {e}");
             }
-        }
     }
 }
 
 /// `ots cost-diff A.tsv B.tsv [--pct N] [--floor-pp N]`
 pub fn cost_diff(mut args: Vec<String>) -> Result<()> {
     let mut num = |name: &str, default: f64| -> f64 {
-        args.iter().position(|a| a == name).and_then(|i| (i + 1 < args.len()).then(|| i)).map_or(default, |i| {
+        args.iter().position(|a| a == name).and_then(|i| (i + 1 < args.len()).then_some(i)).map_or(default, |i| {
             let v = args[i + 1].parse().unwrap_or(default);
             args.drain(i..=i + 1);
             v

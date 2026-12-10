@@ -284,13 +284,13 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
                 continue;
             }
             let key = (g.model.clone(), g.down.clone(), g.up.clone());
-            if !gate_models.contains_key(&key) {
+            gate_models.entry(key).or_insert_with(|| {
                 let baked = bake_gate(vfs, &g.model, &g.down, &g.up, &mut meshes, &mut kept);
                 if let Err(e) = &baked {
                     notes.push(format!("gate {}: {e:#}", g.model));
                 }
-                gate_models.insert(key, baked.ok());
-            }
+                baked.ok()
+            });
             if gate_models[&(g.model.clone(), g.down.clone(), g.up.clone())].is_some() {
                 placed_gates.push((ci, g));
             }
@@ -556,7 +556,7 @@ impl TrainsDraw {
         for (ci, s) in self.sim.states.iter().enumerate() {
             if s.gate != self.last_state[ci] {
                 self.log.push(format!("t {:.1} s crossing {:016x}: {:?} -> {:?}", self.sim.time(), self.sim.map().crossings[ci].item, self.last_state[ci], s.gate));
-                if self.gate_seen.iter().all(|x| !x) || true {
+                {
                     self.gate_seen[match s.gate {
                         GateState::OrangeToRed => 0,
                         GateState::Red => 1,

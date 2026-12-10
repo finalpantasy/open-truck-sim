@@ -36,8 +36,10 @@ use anyhow::{Context, Result, bail, ensure};
 #[cfg(feature = "devices")]
 pub mod devices;
 pub mod ffb;
+pub mod ffb_torque;
 pub mod shaping;
 pub mod slot;
+pub mod steer_cmd;
 #[cfg(all(windows, feature = "wheel"))]
 mod wgi;
 pub mod wheel;

@@ -643,13 +643,11 @@ impl Mixer {
         }
         // Ended voices go back to the game thread; one that does not fit waits.
         for v in self.voices.iter_mut() {
-            if v.done {
-                if let Some(sound) = v.sound.take() {
-                    if let Err(rtrb::PushError::Full(Event::Finished { sound, .. })) = self.events.push(Event::Finished { voice: v.id, sound }) {
+            if v.done
+                && let Some(sound) = v.sound.take()
+                    && let Err(rtrb::PushError::Full(Event::Finished { sound, .. })) = self.events.push(Event::Finished { voice: v.id, sound }) {
                         v.sound = Some(sound);
                     }
-                }
-            }
         }
         let floor = self.limiter.process(out);
         let mut peak = 0.0f32;

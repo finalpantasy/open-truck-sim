@@ -252,7 +252,7 @@ fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str, sta
     }
     let mut g = match key.join("game.sii").is_file() {
         true => profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?,
-        false => first_game(&profile, &key, state)?,
+        false => first_game(profile, &key, state)?,
     };
     // Stock folds old owned-truck log entries once per load (save-delivery.md 11.1); a save whose
     // clock cannot be read is left as it is.
@@ -293,6 +293,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
         driver_pool: crate::career_saves::current_pool(),
         used: crate::career_saves::current_used(),
+        relations: profile.cached_stats,
     };
     std::fs::create_dir_all(slot_dir)?;
     wts_save::atomic::write_atomic(&slot_dir.join("info.sii"), first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
@@ -323,11 +324,10 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     if let Some(bits) = crate::career_hook::flags() {
         game.or_player_flags(bits).map_err(err)?;
     }
-    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
-        if tank > 0.0 {
+    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner())
+        && tank > 0.0 {
             game.set_fuel(litres / tank, tank).map_err(err)?;
         }
-    }
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.

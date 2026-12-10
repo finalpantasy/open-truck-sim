@@ -6,15 +6,15 @@
 //! F hazards, K high beam, H horn (held). Stock lamp ids in the route advisor's lamp layout are
 //! in `docs/ui.md`.
 //!
-//! Not measured against stock: the flash rate (taken from the sound's blinker loop, about 85 a
-//! minute) and the two steering shares of the auto-cancel.
+//! Flash rate: stock `blinker_delay` 0.4 s on, 0.4 s off (lamp-wiring.md 5). Not measured against stock: the
+//! two steering shares of the auto-cancel.
 
 use std::sync::Mutex;
 
 use wts_audio::truck_sound::TurnSignal;
 
-/// Seconds of one flash, on and off. The same number as the sound's blinker loop.
-const PERIOD: f32 = wts_audio::truck_synth::BLINK_SECONDS;
+/// Seconds of one flash, on and off: twice the stock `blinker_delay`.
+const PERIOD: f32 = 2.0 * crate::lamp_wiring::BLINKER_DELAY; // on 0.4 s, off 0.4 s (lamp-wiring 5)
 /// Steering share (of full lock) past which a signal is armed to cancel.
 const ARM: f32 = 0.30;
 /// Steering share under which an armed signal cancels.
@@ -188,6 +188,29 @@ pub fn lamp(id: i32) -> Option<bool> {
     }
 }
 
+/// The light switch's stage after parking lights: 1 while only the parking lights are on.
+static PARKING_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The light switch key (stock L): off, parking lights, low beam, off. `on` is whether the
+/// lights are on now; gives whether they are on after the press.
+pub fn switch(on: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let parking = PARKING_ONLY.load(Relaxed);
+    let (next_on, next_parking, name) = match (on, parking) {
+        (false, _) => (true, true, "parking lights"),
+        (true, true) => (true, false, "low beam"),
+        (true, false) => (false, false, "off"),
+    };
+    PARKING_ONLY.store(next_parking, Relaxed);
+    println!("light switch: {name}");
+    next_on
+}
+
+/// 1 when the low beam is lit with the lights on, 0 on parking lights only.
+pub fn low_beam() -> f32 {
+    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,27 +262,4 @@ mod tests {
         });
         assert_eq!(n, 0, "truck_lights::frame allocated");
     }
-}
-
-/// The light switch's stage after parking lights: 1 while only the parking lights are on.
-static PARKING_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The light switch key (stock L): off, parking lights, low beam, off. `on` is whether the
-/// lights are on now; gives whether they are on after the press.
-pub fn switch(on: bool) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let parking = PARKING_ONLY.load(Relaxed);
-    let (next_on, next_parking, name) = match (on, parking) {
-        (false, _) => (true, true, "parking lights"),
-        (true, true) => (true, false, "low beam"),
-        (true, false) => (false, false, "off"),
-    };
-    PARKING_ONLY.store(next_parking, Relaxed);
-    println!("light switch: {name}");
-    next_on
-}
-
-/// 1 when the low beam is lit with the lights on, 0 on parking lights only.
-pub fn low_beam() -> f32 {
-    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
 }

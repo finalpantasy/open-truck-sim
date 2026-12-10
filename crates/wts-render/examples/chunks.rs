@@ -146,6 +146,7 @@ fn make_chunk(sector: SectorId, center: [f64; 3], seed: u64) -> Flat {
     let mut draws = vec![wts_world::Draw { mesh: 0, submesh: 0, instance: 0, material: 0 }];
     for i in 0..90 {
         let (x, z) = ((rng.next() - 0.5) * 64.0, (rng.next() - 0.5) * 64.0);
+        #[allow(clippy::approx_constant)]
         let (c, s) = ((rng.next() * 6.28).cos(), (rng.next() * 6.28).sin());
         let boxy = i < 40;
         let (w, h) = if boxy { (1.0 + rng.next() * 4.0, 1.0 + rng.next() * 7.0) } else { (2.0 + rng.next() * 3.0, 2.0 + rng.next() * 5.0) };

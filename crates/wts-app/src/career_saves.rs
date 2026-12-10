@@ -90,6 +90,7 @@ impl Career {
             garages: GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
             driver_pool: self.pool.clone(),
             used: self.used.clone(),
+            relations: self.profile.cached_stats,
             money: self.money,
             locked_screens: locked_after_load(&self.initial_locks),
             game_time: wts_economy::newgame::START_MINUTE,
