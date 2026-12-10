@@ -845,6 +845,9 @@ struct Flight {
     cfg: StreamConfig,
     index: SectorIndex,
     tracked: HashMap<SectorId, Tracked>,
+    /// The radii before the Loading cover widened them, and the square's last pending count (`square_pending`).
+    cover_radii: Option<(f64, f64)>,
+    cover_waiting: usize,
     generation: u32,
     prepared: Arc<Handoff<Prepared>>,
     trash: Arc<Handoff<Trash>>,
@@ -897,6 +900,44 @@ impl Flight {
                 }
             }
         }
+    }
+
+    /// R29a (firstjob-complete): sectors overlapping the square of half-size `half` about `cam` that are not drawn yet.
+    /// While `cover` (the full-screen Loading cover), the streamer reaches the square's corners (half x sqrt 2) so every one of
+    /// them is asked for; the radii go back when the cover is gone. The load radius is only 2500 / 3500 m at the low view steps.
+    pub(crate) fn square_pending(&mut self, cam: WorldPos, half: f64, cover: bool) -> usize {
+        let (load, unload) = (self.streamer.config().load_radius, self.streamer.config().unload_radius);
+        if cover {
+            let want = (half * std::f64::consts::SQRT_2).ceil() + 1.0;
+            if load < want {
+                self.cover_radii = Some((load, unload));
+                self.streamer.set_radii(want, unload.max(want + 2000.0));
+                println!("career: loading: sector force started, square half {half:.0} m, load radius {load:.0} -> {want:.0} m");
+            }
+        } else if let Some((l, u)) = self.cover_radii.take() {
+            self.streamer.set_radii(l, u);
+        }
+        let c = [cam.0.x, cam.0.z];
+        let (x0, x1) = (((c[0] - half) / SECTOR_SIZE).floor() as i32, ((c[0] + half) / SECTOR_SIZE).floor() as i32);
+        let (z0, z1) = (((c[1] - half) / SECTOR_SIZE).floor() as i32, ((c[1] + half) / SECTOR_SIZE).floor() as i32);
+        let mut waiting = 0;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let id = SectorId::new(x, z);
+                if self.index.contains(id) && !matches!(self.tracked.get(&id), Some(Tracked::Chunk(k)) if self.renderer.chunk_ready(*k) || self.renderer.chunk_failed(*k)) {
+                    waiting += 1;
+                }
+            }
+        }
+        if cover && waiting != self.cover_waiting {
+            println!("career: loading: {waiting} sectors of the square still to load");
+            self.cover_waiting = waiting;
+        }
+        if waiting == 0 && self.cover_waiting == 0 {
+            println!("career: loading: sector force finished");
+            self.cover_waiting = usize::MAX;
+        }
+        waiting
     }
 
     /// How many of the needed sectors are not drawn yet.
@@ -1365,6 +1406,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         cfg: cfg.clone(),
         index,
         tracked: HashMap::with_capacity(1024),
+        cover_radii: None,
+        cover_waiting: usize::MAX,
         generation: 0,
         prepared: Handoff::new(256),
         trash,
