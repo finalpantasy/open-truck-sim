@@ -50,19 +50,31 @@ impl OffenceKind {
     }
 }
 
-/// The fine (spec 2.1).
+/// Hundredths of a def decimal (0.08 -> 8, 2 -> 200), rounded so f32 representation error of the file's
+/// decimals cannot move a step.
+fn hundredths(x: f32) -> i128 {
+    (f64::from(x) * 100.0).round() as i128
+}
+
+/// The fine in whole dollars (tolls-enforcement-complete.md O4), in integer cents, not binary floats:
+/// k = min(20 + 8 x level, 100) hundredths, police factor in hundredths, fine_amounts whole. Binary
+/// doubles give 468 of the 4,368 stock oracle rows wrong. Only the overspeed multiplier is a real number:
+/// a / rounding is rounded to 6 decimals before the ceil.
 pub fn fine_amount(d: &RulesDefs, kind: OffenceKind, level: u32, police_near: bool, overspeed_mps: f32) -> i64 {
     let p = &d.police;
     let Some(&base) = p.fine_amounts.get(kind.index()) else { return 0 };
-    let k = (p.fine_factor_base + p.fine_factor_step * level as f32).min(p.fine_factor_limit);
-    let police = if police_near { p.police_nearby_fine_rate } else { 1.0 };
-    let mut a = f64::from(base) * f64::from(k) * f64::from(police);
+    let k = (hundredths(p.fine_factor_base) + hundredths(p.fine_factor_step) * i128::from(level)).min(hundredths(p.fine_factor_limit));
+    let police = if police_near { hundredths(p.police_nearby_fine_rate) } else { 100 };
+    // a x 10^4: dollars x (k hundredths) x (police hundredths).
+    let scaled = (base.round() as i128) * k * police;
+    let r = (p.fine_amount_rounding.max(1.0).round() as i128).max(1);
     if kind.is_speeding() && p.fine_overspeed_step > 0.0 && overspeed_mps >= p.fine_overspeed_step {
-        a *= f64::from(p.fine_overspeed_step_multiplier).powf(f64::from(overspeed_mps / p.fine_overspeed_step)).min(f64::from(p.fine_overspeed_multiplier_limit));
+        let m = f64::from(p.fine_overspeed_step_multiplier).powf(f64::from(overspeed_mps / p.fine_overspeed_step)).min(f64::from(p.fine_overspeed_multiplier_limit));
+        let units = scaled as f64 * m / (r as f64 * 10_000.0);
+        return ((units * 1e6).round() / 1e6).ceil() as i64 * r as i64;
     }
-    let r = f64::from(p.fine_amount_rounding.max(1.0));
-    // The slack keeps binary representation error of the file's decimals (0.2) from adding a step.
-    ((a / r - 1e-4).ceil() * r) as i64
+    let step = r * 10_000;
+    (((scaled + step - 1) / step) * r) as i64
 }
 
 /// Police speeding threshold (spec 2.4): 10 % or 5 mph over, whichever is more.
@@ -347,4 +359,60 @@ mod tests {
         assert!(!o.crash(c(4, 0.0, 0.5, 0.0), 0.5), "truck under 1 m/s");
     }
 
+    /// The 14 stock `fine_amounts` (tolls-enforcement-complete.md O4 [data]).
+    fn stock_defs() -> RulesDefs {
+        let mut d = spec_defs();
+        d.police.fine_amounts = [900.0, 500.0, 250.0, 200.0, 250.0, 700.0, 200.0, 700.0, 1500.0, 3000.0, 0.0, 0.0, 500.0, 1500.0].to_vec();
+        d
+    }
+
+    /// Vectors generated from the O4 formula in whole-number math (percent and ceil on integers), levels
+    /// 0 to 15, police 0/1, every id; no oracle file is copied.
+    #[test]
+    fn integer_cents_hold_on_the_whole_grid_without_overspeed() {
+        let d = stock_defs();
+        let amounts = [900i64, 500, 250, 200, 250, 700, 200, 700, 1500, 3000, 0, 0, 500, 1500];
+        for (i, kind) in KINDS.iter().enumerate() {
+            for level in 0..16u32 {
+                for police in [false, true] {
+                    let k = (20 + 8 * i64::from(level)).min(100);
+                    let p = if police { 2 } else { 1 };
+                    let cents = amounts[i] * k * p; // hundredths of a dollar
+                    let want = (cents + 1999) / 2000 * 20;
+                    assert_eq!(fine_amount(&d, *kind, level, police, 0.0), want, "id {i} level {level} police {police}");
+                }
+            }
+        }
+    }
+
+    /// Stock table rows quoted in the spec (O4 base fines), and the row binary doubles got wrong.
+    #[test]
+    fn spec_table_rows_and_the_float_trap() {
+        let d = stock_defs();
+        let row = |kind, no: [i64; 4], po: [i64; 4]| {
+            for (n, level) in [0u32, 1, 8, 10].into_iter().enumerate() {
+                assert_eq!(fine_amount(&d, kind, level, false, 0.0), no[n]);
+                assert_eq!(fine_amount(&d, kind, level, true, 0.0), po[n]);
+            }
+        };
+        row(OffenceKind::CarCrash, [180, 260, 760, 900], [360, 520, 1520, 1800]);
+        row(OffenceKind::SpeedingCamera, [40, 60, 180, 200], [80, 120, 340, 400]);
+        row(OffenceKind::IllegalTrailerAtScale, [300, 420, 1260, 1500], [600, 840, 2520, 3000]);
+        row(OffenceKind::SkippedInspection, [600, 840, 2520, 3000], [1200, 1680, 5040, 6000]);
+        assert_eq!(fine_amount(&d, OffenceKind::IllegalBorder, 5, true, 0.0), 0);
+        // id 13, level 8, police near: doubles give 2540, stock 2520.
+        let float = ((1500.0f64 * (0.2f64 + 0.08 * 8.0) * 2.0) / 20.0).ceil() * 20.0;
+        assert_eq!(float, 2540.0, "the trap is real");
+        assert_eq!(fine_amount(&d, OffenceKind::IllegalTrailerAtScale, 8, true, 0.0), 2520);
+    }
+
+    /// A3: level 6, no police, camera 3.0 m/s -> 280, 4.92 -> 420, 11.11 and above -> 1700 (cap).
+    #[test]
+    fn overspeed_anchors_at_level_six() {
+        let d = stock_defs();
+        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 3.0), 280);
+        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 4.92), 420);
+        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 11.11), 1700);
+        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 50.0), 1700);
+    }
 }

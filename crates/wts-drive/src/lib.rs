@@ -21,6 +21,7 @@
 
 pub mod collision;
 pub mod controls;
+pub mod coupling;
 pub mod data;
 pub mod state;
 mod trailer;

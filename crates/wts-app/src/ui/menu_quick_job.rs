@@ -29,14 +29,61 @@ pub struct Offer {
     pub to_city: String,
     pub km: f64,
     pub pay: f64,
+    /// The row's own fixed part of the pay.
+    pub fixed: f64,
     pub urgency: u8,
     /// Game minute the offer expires.
     pub expiry: u32,
 }
 
+/// The letter a character stands for with case and accent ignored (Latin-1 and Latin Extended-A letters).
+fn base_letter(c: char) -> char {
+    let l = c.to_lowercase().next().unwrap_or(c);
+    match l {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => l,
+    }
+}
+
+/// City-name order of the job list (economy-complete 11.1, A-R13): one character at a time, first ignoring case and
+/// accents, then by the lower-case code point; "ß" counts as "ss"; a name that is a prefix of another comes first.
+pub fn city_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let chars = |s: &str| s.chars().flat_map(|c| if c == 'ß' { vec!['s', 's'] } else { vec![c] }).collect::<Vec<char>>();
+    let (a, b) = (chars(a), chars(b));
+    for (x, y) in a.iter().zip(&b) {
+        let o = base_letter(*x).cmp(&base_letter(*y));
+        if o.is_ne() {
+            return o;
+        }
+        let o = x.to_lowercase().next().cmp(&y.to_lowercase().next());
+        if o.is_ne() {
+            return o;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// The order of two offers in `g_cargo_sort` 0: price high first, then destination city, then the soonest expiry.
+fn price_order(a: &Offer, b: &Offer) -> std::cmp::Ordering {
+    b.pay.round().total_cmp(&a.pay.round()).then_with(|| city_cmp(&a.to_city, &b.to_city)).then_with(|| a.expiry.cmp(&b.expiry))
+}
+
 /// `g_cargo_sort` 0 (the default): price high first, ties by destination city A-Z, then the soonest expiry (R21).
 pub fn sort_by_price(offers: &mut [Offer]) {
-    offers.sort_by(|a, b| b.pay.total_cmp(&a.pay).then_with(|| a.to_city.cmp(&b.to_city)).then_with(|| a.expiry.cmp(&b.expiry)));
+    offers.sort_by(price_order);
 }
 
 /// The 18 `g_cargo_sort` modes in droplist order (desktop-jobs-complete.md R21 / `job-offers-answers.md` 2.2): label and whether the arrow points down.
@@ -64,19 +111,19 @@ pub const SORTS: [(&str, bool); 18] = [
 /// Sorts by `g_cargo_sort` mode `mode` (desktop-jobs-complete.md R21; ties as `job-offers-answers.md` 2.2 lists them).
 pub fn sort_offers(offers: &mut [Offer], mode: usize) {
     use std::cmp::Ordering;
-    let per_km = |o: &Offer| (o.pay - FIXED_PAY) / o.km.max(0.001);
-    let dest_exp = |a: &Offer, b: &Offer| a.to_city.cmp(&b.to_city).then(a.expiry.cmp(&b.expiry));
-    let orig_exp = |a: &Offer, b: &Offer| a.from_city.cmp(&b.from_city).then(a.expiry.cmp(&b.expiry));
+    let per_km = |o: &Offer| (o.pay - o.fixed) / o.km.max(0.001);
+    let dest_exp = |a: &Offer, b: &Offer| city_cmp(&a.to_city, &b.to_city).then(a.expiry.cmp(&b.expiry));
+    let orig_exp = |a: &Offer, b: &Offer| city_cmp(&a.from_city, &b.from_city).then(a.expiry.cmp(&b.expiry));
     let cargo_chain = |a: &Offer, b: &Offer| a.cargo.cmp(&b.cargo).then_with(|| orig_exp(a, b));
-    let sender_chain = |a: &Offer, b: &Offer| a.from_city.cmp(&b.from_city).then_with(|| dest_exp(a, b));
+    let sender_chain = |a: &Offer, b: &Offer| city_cmp(&a.from_city, &b.from_city).then_with(|| dest_exp(a, b));
     let flip = |o: Ordering, desc: bool| if desc { o.reverse() } else { o };
     let desc = SORTS.get(mode).is_some_and(|s| s.1);
     offers.sort_by(|a, b| match mode {
         0 | 1 => flip(a.pay.total_cmp(&b.pay), desc).then_with(|| dest_exp(a, b)),
         2 | 3 => flip(per_km(a).total_cmp(&per_km(b)), desc).then_with(|| dest_exp(a, b)),
         4 | 5 => flip(a.expiry.cmp(&b.expiry), desc).then_with(|| orig_exp(a, b)),
-        6 | 7 => flip(a.from_city.cmp(&b.from_city), desc).then_with(|| dest_exp(a, b)),
-        8 | 9 => flip(a.to_city.cmp(&b.to_city), desc).then_with(|| orig_exp(a, b)),
+        6 | 7 => flip(city_cmp(&a.from_city, &b.from_city), desc).then_with(|| dest_exp(a, b)),
+        8 | 9 => flip(city_cmp(&a.to_city, &b.to_city), desc).then_with(|| orig_exp(a, b)),
         10 | 11 => flip(a.km.total_cmp(&b.km), desc).then_with(|| cargo_chain(a, b)),
         12 | 13 => flip(a.mass_kg.total_cmp(&b.mass_kg), desc).then_with(|| cargo_chain(a, b)),
         14 | 15 => flip(a.from_company.cmp(&b.from_company), desc).then_with(|| sender_chain(a, b)),
@@ -106,10 +153,18 @@ pub fn pay_text(pay: f64) -> String {
     format!("${}", grouped(pay.round().max(0.0) as u64))
 }
 
-/// "$26.49 / mi" = (pay - 350) / miles, two decimals (R22, WE2).
-pub fn per_mile_text(pay: f64, km: f64) -> String {
-    let mi = (km / KM_PER_MI).max(0.01);
-    format!("${:.2} / mi", ((pay - FIXED_PAY) / mi).max(0.0))
+/// "$26.49 / mi": ((pay - the row's fixed part) / km) / the unit factor, every step in single precision, a "-" sign when
+/// negative, then |x| + 0.005 cut to whole and cents (R22; oracle desktop-qjrow-perdist.tsv).
+pub fn per_dist_text(pay: f64, fixed: f64, km: f64, dfac: f32) -> String {
+    let x = (((pay - fixed) as f32) / (km as f32)) / dfac;
+    let v = x.abs() + 0.005;
+    let whole = v.trunc();
+    let cents = (100.0 * (v - whole)).trunc();
+    format!("{}{:.0}.{:02}", if x < 0.0 { "-" } else { "" }, whole, cents)
+}
+
+pub fn per_mile_text(pay: f64, fixed: f64, km: f64) -> String {
+    format!("${} / mi", per_dist_text(pay, fixed, km, 0.621_371_2))
 }
 
 /// "236 mi": the miles cut off (381 km -> 236, R23).
@@ -434,7 +489,7 @@ impl QuickJob {
             o.text(0, x, r[1] + 52.0 * u, DIM, &format!("{} > {}", of.from_company, of.to_company));
             o.text(0, x, r[1] + 72.0 * u, DIM, &format!("Offer expires in {}", validity_text(of.expiry, self.now)));
             o.text_right(1, r[0] + r[2] - 20.0 * u, r[1] + 20.0 * u, AMBER, &pay_text(of.pay));
-            o.text_right(0, r[0] + r[2] - 20.0 * u, r[1] + 52.0 * u, TEXT, &per_mile_text(of.pay, of.km));
+            o.text_right(0, r[0] + r[2] - 20.0 * u, r[1] + 52.0 * u, TEXT, &per_mile_text(of.pay, of.fixed, of.km));
             o.text_right(0, r[0] + r[2] - 20.0 * u, r[1] + 76.0 * u, DIM, urgency_name(of.urgency));
         }
         let (p, n) = (l.prev(), l.next());
@@ -466,8 +521,164 @@ impl QuickJob {
 mod tests {
     use super::*;
 
+    /// The oracle table of the stock row comparator (economy-sort.tsv): pay a and b, the name words (8 bytes each, low byte first), expiries, result sign.
+    #[test]
+    fn the_price_sort_matches_the_stock_comparator_oracle_rows() {
+        let name = |lo: u64, hi: u64| -> String {
+            let bytes: Vec<u8> = lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()).take_while(|&b| b != 0).collect();
+            String::from_utf8(bytes).unwrap()
+        };
+        let rows: [(f64, f64, u64, u64, u64, u64, u32, u32, i64); 22] = [
+        (728.0, 728.0, 7306930146428284748, 7562604, 1634563417, 0, 835, 1046, -13),
+        (728.0, 728.0, 1634563417, 0, 7306930146428284748, 7562604, 1046, 835, 13),
+        (728.0, 728.0, 1634563417, 0, 7306930146428284748, 7562604, 835, 1046, 13),
+        (728.0, 728.0, 1634563417, 0, 1634563417, 0, 900, 800, 1),
+        (728.0, 728.0, 1634563417, 0, 1634563417, 0, 800, 900, -1),
+        (728.0, 728.0, 1634563417, 0, 1634563417, 0, 800, 800, 0),
+        (729.0, 728.0, 1634563417, 0, 33618068172333378, 0, 2000, 800, -1),
+        (727.0, 728.0, 33618068172333378, 0, 1634563417, 0, 800, 2000, 1),
+        (728.0, 728.0, 6513249, 0, 4473409, 0, 800, 800, -1),
+        (728.0, 728.0, 1634563449, 0, 1634563417, 0, 800, 800, 0),
+        (728.0, 728.0, 8247338198819171397, 111, 31370584208206917, 0, 800, 800, -13),
+        (728.0, 728.0, 7018689964866232652, 115, 7166760014662820172, 29541, 800, 800, 19),
+        (728.0, 728.0, 7173465, 0, 1634563417, 0, 800, 800, -97),
+        (4166.0, 728.0, 33618068172333378, 0, 33618068172333378, 0, 800, 800, -1),
+        (728.0, 728.0, 31322, 0, 97, 0, 800, 800, 25),
+        (-5.0, 3.0, 65, 0, 65, 0, 800, 800, 1),
+        (728.0, 728.0, 28604634150106195, 0, 28555912041100371, 0, 800, 900, -1),
+        (728.0, 728.0, 111516399667651, 0, 435610936133, 0, 800, 800, 132),
+        (728.0, 728.0, 521611413955, 0, 31302, 0, 800, 800, -1),
+        (728.0, 728.0, 1634563449, 0, 1634563417, 0, 900, 800, 1),
+        (728.0, 728.0, 7705027, 0, 31310, 0, 800, 800, 131),
+        (728.0, 728.0, 7450476899877151059, 111, 7450477037316104531, 111, 800, 800, 0),
+        ];
+        for (n, &(pa, pb, a0, a1, b0, b1, ea, eb, r)) in rows.iter().enumerate() {
+            let (a, b) = (offer(0, pa, &name(a0, a1), ea), offer(1, pb, &name(b0, b1), eb));
+            assert_eq!(price_order(&a, &b), 0.cmp(&r).reverse(), "oracle row {}", n + 1);
+        }
+    }
+
+    #[test]
+    fn city_names_compare_without_case_or_accents() {
+        use std::cmp::Ordering::*;
+        assert_eq!(city_cmp("Straße", "Strasse"), Equal);
+        assert_eq!(city_cmp("É", "F"), Less);
+        assert_eq!(city_cmp("É", "E"), Greater);
+        assert_eq!(city_cmp("Ñu", "Nz"), Greater);
+        assert_eq!(city_cmp("abc", "ABD"), Less);
+        assert_eq!(city_cmp("Zz", "a"), Greater);
+        assert_eq!(city_cmp("Yum", "Yuma"), Less);
+    }
+
+
     fn offer(id: usize, pay: f64, to: &str, expiry: u32) -> Offer {
-        Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, urgency: 0, expiry }
+        Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry }
+    }
+
+    /// Oracle rows of the stock pay-per-distance text (desktop-qjrow-perdist.tsv): pay, fixed, km, unit factor, text shown.
+    #[test]
+    fn pay_per_distance_matches_the_oracle_rows() {
+        let rows: [(f64, f64, f64, f32, &str); 96] = [
+        (0.0, 0.0, 1.0, 1.0, "0.00"),
+        (0.0, 0.0, 1.0, 0.6213712, "0.00"),
+        (0.0, 0.0, 41.0, 1.0, "0.00"),
+        (0.0, 0.0, 41.0, 0.6213712, "0.00"),
+        (0.0, 0.0, 381.0, 1.0, "0.00"),
+        (0.0, 0.0, 381.0, 0.6213712, "0.00"),
+        (0.0, 0.0, 1000.0, 1.0, "0.00"),
+        (0.0, 0.0, 1000.0, 0.6213712, "0.00"),
+        (0.0, 350.0, 1.0, 1.0, "-350.00"),
+        (0.0, 350.0, 1.0, 0.6213712, "-563.27"),
+        (0.0, 350.0, 41.0, 1.0, "-8.54"),
+        (0.0, 350.0, 41.0, 0.6213712, "-13.74"),
+        (0.0, 350.0, 381.0, 1.0, "-0.92"),
+        (0.0, 350.0, 381.0, 0.6213712, "-1.48"),
+        (0.0, 350.0, 1000.0, 1.0, "-0.35"),
+        (0.0, 350.0, 1000.0, 0.6213712, "-0.56"),
+        (350.0, 0.0, 1.0, 1.0, "350.00"),
+        (350.0, 0.0, 1.0, 0.6213712, "563.27"),
+        (350.0, 0.0, 41.0, 1.0, "8.54"),
+        (350.0, 0.0, 41.0, 0.6213712, "13.74"),
+        (350.0, 0.0, 381.0, 1.0, "0.92"),
+        (350.0, 0.0, 381.0, 0.6213712, "1.48"),
+        (350.0, 0.0, 1000.0, 1.0, "0.35"),
+        (350.0, 0.0, 1000.0, 0.6213712, "0.56"),
+        (350.0, 350.0, 1.0, 1.0, "0.00"),
+        (350.0, 350.0, 1.0, 0.6213712, "0.00"),
+        (350.0, 350.0, 41.0, 1.0, "0.00"),
+        (350.0, 350.0, 41.0, 0.6213712, "0.00"),
+        (350.0, 350.0, 381.0, 1.0, "0.00"),
+        (350.0, 350.0, 381.0, 0.6213712, "0.00"),
+        (350.0, 350.0, 1000.0, 1.0, "0.00"),
+        (350.0, 350.0, 1000.0, 0.6213712, "0.00"),
+        (351.0, 0.0, 1.0, 1.0, "351.00"),
+        (351.0, 0.0, 1.0, 0.6213712, "564.88"),
+        (351.0, 0.0, 41.0, 1.0, "8.56"),
+        (351.0, 0.0, 41.0, 0.6213712, "13.78"),
+        (351.0, 0.0, 381.0, 1.0, "0.92"),
+        (351.0, 0.0, 381.0, 0.6213712, "1.48"),
+        (351.0, 0.0, 1000.0, 1.0, "0.35"),
+        (351.0, 0.0, 1000.0, 0.6213712, "0.56"),
+        (351.0, 350.0, 1.0, 1.0, "1.00"),
+        (351.0, 350.0, 1.0, 0.6213712, "1.61"),
+        (351.0, 350.0, 41.0, 1.0, "0.02"),
+        (351.0, 350.0, 41.0, 0.6213712, "0.04"),
+        (351.0, 350.0, 381.0, 1.0, "0.00"),
+        (351.0, 350.0, 381.0, 0.6213712, "0.00"),
+        (351.0, 350.0, 1000.0, 1.0, "0.00"),
+        (351.0, 350.0, 1000.0, 0.6213712, "0.00"),
+        (494.0, 0.0, 1.0, 1.0, "494.00"),
+        (494.0, 0.0, 1.0, 0.6213712, "795.02"),
+        (494.0, 0.0, 41.0, 1.0, "12.05"),
+        (494.0, 0.0, 41.0, 0.6213712, "19.39"),
+        (494.0, 0.0, 381.0, 1.0, "1.30"),
+        (494.0, 0.0, 381.0, 0.6213712, "2.09"),
+        (494.0, 0.0, 1000.0, 1.0, "0.49"),
+        (494.0, 0.0, 1000.0, 0.6213712, "0.80"),
+        (494.0, 350.0, 1.0, 1.0, "144.00"),
+        (494.0, 350.0, 1.0, 0.6213712, "231.75"),
+        (494.0, 350.0, 41.0, 1.0, "3.51"),
+        (494.0, 350.0, 41.0, 0.6213712, "5.65"),
+        (494.0, 350.0, 381.0, 1.0, "0.38"),
+        (494.0, 350.0, 381.0, 0.6213712, "0.61"),
+        (494.0, 350.0, 1000.0, 1.0, "0.14"),
+        (494.0, 350.0, 1000.0, 0.6213712, "0.23"),
+        (6621.0, 0.0, 1.0, 1.0, "6621.00"),
+        (6621.0, 0.0, 1.0, 0.6213712, "10655.47"),
+        (6621.0, 0.0, 41.0, 1.0, "161.49"),
+        (6621.0, 0.0, 41.0, 0.6213712, "259.89"),
+        (6621.0, 0.0, 381.0, 1.0, "17.38"),
+        (6621.0, 0.0, 381.0, 0.6213712, "27.97"),
+        (6621.0, 0.0, 1000.0, 1.0, "6.62"),
+        (6621.0, 0.0, 1000.0, 0.6213712, "10.66"),
+        (6621.0, 350.0, 1.0, 1.0, "6271.00"),
+        (6621.0, 350.0, 1.0, 0.6213712, "10092.20"),
+        (6621.0, 350.0, 41.0, 1.0, "152.95"),
+        (6621.0, 350.0, 41.0, 0.6213712, "246.15"),
+        (6621.0, 350.0, 381.0, 1.0, "16.46"),
+        (6621.0, 350.0, 381.0, 0.6213712, "26.49"),
+        (6621.0, 350.0, 1000.0, 1.0, "6.27"),
+        (6621.0, 350.0, 1000.0, 0.6213712, "10.09"),
+        (100000.0, 0.0, 1.0, 1.0, "100000.00"),
+        (100000.0, 0.0, 1.0, 0.6213712, "160934.39"),
+        (100000.0, 0.0, 41.0, 1.0, "2439.02"),
+        (100000.0, 0.0, 41.0, 0.6213712, "3925.23"),
+        (100000.0, 0.0, 381.0, 1.0, "262.47"),
+        (100000.0, 0.0, 381.0, 0.6213712, "422.40"),
+        (100000.0, 0.0, 1000.0, 1.0, "100.00"),
+        (100000.0, 0.0, 1000.0, 0.6213712, "160.93"),
+        (100000.0, 350.0, 1.0, 1.0, "99650.00"),
+        (100000.0, 350.0, 1.0, 0.6213712, "160371.12"),
+        (100000.0, 350.0, 41.0, 1.0, "2430.49"),
+        (100000.0, 350.0, 41.0, 0.6213712, "3911.49"),
+        (100000.0, 350.0, 381.0, 1.0, "261.55"),
+        (100000.0, 350.0, 381.0, 0.6213712, "420.92"),
+        (100000.0, 350.0, 1000.0, 1.0, "99.65"),
+        (100000.0, 350.0, 1000.0, 0.6213712, "160.37"),
+        ];
+        for (pay, fixed, km, dfac, shown) in rows {
+            assert_eq!(per_dist_text(pay, fixed, km, dfac), shown, "pay {pay} fixed {fixed} km {km} factor {dfac}");
+        }
     }
 
     /// WE2 (stock, measured): the first row's texts.
@@ -478,7 +689,7 @@ mod tests {
         assert_eq!(validity_text(o.expiry, 607), "4 h 21 min");
         assert_eq!(trip_miles_text(o.km), "236 mi");
         assert_eq!(pay_text(o.pay), "$6,621");
-        assert_eq!(per_mile_text(o.pay, o.km), "$26.49 / mi");
+        assert_eq!(per_mile_text(o.pay, o.fixed, o.km), "$26.49 / mi");
         assert_eq!(urgency_name(0), "Standard delivery");
     }
 

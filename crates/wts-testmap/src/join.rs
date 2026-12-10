@@ -81,8 +81,8 @@ pub fn through(cut: &Cut) -> Vec<(End, End, f64)> {
                     }
                 }
                 for (m, len) in next {
-                    if !dist.contains_key(&m) {
-                        dist.insert(m, d + len);
+                    if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(m) {
+                        e.insert(d + len);
                         queue.push_back(m);
                     }
                 }
