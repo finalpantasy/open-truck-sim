@@ -37,3 +37,161 @@ mod tests {
         assert!(locked(h, 0.5).abs_diff_eq(h, 1e-5));
     }
 }
+
+// ---- look presets (IC-L7 correction 12-10, preset table [measured]) and auto-center (AC-1 to AC-3) ----
+
+use crate::cam_look::AutoCenter;
+use std::sync::Mutex;
+use winit::keyboard::KeyCode;
+
+/// Built-in preset table, yaw in degrees as quaternion yaw (positive = left; cameras-complete IC-L7 correction): lookpos1..6
+/// = indices 0..5; every stock unit holds these (no unit sets `look_presets_defaults`), pitch offsets all 0.
+pub const PRESET_YAW_DEG: [f64; 6] = [0.0, -40.0, 20.0, -70.0, 70.0, -20.0];
+/// Key of lookpos1..6 (Forward 5, Up Right 9, Up Left 7, Right 6, Left 4, Up Middle 8). Key-to-index order is [inferred] in
+/// the spec (RUN CAM-K5 confirms the command ids, not the keys).
+pub const PRESET_KEYS: [KeyCode; 6] = [KeyCode::Numpad5, KeyCode::Numpad9, KeyCode::Numpad7, KeyCode::Numpad6, KeyCode::Numpad4, KeyCode::Numpad8];
+
+/// `g_cam_auto_center_delay` stock default: 0 = auto-center off (AC-1).
+pub const AUTO_CENTER_DELAY: f64 = 0.0;
+
+/// Look offset (yaw right, pitch up, degrees, relative to the rest pose) a preset asks for. Unit default yaw is 0 and the
+/// target pitch is the unit default plus table pitch 0, i.e. the rest pose (the glide speed `g_cam_auto_move_speed` 0 is a
+/// snap; a nonzero speed is not wired, spec 4.5). Mirrored views are not wired (mirrors.rs owns that flag).
+pub fn preset_target(i: usize) -> Option<(f64, f64)> {
+    PRESET_YAW_DEG.get(i).map(|y| (-y, 0.0))
+}
+
+struct State {
+    on: bool,
+    /// Added to the mouse look so that the sum is the wanted offset (yaw right, pitch up).
+    base: (f64, f64),
+    pending: Option<usize>,
+    ac: AutoCenter,
+    delay: f64,
+    last: (f64, f64),
+    /// Scripted check presets (OTS_CAM_PRESETS = `seconds:index,...`), time, index.
+    script: Vec<(f64, usize)>,
+    clock: f64,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { on: false, base: (0.0, 0.0), pending: None, ac: AutoCenter { timer: 0.0 }, delay: AUTO_CENTER_DELAY, last: (0.0, 0.0), script: Vec::new(), clock: 0.0 });
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `--cam-rules` is on: keys and the per-frame look step act. `OTS_CAM_PRESETS` (`seconds:index`, comma separated, index
+/// 0..5) presses presets by script for check pictures.
+pub fn enable() {
+    let mut s = state();
+    s.on = true;
+    if let Ok(t) = std::env::var("OTS_CAM_PRESETS") {
+        s.script = t.split(',').filter_map(|i| i.split_once(':')).filter_map(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).collect();
+    }
+}
+
+/// A key event: the first preset key pressed picks the preset (the spec checks the inputs in order).
+pub fn key(code: KeyCode, down: bool) {
+    let mut s = state();
+    if s.on && down && let Some(i) = PRESET_KEYS.iter().position(|k| *k == code) {
+        s.pending = Some(i);
+    }
+}
+
+fn clamp_to(t: (f64, f64), lim: (f64, f64, f64, f64)) -> (f64, f64) {
+    (t.0.clamp(lim.0, lim.1), t.1.clamp(lim.2, lim.3))
+}
+
+/// One frame in the cab: returns the offset (yaw right, pitch up, degrees) to add to the mouse look. `cur` is the mouse
+/// look, `lim` the view-edge limits (interior_cam::limits), `stick` the look stick is deflected, `speed` the signed speed.
+/// Outside the cab (`interior` false) the offset is dropped, like the mouse look.
+pub fn look(interior: bool, cur: (f64, f64), lim: (f64, f64, f64, f64), stick: bool, reverse: bool, speed: f64, dt: f64) -> (f64, f64) {
+    let mut s = state();
+    if !s.on {
+        return (0.0, 0.0);
+    }
+    s.clock += dt;
+    let clock = s.clock;
+    while let Some(&(at, i)) = s.script.first() {
+        if at > clock {
+            break;
+        }
+        s.script.remove(0);
+        s.pending = Some(i);
+    }
+    if !interior {
+        s.base = (0.0, 0.0);
+        return (0.0, 0.0);
+    }
+    let moved = cur != s.last;
+    s.last = cur;
+    let wanted = if let Some(i) = s.pending.take() {
+        preset_target(i).map(|t| clamp_to(t, lim)) // IC-L7: clamped to the same view-edge ranges
+    } else {
+        let delay = s.delay;
+        s.ac.frame(true, delay, moved || stick, reverse, speed, dt).then(|| clamp_to((0.0, 0.0), lim)) // AC-3, target = default
+    };
+    if let Some(t) = wanted {
+        s.base = (t.0 - cur.0, t.1 - cur.1);
+    }
+    s.base
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+    static T: Mutex<()> = Mutex::new(());
+    const LIM: (f64, f64, f64, f64) = (-120.0, 120.0, -30.0, 30.0);
+
+    #[test]
+    // IC-L7 correction table: lookpos2 -40 quaternion yaw = 40 deg right in our convention, lookpos5 +70 = 70 left
+    fn preset_table() {
+        let _t = T.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(preset_target(0), Some((0.0, 0.0)));
+        assert_eq!(preset_target(1), Some((40.0, 0.0)));
+        assert_eq!(preset_target(4), Some((-70.0, 0.0)));
+        assert_eq!(preset_target(6), None);
+    }
+
+    #[test]
+    // IC-L7: a preset puts the total look at its target whatever the mouse had done; leaving the cab drops it
+    fn preset_sets_total_and_cab_exit_drops_it() {
+        let _t = T.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = state();
+        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (0.0, 0.0), script: Vec::new(), clock: 0.0 };
+        drop(s);
+        key(KeyCode::Numpad9, true);
+        let b = look(true, (10.0, 5.0), LIM, false, false, 0.0, 0.016);
+        assert_eq!((10.0 + b.0, 5.0 + b.1), (40.0, 0.0));
+        assert_eq!(look(true, (10.0, 5.0), LIM, false, false, 0.0, 0.016), b); // stands until the next one
+        assert_eq!(look(false, (0.0, 0.0), LIM, false, false, 0.0, 0.016), (0.0, 0.0));
+    }
+
+    #[test]
+    // IC-L7: the target is clamped to the view-edge limits
+    fn preset_is_clamped() {
+        let _t = T.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = state();
+        s.on = true;
+        s.delay = 0.0;
+        drop(s);
+        key(KeyCode::Numpad4, true);
+        let b = look(true, (0.0, 0.0), (-50.0, 50.0, -30.0, 30.0), false, false, 0.0, 0.016);
+        assert_eq!(b, (-50.0, 0.0));
+    }
+
+    #[test]
+    // AC-1 to AC-3: delay 0 never fires; delay 2 s fires after the idle timer passes it at 2.0 m/s or more, a look move resets it
+    fn auto_center() {
+        let _t = T.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = state();
+        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (-30.0, 0.0), script: Vec::new(), clock: 0.0 };
+        drop(s);
+        assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 5.0), (0.0, 0.0));
+        state().delay = 2.0;
+        assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 1.0), (0.0, 0.0)); // 1 s
+        assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 1.9, 1.5), (0.0, 0.0)); // too slow: reset
+        assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 1.5), (0.0, 0.0));
+        assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 1.0), (30.0, 0.0)); // 2.5 s > 2: fires, total 0
+    }
+}
