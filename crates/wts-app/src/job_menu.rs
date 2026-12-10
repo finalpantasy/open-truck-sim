@@ -411,6 +411,11 @@ fn grouped(out: &mut impl Write, v: f64) {
 /// The desktop take is done: the truck stands coupled at the pick-up (career_hook.rs closes the desktop on it).
 static CAREER_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A desktop take's company truck is still being built (company_truck.rs).
+pub fn company_building() -> bool {
+    company_truck::building()
+}
+
 pub fn career_placed() -> bool {
     CAREER_PLACED.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -827,7 +832,8 @@ impl Menu {
                     self.career = true; // desktop-jobs-complete.md R25: the desktop take makes the company truck at the trailer
                     CAREER_PLACED.store(false, std::sync::atomic::Ordering::Relaxed);
                     self.take(row, c)?;
-                    self.phase == Phase::ToTrailer
+                    self.career = self.phase == Phase::ToTrailer; // a refused take leaves no truck to make
+                    self.career
                 }
                 _ => false,
             };
@@ -1100,8 +1106,12 @@ impl Menu {
 
     /// The scripted run's controls while the menu has the truck: standing, or backing under the trailer.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
-        let sc = self.script.as_mut()?;
         let stand = Controls { brake: 1.0, ..Controls::default() };
+        if self.career {
+            // A desktop take until the company truck stands coupled at the pick-up (R25-R26): the old truck waits.
+            return Some(stand);
+        }
+        let sc = self.script.as_mut()?;
         if sc.step != 4 && sc.step != 5 {
             return (self.phase != Phase::Hauling).then_some(stand);
         }

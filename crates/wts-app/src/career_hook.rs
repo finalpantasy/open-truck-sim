@@ -104,6 +104,10 @@ struct Flow {
     level: u32,
     /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
     placing: Option<Instant>,
+    /// The desktop was opened from driving (Escape, R12): the world about the truck stays drawn behind it, not the HQ
+    /// garage (which is not streamed when the truck is away). TODO(desktop-jobs-complete.md R4): stock draws the
+    /// Desktop Background scene (`def/desktop/config.*.sii`, the garage hall) behind the desktop; not built.
+    from_world: bool,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
@@ -125,7 +129,7 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -447,6 +451,7 @@ fn intro_done(f: &mut Flow) {
     // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
     f.flags |= newgame::FLAG_AFTER_INTRO;
     println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; the career desktop opens", f.flags);
+    f.from_world = false;
     let d = new_desktop(f, true);
     go(f, Phase::Desktop(Box::new(d)));
 }
@@ -530,6 +535,7 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         ask_shot("career-1-results.png");
     }
     if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
+        f.from_world = true;
         let d = new_desktop(f, false);
         go(f, Phase::Desktop(Box::new(d)));
     }
@@ -664,6 +670,11 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     out = d.taken(ok);
                 }
             }
+            if f.placing.is_some() && crate::fly::play::job_menu::company_building() {
+                // R25-R26: the desktop stays up while the company truck is built off the main thread; the
+                // safety close below counts only from the end of the build, so it never drops the swap.
+                f.placing = Some(Instant::now());
+            }
             if let Some(since) = f.placing
                 && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
             {
@@ -756,6 +767,7 @@ fn pose(f: &Flow) -> Option<menu_garage_intro::Pose> {
         Phase::Intro(_) => menu_garage_intro::pose(&f.shots, f.since.elapsed().as_secs_f64()),
         // While loading, the first shot's start: the world streams about where the cutscene begins.
         Phase::Loading => menu_garage_intro::pose(&f.shots, 0.0),
+        Phase::Desktop(_) if f.from_world => None,
         Phase::Desktop(_) => menu_garage_intro::pose(&f.shots, 2.0).map(|p| menu_garage_intro::Pose { black: 0.0, ..p }),
         _ => None,
     }

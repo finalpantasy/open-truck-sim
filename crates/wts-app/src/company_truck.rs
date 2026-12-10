@@ -11,6 +11,7 @@
 //! the take's reset. Not done (TODO, `save-job-take.md` 4): the quick-job wear, fuel and paint-list draw
 //! (`TruckWear::quick_job`, `paint_from_list`); the def's own paint colour is used. The engine sound stays the first truck's.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -88,22 +89,65 @@ pub fn spec_of(vfs: &Vfs, name: &str) -> Result<(TruckSpec, Preset)> {
 
 /// Builds `name`'s truck on a thread (the model is file reads and cooking: never on the frame thread).
 pub(in crate::fly::play) fn spawn(vfs: Arc<Vfs>, jobs: Jobs, name: String) -> Option<JoinHandle<Result<Built>>> {
-    std::thread::Builder::new()
+    BUILDING.store(true, Ordering::Relaxed);
+    let handle = std::thread::Builder::new()
         .name("company-truck".into())
         .spawn(move || {
+            let _done = Done; // clears BUILDING however the build ends
             let t0 = std::time::Instant::now();
-            let (spec, preset) = spec_of(&vfs, &name)?;
+            // Where the time goes: how long a job waits in the shared pool before it runs (the model's
+            // textures and normal maps are cooked there, behind the world's streaming work).
+            let queue_s = {
+                let t = std::time::Instant::now();
+                jobs.spawn(|| ()).join();
+                t.elapsed().as_secs_f64()
+            };
+            let (spec, preset) = {
+                wts_trace::zone!("company truck data");
+                spec_of(&vfs, &name)?
+            };
+            let t_data = t0.elapsed().as_secs_f64();
             // Suspension compression at the design load, where the wheel locators are (as play.rs does at the start).
             let rest: Vec<f32> = {
                 let t = Truck::new(spec.clone(), Tuning::default(), [0.0; 3], [0.0, -1.0]);
                 (0..spec.axles.len() * 2).map(|i| t.suspension_limits(i).0).collect()
             };
             let extra = Extra { foreign: false, first: preset.first.clone(), paint: preset.paint.map(glam::Vec3::from_array) };
-            let draw = truck_model::load(&vfs, &jobs, &spec, preset.part("chassis"), &rest, &extra)?;
-            println!("company truck: {name} ({}, chassis {:?}, engine {:?}) built in {:.2} s", preset.truck, preset.part("chassis"), preset.part("engine"), t0.elapsed().as_secs_f64());
+            let draw = {
+                wts_trace::zone!("company truck model");
+                truck_model::load(&vfs, &jobs, &spec, preset.part("chassis"), &rest, &extra)?
+            };
+            println!(
+                "company truck: {name} ({}, chassis {:?}, engine {:?}) built in {:.2} s (pool queue wait {queue_s:.2} s, data {t_data:.2} s, model {:.2} s)",
+                preset.truck,
+                preset.part("chassis"),
+                preset.part("engine"),
+                t0.elapsed().as_secs_f64(),
+                t0.elapsed().as_secs_f64() - t_data
+            );
             Ok(Built { name, draw, spec })
         })
-        .ok()
+        .ok();
+    if handle.is_none() {
+        BUILDING.store(false, Ordering::Relaxed);
+    }
+    handle
+}
+
+/// True from a take's [`spawn`] until its thread ends: the desktop stays open over the build (R25-R26), with no
+/// timeout that would close it before the swap.
+static BUILDING: AtomicBool = AtomicBool::new(false);
+
+pub(in crate::fly::play) fn building() -> bool {
+    BUILDING.load(Ordering::Relaxed)
+}
+
+struct Done;
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        BUILDING.store(false, Ordering::Relaxed);
+    }
 }
 
 /// The simulation's truck data for its next reset (the take's reset at the pick-up).

@@ -79,6 +79,12 @@ pub fn date_time(minute: u32) -> (&'static str, String) {
     (DAYS[((minute / 1440) % 7) as usize], format!("{h12}:{m:02} {}", if h < 12 { "am" } else { "pm" }))
 }
 
+/// Item 24: the one text of the section, `<weekday> <clock>` (the look `txt.desktop.top_bar.date_time` has one slot, `%0`).
+pub fn date_text(minute: u32) -> String {
+    let (day, clock) = date_time(minute);
+    format!("{day} {clock}")
+}
+
 /// Item 21: the profit text; `N / A` (`compman_na`) under one game day.
 pub fn profit_text(minute: u32) -> &'static str {
     // TODO(menus-and-autosave.md 5 item 21): the garage sum after 1440 minutes; the counters are not read.
@@ -133,8 +139,7 @@ impl TopBar {
             self.screen.set_label(BANK, &bank_text(v.bank));
         }
         if old.minute != v.minute {
-            let (day, clock) = date_time(v.minute);
-            self.screen.set_args(DATE_TIME, &[day, &clock]);
+            self.screen.set_args(DATE_TIME, &[&date_text(v.minute)]);
         }
         self.shown = Some(v.clone());
     }
@@ -182,6 +187,7 @@ mod tests {
         assert_eq!(date_time(12 * 60 + 5), ("Mon", "12:05 pm".to_string()));
         assert_eq!(date_time(30), ("Mon", "12:30 am".to_string()));
         assert_eq!(date_time(1440 * 8 + 694), ("Tue", "11:34 am".to_string()));
+        assert_eq!(date_text(607), "Mon 10:07 am", "one text in the look's only slot");
     }
 
     /// Item 20: level 0 at 0 XP shows an empty bar; half the first level's cost fills half of 192 px.
