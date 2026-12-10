@@ -109,10 +109,13 @@ static KEYS: Mutex<Keys> = Mutex::new(Keys { on: false, modal: false, list: fals
 pub(super) fn key(code: KeyCode) -> bool {
     let Ok(mut k) = KEYS.lock() else { return false };
     let mine = k.on && (code == KeyCode::KeyJ || k.wants(code));
+    // A full queue passes the key on to the driving input instead of losing it.
+    let mut stored = false;
     if mine && let Some(slot) = k.queue.iter_mut().find(|s| s.is_none()) {
         *slot = Some(code);
+        stored = true;
     }
-    mine
+    mine && stored
 }
 
 // ---- the command line ------------------------------------------------------------
@@ -407,6 +410,14 @@ pub fn career_placed() -> bool {
 
 fn yaw_quat(heading: [f64; 2]) -> [f32; 4] {
     Quat::from_rotation_y((-heading[0] as f32).atan2(-heading[1] as f32)).to_array()
+}
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        if let Ok(mut k) = KEYS.lock() {
+            *k = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+        }
+    }
 }
 
 impl Menu {
@@ -1512,6 +1523,24 @@ mod tests {
         let mut b: TextBuf<32> = TextBuf::new();
         pretty(&mut b, "conc_barr");
         assert_eq!(b.as_str(), "Conc Barr");
+    }
+
+    #[test]
+    fn a_full_key_queue_passes_the_key_on() {
+        let _one = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        *KEYS.lock().unwrap() = Keys { on: true, modal: false, list: false, queue: [None; 16] };
+        let claimed = (0..17).filter(|_| key(KeyCode::KeyJ)).count();
+        *KEYS.lock().unwrap() = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+        assert_eq!(claimed, 16, "the 17th press must reach the driving input");
+    }
+
+    #[test]
+    fn a_dropped_menu_no_longer_claims_keys() {
+        let _one = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Menu::new(Args { script: None, seed: 1 }, true, false, "usa");
+        assert!(m.is_some() && key(KeyCode::KeyJ), "a live menu claims J");
+        drop(m);
+        assert!(!key(KeyCode::KeyJ), "a dropped menu must not");
     }
 
     #[test]

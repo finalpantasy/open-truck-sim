@@ -13406,6 +13406,7 @@ dependencies = [
  "anyhow",
  "backtrace",
  "bcdec_rs",
+ "bytemuck",
  "dhat",
  "fontdue",
  "glam 0.34.3",
