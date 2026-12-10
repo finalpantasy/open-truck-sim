@@ -374,6 +374,8 @@ pub struct Truck {
     spec: TruckSpec,
     tuning: Tuning,
     c: Consts,
+    /// Absolute forward gear ratios, worked out once at load so the gear search (GB-S) does not allocate in the step.
+    ratios_abs: Vec<f32>,
     /// Torque fraction every 100 rev/min (3.1).
     torque_table: Vec<f32>,
     steer_table: [[f32; STEER_TABLE]; MAX_WHEELS],
@@ -702,6 +704,7 @@ impl Truck {
         if wts_trace::tracy_client::Client::running().is_some() {
             drop(tick_zone());
         }
+        let ratios_abs: Vec<f32> = spec.gearbox.forward.iter().map(|r| r.abs()).collect();
         Truck {
             // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
             fifth_wheel: Vec3::new(0.0, spec.fifth_wheel[1], spec.fifth_wheel[2]),
@@ -716,6 +719,7 @@ impl Truck {
             spec,
             tuning,
             c,
+            ratios_abs,
             torque_table,
             steer_table,
             frame_origin,
@@ -1120,12 +1124,12 @@ impl Truck {
     fn find_gear(&self, kickdown: bool, f: f32, grade: (f32, f32), speed: f32) -> i32 {
         let n_max = self.spec.gearbox.forward.len() as i32;
         let n = self.gear.max(1);
-        let ratios: Vec<f32> = self.spec.gearbox.forward.iter().map(|r| r.abs()).collect();
+        let ratios = self.ratios_abs.as_slice();
         let rpm_c = (self.c.final_drive * self.driven_omega() * self.ratio(n) * RPM).abs();
         let adaptive = self.tuning.adaptive_shift > 0.0;
         let hi = drivetrain_search::highest_allowed(n_max, 0.0);
         let input = SearchIn {
-            ratios: &ratios,
+            ratios,
             n,
             rpm_e: self.engine_omega * RPM,
             rpm_c,

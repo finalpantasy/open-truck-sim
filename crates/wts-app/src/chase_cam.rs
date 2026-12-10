@@ -410,6 +410,7 @@ pub fn pick_cab_point(found: &[(usize, Vec3)]) -> Option<Vec3> {
 
 /// How the shape test (6.9.6) answered for a hit's shape at the pulled-in point: inside, outside, or another shape kind.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum Inside {
     Yes,
     No,
@@ -418,6 +419,7 @@ pub enum Inside {
 
 /// One sweep hit for the walk of 6.9.4 (list nearest first). `back` is the back sweep's answer for this hit's shape:
 /// (it hit this same shape, fraction of the full length).
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct WalkHit {
     pub fraction: f64,
     pub group1: bool,
