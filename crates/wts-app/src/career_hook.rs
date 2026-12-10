@@ -672,7 +672,7 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     out = d.taken(ok);
                 }
             }
-            if f.placing.is_some() && crate::fly::play::job_menu::company_building() {
+            if f.placing.is_some() && !f.waiting && crate::fly::play::job_menu::company_building() {
                 // R25-R26: the desktop stays up while the company truck is built off the main thread; the
                 // safety close below counts only from the end of the build, so it never drops the swap.
                 f.placing = Some(Instant::now());
@@ -718,6 +718,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     if auto && step >= 8 && AFTER_TAKE.load(Ordering::Relaxed) == 0 {
                         AFTER_TAKE.store(1, Ordering::Relaxed);
                     }
+                    f.waiting = false;
+                    f.placing = None;
+                    crate::desktop_wait::disarm();
                     then = Then::Go(Phase::Done);
                 }
             }
