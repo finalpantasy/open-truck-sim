@@ -165,7 +165,7 @@ Requirements:
 
 ```
 cargo build --release -p wts-app
-target/release/ots probe --game "C:/path/to/American Truck Simulator"
+target/release/ots probe --game "C:/path/to/American Truck Simulator" cities
 target/release/ots play --game "C:/path/to/American Truck Simulator" --spot barstow
 target/release/ots play --game "C:/path/to/American Truck Simulator" --city las_vegas --trailer --traffic
 ```
