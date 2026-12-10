@@ -1,5 +1,5 @@
 //! Lane assistant (spec 3, L1-L7). Which vehicles use the second gain set is open (L5b, RUN
-//! GAP5-ASSIST-3): `other_flavor` is a parameter.
+//! GAP6-ASSIST-3): `other_flavor` is a parameter; the selector is two player options, not a vehicle property.
 
 pub const MIN_SPEED_KMH: f32 = 55.0;
 pub const OFF_LANE: f32 = 1.95;
@@ -45,6 +45,15 @@ pub struct LaneIn {
 pub struct LaneEvents {
     /// Show "Active lane assistant disabled".
     pub disabled_message: bool,
+}
+
+/// L5b (driver-assists.md, gap6-assist 12-10): second gain set only when option B is on and option A is off.
+/// STUB: the two options are open (RUN GAP6-ASSIST-3), so callers pass `None` and set 1 is always used.
+pub fn other_gain_set(options: Option<(bool, bool)>) -> bool {
+    match options {
+        Some((a, b)) => b && !a,
+        None => false,
+    }
 }
 
 /// L5 raw output `a*h - b*p - d*c` with the speed-scaled gains.
@@ -158,6 +167,15 @@ mod tests {
         assert!(!l.armed);
         l.frame(&input(0.29));
         assert!(l.armed);
+    }
+
+    #[test]
+    fn l5b_gain_set_selector_stub() {
+        assert!(!other_gain_set(None), "open (GAP6-ASSIST-3): set 1");
+        assert!(!other_gain_set(Some((false, false))));
+        assert!(!other_gain_set(Some((true, true))));
+        assert!(!other_gain_set(Some((true, false))));
+        assert!(other_gain_set(Some((false, true))));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Emergency brake (spec 4). Open: the factor `q` of the vehicle-ahead test (E5b, RUN GAP5-ASSIST-4: an input);
+//! Emergency brake (spec 4). E5 `q` is our own braking distance S (closed 12-10, gap6-assist);
 //! the meaning of `x` in E2 is [inferred] (E2b).
 
 /// Result of a test: brake request 1.0, warning only, or nothing.
@@ -9,15 +9,22 @@ pub enum Request {
     Brake,
 }
 
-/// E5: vehicle ahead. Speeds in m/s, `gap` in m, `q` from the detection (open, E5b).
-pub fn vehicle_ahead(v: f32, lead: f32, gap: f32, q: f32) -> Request {
-    if !(lead < v && v > 0.015) {
+/// E5 (driver-assists.md, gap6-assist 12-10): lead speed along the truck heading, cosine clamped to -1..1.
+pub fn lead_speed_along(lead_speed: f32, heading_cos: f32) -> f32 {
+    lead_speed * heading_cos.clamp(-1.0, 1.0)
+}
+
+/// E5: vehicle ahead. `v` truck speed m/s, `w` lead speed along the truck heading (see [`lead_speed_along`]),
+/// `gap` in m, `s` own braking distance of E2 at the current speed.
+/// `X = 1.15 * S * ((v - w) / v)^2 + 0.5`.
+pub fn vehicle_ahead(v: f32, w: f32, gap: f32, s: f32) -> Request {
+    if !(w < v && v > 0.015) {
         return Request::None;
     }
-    let x = ((lead - v).powi(2) * q / (v * v)) * 1.15 + 0.5;
+    let x = 1.15 * s * ((v - w) / v).powi(2) + 0.5;
     if x > gap {
         Request::Brake
-    } else if gap < x + 1.5 * (v - lead) {
+    } else if gap < x + 1.5 * (v - w) {
         Request::Warn
     } else {
         Request::None
@@ -134,13 +141,27 @@ mod tests {
 
     #[test]
     fn e5_vehicle_ahead() {
-        // v 20, lead 10, q 1: X = (100/400)*1.15 + 0.5 = 0.7875
+        // v 20, w 10, S 1: X = 1.15 * 1 * 0.25 + 0.5 = 0.7875
         assert_eq!(vehicle_ahead(20.0, 10.0, 0.5, 1.0), Request::Brake);
         assert_eq!(vehicle_ahead(20.0, 10.0, 0.7875, 1.0), Request::Warn);
         assert_eq!(vehicle_ahead(20.0, 10.0, 15.7875, 1.0), Request::None, "X + 15 = 15.7875 not under");
         assert_eq!(vehicle_ahead(20.0, 10.0, 15.7, 1.0), Request::Warn);
         assert_eq!(vehicle_ahead(20.0, 25.0, 0.1, 1.0), Request::None, "lead faster");
         assert_eq!(vehicle_ahead(0.01, 0.0, 0.1, 1.0), Request::None, "v under 0.015");
+        // S scales X: S 40 -> X = 1.15 * 40 * 0.25 + 0.5 = 12.0
+        assert_eq!(vehicle_ahead(20.0, 10.0, 11.9, 40.0), Request::Brake);
+        assert_eq!(vehicle_ahead(20.0, 10.0, 12.0, 40.0), Request::Warn);
+    }
+
+    #[test]
+    fn e5_lead_speed_cosine_clamped() {
+        assert_eq!(lead_speed_along(10.0, 0.5), 5.0);
+        assert_eq!(lead_speed_along(10.0, 1.5), 10.0);
+        assert_eq!(lead_speed_along(10.0, -2.0), -10.0);
+        // oncoming lead (cos -1): w = -10, v 20: ((20+10)/20)^2 = 2.25, X = 1.15*2*2.25+0.5
+        let w = lead_speed_along(10.0, -1.0);
+        assert_eq!(vehicle_ahead(20.0, w, 5.6, 2.0), Request::Brake);
+        assert_eq!(vehicle_ahead(20.0, w, 5.675, 2.0), Request::Warn);
     }
 
     #[test]
