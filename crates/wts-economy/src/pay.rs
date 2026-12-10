@@ -118,31 +118,18 @@ fn trunc(v: f32) -> i64 {
     v.trunc() as i64
 }
 
+/// Pay at the stock income factor. Every kind, hired jobs included, goes through
+/// `drivers::pay_with_income` so there is one copy of the seven-part formula (drivers-garages 6.3 step 3;
+/// the hired-delivery revenue and wage calls in 6.1 use the same routine).
 pub fn pay(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills) -> PayParts {
-    let f = INCOME_FACTOR.clamp(0.0, 1.0);
-    let (c, fixed) = match job.kind {
-        JobKind::Quick => (d.driver_revenue_coef_per_km, d.minimal_driver_salary * f),
-        JobKind::HiredFreight => (d.driver_revenue_coef_per_km, d.minimal_driver_salary * f),
-        JobKind::HiredCargo => (d.driver_cargo_market_revenue_coef_per_km, d.minimal_driver_salary * f),
-        JobKind::FreightMarket => (d.revenue_coef_per_km, d.fixed_revenue * f + job.ferry_price as f32),
-        JobKind::CargoMarket => (d.cargo_market_revenue_coef_per_km, d.fixed_revenue * f + job.ferry_price as f32),
-    };
-    let km = job.distance_km as f32;
-    let base = trunc(job.units as f32 * f * job.cargo.unit_reward_per_km * km * c);
-    let p1 = base as f32;
-    // The level part, the results screen's "Proficiency bonus" (E rule 1, economy-complete 0.3 item 2).
-    let level_part = trunc(p1 * (level as f32 * d.reward_bonus_level).clamp(0.0, 1.0));
-    let j = long_distance_step(d, job.distance_km, skills.long_distance);
-    let long_distance = if j > 0 { trunc(p1 * by_rank(&d.long_distance.revenue, j)) } else { 0 };
-    let valuable = if job.cargo.valuable && skills.valuable > 0 { trunc(p1 * by_rank(&d.valuable.revenue, skills.valuable)) } else { 0 };
-    let fragile = if job.cargo.fragility > FRAGILE_ABOVE && skills.fragile > 0 { trunc(p1 * by_rank(&d.fragile.revenue, skills.fragile)) } else { 0 };
-    let b = by_rank(&d.urgent.revenue, skills.urgent);
-    let urgent = match job.urgency {
-        1 => trunc(b * (p1 * d.important_job_revenue_bonus_coef)),
-        2 => trunc(b * p1),
-        _ => 0,
-    };
-    PayParts { fixed: trunc(fixed), base, level: level_part, long_distance, valuable, fragile, urgent }
+    crate::drivers::pay_with_income(d, job.kind, job.units, job.distance_km, job.urgency, job.ferry_price, &job.cargo, level, skills, INCOME_FACTOR)
+}
+
+/// Pay of a hired-driver job (kinds `HiredFreight`, `HiredCargo`) with the console income factor given
+/// (drivers-garages 6.3 step 3; the factor is the job's `income_factor`, clamped to [0, 1]).
+pub fn pay_hired(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills, income: f32) -> PayParts {
+    debug_assert!(matches!(job.kind, JobKind::HiredFreight | JobKind::HiredCargo), "pay_hired is for hired kinds");
+    crate::drivers::pay_with_income(d, job.kind, job.units, job.distance_km, job.urgency, job.ferry_price, &job.cargo, level, skills, income)
 }
 
 #[cfg(test)]
@@ -278,5 +265,27 @@ mod oracle_vectors {
             n += 1;
         }
         assert_eq!(n, 132);
+    }
+
+    /// Drivers-garages 6.3 step 3: a hired job's pay is `pay_with_income`, income factor included.
+    #[test]
+    fn hired_job_pay_goes_through_pay_with_income() {
+        let d = defs();
+        let cargo = CargoPay { unit_reward_per_km: 0.7, ..Default::default() };
+        for kind in [JobKind::HiredFreight, JobKind::HiredCargo] {
+            let j = JobInputs { kind, units: 16, distance_km: 500, urgency: 0, ferry_price: 0, cargo };
+            let s = Skills::default();
+            // Stock factor: `pay` and `pay_hired` both equal the shared routine.
+            let direct = crate::drivers::pay_with_income(&d, kind, 16, 500, 0, 0, &cargo, 3, &s, INCOME_FACTOR);
+            assert_eq!(pay(&d, &j, 3, &s), direct);
+            assert_eq!(pay_hired(&d, &j, 3, &s, INCOME_FACTOR), direct);
+            // A non-stock factor reaches the routine and changes the pay.
+            let half = crate::drivers::pay_with_income(&d, kind, 16, 500, 0, 0, &cargo, 3, &s, 0.5);
+            assert_eq!(pay_hired(&d, &j, 3, &s, 0.5), half);
+            assert!(half.total() < direct.total());
+            // Out-of-range factors clamp to [0, 1] inside the routine.
+            assert_eq!(pay_hired(&d, &j, 3, &s, 7.0), direct);
+            assert_eq!(pay_hired(&d, &j, 3, &s, -1.0).total(), 0);
+        }
     }
 }
