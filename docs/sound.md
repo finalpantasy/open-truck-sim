@@ -271,3 +271,11 @@ change does affect the stock multis with uneven percentages (21 in mode 1, 9 in 
 not applied (which mode is shuffle is not decoded).
 Checked: unit test from the spec's cases (100/0/0/0, 50/50, 80/0/20, the 94 % playlist); drive like drive5
 (`run/sound/drive6.*`): SOUND PASS, -21.5 dBFS RMS as before, 0 clipped.
+
+## Map sounds (sound-complete.md section 10, MS-1 to MS-11)
+`wts_audio::map_sound` holds the rules and `MapPlayer`; `crates/wts-app/src/sound_extra.rs` loads the units
+(`def/world/sound_item_*.sii`, MS-2 and MS-5) and the `.snd` items of the nine sectors around the camera (MS-1, MS-3,
+MS-4), and `play.rs` calls it twice (map sound hooks 1 and 2). Ambient areas, point sounds (3D at the item) and the
+one-shot layer play; reverb numbers are tracked, not applied (no reverb DSP in the mixer). Open and stubbed: the city
+and no-precipitation tests (MS-RUN-2), the one-shot position (MS-RUN-3, plays from the listener) and the item loading
+range (MS-RUN-1, nine sectors).

@@ -1398,6 +1398,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
     let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
+    let mut map_sound = crate::sound_extra::MapSound::start(vfs.clone(), &c.map, wts_world::map::MapIndex::open(&vfs, &c.map).sectors.into_iter().map(|s| (s.x, s.z, s.stem)).collect()); // map sound hook 1 of 2 (sound_extra.rs)
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -2051,6 +2052,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
+        map_sound.frame(&mut sound, cam.position, day.hours().unwrap_or(12.0), dt as f32); // map sound hook 2 of 2: ambient areas, point sounds, reverb numbers (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
         flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
         if let Some(w) = &mut wipers {
