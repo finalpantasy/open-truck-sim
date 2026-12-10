@@ -12,6 +12,8 @@ const ONE_SEVENTH: f32 = 0.142_857_15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     JobPay,
+    /// A truck bought at a dealer (`truck-dealer-complete.md` 7.7).
+    TruckPurchase,
     LoanTaken,
     /// One line for all loans of the day (`@@bank_msg_payment@@`).
     LoanPayment,
