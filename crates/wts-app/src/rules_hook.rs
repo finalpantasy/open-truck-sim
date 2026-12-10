@@ -263,6 +263,39 @@ mod absent_save {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(e.is::<SaveAbsent>(), "got: {e}");
     }
+
+    /// An `ots` first save (text) with wear on the driven truck and trailer reloads with that damage.
+    #[test]
+    fn a_save_written_by_ots_reloads_with_its_damage() {
+        use wts_save::first::{self, CareerStart};
+        use wts_save::game::Placement;
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("scs.flatbed.single_53_4.flatbed".into(), at, true)), job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let mut text = first::game_text(&start);
+        let truck_wear = " cabin_wear: 0.25\n chassis_wear: 0.125\n engine_wear: 0.5\n transmission_wear: 0.0625\n cabin_wear_unfixable: 0.03125\n engine_wear_unfixable: 0.015625\n wheels_wear: 2\n wheels_wear[0]: 0.25\n wheels_wear[1]: 0.75\n integrity_odometer: 120\n";
+        assert!(text.contains(" fuel_relative: 1\n") && text.contains(" cargo_damage: 0\n"));
+        text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.375\n{truck_wear}"), 1);
+        text = text.replacen(" integrity_odometer: 0\n", "", 1);
+        text = text.replacen(" cargo_damage: 0\n", " cargo_damage: 0.0625\n trailer_body_wear: 0.125\n", 1);
+        let dir = std::env::temp_dir().join(format!("ots-saved-damage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("save/1")).unwrap();
+        std::fs::write(dir.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n brand: kenworth\r\n map_path: \"/map/usa.mbd\"\r\n company_name: \"Co\"\r\n cached_experience: 0\r\n cached_distance: 0\r\n profile_name: \"T\"\r\n}\r\n\r\n}\r\n").unwrap();
+        std::fs::write(dir.join("save/1/info.sii"), first::info_text()).unwrap();
+        let doc = wts_save::from_text::to_document(&text).expect("text save parses");
+        let game = wts_save::game::GameSave::from_text(doc);
+        let prof = wts_save::profile::Profile::open(&dir).unwrap();
+        prof.write_game("autosave", "1", &game, "Autosave", 1).unwrap();
+        let mut d = wts_rules::damage::DamageState::default();
+        let fuel = saved_wear(&dir, "autosave", &mut d);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(fuel.expect("the written save reads"), Some(0.375));
+        use wts_rules::damage::{CABIN, CHASSIS, ENGINE, TRANSMISSION, T_BODY, WHEELS};
+        assert_eq!([d.truck[CABIN], d.truck[CHASSIS], d.truck[ENGINE], d.truck[TRANSMISSION], d.truck[WHEELS]], [0.25, 0.125, 0.5, 0.0625, 0.5]);
+        assert_eq!((d.truck_unfixable[CABIN], d.truck_unfixable[ENGINE]), (0.03125, 0.015625));
+        assert_eq!(d.odometer_km, 120.0);
+        assert_eq!((d.cargo, d.trailer[T_BODY]), (0.0625, 0.125));
+    }
 }
 
 #[cfg(test)]
