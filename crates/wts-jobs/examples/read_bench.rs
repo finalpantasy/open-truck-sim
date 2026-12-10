@@ -42,6 +42,7 @@ impl Rng {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // bench table row
 fn row(what: &str, mode: &str, size: usize, qd: &str, secs: f64, cpu: f64, ops: u64, bytes: u64, wait_ns: u64) {
     println!(
         "| {what} | {mode} | {} KB | {qd} | {:.0} | {:.0} | {:.1} | {:.0} |",
@@ -135,6 +136,7 @@ fn batch(run: Arc<Run>) {
     });
 }
 
+#[allow(clippy::too_many_arguments)] // bench parameters
 fn bench_io(io: &Io, jobs: &Jobs, file: &FileHandle, mode: &str, size: usize, qd: usize, batched: bool, slots: u64, time: Duration) {
     let run = Arc::new(Run {
         io: io.clone(),

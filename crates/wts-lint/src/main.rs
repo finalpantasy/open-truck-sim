@@ -1,9 +1,11 @@
 //! `wts-lint`: runs every rule of the lib over the tracked files of the repo it is started in.
 //! Prints one line per violation (`path:line: [rule] message`) and exits 1 if there is any.
+//! Flags: `--fmt-only` runs just the rustfmt syntax check (`just fmt-check`); `--all-rs` checks every tracked `*.rs` file.
 
 use std::collections::HashSet;
 use std::process::{Command, ExitCode};
 
+use wts_lint::rustfmt_check::{run_rustfmt, rust_files};
 use wts_lint::{ROOT_FILES, Violation, check_file, check_path, check_root_budget, is_binary};
 
 fn git(args: &[&str]) -> Result<Vec<u8>, String> {
@@ -22,6 +24,34 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let fmt_only = args.iter().any(|a| a == "--fmt-only");
+    let all_rs = args.iter().any(|a| a == "--all-rs");
+    let mut bad: Vec<Violation> = Vec::new();
+    let rs = rust_files(&root, all_rs);
+    match run_rustfmt(&root, &rs) {
+        Ok(rep) => {
+            bad.extend(rep.syntax);
+            if !rep.diff_files.is_empty() {
+                println!(
+                    "wts-lint: warning: {} files (checked {} .rs files and the modules they load) differ from rustfmt; not failing, main is not rustfmt-clean",
+                    rep.diff_files.len(),
+                    rs.len()
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!("wts-lint: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    if fmt_only {
+        for b in &bad {
+            println!("{b}");
+        }
+        println!("wts-lint: rustfmt syntax check over {} .rs files: {} errors", rs.len(), bad.len());
+        return if bad.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let listed = match git(&["-C", &root, "ls-files", "-z"]) {
         Ok(l) => l,
         Err(e) => {
@@ -41,7 +71,6 @@ fn main() -> ExitCode {
         }
     }
     let exists = |p: &str| known.contains(p);
-    let mut bad: Vec<Violation> = Vec::new();
     let mut root_sizes = Vec::new();
     for f in &files {
         bad.extend(check_path(f));
