@@ -139,15 +139,6 @@ fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Ve
 
 /// The engine events' `play` (`sound-rules` section 7, `[code]`): the engine sound is on in the states starting and
 /// running, and stops by `play` falling. 1 while the starter turns or the engine runs, else 0.
-/// The turbo event's `turbo` target at `rpm` and `load`, and the time constant (s) to approach it from `now`
-/// (`sound-rules` 1.3, a fit within about 0.02 of the measured traces, `[inferred]`): 0.075 x sqrt(rpm / 600) + 0.586 x L
-/// with L = max(0, (load - 0.05) / 0.95); 0.7 s rising, 0.6 s falling.
-pub fn turbo_target(rpm: f32, load: f32, now: f32) -> (f32, f32) {
-    let l = ((load.clamp(0.0, 1.0) - 0.05) / 0.95).max(0.0);
-    let target = 0.075 * (rpm.max(0.0) / 600.0).sqrt() + 0.586 * l;
-    (target, if target > now { 0.7 } else { 0.6 })
-}
-
 pub fn engine_play(engine_on: bool, cranking: bool) -> f32 {
     if engine_on || cranking { 1.0 } else { 0.0 }
 }
@@ -271,7 +262,8 @@ impl EventTruck {
             ev.set_parameter("load", load);
             ev.set_parameter("brake", 0.0);
         }
-        self.spool = turbo_target(rpm, load, 0.0).0;
+        // sound-rules 1.3 turbo rule at steady state (the old fit is gone): converge the field from 0 at the def default rpm_limit.
+        self.spool = crate::engine_feed::turbo_step(0.0, load, rpm, 2500.0, true, 10.0);
         if let Some(t) = &mut self.turbo {
             t.set_parameter("turbo", self.spool);
         }
@@ -329,7 +321,6 @@ impl TruckSound for EventTruck {
         let thr_change = if dt > 1e-4 { ((s.throttle - self.last_throttle) / dt).clamp(-1.0, 1.0) } else { 0.0 };
         self.last_throttle = s.throttle;
         self.cab += (cab_now - self.cab) * toward(0.12);
-        // The turbo event's `turbo` (`sound-rules` 1.3 fit, see `turbo_target`).
         // `sound-rules` 1.3 turbo rule (no outside source): 0.6 x torque fraction + 0.2 rpm / rpm_limit, 0.2 s half-life.
         let torque = if s.torque_x >= 0.0 { s.torque_x } else { s.engine_load };
         self.spool = crate::engine_feed::turbo_step(self.spool, torque, s.rpm, s.rpm_limit, s.engine_on, dt);
@@ -527,23 +518,6 @@ fn load_steps(carry: &mut f32, dt: f32) -> usize {
 mod tests {
     use super::*;
     use crate::fev::{Bus, BusKind, Guid, Routing};
-
-    #[test]
-    fn turbo_follows_the_measured_steady_values_and_time_constants() {
-        // `sound-rules` 1.3 measured points: 0.075 at idle (600 rpm, load 0.05), 0.667 held at load 1 and 700 rpm,
-        // 0.11 at closed throttle and 1200 rpm (the fit is within about 0.02).
-        assert!((turbo_target(600.0, 0.05, 0.0).0 - 0.075).abs() < 1e-4);
-        assert!((turbo_target(700.0, 1.0, 0.0).0 - 0.667).abs() < 0.002);
-        assert!((turbo_target(1200.0, 0.0, 0.0).0 - 0.11).abs() < 0.02);
-        assert_eq!(turbo_target(700.0, 1.0, 0.0).1, 0.7);
-        assert_eq!(turbo_target(600.0, 0.05, 0.6).1, 0.6);
-        let mut spool = 0.075;
-        for _ in 0..(60 * 14) {
-            let (t, tau) = turbo_target(700.0, 1.0, spool);
-            spool += (t - spool) * (1.0 - (-1.0f32 / 60.0 / tau).exp());
-        }
-        assert!((spool - 0.667).abs() < 0.003);
-    }
 
     #[test]
     fn play_is_on_while_starting_and_running() {
