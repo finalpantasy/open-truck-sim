@@ -154,13 +154,12 @@ impl Poller {
 
     /// Does one queued blocking read on the completion thread if it should.
     fn serve_one(&self, queue: &ReadQueue) -> bool {
-        if self.may_serve(queue) {
-            if let Some(req) = queue.try_pop() {
+        if self.may_serve(queue)
+            && let Some(req) = queue.try_pop() {
                 self.queued.fetch_sub(1, Ordering::SeqCst);
                 serve_blocking(req);
                 return true;
             }
-        }
         false
     }
 

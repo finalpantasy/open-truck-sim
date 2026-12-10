@@ -540,11 +540,10 @@ impl Server {
             r
         });
         let r = r.and_then(|()| self.game.up());
-        if r.is_err() {
-            if let Ok(v) = self.game.call(&["screenshot"]) {
+        if r.is_err()
+            && let Ok(v) = self.game.call(&["screenshot"]) {
                 self.note(&format!("start failed; picture {}", v.get("path").and_then(Value::as_str).unwrap_or("?")));
             }
-        }
         let entry = json!({ "unix": now_unix(), "why": why, "seconds": t0.elapsed().as_secs_f64(), "ok": r.is_ok(), "error": r.as_ref().err().map(|e| format!("{e:#}")) });
         self.launches.push(entry);
         if self.launches.len() > 50 {
@@ -760,11 +759,10 @@ pub(crate) fn cmd_serve(a: &Args) -> Result<Value> {
         return Ok(json!({ "stop": "asked; serve quits the game after the running script" }));
     }
     let pid_file = root.join("serve.pid");
-    if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u64>().ok()) {
-        if pid != u64::from(std::process::id()) && pid_alive(pid) {
+    if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u64>().ok())
+        && pid != u64::from(std::process::id()) && pid_alive(pid) {
             bail!("serve already runs (pid {pid}); `ots-stock status`, or `ots-stock serve --stop`");
         }
-    }
     std::fs::write(&pid_file, std::process::id().to_string())?;
     let _ = std::fs::remove_file(root.join("stop"));
     // Scripts left running by a serve that died go back to the queue once.

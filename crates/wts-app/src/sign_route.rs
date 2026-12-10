@@ -57,7 +57,7 @@ pub fn probe(c: &Common, args: &[String]) -> Result<()> {
         };
         rows.push((i, off, faces, whole, format!("{model} {} at {:.1} {:.1} {:.1}: {what}", s.override_template.to_string_lossy(), p[0], p[1], p[2])));
     }
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.sort_by_key(|a| a.0);
     for (i, off, faces, whole, line) in &rows {
         println!("{:6.0} m, {off:4.1} m off, {} {} {line}", *i as f64 * STEP, if *faces { "faces " } else { "behind" }, if *whole { "full   " } else { "partial" });
     }

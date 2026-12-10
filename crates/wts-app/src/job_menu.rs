@@ -519,7 +519,7 @@ impl Menu {
                 if !slots.is_empty() {
                     // By the price the player sees; a stable sort keeps the expiry order of equal rows.
                     let mut both: Vec<_> = std::mem::take(&mut l.offers).into_iter().zip(slots).collect();
-                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| l.sites[a.0.dest].city.cmp(&l.sites[b.0.dest].city)));
+                    both.sort_by(|a, b| b.0.pay.total_cmp(&a.0.pay).then_with(|| crate::ui::menu_quick_job::city_cmp(&l.sites[a.0.dest].city, &l.sites[b.0.dest].city)));
                     (l.offers, slots) = both.into_iter().unzip();
                 }
                 cargo_title(&vfs, ""); // read the texts here, not at the take
@@ -545,6 +545,7 @@ impl Menu {
                 to_city: crate::ui::menu_quick_job::city_title(&l.sites[o.dest].city),
                 km: o.map_km,
                 pay: o.pay,
+                fixed: super::econ_hook::quick_fixed(),
                 urgency: o.urgency,
                 expiry: self.slots.get(n).map_or(0, |s| s.2),
             })
