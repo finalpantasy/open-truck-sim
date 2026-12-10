@@ -232,6 +232,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O4, A1
     fn amounts_match_the_specs_examples() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::WrongWay, 0, false, 0.0), 60, "50 rounds up to the next 20");
@@ -244,6 +245,7 @@ mod tests {
 
     /// Measured in stock at level 6, standing, no police, by console report.
     #[test]
+    // tolls-enforcement-complete A2, O1
     fn reported_offences_match_the_stock_measurement() {
         let d = spec_defs();
         let mut o = Offences::default();
@@ -255,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O4, A3
     fn no_overspeed_multiplier_under_one_step_and_a_cap_above() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::Speeding, 0, false, 2.7), 40);
@@ -279,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O2, O11
     fn the_timer_fills_to_the_delay_and_drains_ten_times_slower() {
         let mut d = defs();
         sure(&mut d);
@@ -295,6 +299,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O9
     fn speed_thresholds_of_the_detections() {
         assert!((speeding_threshold(10.0) - 12.2352).abs() < 1e-4, "5 mph over at low limits");
         assert!((speeding_threshold(30.0) - 33.0).abs() < 1e-4, "10 % over at high limits");
@@ -307,6 +312,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O3, O2
     fn police_use_the_shorter_delay_and_then_cool_down() {
         let d = defs();
         let cop = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_near: true, ..Default::default() };
@@ -329,6 +335,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O1
     fn the_fines_setting_and_special_transport_refuse_fines() {
         let mut d = spec_defs();
         sure(&mut d);
@@ -341,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O3
     fn speeding_without_police_is_never_fined() {
         let d = defs();
         let mut o = Offences::default();
@@ -349,6 +357,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O7
     fn crash_faults_the_faster_side_and_remembers_the_vehicle() {
         let mut o = Offences::default();
         let c = |vehicle, other: f32, mine: f32, theirs: f32| CarContact { vehicle, other_speed_mps: other, truck_toward_mps: mine, other_toward_mps: theirs };
@@ -369,6 +378,7 @@ mod tests {
     /// Vectors generated from the O4 formula in whole-number math (percent and ceil on integers), levels
     /// 0 to 15, police 0/1, every id; no oracle file is copied.
     #[test]
+    // tolls-enforcement-complete O4, O18
     fn integer_cents_hold_on_the_whole_grid_without_overspeed() {
         let d = stock_defs();
         let amounts = [900i64, 500, 250, 200, 250, 700, 200, 700, 1500, 3000, 0, 0, 500, 1500];
@@ -387,6 +397,7 @@ mod tests {
 
     /// Stock table rows quoted in the spec (O4 base fines), and the row binary doubles got wrong.
     #[test]
+    // tolls-enforcement-complete O4, O18
     fn spec_table_rows_and_the_float_trap() {
         let d = stock_defs();
         let row = |kind, no: [i64; 4], po: [i64; 4]| {
@@ -408,6 +419,7 @@ mod tests {
 
     /// A3: level 6, no police, camera 3.0 m/s -> 280, 4.92 -> 420, 11.11 and above -> 1700 (cap).
     #[test]
+    // tolls-enforcement-complete A3, O4
     fn overspeed_anchors_at_level_six() {
         let d = stock_defs();
         assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 3.0), 280);

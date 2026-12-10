@@ -23,6 +23,7 @@ fn main() {
     let mut a = std::env::args().skip(1);
     let (mut specs_dir, mut baseline, mut root) = (None, None, None);
     let (mut check, mut update, mut unresolved, mut missing, mut cited) = (false, false, false, None, None);
+    let mut prefixes = false;
     while let Some(x) = a.next() {
         match x.as_str() {
             "--specs" => specs_dir = a.next(),
@@ -33,6 +34,7 @@ fn main() {
             "--check" => check = true,
             "--update" => update = true,
             "--unresolved" => unresolved = true,
+            "--prefixes" => prefixes = true,
             _ => {
                 eprintln!("usage: wts-parity [--specs DIR] [--baseline FILE] [--check] [--update] [--missing SPEC] [--unresolved] [--root DIR]");
                 std::process::exit(2);
@@ -55,15 +57,15 @@ fn main() {
         return;
     };
     let mut specs: BTreeMap<String, Spec> = BTreeMap::new();
+    let mut status_of: BTreeMap<String, char> = BTreeMap::new();
     let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with("-complete.md")).collect();
     names.sort();
     for p in names {
         let Ok(text) = fs::read_to_string(&p) else { continue };
-        if spec_status(&text) != Some(true) {
-            continue;
-        }
+        let status = if spec_status(&text) == Some(true) { 'C' } else { 'I' };
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
-        specs.insert(name.clone(), Spec { name, rules: parse_rules(&text) });
+        status_of.insert(name.clone(), status);
+        specs.insert(name.clone(), Spec { rules: parse_rules_with(&text, bullet_prefixes(&name)), name });
     }
     let stems: Vec<String> = specs.keys().cloned().collect();
     let mut files = Vec::new();
@@ -79,22 +81,37 @@ fn main() {
         let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
         let fname = f.file_name().unwrap().to_string_lossy();
         let is_test = rel.contains("/tests/") || fname == "tests.rs" || fname.ends_with("_tests.rs") || fname.ends_with("_test.rs");
-        let cites = scan_source(&text, is_test, &stems);
+        let ctx: BTreeMap<String, Spec> = specs.iter().filter(|(k, _)| text.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let cites = scan_source_ctx(&text, is_test, &stems, &ctx);
         credit(&rel, &cites, &specs, &mut counts, &mut bad);
     }
     let mut now = BTreeMap::new();
-    println!("{:<24} {:>5} {:>6} {:>6} {:>6} {:>6}", "spec", "rules", "impl", "tested", "impl%", "test%");
+    println!("{:<28} {:>3} {:>5} {:>6} {:>6} {:>6} {:>6}", "spec", "st", "rules", "impl", "tested", "impl%", "test%");
     for (name, sp) in &specs {
         let c = counts.get(name).cloned().unwrap_or_default();
         let n = sp.rules.len().max(1) as f64;
-        println!("{:<24} {:>5} {:>6} {:>6} {:>5.1}% {:>5.1}%", name, sp.rules.len(), c.implemented.len(), c.tested.len(), 100.0 * c.implemented.len() as f64 / n, 100.0 * c.tested.len() as f64 / n);
+        println!("{:<28} {:>3} {:>5} {:>6} {:>6} {:>5.1}% {:>5.1}%", name, status_of[name], sp.rules.len(), c.implemented.len(), c.tested.len(), 100.0 * c.implemented.len() as f64 / n, 100.0 * c.tested.len() as f64 / n);
         now.insert(name.clone(), (c.implemented.len(), c.tested.len()));
+    }
+    if prefixes {
+        for (name, sp) in &specs {
+            let mut h: BTreeMap<String, usize> = BTreeMap::new();
+            for r in &sp.rules {
+                let p: String = r.chars().take_while(|c| !c.is_ascii_digit()).collect();
+                *h.entry(p).or_default() += 1;
+            }
+            println!("{name}: {}", h.iter().map(|(k, v)| format!("{}:{v}", k.trim())).collect::<Vec<_>>().join(" "));
+        }
     }
     let cnt = |w: &str| bad.iter().filter(|b| b.why == w).count();
     println!("unresolved citations: {} no-id, {} unknown-id, {} ambiguous", cnt("no-id"), cnt("unknown"), cnt("ambiguous"));
     if unresolved {
         for b in &bad {
-            println!("{}:{}: {} {}", b.file, b.line, b.spec, b.why);
+            let src = fs::read_to_string(root.join(&b.file)).unwrap_or_default();
+            let line = src.lines().nth(b.line.saturating_sub(1)).unwrap_or("");
+            let at = line.find(b.spec.as_str()).unwrap_or(0);
+            let snip: String = line[at..].chars().take(60).collect();
+            println!("{}:{}: {} {} | {}", b.file, b.line, b.spec, b.why, snip.trim_end());
         }
     }
     if let Some(want) = missing {

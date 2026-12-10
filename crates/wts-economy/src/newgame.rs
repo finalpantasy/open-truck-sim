@@ -1,3 +1,4 @@
+//! Rules: economy-complete.md A63, D 3.1, D01 (new career money and bank defaults).
 //! The economy side of a new career (spec `new-game.md` 4, `first-job.md` 1): the starting state and the router
 //! that decides which screen a loaded profile goes to. Numbers come from the player's install
 //! (`/def/initial_save/normal/game.sii`), never from here.
@@ -164,7 +165,7 @@ mod tests {
         assert_eq!((face_index("10"), face_index("empty"), face_index("0"), face_index("123")), (10, 0, 0, 123));
     }
 
-    /// C 2.6: 354 drivers for 355 names, the face skipped, sorted by XP highest first, one skill rank per level.
+    /// economy-complete.md A63: new-game driver pool. 354 drivers for 355 names, the face skipped, sorted by XP highest first, one skill rank per level.
     #[test]
     fn the_pool_is_sorted_by_xp_and_skills_match_levels() {
         let names: Vec<u32> = (0..355).collect();
@@ -193,6 +194,7 @@ mod tests {
 
     #[test]
     fn a_new_career_starts_with_the_initial_save_money_and_the_starter_locks() {
+        // economy-complete.md D 3.1, D01: money 1500 [data], no loans, overdraft false.
         let money = text_field("SiiNunit\n{\nbank : _nameless.1 {\n money_account: 1500\n}\n}", "money_account").unwrap();
         let (e, a) = new_career(money);
         assert_eq!((e.bank.balance, e.xp), (1500, 0));

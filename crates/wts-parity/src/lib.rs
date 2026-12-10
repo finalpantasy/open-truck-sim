@@ -24,7 +24,8 @@ impl Item {
         let zeros_ok = self.sep.is_empty() && !self.prefix.is_empty() && self.num.bytes().all(|c| c.is_ascii_digit());
         let num = if zeros_ok { self.num.trim_start_matches('0') } else { self.num.as_str() };
         let num = if num.is_empty() { "0" } else { num };
-        format!("{}{}{}", self.prefix, if self.prefix.is_empty() { "" } else { self.sep }, num)
+        let sep = if self.prefix.is_empty() { "" } else if num.contains('.') { " " } else { self.sep };
+        format!("{}{}{}", self.prefix, sep, num)
     }
 }
 
@@ -147,8 +148,11 @@ pub fn expand_range(a: &Item, b: &Item) -> Vec<Item> {
 /// Parse the reference list that follows a spec name. Returns every expanded item, and whether any item parsed.
 pub fn parse_refs(s: &str) -> Vec<Item> {
     let s = s.strip_prefix(".md").unwrap_or(s);
-    let s = s.trim_start_matches(['`', '"', ' ']);
+    let s = s.trim_start_matches(['`', '"', ' ', ':']);
     let s = ["sections ", "section ", "rule "].iter().find_map(|w| s.strip_prefix(w)).unwrap_or(s);
+    let rule_word = s.len() > 7 && s.as_bytes()[0].is_ascii_uppercase() && s[1..].starts_with(" rule ");
+    let owned;
+    let s = if rule_word { owned = format!("{}{}", &s[..1], &s[7..]); owned.as_str() } else { s };
     let mut rest = s.trim_start_matches([' ', '\u{a7}', '(']);
     let mut out: Vec<Item> = Vec::new();
     let mut first = true;
@@ -204,6 +208,31 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
 
 /// Rule keys of one spec text (grammar in the module doc).
 pub fn parse_rules(text: &str) -> BTreeSet<String> {
+    parse_rules_with(text, &[])
+}
+
+/// Per-spec rule id families that are defined in bullets (`- **TP-12** ...`) and not only in tables and headings.
+/// Specs not listed here count tables and numbered headings only.
+pub fn bullet_prefixes(spec: &str) -> &'static [&'static str] {
+    match spec {
+        "cameras-complete" => &["ICL", "ICD", "ICP", "ICM", "ICR", "ICH", "HL", "AC"],
+        "cameras-mirrors-complete" => &["CM", "R"],
+        "damage-complete" => &["DC", "DMG"],
+        "new-game-options-complete" => &["NGO", "NGOD", "NGOF", "NGOR", "NGOP", "NGOS", "NGOA"],
+        "sky-weather-complete" => &["SW"],
+        "sound-complete" => &["SC", "MS", "VL"],
+        "tolls-enforcement-complete" => &["TER", "TGR", "FINE", "O", "T", "F", "G", "B", "M"],
+        "truck-physics-complete" => &["TP", "IS"],
+        "save-format-complete" => &["SFC"],
+        "vegetation-complete" => &["R", "V", "VEGC"],
+        "desktop-jobs-complete" => &["R"],
+        "roads-complete" => &["R", "O"],
+        _ => &[],
+    }
+}
+
+/// Same as [`parse_rules`] plus bullet-defined ids whose prefix is in `bullets`.
+pub fn parse_rules_with(text: &str, bullets: &[&str]) -> BTreeSet<String> {
     let mut rules = BTreeSet::new();
     let mut part = String::new();
     for line in text.lines() {
@@ -227,16 +256,23 @@ pub fn parse_rules(text: &str) -> BTreeSet<String> {
             if it.prefix.is_empty() && !part.is_empty() {
                 it.prefix = part.clone();
                 it.sep = " ";
-            } else if !it.prefix.is_empty() {
-                it.sep = " ";
             }
             rules.insert(it.key());
         } else if let Some(row) = line.strip_prefix('|') {
-            let cell = row.split('|').next().unwrap_or("").trim().trim_matches('*').trim();
+            let cell = row.split('|').next().unwrap_or("").trim().trim_matches(['*', '`']).trim();
             if let Some((it, n)) = parse_item(cell)
                 && n == cell.len() && !it.prefix.is_empty() && it.sep.is_empty() {
                     rules.insert(it.key());
+                } else if !cell.contains("..") && !cell.contains([',', ' ']) && cell.contains(['-', '\u{2013}']) && cell.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.,\xe2\x80\x93 ".contains(&c)) {
+            // a row naming a range of rules: `R1.1-R1.5`
+            for it in parse_refs(cell) {
+                if !it.prefix.is_empty() {
+                    rules.insert(it.key());
                 }
+            }
+        }
+        } else if let Some(it) = bullet_rule(line).filter(|it| bullets.contains(&it.prefix.as_str())) {
+            rules.insert(it.key());
         }
     }
     rules
@@ -341,6 +377,37 @@ fn is_test_attr(t: &str) -> bool {
 /// Citations in one source file. `path_is_test`: file under `tests/` or named `tests.rs` / `*_tests.rs`.
 /// A citation counts as tested inside a `#[test]` fn or `#[cfg(test)]` item, or in the comment block right above one.
 pub fn scan_source(text: &str, path_is_test: bool, specs: &[String]) -> Vec<Cite> {
+    scan_source_ctx(text, path_is_test, specs, &BTreeMap::new())
+}
+
+/// Bare rule ids in a comment (`R19`, `MS-1..MS-11`, `VL-3`) of a file that names the spec elsewhere (file context).
+/// An item counts for the one context spec that defines it; ids no context spec (or several) defines are ignored.
+pub fn context_cites(comment: &str, ctx: &BTreeMap<String, Spec>) -> Vec<(String, Vec<Item>)> {
+    let mut out = Vec::new();
+    let b = comment.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let word_start = b[i].is_ascii_uppercase() && (i == 0 || !(is_alnum(b[i - 1]) || b"-_.".contains(&b[i - 1])));
+        if !word_start {
+            i += 1;
+            continue;
+        }
+        for it in parse_refs(&comment[i..]).into_iter().filter(|it| !it.prefix.is_empty()) {
+            let key = it.key();
+            let hits: Vec<&String> = ctx.iter().filter(|(_, sp)| sp.rules.contains(&key)).map(|(k, _)| k).collect();
+            if hits.len() == 1 {
+                out.push((hits[0].clone(), vec![it]));
+            }
+        }
+        while i < b.len() && !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// [`scan_source`] plus file-context citations: `ctx` holds the specs this file names (empty: none).
+pub fn scan_source_ctx(text: &str, path_is_test: bool, specs: &[String], ctx: &BTreeMap<String, Spec>) -> Vec<Cite> {
     let mut cites: Vec<Cite> = Vec::new();
     let mut depth: i32 = 0;
     let mut region: Option<i32> = None;
@@ -387,7 +454,12 @@ pub fn scan_source(text: &str, path_is_test: bool, specs: &[String]) -> Vec<Cite
                 }
             }
         }
-        for (spec, items) in find_cites(line, specs) {
+        let mut found = find_cites(line, specs);
+        if !ctx.is_empty()
+            && let Some(at) = line.find("//") {
+                found.extend(context_cites(&line[at..], ctx));
+            }
+        for (spec, items) in found {
             cites.push(Cite { spec, items, line: ln + 1, tested: tested_here });
             if is_comment {
                 block.push(cites.len() - 1);
@@ -484,6 +556,43 @@ pub fn drops(base: &BTreeMap<String, (usize, usize)>, now: &BTreeMap<String, (us
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bullet_ids_only_for_listed_prefixes() {
+        let text = "- **TP-12** a rule\n- **ZZ-3** not listed\nR25. plain line\n";
+        assert!(parse_rules(text).is_empty());
+        let r = parse_rules_with(text, &["TP", "R"]);
+        assert!(r.contains("TP12") && r.contains("R25") && !r.contains("ZZ3"));
+    }
+
+    #[test]
+    fn range_row_and_dotted_ids_match_citations() {
+        let r = parse_rules("| R1.1-R1.3 | topic |\n### DC-02 Title\n");
+        assert!(r.contains("R 1.2") && r.contains("DC2"));
+        let c = parse_refs(" R1.2 and DC-02");
+        assert!(c.iter().any(|i| i.key() == "R 1.2") && c.iter().any(|i| i.key() == "DC2"));
+    }
+
+    #[test]
+    fn bare_ids_credit_by_file_context() {
+        let mk = |n: &str, r: &[&str]| (n.to_string(), Spec { name: n.into(), rules: r.iter().map(|s| s.to_string()).collect() });
+        let m: BTreeMap<String, Spec> = [mk("vegetation-complete", &["R19", "R20", "R30", "R31", "MS1"]), mk("sound-complete", &["MS1", "MS2"])].into_iter().collect();
+        let src = "//! vegetation-complete\n// R19, R20 and R30-31; MS-1 is shared, MS-2 is sound; ZZ9\n\n#[test]\nfn t() {\n    // R30\n}\n";
+        let names: Vec<String> = m.keys().cloned().collect();
+        let cites = scan_source_ctx(src, false, &names, &m);
+        let (mut counts, mut bad) = (BTreeMap::new(), Vec::new());
+        credit("f.rs", &cites, &m, &mut counts, &mut bad);
+        let v = &counts["vegetation-complete"];
+        assert_eq!(v.implemented.iter().cloned().collect::<Vec<_>>(), ["R19", "R20", "R30", "R31"]);
+        assert_eq!(v.tested.iter().cloned().collect::<Vec<_>>(), ["R30"]);
+        assert_eq!(counts["sound-complete"].implemented.iter().cloned().collect::<Vec<_>>(), ["MS2"]);
+    }
+
+    #[test]
+    fn e_rule_n_and_colon_after_name() {
+        assert_eq!(parse_refs("E rule 2)")[0].key(), "E2");
+        assert_eq!(parse_refs("`: NGO-F1/F2")[0].key(), "NGOF1");
+    }
+
 
     fn keys(s: &str) -> Vec<String> {
         parse_refs(s).iter().map(Item::key).collect()
@@ -581,4 +690,26 @@ mod tests {
         let now = parse_baseline("a\t5\t1\n");
         assert_eq!(drops(&base, &now), ["a: tested 2 -> 1", "b: implemented 1 -> 0", "b: tested 1 -> 0"]);
     }
+}
+
+/// A rule defined at the start of a bullet, numbered item or plain line: `- **TP-12** text`, `TP-12: text`.
+fn bullet_rule(line: &str) -> Option<Item> {
+    let mut t = line.trim_start();
+    loop {
+        let n = t.len();
+        t = t.trim_start_matches(['-', '*', '`', '[', ' ']);
+        let d = t.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if d > 0 && t[d..].starts_with(". ") {
+            t = &t[d + 2..];
+        }
+        if t.len() == n {
+            break;
+        }
+    }
+    let (it, n) = parse_item(t)?;
+    if it.prefix.is_empty() || !it.sep.is_empty() {
+        return None;
+    }
+    let body = &t[n..];
+    if body.is_empty() || body.starts_with([' ', ':', '.', ')', ']', '`', '*', '|', '\u{2014}', '\u{2013}']) { Some(it) } else { None }
 }

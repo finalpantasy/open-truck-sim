@@ -11,7 +11,7 @@
 //! ```
 //! `--game` defaults to env `WTS_GAME`, else the Steam ATS folder. Positions
 //! are `x,z` (height ignored) or `x,y,z`. The graph is cached under
-//! `A:/dev/cache/wts-nav` (env `WTS_NAV_CACHE`), keyed by the game's archives.
+//! `wts-nav` under the cache root (env `WTS_NAV_CACHE`), keyed by the game's archives.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

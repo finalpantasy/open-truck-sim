@@ -1,4 +1,5 @@
 //! Job pay as the offer shows it (spec `economy.md` section 1).
+//! Rules: economy-complete.md E01, E02, E03, E04, E05, E06, C06, C07, D38.
 //!
 //! The spec says the game computes in 32-bit floats, multiplies in the written order and turns
 //! each money part into whole dollars by truncation; that is kept here so pay matches to the dollar.
@@ -24,7 +25,7 @@ pub enum JobKind {
     HiredCargo,
 }
 
-/// The kind an offer row is priced with, by the list it stands in (economy-complete E rule 2).
+/// The kind an offer row is priced with, by the list it stands in (economy-complete.md E06).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum List {
     QuickJobs,
@@ -40,7 +41,7 @@ pub fn offer_kind(list: List) -> JobKind {
     }
 }
 
-/// The kind of a running job (E rule 3): the quick-job table unless the truck the job uses is the player's
+/// The kind of a running job (economy-complete.md E03): the quick-job table unless the truck the job uses is the player's
 /// own; then freight market, or cargo market when the trailer is own too.
 pub fn running_kind(own_truck: bool, own_trailer: bool) -> JobKind {
     match (own_truck, own_trailer) {
@@ -149,7 +150,7 @@ mod tests {
         assert_eq!(p.total(), 4214);
     }
 
-    /// E rules 2 and 3, the Barstow example (E worked examples): kind 0 is $4,166, kind 1 would be $5,727.
+    /// economy-complete.md E03, E04, E05, E06, the Barstow example (E worked examples): kind 0 is $4,166, kind 1 would be $5,727.
     #[test]
     fn e2_e3_barstow_quick_job_pays_4166_not_the_freight_market_5727() {
         let mut j = JobInputs { kind: running_kind(false, false), units: 52, distance_km: 328, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.334, ..Default::default() } };
@@ -186,7 +187,7 @@ mod tests {
         assert_eq!(p.long_distance, (p.base as f32 * 0.05).trunc() as i64);
     }
 
-    /// E rule 1: trunc(P1 x min(level x 0.01, 1)).
+    /// economy-complete.md E01, C07: trunc(P1 x min(level x 0.01, 1)).
     #[test]
     fn e1_level_part_is_one_percent_of_the_base_per_level_capped_at_the_base() {
         let p = pay(&defs(), &cement(10, 100), 7, &Skills::default());
@@ -216,7 +217,7 @@ mod tests {
     }
 }
 
-/// Oracle vectors: the stock pay function over a grid (`tests/data/*.tsv`, economy-complete.md E rule 1 and economy.md 1.3).
+/// Oracle vectors: the stock pay function over a grid (`tests/data/*.tsv`, economy-complete.md E01 and economy.md 1.3).
 #[cfg(test)]
 mod oracle_vectors {
     use super::*;
@@ -226,7 +227,7 @@ mod oracle_vectors {
         text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect()).collect()
     }
 
-    /// economy-complete.md E rule 2 / economy.md 1.3: 50 quick-job rows, every part and the total to the dollar.
+    /// economy-complete.md E06, E01, C07, D38 (economy.md 1.3): 50 quick-job rows, every part and the total to the dollar.
     #[test]
     fn economy_1_3_quick_job_grid_matches_stock_to_the_dollar() {
         let d = defs();
@@ -246,7 +247,7 @@ mod oracle_vectors {
         assert_eq!(n, 50);
     }
 
-    /// economy-complete.md E rule 1: level part is trunc(base x min(level x 0.01, 1)) in 32-bit float (one dollar low at many
+    /// economy-complete.md E01, E07, D38: level part is trunc(base x min(level x 0.01, 1)) in 32-bit float (one dollar low at many
     /// levels, not the wiki's 0.015); also the skill terms, over 132 rows.
     #[test]
     fn e1_level_and_skill_grid_matches_stock_to_the_dollar() {
