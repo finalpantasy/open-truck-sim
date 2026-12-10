@@ -175,3 +175,7 @@ parity-check:
 # Only the rustfmt syntax check on .rs files changed from main (`--all-rs`: every file). Seconds: run before queueing a test run.
 fmt-check *args:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin wts-lint -- --fmt-only {{args}}
+
+# Regenerate docs/media/progress.svg and code-by-crate.svg from docs/media/progress.tsv and the crates' line counts.
+charts:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-charts -- .

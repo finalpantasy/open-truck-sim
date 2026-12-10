@@ -1,0 +1,11 @@
+[package]
+name = "wts-charts"
+description = "Writes the README charts (docs/media/progress.svg, code-by-crate.svg) from docs/media/progress.tsv and a count of Rust lines per crate. Run by `just charts`."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wts-charts"
+path = "src/main.rs"

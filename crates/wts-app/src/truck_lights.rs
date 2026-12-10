@@ -252,5 +252,14 @@ mod tests {
         assert!(frame(0.01, 0.0, false).horn);
         horn(1, false);
         assert!(!frame(0.01, 0.0, false).horn);
+        // A frame allocates nothing (goal rule 5). Here and not in alloc_free_tests: the state
+        // is one global, and a second test running in parallel broke the flash checks above.
+        let n = crate::alloc_free_tests::allocs(|| {
+            for i in 0..2000 {
+                let f = frame(0.016, ((i % 100) as f32 - 50.0) / 50.0, i % 3 == 0);
+                std::hint::black_box((f, last(), lamp(2401), low_beam()));
+            }
+        });
+        assert_eq!(n, 0, "truck_lights::frame allocated");
     }
 }

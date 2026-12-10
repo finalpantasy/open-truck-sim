@@ -485,6 +485,16 @@ mod os {
         c
     }
 
+    /// User plus kernel CPU seconds of the calling thread, so a test can burn a fixed amount of CPU
+    /// instead of a fixed wall time (on a loaded PC a wall-time burn gets little CPU).
+    #[cfg(test)]
+    pub fn thread_cpu_s() -> f64 {
+        let (mut c, mut x, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: the pseudo handle of the calling thread and valid out pointers.
+        unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut x, &mut k, &mut u) };
+        (k + u) as f64 * 1e-7
+    }
+
     pub fn tsc() -> u64 {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: rdtsc is always available on x86-64.
@@ -554,6 +564,11 @@ mod os {
         0
     }
 
+    #[cfg(test)]
+    pub fn thread_cpu_s() -> f64 {
+        0.0
+    }
+
     pub fn tsc() -> u64 {
         0
     }
@@ -572,19 +587,31 @@ pub(crate) mod tests {
     fn zones_split_own_time_and_threads_are_seen() {
         let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         begin();
+        let (burnt_tx, burnt_rx) = std::sync::mpsc::channel::<()>();
+        let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
         let worker = std::thread::Builder::new()
             .name("report-test".into())
-            .spawn(|| {
+            .spawn(move || {
                 let z = Scope::new("burn");
+                // Burn 60 ms of this thread's CPU, not 60 ms of wall time: under load a wall-time
+                // burn got too little CPU and the `cpu_s > 0.03` check failed (2 of 3 runs on main).
                 let t = Instant::now();
+                let cpu0 = super::os::thread_cpu_s();
                 let mut x = 0u64;
-                while t.elapsed().as_millis() < 60 {
+                while if cfg!(windows) {
+                    super::os::thread_cpu_s() - cpu0 < 0.06 && t.elapsed().as_secs() < 10
+                } else {
+                    t.elapsed().as_millis() < 60
+                } {
                     x = x.wrapping_mul(31).wrapping_add(1);
                 }
                 std::hint::black_box(x);
                 drop(z);
-                // The thread stays alive until the report has read it.
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                // Handshake, not sleeps: a CPU-time burn can outlast the main thread's sleeps on a
+                // loaded PC, and the report then missed the thread (batch-2 run). The thread stays
+                // alive until the report has read it.
+                let _ = burnt_tx.send(());
+                let _ = read_rx.recv();
             })
             .unwrap();
         {
@@ -598,22 +625,27 @@ pub(crate) mod tests {
             }
         }
         frame();
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        let _ = burnt_rx.recv();
         let r = report();
+        let _ = read_tx.send(());
         let _ = worker.join();
         if !cfg!(windows) {
             return;
         }
         let main = r.main().expect("the calling thread");
         let wall = |n: &str| main.zones.iter().find(|z| z.0 == n).map_or(-1.0, |z| z.2);
-        assert!((wall("a") - 30.0).abs() < 15.0, "a {}", wall("a"));
-        assert!((wall("inner") - 20.0).abs() < 15.0, "inner {}", wall("inner"));
-        assert!(wall("b") >= 0.0 && wall("b") < 10.0, "b {}", wall("b"));
-        assert!(wall("outer") >= 0.0 && wall("outer") < 10.0, "outer {}", wall("outer"));
+        // A sleep lasts at least its length but can overshoot by any amount on a loaded PC, so check
+        // lower bounds and the own-time split (a parent's own time excludes its children), not
+        // a tolerance around the nominal length.
+        let (a, inner, b, outer) = (wall("a"), wall("inner"), wall("b"), wall("outer"));
+        assert!(a >= 25.0, "a {a}");
+        assert!(inner >= 15.0, "inner {inner}");
+        assert!(b >= 0.0 && b < inner, "b {b} inner {inner}");
+        assert!(outer >= 0.0 && outer < a, "outer {outer} a {a}");
         // Sleeping costs no CPU time.
         assert!(main.zones.iter().all(|z| z.1 < 10.0));
         let t = r.threads.iter().find(|t| t.name == "report-test").expect("the named thread");
-        assert!(t.cpu_s > 0.03 && t.cpu_s < 0.2, "cpu {}", t.cpu_s);
+        assert!(t.cpu_s > 0.03 && t.cpu_s < 1.0, "cpu {}", t.cpu_s);
         assert!(t.zones.iter().any(|z| z.0 == "burn" && z.1 > 30.0));
         assert!(r.table(3).contains("report-test"));
     }
