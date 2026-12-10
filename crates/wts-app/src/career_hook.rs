@@ -54,6 +54,8 @@ static HQ: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static VEHICLE: AtomicBool = AtomicBool::new(false);
 /// The desktop is asked for in the world (Escape, play.rs).
 static WANT_DESKTOP: AtomicBool = AtomicBool::new(false);
+/// The scripted run after the take: 1 driving the company truck, 2 the desktop opened again from driving, 3 System shown.
+static AFTER_TAKE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 struct Input {
     cursor: [f32; 2],
@@ -102,6 +104,10 @@ struct Flow {
     level: u32,
     /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
     placing: Option<Instant>,
+    /// The desktop was opened from driving (Escape, R12): the world about the truck stays drawn behind it, not the HQ
+    /// garage (which is not streamed when the truck is away). TODO(desktop-jobs-complete.md R4): stock draws the
+    /// Desktop Background scene (`def/desktop/config.*.sii`, the garage hall) behind the desktop; not built.
+    from_world: bool,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
@@ -123,7 +129,7 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -429,7 +435,12 @@ fn branding_done(f: &mut Flow, name: &str, logo: &str) {
 fn new_desktop(f: &Flow, first: bool) -> Desktop {
     let top = format!("{} / Level {}", profile_name(f), f.level);
     let bit3 = f.flags & access::FLAG_FIRST_JOB_PAST != 0;
-    Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top)
+    let mut d = Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top);
+    // desktop-jobs-complete.md R6: the profile's part of the top bar (name, face, company name and logo).
+    if let Some(p) = f.profile.as_deref().and_then(|dir| wts_save::profile::Profile::open(dir).ok()) {
+        (d.top_values.name, d.top_values.face, d.top_values.company, d.top_values.logo) = (p.name, p.face, p.company_name, p.logo);
+    }
+    d
 }
 
 fn intro_done(f: &mut Flow) {
@@ -440,12 +451,29 @@ fn intro_done(f: &mut Flow) {
     // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
     f.flags |= newgame::FLAG_AFTER_INTRO;
     println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; the career desktop opens", f.flags);
+    f.from_world = false;
     let d = new_desktop(f, true);
     go(f, Phase::Desktop(Box::new(d)));
 }
 
 /// `--career-auto` on the desktop: pictures of the desktop, the Jobs panel and the Quick Job list, row 1 selected, then Take Job.
 fn desktop_script(d: &mut Desktop, t: f64, step: u32, next: &mut u32, out: menu_desktop::Out) -> menu_desktop::Out {
+    if AFTER_TAKE.load(Ordering::Relaxed) >= 2 {
+        // The desktop again, from driving: the System category (menus-and-autosave.md 3).
+        match step {
+            0 if t > 1.5 => {
+                d.open_category("quit");
+                *next = 1;
+            }
+            1 if t > 2.5 => {
+                ask_shot("career-15-system.png");
+                AFTER_TAKE.store(3, Ordering::Relaxed);
+                *next = 2;
+            }
+            _ => {}
+        }
+        return out;
+    }
     match step {
         0 if t > 1.5 => {
             ask_shot("career-10-desktop.png");
@@ -507,6 +535,7 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         ask_shot("career-1-results.png");
     }
     if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
+        f.from_world = true;
         let d = new_desktop(f, false);
         go(f, Phase::Desktop(Box::new(d)));
     }
@@ -526,6 +555,18 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         o.begin(window.0 as f32, window.1 as f32);
     }
     match &mut f.phase {
+        Phase::Done if auto && AFTER_TAKE.load(Ordering::Relaxed) == 1 => {
+            // The scripted run: a picture in the company truck (R26), then Escape's desktop from driving (R12) for the System rows.
+            if step == 0 && t > 4.0 {
+                ask_shot("career-14-company-truck.png");
+                next_step = 1;
+            } else if step == 1 && t > 6.0 {
+                println!("career: desktop script: Escape while driving");
+                AFTER_TAKE.store(2, Ordering::Relaxed);
+                WANT_DESKTOP.store(true, Ordering::Relaxed);
+                next_step = 2;
+            }
+        }
         Phase::Driving | Phase::Done => {}
         Phase::Results(res, b) => {
             res.draw(o, window, Some(Action::Continue));
@@ -599,6 +640,15 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
             }
         }
         Phase::Desktop(d) => {
+            // desktop-jobs-complete.md R6 (menus-and-autosave.md 5): stock's top bar, made once, its values each frame (rebuilt on change).
+            if d.topbar.is_none() {
+                d.topbar = crate::ui::desktop_topbar::TopBar::new(vfs, o, r).map_err(|e| eprintln!("career: desktop top bar: {e:#}")).ok();
+            }
+            let (level, bar) = crate::fly::play::econ_hook::level_bar().unwrap_or((f.level, 0.0));
+            (d.top_values.level, d.top_values.bar, d.top_values.bank, d.top_values.minute) = (level, bar, crate::ui::status::balance(), crate::fly::play::econ_hook::minute());
+            if let Some(t) = d.topbar.as_mut() {
+                t.update(vfs, o, r, &d.top_values);
+            }
             let input = menu_desktop::Input { cursor, click, escape: keys.contains(&KeyCode::Escape), enter };
             let mut out = d.frame(o, window, input);
             if auto {
@@ -620,6 +670,11 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     out = d.taken(ok);
                 }
             }
+            if f.placing.is_some() && crate::fly::play::job_menu::company_building() {
+                // R25-R26: the desktop stays up while the company truck is built off the main thread; the
+                // safety close below counts only from the end of the build, so it never drops the swap.
+                f.placing = Some(Instant::now());
+            }
             if let Some(since) = f.placing
                 && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
             {
@@ -633,8 +688,19 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     println!("career: desktop: Take Job, offer {id}");
                     menu_quick_job::request_take(id);
                 }
+                menu_desktop::Out::Save => {
+                    println!("career: desktop: System Save Game");
+                    crate::controls::inject(crate::controls::Act::QuickSave); // TODO(menus-and-autosave.md 3 item 10): the SAVE GAME slot list
+                }
+                menu_desktop::Out::Leave(yes) => {
+                    println!("career: desktop: System {yes:?} confirmed; the exit writes the autosave");
+                    crate::controls::inject(crate::controls::Act::Quit);
+                }
                 menu_desktop::Out::Close => {
                     println!("career: desktop: closed, driving (vehicle {})", d.has_vehicle);
+                    if auto && step >= 8 && AFTER_TAKE.load(Ordering::Relaxed) == 0 {
+                        AFTER_TAKE.store(1, Ordering::Relaxed);
+                    }
                     then = Then::Go(Phase::Done);
                 }
             }
@@ -701,6 +767,7 @@ fn pose(f: &Flow) -> Option<menu_garage_intro::Pose> {
         Phase::Intro(_) => menu_garage_intro::pose(&f.shots, f.since.elapsed().as_secs_f64()),
         // While loading, the first shot's start: the world streams about where the cutscene begins.
         Phase::Loading => menu_garage_intro::pose(&f.shots, 0.0),
+        Phase::Desktop(_) if f.from_world => None,
         Phase::Desktop(_) => menu_garage_intro::pose(&f.shots, 2.0).map(|p| menu_garage_intro::Pose { black: 0.0, ..p }),
         _ => None,
     }

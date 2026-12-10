@@ -59,7 +59,7 @@ pub const BAR: [Category; 13] = [
     Category { key: "browsers", label: "Catalog", kind: Kind::Menu, columns: 2, links: &[l("company.browser", "Company Browser", LOCKED), l("screen.trailers", "Trailer Catalog", LOCKED), l("truck.browser", "Truck Browser", LOCKED), l("trailer.browser", "Trailer Browser", LOCKED), l("truck.upgrades", "Truck Upgrades", LOCKED), l("trailer.upgrades", "Trailer Upgrades", LOCKED), l("profile.dlc_browser", "DLC Browser", LOCKED)] },
     Category { key: "media", label: "Media", kind: Kind::Menu, columns: 2, links: &[l("screen.photo_album", "Photo Album", LOCKED), l("lscr.browser", "Loading Screens", LOCKED), l("screen.scrshot_cam", "Photo Mode", LOCKED), l("misc.radio", "Radio", LOCKED)] },
     Category { key: "", label: "", kind: Kind::Separator, columns: 0, links: &[] },
-    Category { key: "quit", label: "System", kind: Kind::Menu, columns: 1, links: &[l("options.selector", "Options", LOCKED), l("options.bcg_theme", "Desktop Background", LOCKED), l("screen.save", "Save Game", LOCKED), l("screen.load", "Load Game", LOCKED), l("mbox.profile_chng", "Change Profile", LOCKED), l("mbox.quit", "Quit", LOCKED)] },
+    Category { key: "quit", label: "System", kind: Kind::Menu, columns: 2, links: &[l("options.selector", "Options", LOCKED), l("options.bcg_theme", "Desktop Backgrounds", LOCKED), l("screen.save", "Save Game", LOCKED), l("screen.load", "Load Game", LOCKED), l("mbox.profile_chng", "Title Screen", LOCKED), l("mbox.quit", "Quit", LOCKED)] },
 ];
 
 /// A tile is locked when its screen is in the profile's `screen_access_list` (R8).
@@ -122,6 +122,8 @@ enum Box_ {
     Hint,
     /// R9 step 4.
     NoVehicle,
+    /// A System row that asks first (menus-and-autosave.md 3 item 10): title, text, what Yes does.
+    Confirm(String, &'static str, super::system_menu::Yes),
     Text(String),
 }
 
@@ -139,6 +141,10 @@ pub enum Out {
     Close,
     /// Quick Job take of this offer passed the guard (the caller asks the job menu).
     Take(usize),
+    /// System: Title Screen or Quit confirmed (menus-and-autosave.md 3 item 10).
+    Leave(super::system_menu::Yes),
+    /// System: Save Game.
+    Save,
 }
 
 /// One frame's input.
@@ -159,6 +165,9 @@ pub struct Desktop {
     access: Vec<String>,
     pub has_vehicle: bool,
     top: String,
+    /// Stock's top bar (ui/desktop_topbar.rs), made by the caller (it needs the renderer); the values it shows.
+    pub topbar: Option<super::desktop_topbar::TopBar>,
+    pub top_values: super::desktop_topbar::Values,
 }
 
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
@@ -213,7 +222,7 @@ impl Desktop {
     /// `access`: the profile's `screen_access_list`; `first`: the first desktop of this profile (the R5 hint).
     pub fn new(access: Vec<String>, first: bool, has_vehicle: bool, now: u32, bit3: bool, top: String) -> Desktop {
         qj::want_list();
-        Desktop { screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top }
+        Desktop { screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top, topbar: None, top_values: Default::default() }
     }
     pub fn on_quick_job(&self) -> bool {
         self.screen == Screen::QuickJob
@@ -257,6 +266,24 @@ impl Desktop {
         }
     }
 
+    /// A System row (ui/system_menu.rs).
+    fn system(&mut self, row: super::system_menu::Row) -> Out {
+        use super::system_menu::{Action, QUIT_TITLE_KEY};
+        self.open = None;
+        match super::system_menu::action(row) {
+            Action::Confirm { title, text, yes } => {
+                let title = if title == QUIT_TITLE_KEY { self.topbar.as_ref().and_then(|t| t.text(QUIT_TITLE_KEY)).unwrap_or(QUIT_TITLE_KEY).to_uppercase() } else { title.to_string() };
+                self.boxed = Some(Box_::Confirm(title, text, yes));
+                Out::None
+            }
+            Action::Save => Out::Save,
+            Action::NotBuilt(s) => {
+                println!("desktop: System {s} is not built yet");
+                Out::None
+            }
+        }
+    }
+
     fn drive_pressed(&mut self) -> Out {
         match drive(self.has_vehicle, false, self.boxed.is_some()) {
             DriveResult::ToCab | DriveResult::SwitchMode => Out::Close,
@@ -278,6 +305,14 @@ impl Desktop {
             let yes = [bx + 60.0 * u, by + bh - 60.0 * u, 200.0 * u, 44.0 * u];
             let no = [bx + bw - 260.0 * u, by + bh - 60.0 * u, 200.0 * u, 44.0 * u];
             match b {
+                Box_::Confirm(_, _, yes_does) => {
+                    if input.click && inside(yes, input.cursor) || input.enter {
+                        self.boxed = None;
+                        out = Out::Leave(yes_does);
+                    } else if input.click && inside(no, input.cursor) || input.escape {
+                        self.boxed = None;
+                    }
+                }
                 Box_::NoVehicle => {
                     if input.click && inside(yes, input.cursor) || input.enter {
                         self.boxed = None;
@@ -315,7 +350,9 @@ impl Desktop {
                 if let Some((c, k)) = hit_tile {
                     let link = &BAR[c].links[k];
                     if !is_locked(&self.access, link.screen) {
-                        if link.screen == "jobs.quick" {
+                        if let Some(row) = super::system_menu::row_of(link.screen) {
+                            out = self.system(row);
+                        } else                         if link.screen == "jobs.quick" {
                             self.open_quick_job();
                         } else {
                             println!("desktop: {} is not built yet", link.screen);
@@ -346,12 +383,16 @@ impl Desktop {
         if self.screen == Screen::QuickJob {
             self.quick.draw(o, window);
         } else {
+            if let Some(t) = &self.topbar {
+                t.draw(o, window); // R6: stock's top bar file and looks (ui/desktop_topbar.rs)
+            } else {
             // Top bar (R6): level, the clock.
             o.rect(0.0, 0.0, w, 44.0 * u, BAR_BG);
             o.text(1, 20.0 * u, 10.0 * u, TEXT, &self.top);
             o.text(1, w * 0.5 - 120.0 * u, 10.0 * u, TEXT, "Profit / 7 days: N / A"); // R6, a new driver's profit
             let clock = clock_text(self.quick.now);
             o.text_right(1, w - 20.0 * u, 10.0 * u, TEXT, &clock);
+            }
             // Bottom bar.
             let bars = bar_rects(window);
             o.rect(0.0, window.1 as f32 - 64.0 * u, w, 64.0 * u, BAR_BG);
@@ -396,6 +437,7 @@ impl Desktop {
                 Box_::Hint => ("", "Use the Mode button to switch between different desktop modes and different vehicle types.", "Continue", None),
                 Box_::NoVehicle => ("NO VEHICLE", "You have no vehicle to drive. Would you like to take a quick job now?", "Yes", Some("No")),
                 Box_::Text(t) => ("", t.as_str(), "OK", None),
+                Box_::Confirm(title, text, _) => (title.as_str(), *text, "Yes", Some("No")),
             };
             o.text(2, bx + 24.0 * u, by + 14.0 * u, AMBER, title);
             // The text stays inside its box: words wrap at the box width (desktop-jobs-complete.md R5).
