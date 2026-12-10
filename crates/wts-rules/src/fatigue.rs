@@ -35,12 +35,14 @@ pub struct Fatigue {
     pub break_due: bool,
     warn_s: f32,
     doze_s: f32,
+    /// The break-message timer T3, real seconds (R5F-4); starts at 0.
+    break_s: f32,
     seed: u64,
 }
 
 impl Fatigue {
     pub fn new(d: &RulesDefs) -> Self {
-        Fatigue { fatigue: 0, slept: 0, drive: 0, rest: 0, max: d.economy.maximum_driving_time as u32, sleep: d.economy.sleeping_time as u32, carry: 0.0, break_due: false, warn_s: 0.0, doze_s: 0.0, seed: 0x2545_F491_4F6C_DD1D }
+        Fatigue { fatigue: 0, slept: 0, drive: 0, rest: 0, max: d.economy.maximum_driving_time as u32, sleep: d.economy.sleeping_time as u32, carry: 0.0, break_due: false, warn_s: 0.0, doze_s: 0.0, break_s: 0.0, seed: 0x2545_F491_4F6C_DD1D }
     }
 
     pub fn minutes_until_break(&self) -> u32 {
@@ -136,6 +138,17 @@ impl Fatigue {
             self.pass(m, Activity::Normal, resting);
             self.break_due = i.break_checked_here && !resting && self.max > 0 && self.drive >= self.max;
         }
+        // Break warnings (R5F-4): y = M - D, game minutes, every frame outside car mode, cutscenes and pause.
+        if self.max > 0 && !i.car_mode && !i.cutscene && !i.paused {
+            let y = i64::from(self.max) - i64::from(self.drive);
+            if y <= 120 {
+                self.break_s -= i.dt;
+                if self.break_s <= 0.0 {
+                    self.break_s = self.countdown();
+                    events.push(RulesEvent::Message(if y >= 0 { "@@mandatory_break_soon@@" } else { "@@mandatory_break_overdue@@" }));
+                }
+            }
+        }
         // Warnings and dozing (spec 4.2), on real seconds.
         let r = if self.max > 0 { self.fatigue as f32 / self.max as f32 } else { 0.0 };
         if r < 0.85 {
@@ -171,6 +184,58 @@ pub fn parking_trigger(parameter: u32, classes: &str, vehicle_class: &str) -> Op
         _ => None,
     }
 }
+
+/// The map header's `time_compression_normal` in ATS (R5F-6).
+pub const TIME_COMPRESSION_NORMAL: f32 = 20.0;
+/// Slow-time items, standing, held and item-less cases (the header's city value in ATS).
+pub const TIME_COMPRESSION_SLOW: f32 = 3.0;
+/// Connected multiplayer.
+pub const TIME_COMPRESSION_MULTIPLAYER: f32 = 15.0;
+
+/// What the truck is doing this frame, for the game-time scale (R5F-6).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScaleSituation {
+    /// Parked or braked.
+    pub held: bool,
+    pub speed_mps: f32,
+    /// A map item lies under the truck.
+    pub on_item: bool,
+    /// That item has the slow-time flag (bit 25).
+    pub slow_item: bool,
+    pub multiplayer: bool,
+    /// A menu, map, GPS or job screen is open: the old value stays.
+    pub screen_open: bool,
+}
+
+/// The live game-time scale, rewritten every frame (R5F-6, `time_scale_setter`). Fatigue, fuel burn and the clock all read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeScaleSetter {
+    pub value: f32,
+    /// The map header's `time_compression_normal`.
+    pub normal: f32,
+}
+
+impl TimeScaleSetter {
+    pub fn new(normal: f32) -> Self {
+        TimeScaleSetter { value: normal, normal }
+    }
+
+    pub fn update(&mut self, s: &ScaleSituation) -> f32 {
+        if s.screen_open {
+            return self.value;
+        }
+        self.value = if s.multiplayer {
+            TIME_COMPRESSION_MULTIPLAYER
+        } else if s.held || s.speed_mps.abs() * 3.6 < 0.1 || !s.on_item || s.slow_item {
+            TIME_COMPRESSION_SLOW
+        } else {
+            self.normal
+        };
+        self.value
+    }
+}
+
+// R5F-8 (dozing overlay timing) and R5F-9 (yawn camera flag, warning sound object) are open: not built, see rules-complete.md 10.2.
 
 #[cfg(test)]
 mod tests {
@@ -258,5 +323,69 @@ mod tests {
         assert_eq!(parking_trigger(3, "truck bus", "truck"), Some(true));
         assert_eq!(parking_trigger(3, "car", "truck"), None);
         assert_eq!(parking_trigger(0, "truck bus", "truck"), Some(false));
+    }
+
+    fn msgs(ev: &[RulesEvent]) -> Vec<&'static str> {
+        ev.iter().filter_map(|e| if let RulesEvent::Message(m) = e { Some(*m) } else { None }).collect()
+    }
+
+    #[test]
+    fn break_messages_soon_then_overdue_every_60_to_90_seconds() {
+        let still = RulesInput { dt: 1.0, engine_running: true, ..Default::default() };
+        let mut f = Fatigue::new(&defs());
+        let mut ev = Vec::new();
+        f.drive = 840 - 121;
+        f.step(&still, &mut ev);
+        assert!(msgs(&ev).is_empty());
+        f.drive = 720;
+        f.step(&still, &mut ev);
+        assert_eq!(msgs(&ev), vec!["@@mandatory_break_soon@@"]);
+        for _ in 0..59 {
+            f.step(&still, &mut ev);
+        }
+        assert_eq!(msgs(&ev).len(), 1);
+        for _ in 0..31 {
+            f.step(&still, &mut ev);
+        }
+        assert_eq!(msgs(&ev).len(), 2);
+        let mut g = Fatigue::new(&defs());
+        g.drive = 841;
+        let mut ev = Vec::new();
+        g.step(&still, &mut ev);
+        assert_eq!(msgs(&ev), vec!["@@mandatory_break_overdue@@"]);
+        let mut h = Fatigue::new(&defs());
+        h.drive = 840;
+        let mut ev = Vec::new();
+        h.step(&still, &mut ev);
+        assert_eq!(msgs(&ev), vec!["@@mandatory_break_soon@@"]);
+    }
+
+    #[test]
+    fn no_break_messages_in_car_mode_cutscene_or_pause() {
+        for blocked in [
+            RulesInput { car_mode: true, ..Default::default() },
+            RulesInput { cutscene: true, ..Default::default() },
+            RulesInput { paused: true, ..Default::default() },
+        ] {
+            let mut f = Fatigue::new(&defs());
+            f.drive = 800;
+            let mut ev = Vec::new();
+            f.step(&RulesInput { dt: 1.0, ..blocked }, &mut ev);
+            assert!(msgs(&ev).is_empty());
+        }
+    }
+
+    #[test]
+    fn time_scale_by_situation() {
+        let mut t = TimeScaleSetter::new(20.0);
+        let road = ScaleSituation { speed_mps: 20.0, on_item: true, ..Default::default() };
+        assert_eq!(t.update(&road), 20.0);
+        assert_eq!(t.update(&ScaleSituation { held: true, ..road }), 3.0);
+        assert_eq!(t.update(&ScaleSituation { on_item: false, ..road }), 3.0);
+        assert_eq!(t.update(&ScaleSituation { slow_item: true, ..road }), 3.0);
+        assert_eq!(t.update(&ScaleSituation { speed_mps: 0.0277, ..road }), 3.0);
+        assert_eq!(t.update(&ScaleSituation { speed_mps: -0.0278, ..road }), 20.0);
+        assert_eq!(t.update(&ScaleSituation { multiplayer: true, ..road }), 15.0);
+        assert_eq!(t.update(&ScaleSituation { screen_open: true, speed_mps: 0.0, ..road }), 15.0);
     }
 }
