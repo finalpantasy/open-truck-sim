@@ -122,6 +122,7 @@ pub struct PileHookup {
     pub pile_type: Option<LoadType>,
 }
 
+// OPEN (spec gap, asked reader 12-10): DC-6 states "squared distance" only, current reading: horizontal (x, z) like DC-5.
 /// DC-6: nearest pile hookup within squared distance 625 of the same reference point; a set `pile_type`
 /// must equal the cargo's type. Distance is horizontal like DC-5 (spec states "squared distance" only;
 /// the horizontal reading follows DC-5, check with GAP6-CARGO if a vertical case shows up).
@@ -142,6 +143,7 @@ pub struct MoverCandidate {
     pub has_required_tag: bool,
 }
 
+// OPEN (spec gap, asked reader 12-10): DC-7 adds 14.23 m on the diagonal sweep, current reading: box only, no sweep.
 /// DC-7: movers inside the box of half-size 20.125 m around the hookup (x and z), nearest tagged one wins.
 /// The 14.23 m diagonal-sweep extension is open (GAP6-CARGO, DC-7 wording), so only the box is applied.
 pub fn find_mover(items: &[MoverCandidate], hookup: [f32; 3]) -> Option<MoverCandidate> {
@@ -183,6 +185,7 @@ pub struct Fill {
 }
 
 impl Fill {
+    // OPEN (spec gap, asked reader 12-10): the start fill of an unload is unstated, current reading: 1.0 (full).
     /// Loading starts at 0 everywhere, unloading at 1 (a full trailer; the start value is not stated by the
     /// spec and is the natural reading of DC-9/DC-12).
     pub fn new(compartments: usize, unload: bool) -> Self {
@@ -317,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn dc6_pile_radius_and_type() {
+    fn dc6_pile_radius_and_type_reading_open() {
         let pile = |id, x, t| PileHookup { id, pos: [x, 0.0, 0.0], pile_type: t };
         assert!(find_pile(&[pile(1, 25.0, None)], [0.0; 3], LoadType::Mover).is_none());
         assert!(find_pile(&[pile(1, 24.9, None)], [0.0; 3], LoadType::Mover).is_some());
@@ -328,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn dc7_mover_box_tag_nearest() {
+    fn dc7_mover_box_tag_nearest_reading_open() {
         let m = |id, x, z, tag| MoverCandidate { id, pos: [x, 0.0, z], has_required_tag: tag };
         let items = [m(1, 2.0, 0.0, false), m(2, 10.0, 0.0, true), m(3, 5.0, 5.0, true), m(4, 21.0, 0.0, true)];
         assert_eq!(find_mover(&items, [0.0; 3]).unwrap().id, 3);
@@ -356,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn dc9_unload_decrements_and_clamps() {
+    fn dc9_unload_decrements_and_clamps_reading_open() {
         let mut f = Fill::new(1, true);
         f.advance(0, 0, 0.7);
         assert!((f.level(0) - 0.3).abs() < 1e-6);
