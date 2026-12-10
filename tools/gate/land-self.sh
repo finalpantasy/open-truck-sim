@@ -28,7 +28,7 @@ nslots=${OTS_GATE_SLOTS:-3}
 export GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe}
 . "$(dirname "$0")/lib.sh"
 export LOCK_LOG="$M/run/land-lock.log"
-infra=0
+infra=0; fclass=""
 fail_exit() { [ $infra -eq 1 ] && exit 3; exit 1; }
 # What runs now (named in the FAILED line), the commits that must end on main, and what to clean up on exit.
 step=start; tips=(); held_land=0; W=""
@@ -87,12 +87,13 @@ slot_checkout() {
 report_fail() {
     local rc=$1 log=$2 what=$3
     if [ "$rc" -eq 124 ]; then
-        infra=1
+        infra=1; fclass=killed
         echo "GATE KILLED: $what hit the 580 s queue cap (starved queue or a big rebuild). Nothing is retried; run just land-self again: slot $slot keeps what it built."
     elif grep -qiE "memory allocation of [0-9]+ bytes failed|out of memory|STATUS_NO_MEMORY|0xc0000017|paging file is too small" "$log"; then
-        infra=1
+        infra=1; fclass=oom
         echo "GATE OUT OF MEMORY: $what (exit $rc). The PC ran out of memory, not your code: run just land-self again once fewer builds run."
     else
+        fclass=failed
         echo "GATE FAILED: $what (exit $rc)."
     fi
     echo "--- last 20 lines of $what ---"; tail -n 20 "$log"
@@ -121,7 +122,7 @@ gate_job() {
     rm -f "$L/t0" "$L/t1" "$L/t2"; local t=$(date +%s)
     spira-tool heavy --cpu -n "$name" -t 580 -- "$(cygpath -m "$BASH")" "$sh" > "$log" 2>&1 || rc=$?
     if [ "$(awk '{print $1}' "$L/owner" 2>/dev/null)" != "$$" ]; then
-        infra=1; echo "GATE KILLED: another gate took slot $slot over while this one ran (its files are gone): run it again"; return 1
+        infra=1; fclass=killed; echo "GATE KILLED: another gate took slot $slot over while this one ran (its files are gone): run it again"; return 1
     fi
     local t0=$(cat "$L/t0" 2>/dev/null || echo $t) t1=$(cat "$L/t1" 2>/dev/null || date +%s) t2=$(cat "$L/t2" 2>/dev/null || date +%s)
     echo "GATE QUEUE $name: waited $((t0 - t)) s, build $((t1 - t0)) s, simulations $((t2 - t1)) s"
@@ -139,7 +140,7 @@ gate_job() {
         grep -q "job $job seed $seed: Ok(Delivered)" "$L/sim$i.log" 2>/dev/null && continue
         bad=1
         if [ $rc -eq 124 ]; then
-            infra=1
+            infra=1; fclass=killed
             echo "GATE KILLED: job simulation $job seed $seed hit the 580 s queue cap before it finished (starved queue): not a failed delivery. Run just land-self again."
         else
             echo "job simulation did not deliver (job $job seed $seed, no window): fix it or tell the coordinator"
@@ -220,6 +221,7 @@ on_exit() {
     trap - EXIT
     if [ -n "$W" ]; then cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || rm -rf "$W"; git -C "$M" worktree prune; fi
     release_land; release_slot
+    [ -n "${step:-}" ] && gate_log_line "$M/run/gate-log.jsonl" "$mode" "${b:-batch}" "$rc" "$fclass" "$step" "$((SECONDS - gate_start))"
     case "$mode" in dry|batchdry) gate_verdict "$M" "$rc" "$step" dry "${tips[@]+"${tips[@]}"}" || v=$? ;;
         *) gate_verdict "$M" "$rc" "$step" land "${tips[@]+"${tips[@]}"}" || v=$? ;; esac
     exit $v
