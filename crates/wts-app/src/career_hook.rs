@@ -104,6 +104,8 @@ struct Flow {
     level: u32,
     /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
     placing: Option<Instant>,
+    /// The truck stands at the pick-up; the desktop waits for the sectors about it (desktop_wait.rs).
+    waiting: bool,
     /// The desktop was opened from driving (Escape, R12): the world about the truck stays drawn behind it, not the HQ
     /// garage (which is not streamed when the truck is away). TODO(desktop-jobs-complete.md R4): stock draws the
     /// Desktop Background scene (`def/desktop/config.*.sii`, the garage hall) behind the desktop; not built.
@@ -112,6 +114,7 @@ struct Flow {
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
 pub fn take(args: &mut Vec<String>) {
+    first_job_truck(args);
     let mut value = |name: &str| args.iter().position(|a| a == name).map(|i| {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i))
@@ -129,9 +132,30 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, waiting: false, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
+    }
+}
+
+/// A first job started from a profile with no `--truck` drives the profile's brand (economy-complete B08, the Truck Preference
+/// pick): the same two arguments the menu's finish passes, the folder as the brand with its first `_` a `.`.
+fn first_job_truck(args: &mut Vec<String>) {
+    if !args.iter().any(|a| a == "--first-job") || args.iter().any(|a| a == "--truck") {
+        return;
+    }
+    let dir = ["--profile", "--career-profile"].iter().find_map(|f| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)));
+    let Some(brand) = dir.and_then(|d| wts_save::profile::Profile::open(std::path::Path::new(d)).ok()).filter(|p| p.saves().is_empty()).map(|p| p.brand.clone()) else { return };
+    push_brand_truck(args, &brand);
+}
+
+fn push_brand_truck(args: &mut Vec<String>, brand: &str) {
+    if brand.is_empty() {
+        return;
+    }
+    args.extend(["--truck".to_string(), brand.replacen('_', ".", 1)]);
+    if !args.iter().any(|a| a == "--truck-preset") {
+        args.extend(["--truck-preset".to_string(), format!("def/vehicle/truck_desktop/{brand}.sii")]);
     }
 }
 
@@ -670,17 +694,32 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     out = d.taken(ok);
                 }
             }
-            if f.placing.is_some() && crate::fly::play::job_menu::company_building() {
+            if f.placing.is_some() && !f.waiting && crate::fly::play::job_menu::company_building() {
                 // R25-R26: the desktop stays up while the company truck is built off the main thread; the
                 // safety close below counts only from the end of the build, so it never drops the swap.
                 f.placing = Some(Instant::now());
             }
             if let Some(since) = f.placing
+                && !f.waiting
                 && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
             {
-                f.placing = None;
+                // The truck stands: the desktop stays until the sectors about it are drawn (desktop_wait.rs).
+                f.waiting = true;
+                crate::desktop_wait::arm();
+                f.placing = Some(Instant::now());
                 println!("career: desktop: the truck stands coupled at the pick-up after {:.1} s", since.elapsed().as_secs_f64());
-                out = d.taken(true);
+            }
+            if f.waiting
+                && let Some(since) = f.placing
+            {
+                let late = since.elapsed().as_secs_f64() > crate::desktop_wait::MAX_WAIT_S;
+                if crate::desktop_wait::ready() || late {
+                    println!("career: desktop: sectors about the pick-up drawn after {:.1} s ({} missing{})", since.elapsed().as_secs_f64(), crate::desktop_wait::missing(), if late { ", gave up waiting" } else { "" });
+                    crate::desktop_wait::disarm();
+                    f.waiting = false;
+                    f.placing = None;
+                    out = d.taken(true);
+                }
             }
             match out {
                 menu_desktop::Out::None => {}
@@ -701,6 +740,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     if auto && step >= 8 && AFTER_TAKE.load(Ordering::Relaxed) == 0 {
                         AFTER_TAKE.store(1, Ordering::Relaxed);
                     }
+                    f.waiting = false;
+                    f.placing = None;
+                    crate::desktop_wait::disarm();
                     then = Then::Go(Phase::Done);
                 }
             }
@@ -846,6 +888,16 @@ pub fn truck_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_job_brand_truck_args() {
+        let mut a = vec!["--first-job".to_string()];
+        push_brand_truck(&mut a, "peterbilt_389");
+        assert_eq!(a[1..], ["--truck", "peterbilt.389", "--truck-preset", "def/vehicle/truck_desktop/peterbilt_389.sii"]);
+        let mut b = Vec::new();
+        push_brand_truck(&mut b, "");
+        assert!(b.is_empty());
+    }
 
     /// C 2.4 / E 2.11 measured: 0 before the intro ends, 4 after it, 12 at Continue, 108 after the garage intro.
     #[test]
