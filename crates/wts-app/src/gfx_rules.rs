@@ -333,6 +333,10 @@ pub fn taa_box_minmax(s: &[[f32; 3]; 9]) -> ([f32; 3], [f32; 3]) {
         [0, 1, 2].map(|k| 0.5 * (pmax[k] + fmax[k])),
     )
 }
+/// T9 step 5 (confirmed): scale the clip box about the center sample c: min' = c + post (min - c), max' likewise.
+pub fn taa_scale_box(lo: [f32; 3], hi: [f32; 3], c: [f32; 3], post: f32) -> ([f32; 3], [f32; 3]) {
+    ([0, 1, 2].map(|k| c[k] + post * (lo[k] - c[k])), [0, 1, 2].map(|k| c[k] + post * (hi[k] - c[k])))
+}
 /// T9 step 5: variance clip box = (mean +/- sigma x stddev of the 9 samples) intersected with the min/max box,
 /// then scaled toward the center sample by `post`. Returns (lo, hi).
 pub fn taa_variance_clip(s: &[[f32; 3]; 9], sigma: f32, post: f32) -> ([f32; 3], [f32; 3]) {
@@ -345,10 +349,10 @@ pub fn taa_variance_clip(s: &[[f32; 3]; 9], sigma: f32, post: f32) -> ([f32; 3],
         let sd = var.max(0.0).sqrt();
         let l = (mean - sigma * sd).max(bmin[k]);
         let h = (mean + sigma * sd).min(bmax[k]);
-        lo[k] = s[0][k] + (l - s[0][k]) * post;
-        hi[k] = s[0][k] + (h - s[0][k]) * post;
+        lo[k] = l;
+        hi[k] = h;
     }
-    (lo, hi)
+    taa_scale_box(lo, hi, s[0], post)
 }
 /// T9 step 6: R = max(clamp(min(dens_cur, dens_hist)/0.25, 0, 1), flag) x wR x (history not sky)
 /// x clamp((16 - dmax)/8, 0, 1); flag = attribute bit 3 set or history alpha 1; dmax in texels.
@@ -357,7 +361,7 @@ pub fn taa_rectification(dens_cur: f32, dens_hist: f32, flag: bool, w_r: f32, hi
     let not_sky = if history_sky { 0.0 } else { 1.0 };
     d * w_r * not_sky * ((16.0 - dmax) / 8.0).clamp(0.0, 1.0)
 }
-/// T9 `compute` (0) post (formula as written; the spec prose "tightened when still" reads opposite, see report): 1 - 0.5 (1 - clamp(1.5 - dmax, 0, 1) wR), then post + R (1 - post).
+/// T9 `compute` (0) post (reader-confirmed): 1 - 0.5 (1 - clamp(1.5 - dmax, 0, 1) wR), then post + R (1 - post).
 /// `compute_soft` and `compute_sharp` use post = 1.
 pub fn taa_post(v: TaaVariant, dmax: f32, w_r: f32, r: f32) -> f32 {
     match v {
@@ -401,11 +405,15 @@ pub fn taa_resolve_lerp(history: [f32; 3], current: [f32; 3], f: f32) -> [f32; 3
     [0, 1, 2].map(|k| history[k] + f * (current[k] - history[k]))
 }
 
-/// T9 luma sharpen: Y only, cross kernel center 1 + 0.8003 s, four neighbors -0.19995 s each,
-/// result clamped to [0, 0.999] (the clamp is applied to the filtered Y; chroma untouched). s = max(strength, 0).
+/// T9 luma sharpen, Y only (unclamped): cross kernel center 1 + 0.8003 s, four neighbors -0.19995 s each.
+/// s = max(strength, 0). Chroma is untouched; clamp per RGB channel with `taa_sharpen_output`.
 pub fn taa_luma_sharpen_y(center_y: f32, neighbors_y: [f32; 4], s: f32) -> f32 {
-    let y = center_y * (1.0 + 0.8003 * s) - 0.19995 * s * neighbors_y.iter().sum::<f32>();
-    y.clamp(0.0, 0.999)
+    center_y * (1.0 + 0.8003 * s) - 0.19995 * s * neighbors_y.iter().sum::<f32>()
+}
+/// T9 luma sharpen output: sharpened Y with the original Co, Cg, back to RGB, each channel clamped to
+/// [0, 0.999] before the inverse tonemap (T6).
+pub fn taa_sharpen_output(center_ycocg: [f32; 3], sharpened_y: f32) -> [f32; 3] {
+    ycocg_to_rgb([sharpened_y, center_ycocg[1], center_ycocg[2]]).map(|v| v.clamp(0.0, 0.999))
 }
 
 /// B6 bloom init per pixel: Ls = max(scene alpha, 0), Ln = Ls x sn, zero if Ln < threshold;
@@ -872,12 +880,24 @@ mod tests {
     }
 
     #[test]
+    fn t9_scale_box() {
+        let (lo, hi) = taa_scale_box([0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [0.5, 1.0, 1.0], 0.5);
+        assert!(close3(lo, [0.25, 0.5, 0.5]) && close3(hi, [0.75, 1.5, 2.0]));
+        let (lo, hi) = taa_scale_box([0.0; 3], [1.0; 3], [0.5; 3], 1.0);
+        assert!(close3(lo, [0.0; 3]) && close3(hi, [1.0; 3]));
+    }
+
+    #[test]
     fn t9_luma_sharpen() {
         assert!(close(taa_luma_sharpen_y(0.5, [0.5; 4], 0.0), 0.5));
         // Flat input: kernel sums to 1 + 0.8003 s - 4 x 0.19995 s = 1 + 0.0005 s.
         assert!(close(taa_luma_sharpen_y(0.5, [0.5; 4], 1.0), 0.5 * 1.0005));
-        assert!(close(taa_luma_sharpen_y(0.9, [0.0; 4], 1.0), 0.999));
-        assert_eq!(taa_luma_sharpen_y(0.0, [1.0; 4], 1.0), 0.0);
+        assert!(close(taa_luma_sharpen_y(0.9, [0.0; 4], 1.0), 0.9 * 1.8003)); // not clamped
+        assert!(close3(taa_sharpen_output(rgb_to_ycocg([0.9, 0.5, 0.1]), 2.0), [0.999, 0.999, 0.999]));
+        let c = rgb_to_ycocg([0.4, 0.2, 0.1]);
+        assert!(close3(taa_sharpen_output(c, c[0]), [0.4, 0.2, 0.1]));
+        assert!(close3(taa_sharpen_output(c, -1.0), [0.0, 0.0, 0.0]));
+        assert!(taa_luma_sharpen_y(0.0, [1.0; 4], 1.0) < 0.0);
     }
 
     #[test]
