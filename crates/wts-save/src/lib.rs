@@ -13,6 +13,8 @@ pub mod bsii;
 pub mod container;
 pub mod first;
 pub mod from_text;
+pub mod options;
+mod options_table;
 pub mod game;
 pub mod profile;
 pub mod text;
