@@ -8,6 +8,7 @@
 //! `docs/traffic.md` has the method, what is read from the game and what has
 //! no stock measurement.
 
+pub mod aidrive;
 pub mod areas;
 pub mod calm;
 pub mod character;
