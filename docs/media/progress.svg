@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="900" height="430" rx="14" fill="#0d1117"/>
 <text x="32" y="44" fill="#e6edf3" font-size="20" font-weight="700">Open Truck Sim progress</text>
-<text x="32" y="66" fill="#8b949e" font-size="13">2026-12-06 · one cell per item in the README checklist · a milestone is done only when its outside check passes</text>
+<text x="32" y="66" fill="#8b949e" font-size="13">2026-12-09 · one cell per item in the README checklist · a milestone is done only when its outside check passes</text>
 <g font-size="12" fill="#8b949e">
 <rect x="560" y="32" width="14" height="14" rx="3" fill="#3fb950"/><text x="580" y="44">works</text>
 <rect x="640" y="32" width="14" height="14" rx="3" fill="#d29922"/><text x="660" y="44">partly</text>
@@ -28,9 +28,9 @@
 <!-- M3: 6 partly -->
 <g fill="#d29922"><rect x="250" y="262" width="82" height="26" rx="5"/><rect x="337" y="262" width="82" height="26" rx="5"/><rect x="424" y="262" width="82" height="26" rx="5"/><rect x="511" y="262" width="82" height="26" rx="5"/><rect x="598" y="262" width="82" height="26" rx="5"/></g>
 <rect x="685" y="262" width="85" height="26" rx="5" fill="#d29922"/>
-<!-- M4: 3 partly, 4 not started -->
-<g fill="#d29922"><rect x="250" y="316" width="70" height="26" rx="5"/><rect x="325" y="316" width="70" height="26" rx="5"/><rect x="400" y="316" width="70" height="26" rx="5"/></g>
-<g fill="#30363d"><rect x="475" y="316" width="70" height="26" rx="5"/><rect x="550" y="316" width="70" height="26" rx="5"/><rect x="625" y="316" width="70" height="26" rx="5"/><rect x="700" y="316" width="70" height="26" rx="5"/></g>
+<!-- M4: 5 partly, 2 not started -->
+<g fill="#d29922"><rect x="250" y="316" width="70" height="26" rx="5"/><rect x="325" y="316" width="70" height="26" rx="5"/><rect x="400" y="316" width="70" height="26" rx="5"/><rect x="475" y="316" width="70" height="26" rx="5"/><rect x="550" y="316" width="70" height="26" rx="5"/></g>
+<g fill="#30363d"><rect x="625" y="316" width="70" height="26" rx="5"/><rect x="700" y="316" width="70" height="26" rx="5"/></g>
 <!-- M5: 1 partly, 5 not started -->
 <rect x="250" y="370" width="82" height="26" rx="5" fill="#d29922"/>
 <g fill="#30363d"><rect x="337" y="370" width="82" height="26" rx="5"/><rect x="424" y="370" width="82" height="26" rx="5"/><rect x="511" y="370" width="82" height="26" rx="5"/><rect x="598" y="370" width="82" height="26" rx="5"/><rect x="685" y="370" width="85" height="26" rx="5"/></g>
