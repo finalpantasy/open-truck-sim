@@ -673,6 +673,18 @@ pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant
     passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, list[i].2)));
     passes
 }
+/// Roads-complete R4.4, R5.6: the passes of one edge part: the base pass (copies no accepted edge override covers) then one
+/// pass per accepted override, in list order, tagged with the list entry it came from. `list` is `(position, count)`.
+pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option<usize>)> {
+    use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
+    let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
+    let accepted = accept_overrides_indexed(&over, copies, false, false);
+    let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    let mut passes = vec![(Pass { only: None, skip }, None)];
+    passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, Some(i))));
+    passes
+}
+
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
@@ -1993,6 +2005,17 @@ mod tests {
     }
 
     /// Roads-complete R4.4, R5.7: base pass skips the covered copies, one pass per accepted entry with its own variant;
+    /// Roads-complete R4.4, R5.6: the edge passes use the same clamp, drop and overlap rules; the base pass skips the covered copies.
+    #[test]
+    fn edge_passes_follow_r4_4_and_r5_6() {
+        let p = edge_passes(&[], 5);
+        assert!(p.len() == 1 && p[0].1.is_none() && (0..5).all(|k| p[0].0.as_sel().has(k)));
+        let p = edge_passes(&[(1, 2), (2, 2), (-1, 2), (0, 0)], 5);
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![3, 4], vec![1, 2], vec![0]]);
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![None, Some(0), Some(2)]);
+    }
+
     /// an entry overlapping an accepted one is dropped (first wins), a negative position clamps, a range clips to N.
     #[test]
     fn variant_passes_follow_r4_4_and_r5_7() {
