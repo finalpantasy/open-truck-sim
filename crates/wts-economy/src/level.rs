@@ -1,4 +1,5 @@
 //! Level from XP (spec `economy.md` section 4, `level_xp[]` of `economy_data_xp.sii`).
+//! Rules: economy-complete.md C 4.1, C11, C12, E07.
 
 /// Number of thresholds reached: each level costs the next `level_xp` entry, past the end the last.
 pub fn level(level_xp: &[u32], xp: u64) -> u32 {
@@ -24,6 +25,7 @@ mod tests {
 
     #[test]
     fn thresholds() {
+        // economy-complete.md C 4.1, C11, C12, E07: thresholds, past the table each level costs the last entry.
         let t = [200, 500, 700];
         assert_eq!(level(&t, 0), 0);
         assert_eq!(level(&t, 199), 0);
