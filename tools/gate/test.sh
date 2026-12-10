@@ -81,10 +81,12 @@ branch() { g checkout -q main; g checkout -q -b "$1"; g commit -q --allow-empty 
 branch plain "work"
 branch says-open "$(printf 'work\n\nSpec: open.md\n\nCo-Authored-By: t <t@t>')"
 branch says-done "$(printf 'work\n\nSpec: done.md')"
+branch says-two "$(printf 'work\n\nSpec: done.md, open.md (R1-R4)')"
 g checkout -q main
 sg() { spec_gate "$lint" "$R" "main..$1" "${@:2}"; }
 out=$(sg says-open ""); rc=$?
 check "spec: INCOMPLETE trailer refused with the reason" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: spec open.md:2 is not COMPLETE"'
+check "spec: a comma list names every file" 'out=$(sg says-two ""); [ $? -ne 0 ] && echo "$out" | grep -q "spec open.md" && echo "$out" | grep -q "done.md"'
 check "spec: COMPLETE trailer passes" 'sg says-done "" >/dev/null && [ "$SPEC_NOTE" = "spec: done.md COMPLETE" ]'
 check "spec: --spec COMPLETE passes" 'sg plain "" done.md >/dev/null'
 check "spec: --spec INCOMPLETE refused" '! sg plain "" open.md >/dev/null'
