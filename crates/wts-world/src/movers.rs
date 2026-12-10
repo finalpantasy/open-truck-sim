@@ -228,7 +228,8 @@ mod tests {
     fn s25_2_hand_checks() {
         let mut st = MoverState { seg: 0, t: 0.0, reverse: false, timer: 0.0 };
         step(&mut st, 0.016, 0.5, 0.0, false, &LENS);
-        assert_eq!(st.t, 0.0008);
+        // Spec 25.2 states 0.0008 rounded; the oracle row stores the f32 result 0.00080000004.
+        assert_eq!(st.t.to_bits(), 0.000_800_000_04_f32.to_bits());
         let mut st = MoverState { seg: 0, t: 0.0, reverse: false, timer: 1.5 };
         step(&mut st, 0.016, 0.5, 0.0, false, &LENS);
         assert_eq!((st.t, st.timer), (0.0, 1.484));
