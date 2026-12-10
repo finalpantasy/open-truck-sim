@@ -13,6 +13,7 @@ pub mod calm;
 pub mod character;
 pub mod density;
 pub mod follow;
+pub mod lane_change;
 pub mod lanes;
 pub mod lateral;
 pub mod mix;
