@@ -203,7 +203,7 @@ mod tests {
         assert!(h.contains("game: ~/Games/ATS") || h.contains("game: ~\\Games\\ATS"), "{h}");
         assert!(!h.to_ascii_lowercase().contains(&user.replace('\\', "/").to_ascii_lowercase()), "{h}");
         assert!(h.contains("cpu: ") && h.contains("os: ") && h.contains("ots: "), "{h}");
-        assert_eq!(scrub("C:\\Users\\Tester\\x and c:/users/tester/y", Some("C:\\Users\\Tester")), "~\\x and ~/y");
+        assert_eq!(scrub("Q:\\Home\\Tester\\x and q:/home/tester/y", Some("Q:\\Home\\Tester")), "~\\x and ~/y");
         let _ = std::fs::remove_dir_all(&home);
     }
 
