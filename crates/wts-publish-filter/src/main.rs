@@ -107,7 +107,7 @@ fn ere_to_rust(p: &str) -> String {
             while i < c.len() && c[i] != ']' {
                 if c[i] == '[' && i + 1 < c.len() && matches!(c[i + 1], ':' | '.' | '=') {
                     let close = [c[i + 1], ']'];
-                    out.push_str("[");
+                    out.push('[');
                     out.push(c[i + 1]);
                     i += 2;
                     while i < c.len() && !(c[i] == close[0] && i + 1 < c.len() && c[i + 1] == ']') {

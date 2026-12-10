@@ -109,10 +109,13 @@ static KEYS: Mutex<Keys> = Mutex::new(Keys { on: false, modal: false, list: fals
 pub(super) fn key(code: KeyCode) -> bool {
     let Ok(mut k) = KEYS.lock() else { return false };
     let mine = k.on && (code == KeyCode::KeyJ || k.wants(code));
+    // A full queue passes the key on to the driving input instead of losing it.
+    let mut stored = false;
     if mine && let Some(slot) = k.queue.iter_mut().find(|s| s.is_none()) {
         *slot = Some(code);
+        stored = true;
     }
-    mine
+    mine && stored
 }
 
 // ---- the command line ------------------------------------------------------------
@@ -212,10 +215,13 @@ pub(super) struct Ctx<'a> {
     pub dt: f64,
     /// The vehicle bodies within some metres of a point (spawn_sweep.rs): a job is not taken when one
     /// stands where its trailer would be made.
-    pub bodies: &'a dyn Fn([f64; 3], f64, &mut Vec<super::spawn_sweep::Body>),
+    pub bodies: &'a dyn Fn([f64; 3], f64, [f64; 3], &mut Vec<super::spawn_sweep::Body>),
 }
 
 type Built = Result<(TrailerDraw, Hitch)>;
+
+#[path = "company_truck.rs"]
+pub(super) mod company_truck; // company truck hook (company_truck.rs): a desktop take drives the offer's company truck
 
 struct Script {
     picks: Vec<usize>,
@@ -265,9 +271,9 @@ pub(super) struct Menu {
     city: &'static str,
     seed: u64,
     play_script: bool,
-    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize, u32)>)>>>,
+    loading: Option<JoinHandle<Result<(Loaded, HashMap<String, String>, Vec<(String, usize, u32, Option<String>)>)>>>,
     /// Per offer: the company (`<token>.<city>`) and the index in its `job_offer[]` the offer sits in.
-    slots: Vec<(String, usize, u32)>,
+    slots: Vec<(String, usize, u32, Option<String>)>,
     /// Cargo token to the game's own English name.
     names: HashMap<String, String>,
     /// Offers delivered in this run: not listed again.
@@ -292,6 +298,13 @@ pub(super) struct Menu {
     placed: bool,
     /// The take came from the career desktop: the truck is made at the trailer, coupled, engine off (desktop-jobs-complete.md R25, R26).
     career: bool,
+    /// The taken offer's company truck being built (desktop-jobs-complete.md R25, economy-complete.md B 2.2 step 5).
+    company: Option<JoinHandle<Result<company_truck::Built>>>,
+    /// The company truck's chunk (a later take appends its trailer to it) and its data.
+    truck_chunk: Option<SharedChunk>,
+    truck_spec: Option<TruckSpec>,
+    /// The company truck's drawn parts, for the frame loop to take in the frame the chunk changes.
+    swap: Option<super::TruckDraw>,
     /// Texts of the taken job, for the prompts and the delivered panel.
     from_name: TextBuf<40>,
     to_name: TextBuf<40>,
@@ -401,6 +414,11 @@ fn grouped(out: &mut impl Write, v: f64) {
 /// The desktop take is done: the truck stands coupled at the pick-up (career_hook.rs closes the desktop on it).
 static CAREER_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A desktop take's company truck is still being built (company_truck.rs).
+pub fn company_building() -> bool {
+    company_truck::building()
+}
+
 pub fn career_placed() -> bool {
     CAREER_PLACED.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -409,7 +427,20 @@ fn yaw_quat(heading: [f64; 2]) -> [f32; 4] {
     Quat::from_rotation_y((-heading[0] as f32).atan2(-heading[1] as f32)).to_array()
 }
 
+impl Drop for Menu {
+    fn drop(&mut self) {
+        if let Ok(mut k) = KEYS.lock() {
+            *k = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+        }
+    }
+}
+
 impl Menu {
+    /// The company truck's drawn parts, once, after its chunk went in with the trailer (`play.rs` company truck hook).
+    pub(super) fn take_swap(&mut self) -> Option<super::TruckDraw> {
+        if self.placed { self.swap.take() } else { None }
+    }
+
     /// `available`: no job and no trailer were asked for on the command line, on the American map.
     pub fn new(a: Args, available: bool, play_script: bool, map: &str) -> Option<Menu> {
         if !available || (play_script && a.script.is_none()) {
@@ -442,6 +473,10 @@ impl Menu {
             built: None,
             placed: false,
             career: false,
+            company: None,
+            truck_chunk: None,
+            truck_spec: None,
+            swap: None,
             from_name: TextBuf::new(),
             to_name: TextBuf::new(),
             cargo_name: TextBuf::new(),
@@ -488,7 +523,7 @@ impl Menu {
                     let mut market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
                     market.resume(&used, visited.len(), now);
                     let rows = market.quick_jobs(&graph, &l.sites, &visited);
-                    slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry)).collect();
+                    slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry, r.offer.truck.clone())).collect();
                     l.offers = rows.into_iter().map(|r| r.row).collect();
                 }
                 super::econ_hook::price_list(&vfs, &l.defs, &mut l.offers);
@@ -499,9 +534,18 @@ impl Menu {
                     (l.offers, slots) = both.into_iter().unzip();
                 }
                 cargo_title(&vfs, ""); // read the texts here, not at the take
-                Ok((l, cargo_names(&vfs), slots))
+                let mut names = cargo_names(&vfs);
+                names.extend(crate::ui::quick_job_rows::state_codes(&vfs).into_iter().map(|(k, v)| (format!("state:{k}"), v))); // R22 line 2 (row_extra)
+                Ok((l, names, slots))
             })
             .ok();
+    }
+
+    /// R22 lines 2 and 3 of a row (ui/quick_job_rows.rs): state codes, the delivery window at the list time (driving time 0).
+    fn row_extra(&self, l: &Loaded, o: &wts_freight::offers::Offer) -> crate::ui::menu_quick_job::Extra {
+        let code = |s: usize| self.names.get(&format!("state:{}", l.sites[s].city)).cloned().unwrap_or_default();
+        let window = crate::ui::quick_job_rows::window(super::econ_hook::minute(), o.map_km, o.ferry_time, o.urgency, 0);
+        crate::ui::menu_quick_job::Extra { from_state: code(o.source), to_state: code(o.dest), window }
     }
 
     /// The offers to the Quick Job screen (ui/menu_quick_job.rs): the texts of the stock row, the game minute they expire.
@@ -524,6 +568,7 @@ impl Menu {
                 fixed: super::econ_hook::quick_fixed(),
                 urgency: o.urgency,
                 expiry: self.slots.get(n).map_or(0, |s| s.2),
+                extra: self.row_extra(l, o),
             })
             .collect();
         crate::ui::menu_quick_job::publish(offers);
@@ -616,7 +661,7 @@ impl Menu {
         // The game's test before it makes the trailer (`trailer-parking.md` L5, Answers 2 B3): a vehicle
         // body in its box, swept down from 5 m above, and the job is not taken; the offer stays listed.
         let mut near = Vec::new();
-        (c.bodies)(job.stand.0, SWEEP_REACH_M, &mut near);
+        (c.bodies)(job.stand.0, SWEEP_REACH_M, c.truck.position, &mut near);
         let swept = super::spawn_sweep::Body::of_model(job.stand.0, job.start.1, job.trailer_box.0, job.trailer_box.1);
         if let Some(i) = super::spawn_sweep::first_hit(&swept, &near) {
             let at = near[i].center;
@@ -632,8 +677,18 @@ impl Menu {
         crate::save::want_job_save(); // the autosave_job of the take (spec R25: written before the job)
         // The trailer's model and data: file reads, so on a thread of its own.
         let files = job.trailer_choice().map(|t| (t.chassis.to_string(), t.definition.to_string(), t.body.to_string()));
-        let (vfs, jobs, spec, cargo_kg, start) = (c.vfs.clone(), c.jobs.clone(), c.spec.clone(), job.cargo_kg, job.start);
+        let (vfs, jobs, mut spec, cargo_kg, start) = (c.vfs.clone(), c.jobs.clone(), self.truck_spec.clone().unwrap_or_else(|| c.spec.clone()), job.cargo_kg, job.start);
+        // desktop-jobs-complete.md R25 (economy-complete.md B01, B 2.2 step 5): a desktop take builds the offer's company truck.
+        let company = if self.career { self.slots.get(n).and_then(|s| s.3.clone()) } else { None };
+        if let Some(name) = &company {
+            println!("job menu: the take's company truck is {name}");
+            self.company = company_truck::spawn(c.vfs.clone(), c.jobs.clone(), name.clone());
+        }
         self.building = Some(std::thread::Builder::new().name("job-trailer".into()).spawn(move || -> Built {
+            // The trailer hangs on the company truck's fifth wheel.
+            if let Some(s) = company.as_deref().and_then(|n| company_truck::spec_of(&vfs, n).map_err(|e| println!("job menu: company truck data: {e:#}")).ok()) {
+                spec = s.0;
+            }
             let choice = files.as_ref().map(|f| TrailerChoice { chassis: &f.0, definition: &f.1, body: &f.2, tire: None });
             trailer_model::setup(&vfs, &jobs, &spec, cargo_kg, start.0, start.1, choice.as_ref()).or_else(|e| match choice {
                 Some(_) => {
@@ -656,7 +711,7 @@ impl Menu {
             g.search(wts_freight::route::GpsStart::Truck(c.truck.position));
         }
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
-        if let Some((company, slot, _)) = self.slots.get(n) {
+        if let Some((company, slot, _, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
             self.used.push((company.clone(), *slot, super::econ_hook::minute()));
         }
@@ -667,8 +722,30 @@ impl Menu {
 
     /// The loaded trailer goes into the moving object and, uncoupled, into the simulation.
     fn place(&mut self, c: &mut Ctx<'_>) -> Result<()> {
-        let (Some(job), Some(truck_only)) = (self.staged.as_ref(), c.truck_only) else { return Ok(()) };
-        self.body = (c.spec.body_min[2], c.spec.body_max[2]);
+        if self.company.as_ref().is_some_and(|h| !h.is_finished()) {
+            return Ok(()); // the company truck is still being built: the trailer waits for it
+        }
+        if let Some(h) = self.company.take() {
+            match h.join() {
+                Ok(Ok(mut b)) => {
+                    // desktop-jobs-complete.md R26: the player is in the new company truck; the old one is not drawn again.
+                    self.truck_chunk = b.draw.chunk.take();
+                    company_truck::set_sim_spec(b.spec.clone());
+                    (self.truck_spec, self.swap) = (Some(b.spec), Some(b.draw));
+                    println!("job menu: the company truck {} replaces the driven truck", b.name);
+                }
+                Ok(Err(e)) => println!("job menu: the company truck did not load ({e:#}); the driven truck stays"),
+                Err(_) => println!("job menu: the company truck thread failed; the driven truck stays"),
+            }
+        }
+        let truck_only = match (self.truck_chunk.as_ref(), c.truck_only) {
+            (Some(t), _) => t,
+            (None, Some(t)) => t,
+            (None, None) => return Ok(()),
+        };
+        let Some(job) = self.staged.as_ref() else { return Ok(()) };
+        let spec = self.truck_spec.as_ref().unwrap_or(c.spec);
+        self.body = (spec.body_min[2], spec.body_max[2]);
         let (stand, kingpin_y) = job.stand;
         let near = (c.truck.position[0] - stand[0]).hypot(c.truck.position[2] - stand[2]);
         if self.built.is_none() || (!self.career && (near > PLACE_M || c.settle.is_some())) {
@@ -682,7 +759,7 @@ impl Menu {
             None => return Ok(()),
         };
         let Some((mut draw, mut hitch)) = self.built.take() else { return Ok(()) };
-        let at = [stand[0], ground + f64::from(c.spec.fifth_wheel[1] - kingpin_y), stand[2]];
+        let at = [stand[0], ground + f64::from(spec.fifth_wheel[1] - kingpin_y), stand[2]];
         let mut chunk = truck_only.duplicate();
         let first = chunk.append(draw.chunk.take().context("trailer chunk")?);
         draw.moved_to(first as usize);
@@ -777,7 +854,8 @@ impl Menu {
                     self.career = true; // desktop-jobs-complete.md R25: the desktop take makes the company truck at the trailer
                     CAREER_PLACED.store(false, std::sync::atomic::Ordering::Relaxed);
                     self.take(row, c)?;
-                    self.phase == Phase::ToTrailer
+                    self.career = self.phase == Phase::ToTrailer; // a refused take leaves no truck to make
+                    self.career
                 }
                 _ => false,
             };
@@ -1050,8 +1128,12 @@ impl Menu {
 
     /// The scripted run's controls while the menu has the truck: standing, or backing under the trailer.
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
-        let sc = self.script.as_mut()?;
         let stand = Controls { brake: 1.0, ..Controls::default() };
+        if self.career {
+            // A desktop take until the company truck stands coupled at the pick-up (R25-R26): the old truck waits.
+            return Some(stand);
+        }
+        let sc = self.script.as_mut()?;
         if sc.step != 4 && sc.step != 5 {
             return (self.phase != Phase::Hauling).then_some(stand);
         }
@@ -1513,6 +1595,24 @@ mod tests {
         let mut b: TextBuf<32> = TextBuf::new();
         pretty(&mut b, "conc_barr");
         assert_eq!(b.as_str(), "Conc Barr");
+    }
+
+    #[test]
+    fn a_full_key_queue_passes_the_key_on() {
+        let _one = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        *KEYS.lock().unwrap() = Keys { on: true, modal: false, list: false, queue: [None; 16] };
+        let claimed = (0..17).filter(|_| key(KeyCode::KeyJ)).count();
+        *KEYS.lock().unwrap() = Keys { on: false, modal: false, list: false, queue: [None; 16] };
+        assert_eq!(claimed, 16, "the 17th press must reach the driving input");
+    }
+
+    #[test]
+    fn a_dropped_menu_no_longer_claims_keys() {
+        let _one = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Menu::new(Args { script: None, seed: 1 }, true, false, "usa");
+        assert!(m.is_some() && key(KeyCode::KeyJ), "a live menu claims J");
+        drop(m);
+        assert!(!key(KeyCode::KeyJ), "a dropped menu must not");
     }
 
     #[test]

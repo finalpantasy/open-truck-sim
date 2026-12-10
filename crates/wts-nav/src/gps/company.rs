@@ -261,12 +261,27 @@ mod tests {
         Point { node, pos, own: pass, pass }
     }
 
+    fn bare(exits: Vec<(u64, Vec<[f64; 3]>)>) -> GpsGraph {
+        GpsGraph { nodes: vec![], edges: vec![], first: vec![], items: vec![], node_by_uid: HashMap::new(), params: Default::default(), map_nodes: 0, side_misses: 0, snap: Default::default(), exits: exits.into_iter().collect(), navs: HashMap::new(), sides: vec![], company: Default::default() }
+    }
+
+    #[test]
+    fn s3_3_p_is_the_nearest_exit_else_the_nearest_gate_else_the_item() {
+        // gps-complete 3.3 steps 1, 3: the exit nearest the company item; with none, the nearest gate; else the item itself.
+        let item = [100.0, 0.0, 0.0];
+        let g = bare(vec![(7, vec![[160.0, 0.0, 0.0], [110.0, 0.0, 0.0]])]);
+        assert_eq!(company_point(&g, item, 7, &[[101.0, 0.0, 0.0]]), [110.0, 0.0, 0.0], "an exit wins over a closer gate");
+        assert_eq!(company_point(&g, item, 8, &[[190.0, 0.0, 0.0], [105.0, 0.0, 0.0]]), [105.0, 0.0, 0.0]);
+        assert_eq!(company_point(&g, item, 8, &[]), item);
+        assert_eq!(company_point(&g, item, 0, &[]), item, "prefab 0 has no exits");
+    }
+
     #[test]
     fn s9_3c_p_goes_to_the_grid_half_away_from_zero_then_f32() {
         // Modesto (9.3c pass 13): the f32-placed exit lands on step -27,950,778 = stock's P; the f64 exit on -27,950,777.
         assert_eq!(grid(-109_182.725_39), -27_950_778);
         assert_eq!(grid(-109_182.721_48), -27_950_777);
-        assert_eq!(p32([-109_182.725_39, 7.003_9, -3_093.800_8]), [-109_182.726_562_5, 7.003_906_25, -3_093.800_781_25]);
+        assert_eq!(p32([-109_182.725_39, 7.003_9, -3_093.800_8]), [-109_182.73, 7.003_906_3, -3_093.800_8]);
         // Half a step rounds away from zero on both sides.
         assert_eq!(grid(1.0 / 512.0), 1);
         assert_eq!(grid(-1.0 / 512.0), -1);

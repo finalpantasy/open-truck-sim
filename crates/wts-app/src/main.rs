@@ -44,33 +44,49 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod career_saves;
 mod census;
+mod load_bench;
+mod city_names;
 mod econ; // lane B1: ots econ SAVE
+mod mods_cmd;
 mod effect_cov;
 mod effect_flags;
 mod compare;
 mod brakes;
 mod cameras;
 mod controls;
+mod assists;
 mod cruise;
 mod sound_extra;
+mod lamp_hook; // brake and reverse lamp inputs (lamp-wiring 3)
 mod truck_lights;
+mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod daynight;
+mod diag; // session log and panic report (docs/diagnostics.md)
 mod fly;
+mod gfx_rules; // specs/graphics-effects.md CPU rules
 mod gputimes;
 mod hud;
+mod desktop_wait; // the desktop waits for the pick-up sectors after a take
+mod profile_truck; // first job truck from the profile brand (economy-complete B08)
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
 mod first_gate;
 mod jobs_popup;
 mod first_hints;
+#[allow(dead_code)] // data + rules; the card drawer (first_hints.rs) adopts it in a later step
+mod tutorial_hints;
 mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)
 mod hud_stock; // stock driving-HUD rules (specs/hud-driving.md)
+#[allow(dead_code)] // pure rules pinned by the oracle tables; hooks follow
+mod hud_format; // oracle-checked HUD text rules (specs/hud-complete.md, oracle tables)
 mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
 mod flares;
 mod maplights;
 mod parity;
 mod perf_guard;
+#[cfg(all(test, not(any(feature = "alloc-guard", feature = "dhat-heap", feature = "mem-sites"))))]
+mod alloc_free_tests; // per-frame functions under a counting allocator
 mod tex_reload;
 #[cfg(feature = "mem-sites")]
 mod mem_sites;
@@ -85,9 +101,13 @@ mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
 mod ui;
+mod pure_mode; // -pure: no mods (specs/mod-loading.md 2.5)
 mod logo;
 mod weather;
+mod cab_toys; // cab toys (specs/cab-toys.md), gated by g_toy_physics
 mod worldmap;
+mod beacon_rules; // beacons (specs/beacons.md), not wired in
+mod wheel_particle_rules; // tire smoke and spray (specs/wheel-particles.md), not wired in
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
@@ -278,13 +298,13 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for (index, mat) in m.desc.materials.get(look).into_iter().flatten().enumerate() {
                 // Mean vertex colour of the pieces that use it (128 is neutral in the game's files).
                 let (mut sum, mut n) = ([0u64; 4], 0u64);
-                for c in m.pieces.iter().filter(|p| p.material as usize == index).flat_map(|p| &p.colors) {
+                for c in m.pieces.iter().filter(|p| p.material == index).flat_map(|p| &p.colors) {
                     (0..4).for_each(|k| sum[k] += c[k] as u64);
                     n += 1;
                 }
                 let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
                 // UV sets of the pieces with this material: the mask and the span of each set.
-                for p in m.pieces.iter().filter(|p| p.material as usize == index) {
+                for p in m.pieces.iter().filter(|p| p.material == index) {
                     let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
                     println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
                 }
@@ -298,7 +318,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for l in wts_formats::locator::load(&vfs, pmd)? {
                 println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
             }
-            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).map_err(anyhow::Error::from).and_then(|b| wts_formats::locator::hookups(&b)) {
+            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).and_then(|b| wts_formats::locator::hookups(&b)) {
                 names.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|n| (i, n))).for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
             }
         }
@@ -321,7 +341,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 (F::Rgb9e5, _) => (67, false),
             };
             let top = t.mips.first().context("no levels")?;
-            let mut h = vec![0u32; 31];
+            let mut h = [0u32; 31];
             (h[0], h[1], h[2], h[3], h[6]) = (124, 0x1007 | if block { 0x80000 } else { 0x8 }, t.height, t.width, 1);
             h[4] = if block { top.len() as u32 } else { t.width * 4 };
             (h[18], h[19], h[20], h[26]) = (32, 4, u32::from_le_bytes(*b"DX10"), 0x1000);
@@ -1085,6 +1105,7 @@ fn main() -> Result<()> {
         }
     }
     let c = Common::parse(&mut args);
+    diag::start(&mut args, &c.game);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
     let result = match cmd.as_str() {
         "probe" => probe(&c, args),
@@ -1107,8 +1128,10 @@ fn main() -> Result<()> {
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
         "econ" => econ::econ(&c, args),
+        "mods" => mods_cmd::mods(&c, args),
         "results-shot" => ui::results_shot::results_shot(&c, args),
         "census" => census::census(&c, args),
+        "load-bench" => load_bench::load_bench(&c, args),
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
         "menu" => {

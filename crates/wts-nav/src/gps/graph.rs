@@ -44,7 +44,7 @@ pub fn fixed(p: P3) -> P3 {
     p.map(|c| (c * 256.0).round() / 256.0)
 }
 
-/// Road kept (2.1).
+/// Road kept (2.1; gps-complete 15.3: the hide-in-UI-map bit 25 drops a road from the GPS graph).
 pub fn road_kept(hflags: u32) -> bool {
     hflags & (ROAD_SECRET | ROAD_HIDDEN) == 0
 }
@@ -161,7 +161,7 @@ impl Builder<'_> {
         let ctry = (na.flags >> 8) as u8;
         let tc = self.p.tc(na.flags);
         let slow = na.flags & cost::NODE_SLOW != 0;
-        let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
+        let left_hand = road_mirrored(r.hflags, 0);
         for forward in [true, false] {
             // route-advisor 1.3: lanes_right run first node → second in right-hand traffic.
             let right = forward != left_hand;
@@ -471,7 +471,7 @@ fn road_sides(raw: &Raw, defs: &Defs, g: &GpsGraph) -> Vec<Option<super::RoadSid
             let r = &raw.roads[it.raw as usize];
             let look = defs.looks.get(&r.look)?;
             let vars = ItemVariants { rvar: r.rvar, lvar: r.lvar, rtv: r.rtv, ltv: r.ltv };
-            let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
+            let left_hand = road_mirrored(r.hflags, 0);
             Some(super::RoadSides { left_hand, fwd_lanes: !side_lanes(look, vars, !left_hand).is_empty(), back_lanes: !side_lanes(look, vars, left_hand).is_empty() })
         })
         .collect()
@@ -545,6 +545,7 @@ mod tests {
 
     #[test]
     fn s2_1_hidden_and_secret_items_dropped() {
+        // gps-complete 2: hidden and secret items are dropped. gps-complete 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
         assert!(road_kept(0));
         assert!(!road_kept(ROAD_HIDDEN));
         assert!(!road_kept(ROAD_SECRET));
@@ -603,6 +604,7 @@ mod tests {
 
     #[test]
     fn s14_3_dlc_guard_passes_zero_and_one_to_57() {
+        // gps-complete 14.3
         // Example: road 0x5c2f54524ac1000a, road flag word 0xd23b80 -> guard 0x3b = 59 -> left out.
         assert!(guard_ok(0));
         assert!(guard_ok(57 << 8 | 0x80));
@@ -612,6 +614,7 @@ mod tests {
 
     #[test]
     fn s14_3_failing_guard_road_left_out_of_the_graph() {
+        // gps-complete 14.3
         let mut raw = Raw::default();
         raw.nodes = vec![rnode(1, 0.0, 0, 7), rnode(2, 100.0, 0, 0)];
         raw.roads = vec![rroad(7, 1, 2, 0xd23b80, 100.0)];
@@ -624,6 +627,7 @@ mod tests {
 
     #[test]
     fn s14_4_repeated_node_id_reads_the_first_copy() {
+        // gps-complete 14.4
         // .base copy flags 0x121205 (no slow), .aux copy 0x3121204 (slow + city); the first one is used.
         let mut raw = Raw::default();
         raw.nodes = vec![rnode(1, 0.0, 0x121205, 7), rnode(2, 100.0, 0, 0), rnode(1, 0.0, 0x3121204, 7)];
@@ -734,7 +738,7 @@ mod tests {
         raw.roads.push(rroad(8, 2, 3, 0, 50.0));
         raw.nodes[2].back = 8;
         let g = build_from(&raw, &one_way_defs());
-        assert_eq!(g.company.items[0].points[1].pass, true);
+        assert!(g.company.items[0].points[1].pass);
         let n2 = g.find_node(2, u16::MAX).unwrap();
         let q = g.company.query(super::super::company::p32([49.0, 0.0, 0.0])).unwrap();
         assert_eq!(q.node, n2);
@@ -799,7 +803,7 @@ mod tests {
         assert!(!it.skip);
         assert_eq!(it.points.iter().map(|p| p.own).collect::<Vec<_>>(), vec![true, false]);
         // Record 1 (node 2) fails by itself and the road 3 -> 2 has no lane leaving node 2 (its point 1): node 2 fails.
-        assert_eq!(it.points[1].pass, false);
+        assert!(!it.points[1].pass);
         // The prefab point position is the placed control node: node 0 at the origin, node 1 10 m along -z.
         assert_eq!(it.points[1].pos, [0.0, 0.0, -10.0]);
     }
@@ -819,6 +823,7 @@ mod tests {
 
     #[test]
     fn s14_6_variants_searched_last_to_first_by_token_and_name() {
+        // gps-complete 14.6
         let look = tmpl_look();
         // Token 0, name 10: the later of the two matching variants wins.
         let it = ItemVariants { rvar: 0, lvar: 0, rtv: 10, ltv: 0 };
@@ -897,7 +902,7 @@ pub struct ItemVariants {
 /// The lanes of one side of a road with template variants (spec 14.6): token and name by the side's rule,
 /// variants searched last to first for the token with an empty or matching name list; a hit that lists no
 /// lanes for the side, and no hit, keep the look's own lanes.
-pub fn side_lanes<'a>(look: &'a load::LookLanes, item: ItemVariants, right: bool) -> &'a Vec<String> {
+pub fn side_lanes(look: &load::LookLanes, item: ItemVariants, right: bool) -> &Vec<String> {
     let (token, name) = if right {
         (item.rvar, if look.template_right { Some(item.rtv) } else { None })
     } else if look.template_left {
@@ -914,4 +919,29 @@ pub fn side_lanes<'a>(look: &'a load::LookLanes, item: ItemVariants, right: bool
         }
     }
     own
+}
+
+/// Whether a road is mirrored (left-hand traffic), gps-complete 15.2: header flag bit 15, unless the road look carries
+/// an override integer (1 forces not mirrored, 2 forces mirrored; 0 or absent keeps the flag). Which look field holds
+/// the override is not identified, so callers pass 0 today; stock `usa` has no road with bit 15 set.
+pub fn road_mirrored(hflags: u32, look_override: u32) -> bool {
+    match look_override {
+        1 => false,
+        2 => true,
+        _ => hflags & ROAD_LEFT_HAND != 0,
+    }
+}
+
+#[cfg(test)]
+mod mirrored_tests {
+    use super::*;
+
+    #[test]
+    fn s15_2_mirrored_is_bit_15_unless_the_look_overrides() {
+        // gps-complete 15.2
+        assert!(!road_mirrored(0, 0));
+        assert!(road_mirrored(ROAD_LEFT_HAND, 0));
+        assert!(!road_mirrored(ROAD_LEFT_HAND, 1), "1 forces not mirrored");
+        assert!(road_mirrored(0, 2), "2 forces mirrored");
+    }
 }

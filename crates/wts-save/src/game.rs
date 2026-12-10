@@ -521,11 +521,10 @@ impl GameSave {
     fn truck_def(&self, vehicle: usize) -> Result<Option<String>, Error> {
         for a in self.ids(vehicle, "accessories")? {
             let Ok(b) = self.block_of(&a) else { continue };
-            if let Ok(p) = self.text(b, "data_path") {
-                if p.starts_with("/def/vehicle/truck/") && p.ends_with("/data.sii") {
+            if let Ok(p) = self.text(b, "data_path")
+                && p.starts_with("/def/vehicle/truck/") && p.ends_with("/data.sii") {
                     return Ok(Some(p));
                 }
-            }
         }
         Ok(None)
     }
@@ -636,8 +635,8 @@ impl GameSave {
                     let from = self.place(p, "trailer_placement")?;
                     self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
                     // The rest of a chain keeps its layout behind the head trailer.
-                    if self.has(p, "slave_trailer_placements") {
-                        if let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
+                    if self.has(p, "slave_trailer_placements")
+                        && let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
                             let turn = qmul(to.rot, qconj(from.rot));
                             let moved: Vec<_> = a
                                 .iter()
@@ -649,20 +648,18 @@ impl GameSave {
                                 .collect();
                             self.set(p, "slave_trailer_placements", Value::PlaceArr(moved))?;
                         }
-                    }
                     self.set(p, "assigned_trailer_connected", Value::Bool(attached as u8))?;
                 }
                 return Ok(());
             }
             Poses::Stored(pv) => pv,
         };
-        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
-            if let Some(first) = a.first_mut() {
+        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone()
+            && let Some(first) = a.first_mut() {
                 *first = self.encode_place(to.pos, to.rot);
                 self.set(pv, "stored_trailer_placements", Value::PlaceArr(a))?;
                 self.set(pv, "stored_trailer_attached", Value::Bool(attached as u8))?;
             }
-        }
         Ok(())
     }
 
@@ -799,11 +796,10 @@ impl GameSave {
         // The own truck of the truck mode: `my_vehicles[0].vehicle`.
         if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
             let pv = self.block_of(first)?;
-            if let Some(v) = self.id(pv, "vehicle")? {
-                if let Some(path) = self.truck_def(self.block_of(&v)?)? {
+            if let Some(v) = self.id(pv, "vehicle")?
+                && let Some(path) = self.truck_def(self.block_of(&v)?)? {
                     mirror.truck_model = model_of(&path);
                 }
-            }
         }
         let mut owned: Vec<(String, u32)> = Vec::new();
         for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
@@ -941,11 +937,10 @@ impl GameSave {
         };
         let mut paths = vec![];
         for a in self.ids(t, "accessories").unwrap_or_default() {
-            if let Ok(b) = self.block_of(&a) {
-                if let Ok(p) = self.text(b, "data_path") {
+            if let Ok(b) = self.block_of(&a)
+                && let Ok(p) = self.text(b, "data_path") {
                     paths.push(p);
                 }
-            }
         }
         Ok(Some((rel, paths)))
     }
@@ -1113,11 +1108,10 @@ impl GameSave {
                         Value::Place(x) => vec![x.clone()],
                         _ => vec![],
                     };
-                    if self.has(p, "slave_trailer_placements") {
-                        if let Value::PlaceArr(s) = self.get(p, "slave_trailer_placements")? {
+                    if self.has(p, "slave_trailer_placements")
+                        && let Value::PlaceArr(s) = self.get(p, "slave_trailer_placements")? {
                             a.extend(s.iter().cloned());
                         }
-                    }
                     vec![Value::PlaceArr(a)]
                 }
                 _ => vec![],
@@ -1222,11 +1216,10 @@ impl GameSave {
             self.set_ordinal(player, "assigned_vehicles_mode", "none")?;
             let econ = self.first("economy")?;
             for (f, v) in [("stored_camera_mode", 2), ("stored_actor_state", 0), ("stored_high_beam_style", 0), ("stored_actor_wiper_mode", 0), ("stored_actor_retarder", 0), ("stored_display_mode_on_dashboard", 0), ("stored_display_mode_on_gps", 0), ("stored_dashboard_map_mode", 1)] {
-                if self.has(econ, f) {
-                    if let Some(nv) = like(self.get(econ, f)?, v) {
+                if self.has(econ, f)
+                    && let Some(nv) = like(self.get(econ, f)?, v) {
                         self.set(econ, f, nv)?;
                     }
-                }
             }
             if self.has(econ, "stored_actor_windows_state") {
                 let zero = match self.get(econ, "stored_actor_windows_state")? {
@@ -1239,11 +1232,10 @@ impl GameSave {
                 }
             }
             let mut gone = vec![tr.clone()];
-            if let Ok(b) = self.block_of(tr) {
-                if self.has(b, "accessories") {
+            if let Ok(b) = self.block_of(tr)
+                && self.has(b, "accessories") {
                     gone.extend(self.ids(b, "accessories")?);
                 }
-            }
             self.remove_units(&gone);
         }
         let player = self.first("player")?;
@@ -1467,11 +1459,10 @@ impl GameSave {
         if let (Some(t), true, true) = (self.driven_truck()?, self.has(player, "trucks"), self.has(player, "truck_profit_logs")) {
             let Block::Unit(u) = &self.doc.blocks[t] else { unreachable!() };
             let tid = u.id.clone();
-            if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid) {
-                if let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
+            if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid)
+                && let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
                     logs.push((l.clone(), false));
                 }
-            }
         }
         let today = self.game_time()? / 1440;
         let mut n = 0;
@@ -1735,11 +1726,10 @@ impl GameSave {
         };
         let n = n as i64;
         self.set(econ, "visited_cities", v)?;
-        if self.has(econ, "visited_cities_count") {
-            if let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
+        if self.has(econ, "visited_cities_count")
+            && let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
                 self.set(econ, "visited_cities_count", nv)?;
             }
-        }
         Ok(())
     }
 

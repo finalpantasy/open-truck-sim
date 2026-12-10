@@ -32,6 +32,8 @@ use wts_formats::map::Node;
 use wts_formats::map::kdop::{self, node_forward, node_position};
 use wts_formats::model::Model;
 
+use crate::road_rules::RoadCurve;
+
 /// Roll of a node (spec road-node-roll 3.1): `atan2(y of the node's +X axis, y of its up axis)`, positive when
 /// the +X side (the right of travel) is up. Not the angle of the up vector from level: for a pitched node the two
 /// differ. Zero when the node is within 0.11 degrees of vertical, as the game's Euler split gives.
@@ -104,8 +106,16 @@ impl CurveRec {
     /// The frame of a road: right carries the roll (a point `d` along it is `d sin(roll) cos(pitch)` higher),
     /// up does not (template vertex heights ride on the unrolled up; spec road-node-roll 3.3).
     pub fn frame_road(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
-        let (p, right, _up, up0, fwd) = self.frame_parts(t);
-        (p, right, up0, fwd)
+        // Road-node-roll 3.2: the road-rules curve (cubic through p0, p0 + t0, p1 - t1, p1; roll blended by
+        // smoothstep on the angle). Hermite slopes m are three times the control offsets.
+        let c = RoadCurve { p0: DVec3::from(self.p0), p1: DVec3::from(self.p1), t0: DVec3::from(self.m0) / 3.0, t1: DVec3::from(self.m1) / 3.0, r0: self.r0, r1: self.r1 };
+        let (p, tan) = c.at(t);
+        let flat = DVec3::new(tan.x, 0.0, tan.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let h = DVec3::new(-flat.z, 0.0, flat.x);
+        let fwd = tan.try_normalize().unwrap_or(DVec3::NEG_Z);
+        let up0 = h.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+        let (s, co) = c.roll(t).sin_cos();
+        (p, h * co + up0 * s, up0, fwd)
     }
 
     fn frame_parts(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3, DVec3) {
@@ -731,6 +741,23 @@ mod tests {
         let nrm = vec![[0.0, 1.0, 0.0]; 6];
         let uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [1.0, 2.0]];
         SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
+    }
+
+    /// Spec road-node-roll 3.2: `frame_road` is the road-rules `RoadCurve` (a point d along the rolled right axis and h up
+    /// is `RoadCurve::place`), on a bent, pitched, rolled curve.
+    #[test]
+    fn frame_road_is_the_road_rules_curve() {
+        let mut c = CurveRec::line([0.0, 0.0, 0.0], [30.0, 4.0, -80.0]);
+        c.m0 = [0.0, 0.0, -90.0];
+        c.m1 = [20.0, 5.0, -70.0];
+        (c.r0, c.r1) = (0.05, -0.12);
+        let rc = RoadCurve { p0: DVec3::from(c.p0), p1: DVec3::from(c.p1), t0: DVec3::from(c.m0) / 3.0, t1: DVec3::from(c.m1) / 3.0, r0: c.r0, r1: c.r1 };
+        for t in [0.0, 0.25, 0.6, 1.0] {
+            let (p, right, up, _) = c.frame_road(t);
+            let _ = up;
+            let w = p + right * 7.5 + DVec3::Y * 1.25;
+            assert!(w.distance(rc.place(t, 7.5, 1.25)) < 1e-9, "t {t}");
+        }
     }
 
     /// Spec road-node-roll 3.1 and item-collision-and-curves 6: the canal's nodes roll -12 degrees (right edge down); its lip (L 12.8 m, y 10.14 m

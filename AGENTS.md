@@ -13,9 +13,10 @@ Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, 
 allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
 ## Reverse engineering first (owner 2026-12-08)
-Read `docs/reverse-engineering.md` before any RE or implementation work. No code for a system until its
-spec says `Status: COMPLETE`: one full read with a coverage table, every number tagged code/data/measured,
-worked examples checked against the running game. Gaps go back to the reader; never tune to match.
+Read `docs/reverse-engineering.md` before any RE or implementation work. Code only from a spec
+with one full read and a coverage table. Settled rules (tagged code/data/measured) may be built before
+`Status: COMPLETE` (owner 12-09); open rules stay stubs citing their RUN id. Land those with
+`--no-spec "partial: <spec> <rule ids>"`. Gaps go back to the reader; never tune to match.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
@@ -50,6 +51,7 @@ spec states it, stop and send the question to the coordinator.
 
 ## Build, run, git
 - Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
+- Before queueing a test run, `just fmt-check` (seconds) catches syntax errors.
 - GPU and `ots` runs: `spira-tool heavy --gpu -n <name>-run -t 580 -- <ots command> --hidden --mute`,
   10 minutes max, at most four queued per worker, each run answering as much as it can (`--shots`,
   `--thread-report` and the check together). Compile and unit tests first. Never `--exclusive-gpu`:
@@ -61,7 +63,7 @@ spec states it, stop and send the question to the coordinator.
   with ROADWRIGHT_REPO=A:/dev/roadwright and RW_GAME_HOME under `run/` (usage: Roadwright's
   rw-runner README on branch `ots-control`). Stock-game runs start from their run home, never
   through spira, and use the kit `ots-stock` (crates/wts-stock: import, up, teleport, save, export).
-- Heavy runs at BelowNormal, 10 minutes max; kill only your own PIDs. Do not overwrite the shared
+- Heavy runs at BelowNormal, 10 minutes max (the land gate build step has 20, owner 12-10); kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
 - Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
 - Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`).

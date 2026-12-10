@@ -6,8 +6,10 @@
 
 pub mod access;
 pub mod bank;
+pub mod dealer;
 pub mod defs;
 pub mod delivery;
+pub mod drivers;
 pub mod level;
 pub mod newgame;
 pub mod used_stock;

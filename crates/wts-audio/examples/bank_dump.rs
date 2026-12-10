@@ -98,7 +98,7 @@ fn main() -> Result<()> {
         }
         if let Ok(g) = vfs.read(&format!("{}.guids", args[0])) {
             for line in String::from_utf8_lossy(&g).lines() {
-                if let Some((g, name)) = line.split_once(' ') { if let Some(g) = fev::Guid::parse(g) { known.insert(g.0, name.to_string()); } }
+                if let Some((g, name)) = line.split_once(' ') && let Some(g) = fev::Guid::parse(g) { known.insert(g.0, name.to_string()); }
             }
         }
         let mut n = 0;
@@ -347,7 +347,7 @@ fn main() -> Result<()> {
                     "u16" => format!("{}", u16::from_le_bytes([v[0], v[1]])),
                     "f" => format!("{:?}", f32::from_le_bytes([v[0], v[1], v[2], v[3]])),
                     "x" => format!("{:#x}", u32::from_le_bytes([v[0], v[1], v[2], v[3]])),
-                    "g" => format!("{}", if v == [0; 16] { "zero" } else { "set" }),
+                    "g" => (if v == [0; 16] { "zero" } else { "set" }).to_string(),
                     _ => format!("{}", u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as i32),
                 };
                 hist.entry(key).or_insert((0, p.clone())).0 += 1;

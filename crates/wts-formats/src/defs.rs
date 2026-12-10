@@ -69,26 +69,47 @@ pub struct WorldDefs {
 impl WorldDefs {
     pub fn load(vfs: &Vfs) -> Self {
         wts_trace::zone!("defs load");
-        let d = |stem: &str| definitions(vfs, "def/world", stem);
-        WorldDefs {
-            models: d("model"),
-            vegetation_models: d("vegetation_model").into_iter().collect(),
-            vegetation: d("vegetation"),
-            prefabs: d("prefab"),
-            road_looks: d("road_look"),
-            road_materials: d("road_material"),
-            terrain_materials: d("terrain_material"),
-            terrain_profiles: d("terrain_profile"),
-            sidewalks: d("sidewalk"),
-            building_schemes: d("building_scheme"),
-            building_models: d("building_model"),
-            curve_models: d("curve_model"),
-            railing_models: d("railing"),
-            signs: d("sign"),
-            far_models: d("far_model"),
-            semaphore_profiles: d("semaphore_profile"),
-            semaphore_models: d("semaphore_model"),
-        }
+        // The definition families are independent reads of the same archives: one thread each.
+        std::thread::scope(|s| {
+            let d = |stem: &'static str| s.spawn(move || definitions(vfs, "def/world", stem));
+            let h_models = d("model");
+            let h_vegetation_models = d("vegetation_model");
+            let h_vegetation = d("vegetation");
+            let h_prefabs = d("prefab");
+            let h_road_looks = d("road_look");
+            let h_road_materials = d("road_material");
+            let h_terrain_materials = d("terrain_material");
+            let h_terrain_profiles = d("terrain_profile");
+            let h_sidewalks = d("sidewalk");
+            let h_building_schemes = d("building_scheme");
+            let h_building_models = d("building_model");
+            let h_curve_models = d("curve_model");
+            let h_railing_models = d("railing");
+            let h_signs = d("sign");
+            let h_far_models = d("far_model");
+            let h_semaphore_profiles = d("semaphore_profile");
+            let h_semaphore_models = d("semaphore_model");
+            let j = |h: std::thread::ScopedJoinHandle<'_, BTreeMap<String, Unit>>| h.join().expect("definitions thread");
+            WorldDefs {
+                models: j(h_models),
+                vegetation_models: j(h_vegetation_models).into_iter().collect(),
+                vegetation: j(h_vegetation),
+                prefabs: j(h_prefabs),
+                road_looks: j(h_road_looks),
+                road_materials: j(h_road_materials),
+                terrain_materials: j(h_terrain_materials),
+                terrain_profiles: j(h_terrain_profiles),
+                sidewalks: j(h_sidewalks),
+                building_schemes: j(h_building_schemes),
+                building_models: j(h_building_models),
+                curve_models: j(h_curve_models),
+                railing_models: j(h_railing_models),
+                signs: j(h_signs),
+                far_models: j(h_far_models),
+                semaphore_profiles: j(h_semaphore_profiles),
+                semaphore_models: j(h_semaphore_models),
+            }
+        })
     }
 
     /// The `.pmd` standing at signal slot `id` under a semaphore profile, if any.
@@ -168,11 +189,10 @@ impl WorldDefs {
             for (p, &dist) in descs.iter().zip(dists) {
                 lods.push((dist, p.to_string()));
             }
-        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1))) {
-            if let Some(hi) = v.get("hi_poly_model") {
+        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1)))
+            && let Some(hi) = v.get("hi_poly_model") {
                 lods.push((0.0, hi.to_string()));
             }
-        }
         lods.sort_by(|a, b| a.0.total_cmp(&b.0));
         (!lods.is_empty()).then_some(lods)
     }

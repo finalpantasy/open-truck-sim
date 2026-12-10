@@ -95,6 +95,8 @@ check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate
 out=$(sg plain ""); rc=$?
 check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
 check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
+check "spec: a partial: reason lands over an INCOMPLETE Spec: line and names it" 'sg says-open "partial: open.md R1 R2" >/dev/null && [ "$SPEC_NOTE" = "no-spec: partial: open.md R1 R2 (specs named: open.md)" ]'
+check "spec: a batch: reason lands over Spec: lines" 'sg says-open "batch: a b c" >/dev/null'
 check "spec: a missing file is refused" '! sg plain "" nope.md >/dev/null'
 printf 'Status: COMPLETE\n' > "$T/outside.md"
 check "spec: a file outside the spec folder is refused" '! sg plain "" ../outside.md >/dev/null'
@@ -126,6 +128,31 @@ check "main_clean: line endings only, restored, exit 0" '[ $rc -eq 0 ] && echo "
 printf 'y\n' > "$C/f.rs"
 out=$(main_clean "$C"); rc=$?
 check "main_clean: a real edit stops the landing and is named" '[ $rc -eq 1 ] && echo "$out" | grep -q "f.rs  last written"'
+
+# 11. the gate log: one JSON line per run; a lock 2 h old is released only when its PID is dead
+. "$(dirname "$0")/lib.sh"
+GL="$T/gate-log.jsonl"
+gate_log_line "$GL" land claude/x 0 "" lint 125; gate_log_line "$GL" land claude/y 3 killed 'build "q"' 600
+check "gate log: pass line" 'sed -n 1p "$GL" | grep -q "\"result\":\"pass\",\"class\":\"pass\",\"step\":\"lint\",\"exit\":0,\"seconds\":125,\"minutes\":2.1"'
+check "gate log: fail class and minutes" 'sed -n 2p "$GL" | grep -q "\"result\":\"fail\",\"class\":\"killed\".*\"minutes\":10.0"'
+check "gate log: each line is one JSON object" '[ $(wc -l < "$GL") -eq 2 ] && ! grep -v "^{.*}$" "$GL" | grep -q .'
+gate_log_final "$T/final.jsonl" land claude/w 0 1 "" slot-wait 5; gate_log_final "$T/final.jsonl" land claude/v 3 3 killed build 9; gate_log_final "$T/final.jsonl" land claude/u 0 0 "" lint 7
+check "gate log: exit 0 but tip off main logs died and the verdict code" 'tail -n 3 "$T/final.jsonl" | sed -n 1p | grep -q "\"result\":\"fail\",\"class\":\"died\",\"step\":\"slot-wait\",\"exit\":1"'
+check "gate log: a failed step keeps its class and code" 'tail -n 3 "$T/final.jsonl" | sed -n 2p | grep -q "\"class\":\"killed\".*\"exit\":3"'
+check "gate log: a landed run still logs pass" 'tail -n 1 "$T/final.jsonl" | grep -q "\"result\":\"pass\",\"class\":\"pass\""'
+gate_log_start "$GL" land claude/dead "$dead"; gate_log_start "$GL" land claude/live $$
+gate_log_start "$GL" land claude/x $$; gate_log_line "$GL" land claude/x 0 "" main-watch 300
+out=$(land_status "$GL" claude/dead); rc=$?
+check "land status: start line, PID gone, no verdict = DIED, exit 1" '[ $rc -eq 1 ] && echo "$out" | grep -q "claude/dead: DIED (PID $dead gone"'
+check "land status: start line, PID alive = RUNNING" 'land_status "$GL" claude/live | grep -q "claude/live: RUNNING"'
+check "land status: a verdict after the start line wins" 'land_status "$GL" claude/x | grep -q "claude/x: pass at main-watch"'
+check "land status: all branches, one line each" '[ $(land_status "$GL" | wc -l) -eq 4 ]'
+mkdir "$T/i.lock"; echo "$dead $(( $(date +%s) - 7200 )) $boot old-dead" > "$T/i.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/i.lock' tester 1" >/dev/null
+check "2 h old lock, dead PID: released" '[ "$(awk "{print \$4}" "$T/i.lock/owner")" = tester ]'
+mkdir "$T/j.lock"; echo "$$ $(( $(date +%s) - 7200 )) $boot old-live" > "$T/j.lock/owner"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/j.lock' tester 1" >/dev/null; rc=$?
+check "2 h old lock, live PID: never deleted" '[ $rc -eq 124 ] && grep -q old-live "$T/j.lock/owner"'
 
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1

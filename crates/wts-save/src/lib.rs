@@ -8,10 +8,13 @@
 //! - Text saves read into the binary model: types from the spellings of text.rs (from_text.rs).
 //! - Field meanings: leonlarsson/truck-save-editor (MIT) schema notes and the game's own saves.
 
+pub mod atomic;
 pub mod bsii;
 pub mod container;
 pub mod first;
 pub mod from_text;
+pub mod option_files;
+pub mod options;
 pub mod game;
 pub mod profile;
 pub mod text;

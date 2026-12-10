@@ -857,3 +857,170 @@ fn spawn_area_holds(conditions: &[Vec<String>], area: &[String]) -> bool {
         _ => c.iter().any(|t| area.contains(t)),
     })
 }
+
+/// Partial build of `world-items-complete.md` C2, C3 and C9: the parked-slot random stream and condition units,
+/// and the signal clock. Pure rules.
+pub mod slot_rules {
+    /// C2 step 5 stream state: four 32-bit words.
+    pub struct Stream {
+        s: [u32; 4],
+    }
+
+    impl Stream {
+        /// C2 step 5: `s0 = seed` (0 -> 0x2e35d5ff), `s1 = seed + (seed >> 3)`, `s2 = seed + (seed >> 5)`,
+        /// `s3 = seed x 0x81` (32-bit wrap).
+        pub fn seeded(seed: u32) -> Self {
+            let seed = if seed == 0 { 0x2e35_d5ff } else { seed };
+            Stream { s: [seed, seed.wrapping_add(seed >> 3), seed.wrapping_add(seed >> 5), seed.wrapping_mul(0x81)] }
+        }
+
+        pub fn words(&self) -> [u32; 4] {
+            self.s
+        }
+
+        /// One draw (xorshift128, shifts 11, 19, 8).
+        pub fn next_u32(&mut self) -> u32 {
+            let [x, y, z, w] = self.s;
+            let t = x ^ (x << 11);
+            let n = w ^ (w >> 19) ^ t ^ (t >> 8);
+            self.s = [y, z, w, n];
+            n
+        }
+    }
+
+    /// C3 probability unit: `r = (s3' mod 2^24) x 100 / 2^24`, pass iff `r < p`; `p <= 0` never, `p >= 100`
+    /// always (default 100). The stream advances in every case.
+    pub fn probability_passes(stream: &mut Stream, p: f32) -> bool {
+        let v = stream.next_u32();
+        let r = (v & 0x00ff_ffff) as f32 * 100.0 / 16_777_216.0;
+        if p <= 0.0 {
+            false
+        } else if p >= 100.0 {
+            true
+        } else {
+            r < p
+        }
+    }
+
+    /// C3 time unit: pass iff `minute mod 1440` lies in any inclusive `[from, to]` pair; an empty list fails.
+    pub fn time_passes(minute: u32, pairs: &[(u32, u32)]) -> bool {
+        let m = minute % 1440;
+        pairs.iter().any(|&(a, b)| a <= m && m <= b)
+    }
+
+    /// C2 step 6: among `count` passing lines pick `(count x draw) >> 32`; none = empty.
+    pub fn pick_line(count: usize, draw: u32) -> Option<usize> {
+        (count > 0).then(|| ((count as u64 * u64::from(draw)) >> 32) as usize)
+    }
+
+    /// C2 acceptance row: a slot with passing lines of chances `p` fills with `1 - prod(1 - p)`.
+    pub fn fill_chance(p: &[f64]) -> f64 {
+        1.0 - p.iter().map(|x| 1.0 - x).product::<f64>()
+    }
+
+    /// C9: the sim-time step of the signal clock (every 6th frame, 10 Hz).
+    pub const SIGNAL_STEP: f64 = 0.1;
+
+    /// C9 light state at a moment.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Light {
+        Green,
+        Yellow,
+        Red,
+    }
+
+    /// C9: with phase `p = (offset + t) mod C` from the start of green, green is `[0, g)`, yellow `[g, g + y)`,
+    /// red up to `C`. Returns the light and the seconds left in it. `cycle` is `C`.
+    pub fn light_at(offset: f64, t: f64, green: f64, yellow: f64, cycle: f64) -> (Light, f64) {
+        let p = (offset + t).rem_euclid(cycle);
+        if p < green {
+            (Light::Green, green - p)
+        } else if p < green + yellow {
+            (Light::Yellow, green + yellow - p)
+        } else {
+            (Light::Red, cycle - p)
+        }
+    }
+
+    /// C9 model animation: state 1 -> 0, 2 -> 1, 4 -> 2, 8 -> 3, 0 and 32 -> 4, anything else -> 4 (with a warning).
+    pub fn anim_index(state: u32) -> u32 {
+        match state {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            8 => 3,
+            _ => 4,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn c2_fill_chance_of_two_lines() {
+            assert!((fill_chance(&[0.9, 0.1]) - 0.91).abs() < 1e-12);
+        }
+
+        #[test]
+        fn c2_stream_seed_words() {
+            assert_eq!(Stream::seeded(7).words(), [7, 7, 7, 0x387]);
+            assert_eq!(Stream::seeded(0).words()[0], 0x2e35_d5ff);
+            assert_eq!(Stream::seeded(0).words()[1], 0x33fc_90be, "s1 derives from the replaced seed");
+        }
+
+        #[test]
+        fn c2_pick_line_is_uniform_over_the_count() {
+            assert_eq!(pick_line(0, 5), None);
+            assert_eq!(pick_line(3, 0), Some(0));
+            assert_eq!(pick_line(3, u32::MAX), Some(2));
+            assert_eq!(pick_line(4, 1 << 31), Some(2));
+        }
+
+        #[test]
+        fn c3_probability_limits_and_time_wrap() {
+            let mut s = Stream::seeded(1);
+            assert!(!probability_passes(&mut s, 0.0));
+            assert!(!probability_passes(&mut s, -1.0));
+            assert!(probability_passes(&mut s, 100.0));
+            // a wrap is two pairs; an empty list fails
+            assert!(time_passes(1500 + 10, &[(0, 300), (1320, 1439)]) && time_passes(1400, &[(0, 300), (1320, 1439)]));
+            assert!(!time_passes(600, &[(0, 300), (1320, 1439)]) && !time_passes(600, &[]));
+        }
+
+        #[test]
+        fn c9_worked_example_offset_26() {
+            let (l, left) = light_at(26.0, 0.1, 20.0, 4.0, 68.0);
+            assert_eq!(l, Light::Red);
+            assert!((left - 41.9).abs() < 1e-9);
+            assert_eq!(light_at(0.0, 0.0, 20.0, 4.0, 68.0).0, Light::Green);
+            assert_eq!(light_at(0.0, 20.0, 20.0, 4.0, 68.0).0, Light::Yellow);
+        }
+
+        /// Oracle rows (generated by the game's own function at test time): set `WTS_ORACLE_PROOF` to the proof
+        /// directory; skipped when it is not set.
+        #[test]
+        fn c2_c3_against_oracle_rows_when_present() {
+            let Some(dir) = std::env::var_os("WTS_ORACLE_PROOF") else { return };
+            let dir = std::path::Path::new(&dir);
+            let Ok(text) = std::fs::read_to_string(dir.join("world-cond-prob.tsv")) else { return };
+            let num = |s: &str| {
+                let s = s.trim();
+                s.strip_prefix("0x").map_or_else(|| s.parse::<f64>().unwrap() as u32, |h| u32::from_str_radix(h, 16).unwrap())
+            };
+            for line in text.lines().skip(1) {
+                let c: Vec<&str> = line.split('\t').collect();
+                let mut st = Stream { s: [num(c[1]), num(c[2]), num(c[3]), num(c[4])] };
+                let pass = probability_passes(&mut st, c[0].parse().unwrap());
+                assert_eq!(st.words(), [num(c[6]), num(c[7]), num(c[8]), num(c[9])], "{line}");
+                assert_eq!(u32::from(pass), num(c[5]), "{line}");
+            }
+        }
+
+        #[test]
+        fn c9_animation_table() {
+            let a: Vec<u32> = [1, 2, 4, 8, 0, 32, 3].iter().map(|s| anim_index(*s)).collect();
+            assert_eq!(a, [0, 1, 2, 3, 4, 4, 4]);
+        }
+    }
+}

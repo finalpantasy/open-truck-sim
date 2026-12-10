@@ -90,6 +90,7 @@ impl Career {
             garages: GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
             driver_pool: self.pool.clone(),
             used: self.used.clone(),
+            relations: self.profile.cached_stats,
             money: self.money,
             locked_screens: locked_after_load(&self.initial_locks),
             game_time: wts_economy::newgame::START_MINUTE,
@@ -107,7 +108,7 @@ impl Career {
         // The template `write_game` fills in; a rotating slot starts from the plain autosave's.
         let info = dir.join("info.sii");
         if !info.is_file() {
-            std::fs::write(&info, first::info_text())?;
+            wts_save::atomic::write_atomic(&info, first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
         }
         let game = first::game(&self.start(hq_city)).map_err(|e| anyhow::anyhow!("{e}"))?;
         // Autosaves carry an empty name (C 5.2).
@@ -119,9 +120,7 @@ impl Career {
 /// `profile.sii` and its `save_time` stay as they are.
 pub fn write_backup(dir: &Path) -> Result<()> {
     let bytes = std::fs::read(dir.join("profile.sii")).context("profile.bak.sii: profile.sii")?;
-    let tmp = dir.join("profile.bak.sii.atomic");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dir.join("profile.bak.sii"))?;
+    wts_save::atomic::write_atomic(&dir.join("profile.bak.sii"), &bytes, wts_save::atomic::Backup::Off)?;
     Ok(())
 }
 
