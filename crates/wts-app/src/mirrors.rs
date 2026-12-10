@@ -504,6 +504,7 @@ mod tests {
     use super::*;
 
     #[test]
+    // cameras-mirrors-complete R28
     fn vertical_fov_matches_the_measured_stock_values() {
         // cameras-mirrors-complete.md R28: 30 on 256 x 512 -> 56.37, 90 on 256 x 256 -> 90.
         assert!((vertical_fov(30.0, (256, 512)) - 56.37).abs() < 0.01);
@@ -512,6 +513,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R28
     fn locator_fov_wins_when_above_zero() {
         assert_eq!(slot_fov(0, None, (256, 512)).unwrap().0, 30.0);
         assert_eq!(slot_fov(4, None, (256, 256)).unwrap().0, 60.0);
@@ -521,6 +523,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R30
     fn far_plane_follows_the_forward_direction() {
         assert_eq!(camera_far(Vec3::Y), 100.0);
         assert_eq!(camera_far(-Vec3::Z), 500.0);
@@ -528,6 +531,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R26
     fn second_locator_set_only_with_phys_mirrors_and_screen_off() {
         let has = |n: &str| (n == "cam_m_d" || n == "cam_d" || n == "cam_s").then(|| n.len());
         assert_eq!(locator_for(0, false, false, has), Some(5));
@@ -538,6 +542,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R24, R29
     fn slot_tables_have_the_documented_shape() {
         assert_eq!(SLOT_LOCATORS.len(), 9);
         assert_eq!(SLOT_LOCATORS[2], "cam_p");
@@ -548,6 +553,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R27
     fn user_rotation_identity_keeps_the_locator_pose() {
         let loc = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
         assert_eq!(slot_pose(loc, Quat::IDENTITY), Some(loc));
