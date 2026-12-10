@@ -360,6 +360,38 @@ fn srgb_to_linear_byte(b: u32) -> u32 {
 type FarColors = [[f32; 3]; 2];
 
 impl Paint {
+    /// R53 (vegetation-complete): the two materials of the cell under a plant and the interpolated A weight `w`
+    /// there: corner weights 1.0, or 0.0 where the corner's flag bit is set (V0 bit 9, V1 bit 11, V2 bit 8, V3 bit 10
+    /// on the cell word; per-vertex words each use bit 9), bilinear over the cell. `t` and `d` as in [`Paint::tint`].
+    fn blend(&self, t: f64, d: f64) -> Option<(usize, usize, f32)> {
+        let dd = (d - self.edge) as f32;
+        if dd < -0.25 || dd > self.cross[self.cross.len() - 1] + 0.25 {
+            return None;
+        }
+        let across = self.cross.len() - 1;
+        let c = self.cross[1..].iter().position(|&f| dd <= f).unwrap_or(across - 1);
+        let along = t * self.qy as f64;
+        let (row, col) = ((along as usize).min(self.qy - 1), (c * self.qx / across).min(self.qx - 1));
+        let (c0, c1) = (col * across / self.qx, ((col + 1) * across / self.qx).min(across));
+        let (x0, x1) = (self.cross[c0], self.cross[c1.max(c0 + 1).min(across)]);
+        let fu = if x1 > x0 { ((dd - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { 0.0 };
+        let fv = (along - row as f64).clamp(0.0, 1.0) as f32;
+        let per_vertex = self.words.len() >= (self.qx + 1) * (self.qy + 1);
+        let at = row * (self.qx + usize::from(per_vertex)) + col;
+        let word = |i: usize| self.words.get(i).copied().unwrap_or(0);
+        let cell = word(at);
+        let wt = |w: u32, flag: u32| if w & flag != 0 { 0.0f32 } else { 1.0 };
+        let v = if per_vertex {
+            let s = self.qx + 1;
+            [wt(word(at), 0x200), wt(word(at + s), 0x200), wt(word(at + 1), 0x200), wt(word(at + s + 1), 0x200)]
+        } else {
+            [wt(cell, 0x200), wt(cell, 0x800), wt(cell, 0x100), wt(cell, 0x400)]
+        };
+        let fu = fu as f32;
+        let w = (1.0 - fv) * ((1.0 - fu) * v[0] + fu * v[2]) + fv * ((1.0 - fu) * v[1] + fu * v[3]);
+        Some(((cell & 0xf) as usize, ((cell >> 4) & 0xf) as usize, w))
+    }
+
     /// The tint a detail plant carries (spec 11.2 and 11.5): per cell corner the palette colour
     /// (sRGB to linear) when its entry is not 0xffffff, else the material's `far_color` (the
     /// secondary one when the corner's second-material flag is set), rounded to a byte and
@@ -453,6 +485,16 @@ impl Strip {
         let side = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
         let [from, to] = self.range[usize::from(side < 0.0)];
         (from..=to).contains(&side.abs())
+    }
+
+    /// R53: the materials and interpolated A weight of the painted cell under `w` ([`Paint::blend`]); `(side, a, b, weight)`.
+    fn blend_at(&self, i: usize, w: DVec3) -> Option<(usize, usize, usize, f32)> {
+        let (p, right) = self.line[i];
+        let d = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
+        let side = usize::from(d < 0.0);
+        let t = i as f64 / (self.line.len() - 1).max(1) as f64;
+        let (a, b, wt) = self.paint[side].as_ref()?.blend(t, d.abs())?;
+        Some((side, a, b, wt))
     }
 
     /// The side `w` lies on beside sample `i` (0 right, 1 left) and the material shares of the
@@ -630,6 +672,13 @@ fn place<'a>(
                 // Spec 10.5: a cell of two materials has the mean of their densities.
                 let weight: f64 = plans.iter().map(|p| p.1).sum();
                 let cell_density = if weight > 0.0 { plans.iter().map(|p| p.0.density * p.1).sum::<f64>() / weight } else { 1.0 };
+                // R53: one stream of points over the cell; each point picks its material from the interpolated corner weight below.
+                let blended = painted && beside.is_some() && plans.len() > 1;
+                if blended {
+                    let first = plans[0];
+                    plans.clear();
+                    plans.push((first.0, weight, first.2));
+                }
                 for &(def, share, stream) in &plans {
                     // Seeded by where the triangle is, so a rebuild grows the same plants.
                     let mut state = (p0.x * 16.0).to_bits() ^ (p0.z * 16.0).to_bits().rotate_left(21) ^ (p1.x * 16.0).to_bits().rotate_left(42) ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d) ^ stream;
@@ -663,6 +712,20 @@ fn place<'a>(
                         if refused != 0 {
                             continue;
                         }
+                        let def: &Def = def;
+                        // R53 (vegetation-complete): per point, weight > 0.6 = A, 0.4..0.6 with B = one draw (u >= 0.5 A else B), < 0.4 with B = B, no B = dropped.
+                        let def = match beside.filter(|_| painted).and_then(|(s, i)| s.blend_at(i, w)) {
+                            Some((side, a, b, wt)) => {
+                                let (da, db) = (side_defs[side].get(a).copied().flatten(), side_defs[side].get(b).copied().flatten().filter(|_| b != a));
+                                let draw = if (0.4..=0.6).contains(&wt) && db.is_some() { next(&mut state) } else { 0.0 };
+                                match crate::vegetation::blend_material(f64::from(wt), db.is_some(), draw) {
+                                    Some(false) => match da { Some(d) => d, None => continue },
+                                    Some(true) => match db { Some(d) => d, None => continue },
+                                    None => continue,
+                                }
+                            }
+                            None => def,
+                        };
                         // Spec 10.8: with a distribution map the byte under the plant picks the model (0 drops it).
                         let model = match &def.map {
                             Some(map) => {
@@ -869,6 +932,19 @@ mod tests {
         Paint { mats: vec!["a".into(), "b".into(), "c".into()], tokens: Vec::new(), qx: 2, qy: 2, words, colors: Vec::new(), cross: vec![0.0, 4.0, 10.0], edge: 8.0 }
     }
 
+    #[test]
+    // vegetation-complete R53: corner weights 1.0 or 0.0 by the flag bits, interpolated over the cell; a plain cell is all A
+    fn a_point_blends_by_interpolated_corner_weight() {
+        let p = paint(vec![0x011, 0xa21, 0xf10, 0x022]);
+        let (a, b, w) = p.blend(0.25, 9.0).unwrap();
+        assert_eq!((a, b, w), (1, 1, 1.0));
+        let (a, b, w) = p.blend(0.25, 13.0).unwrap();
+        assert_eq!((a, b), (1, 2));
+        assert!(w > 0.0 && w < 1.0, "two flagged corners: {w}");
+        let (_, _, w) = p.blend(0.5, 9.0).unwrap();
+        assert!(w < 1e-6, "all four flagged: {w}");
+        assert!(p.blend(0.5, 7.0).is_none());
+    }
     #[test]
     fn a_cell_shares_its_two_materials_by_corner_weight() {
         // One value per cell: plain material 1 (B is A), material 1 with B = 2 and two corners flagged (bits 9 and 11),

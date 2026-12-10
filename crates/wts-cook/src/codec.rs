@@ -279,6 +279,37 @@ pub fn tex_unshuffle(stream: &[u8], out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+/// [`tex_unshuffle`] and the texture blob parse in one step: the unshuffled mip levels, each in its own vector,
+/// written once. Same bytes as `tex_unshuffle` into a blob followed by copying each level out of it. Errors when the
+/// stream is not a block-compressed texture blob or its levels are out of order or overlap (the caller then takes the
+/// slow path, which decides what to do with such a blob).
+pub fn tex_unshuffle_levels(stream: &[u8]) -> Result<crate::texture::CookedTexture> {
+    use crate::blob::{BLOB_VERSION, TextureHeader};
+    let (block, fields, regrouped) = tex_layout(stream, stream.len()).ok_or_else(|| anyhow::anyhow!("texture stream header is not a block-compressed texture"))?;
+    let h: TextureHeader = bytemuck::try_pod_read_unaligned(&stream[..size_of::<TextureHeader>()]).map_err(|_| anyhow::anyhow!("texture header"))?;
+    ensure!(h.version == BLOB_VERSION, "texture blob version");
+    let format = wts_formats::texture::Format::from_code(h.format).ok_or_else(|| anyhow::anyhow!("texture format"))?;
+    let mut mips = Vec::with_capacity(h.mip_count as usize);
+    let mut end = 0usize;
+    for l in 0..h.mip_count as usize {
+        let Some(s) = h.mips.get(l) else {
+            mips.push(Vec::new());
+            continue;
+        };
+        let (at, n) = (s.offset as usize, s.count as usize);
+        ensure!(at >= end && at + n <= stream.len(), "texture levels out of order");
+        end = at + n;
+        if regrouped.contains(&(at, n)) {
+            let mut level = vec![0u8; n];
+            ungroup(block, fields, &stream[at..at + n], &mut level);
+            mips.push(level);
+        } else {
+            mips.push(stream[at..at + n].to_vec());
+        }
+    }
+    Ok(crate::texture::CookedTexture { width: h.width, height: h.height, format, srgb: h.flags & 1 != 0, repeat: [h.flags & 2 != 0, h.flags & 4 != 0], mips })
+}
+
 /// One level back from field streams to blocks. The two block sizes get
 /// their own loops with fixed-size copies, which the compiler turns into
 /// plain loads and stores.
