@@ -179,6 +179,8 @@ pub struct Chase {
     last: Option<DVec3>,
     /// The sweep's start in the truck's frame.
     cab: Vec3,
+    /// Speed fov multiplier (N2): chases the speed target at 2.5 a second.
+    fov_mult: f64,
     /// The 0.3 m sphere is swept (stock's query); `OTS_CAM_RAY=1` goes back to the ray stopped 0.3 m short.
     swept: bool,
     /// Camera 2 was on the screen last frame.
@@ -193,7 +195,7 @@ pub struct Chase {
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(Vec3::ZERO), swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(Vec3::ZERO), fov_mult: 1.0, swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
     }
 }
 
@@ -347,7 +349,9 @@ impl Chase {
         // Trailer term, not smoothed: the whole length when looking along the trailer, nothing from the side or the front.
         let term = t.trailer.map_or(0.0, |tr| tr.length * view.dot(tr.forward.normalize_or_zero()).max(0.0).powi(2));
         let dist = self.dist + term + self.dynamic;
-        let (want, yaw, down, fov) = rest_place(t.pos, t.rot, heading, self.elevation, dist);
+        let (want, yaw, down, _) = rest_place(t.pos, t.rot, heading, self.elevation, dist);
+        self.fov_mult = fov_step(self.fov_mult, t.speed, t.dt);
+        let fov = crate::cameras::vertical_fov(FILE_FOV * self.fov_mult as f32);
         // Pull-in along the line from the cab point to the camera (section 6.5).
         let start = t.pos + (t.rot * self.cab).as_dvec3();
         let to = DVec3::from(want) - start;
@@ -382,6 +386,75 @@ impl Chase {
         }
         (at.to_array(), yaw, down, fov)
     }
+}
+
+/// Speed fov (spec N2, chase branch): factor 1.2 (the code default; no truck unit sets it), full at 200 km/h
+/// (`s = min(km/h x 0.005, 1)`), the multiplier moves toward `1 + 0.2 s` by at most 2.5 a second and snaps when within the step.
+const FOV_FACTOR: f64 = 1.2;
+const FOV_RATE: f64 = 2.5;
+fn fov_step(mult: f64, speed_ms: f64, dt: f64) -> f64 {
+    let s = (speed_ms.abs() * 3.6 * 0.005).min(1.0);
+    let target = 1.0 + (FOV_FACTOR - 1.0) * s;
+    let step = FOV_RATE * dt;
+    if (target - mult).abs() <= step { target } else if target > mult { mult + step } else { mult - step }
+}
+
+/// The cab point the pull-in sweep starts at (spec 6.9.1 step 2, N1): the first exact `cam_cabin` locator found by
+/// walking the accessory models in accessory order (chassis, cabin, interior, and so on), else the vehicle's own model
+/// (we keep no list apart from the accessories), else `None`: the stored point stays at the origin. Near names
+/// (`cam_cabin_a` to `_c`) never count. `found` holds (accessory index, locator position in the truck frame).
+pub fn pick_cab_point(found: &[(usize, Vec3)]) -> Option<Vec3> {
+    found.iter().min_by_key(|f| f.0).map(|f| f.1)
+}
+
+/// How the shape test (6.9.6) answered for a hit's shape at the pulled-in point: inside, outside, or another shape kind.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Inside {
+    Yes,
+    No,
+    OtherKind,
+}
+
+/// One sweep hit for the walk of 6.9.4 (list nearest first). `back` is the back sweep's answer for this hit's shape:
+/// (it hit this same shape, fraction of the full length).
+pub struct WalkHit {
+    pub fraction: f64,
+    pub group1: bool,
+    pub actor: u32,
+    pub test: Inside,
+    pub back: Option<(bool, f64)>,
+}
+
+/// Spec 6.9.4 on a fixed hit list (nearest first), full length `l`, kept state `f`, frame time `dt`: the new kept fraction.
+/// Not wired to the live sweep (it has no shape groups yet, open checks C2 to C4, C6); the oracle table runs it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn walk(hits: &[WalkHit], l: f64, f: f64, dt: f64) -> f64 {
+    let mut a = l;
+    let mut body: Option<u32> = None;
+    'walk: for k in (0..hits.len()).rev() {
+        let d = hits[k].fraction * l;
+        if body == Some(hits[k].actor) || hits[k].group1 {
+            a = d;
+            continue;
+        }
+        for j in (0..=k).rev() {
+            let accept = match hits[j].test {
+                Inside::Yes => true,
+                Inside::No => false,
+                Inside::OtherKind => match hits[j].back {
+                    None => true,
+                    Some((same, frac)) => !same || frac * l < RADIUS,
+                },
+            };
+            if accept {
+                a = d;
+                body = Some(hits[k].actor);
+                continue 'walk;
+            }
+        }
+        break; // stop the whole walk; A keeps its value
+    }
+    pull(f, (a / l).clamp(LEAST, 1.0), dt)
 }
 
 /// One frame of the pull-in: toward `free` at 0.9 per second coming in, 0.3 going out.
@@ -607,6 +680,54 @@ mod tests {
         w.close();
         assert_eq!(w.far, Some(7.5));
         assert_eq!(Farthest::default().far, None);
+    }
+
+    fn rows(tsv: &str) -> Vec<Vec<f64>> {
+        tsv.lines().skip(1).map(|l| l.split('\t').map(|c| c.parse().unwrap()).collect()).collect()
+    }
+
+    #[test]
+    fn n2_speed_fov_matches_the_oracle_table() {
+        // Camera 1 rows are the chase branch (camera 2 rows are the interior branch, interior_cam.rs).
+        let mut n = 0;
+        for r in rows(include_str!("../tests/data/chase-fov.tsv")).into_iter().filter(|r| r[0] == 1.0) {
+            let (kmh, dt, mult_after, fov_deg) = (r[1], r[2], r[10], r[11]);
+            let m = fov_step(1.0, kmh / 3.6, dt);
+            assert!((m - mult_after).abs() < 1e-5, "kmh {kmh} dt {dt}: {m} vs {mult_after}");
+            assert!((m * f64::from(FILE_FOV) - fov_deg).abs() < 1e-3, "fov at {kmh} km/h");
+            n += 1;
+        }
+        assert_eq!(n, 12);
+    }
+
+    #[test]
+    fn n11_pull_in_walk_matches_the_oracle_table() {
+        let mut n = 0;
+        for r in rows(include_str!("../tests/data/chase-pullin.tsv")) {
+            let (l, dt, state, count) = (r[0], r[1], r[2], r[3] as usize);
+            let hits: Vec<WalkHit> = (0..count)
+                .map(|i| WalkHit {
+                    fraction: r[4 + i],
+                    group1: r[7 + i] == 32.0, // the table's group mask for group 1
+                    actor: i as u32,
+                    test: match r[10 + i] as u8 { 0 => Inside::Yes, 1 => Inside::No, _ => Inside::OtherKind },
+                    back: (r[13] != 0.0).then_some((true, r[14])),
+                })
+                .collect();
+            let f = walk(&hits, l, state, dt);
+            assert!((f - r[15]).abs() < 1e-6, "row {n}: {f} vs {}", r[15]);
+            n += 1;
+        }
+        assert_eq!(n, 23);
+    }
+
+    #[test]
+    fn n1_cam_cabin_comes_from_the_first_accessory_that_has_it() {
+        let cabin = Vec3::new(0.0, 3.9236, -0.1364);
+        assert_eq!(pick_cab_point(&[(1, cabin)]), Some(cabin));
+        // Accessory order decides, not the order the parts happened to be placed in.
+        assert_eq!(pick_cab_point(&[(2, Vec3::ONE), (0, cabin), (1, Vec3::Y)]), Some(cabin));
+        assert_eq!(pick_cab_point(&[]), None);
     }
 
     #[test]
