@@ -1,4 +1,5 @@
 //! Which desktop screens are locked: `economy.screen_access_list` of a save (spec `job-offers.md` 5a).
+//! Rules: economy-complete.md A 7, C39, C44, C 2.7.
 //!
 //! The list holds the locked screen ids. A new profile starts with 38 locked ids; every save load locks
 //! 12 of them again and then reapplies the own-vehicle rules; closing the results screen after a
@@ -176,7 +177,7 @@ pub fn first_job_past(flags: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// C 2.7: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
+    /// economy-complete.md C39: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
     #[test]
     fn locks_count_30_then_36_then_38() {
         let mut a = Access::initial();
@@ -203,7 +204,7 @@ mod tests {
         assert!(a.is_locked("jobs.quick") && a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
     }
 
-    /// economy-complete A 7: after the first delivery the second job comes from Quick Jobs only.
+    /// economy-complete.md A 7, C39: after the first delivery the second job comes from Quick Jobs only.
     #[test]
     fn a7_after_the_first_delivery_only_quick_jobs_is_open() {
         let mut a = Access::new_profile();

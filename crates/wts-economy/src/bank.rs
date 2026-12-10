@@ -1,3 +1,4 @@
+//! Rules: economy-complete.md D01, D02, D03, D04, D07, D08, D15, D 3.2, D 3.3, D 3.4, D 3.5.
 //! Bank: balance, history, loans (spec `economy.md` section 5) and the money events of the rules lane.
 
 use crate::defs::{EconomyDefs, LoanOffer};
@@ -173,6 +174,10 @@ impl Bank {
 
     pub fn book(&mut self, game_min: u32, amount: i64, reason: Reason) {
         if amount == 0 {
+            // economy-complete.md D02: a deposit of 0 still ends an overdraft whose balance is back at 0 or more (oracle).
+            if self.overdraft && self.balance >= 0 {
+                self.overdraft = false;
+            }
             return;
         }
         self.money_moves(amount);
@@ -222,7 +227,7 @@ mod tests {
     use super::*;
     use crate::defs::fixture::defs;
 
-    /// Spec 5 example: 10000 at 0.23 for 4 weeks: W 2528, Q 362, Qp 358; 27 full days, then 337.
+    /// economy-complete.md D07, D08, D 3.5: 10000 at 0.23 for 4 weeks: W 2528, Q 362, Qp 358; 27 full days, then 337.
     /// Taken at 10:00, so the first noon (120 min old) skips and day n pays at noon of day n.
     #[test]
     fn spec_loan_example() {
@@ -260,7 +265,7 @@ mod tests {
         assert_eq!(b.balance, 10000 - 362);
     }
 
-    /// economy-complete.md D 3.4, the four stock offers: Q = 362, 1207, 1814 and 5788 (D-R1), Qp 358, 1191, 1786, 5715.
+    /// economy-complete.md D07, D 3.4, the four stock offers: Q = 362, 1207, 1814 and 5788 (D-R1), Qp 358, 1191, 1786, 5715.
     #[test]
     fn d3_4_the_four_stock_loans_cost_362_1207_1814_and_5788_a_day() {
         let d = defs();
@@ -282,7 +287,7 @@ mod tests {
         assert_eq!((b.balance, b.loans.len()), (10_000 - 362, 0));
     }
 
-    /// economy-complete.md D 3.2: the withdrawal that crosses zero starts the overdraft with timer and warn count at 0; a deposit
+    /// economy-complete.md D02, D03, D 3.2: the withdrawal that crosses zero starts the overdraft with timer and warn count at 0; a deposit
     /// back to zero or more ends it.
     #[test]
     fn d3_2_overdraft_start_zeroes_timer_and_warn_count() {
@@ -299,7 +304,7 @@ mod tests {
         assert!(!b.overdraft);
     }
 
-    /// economy-complete.md D 3.3 and D-R5: 700,000 less 580,234 owed leaves 119,766, shown as $110,000; 130,000 shows as it is.
+    /// economy-complete.md D04, D 3.3 and D-R5: 700,000 less 580,234 owed leaves 119,766, shown as $110,000; 130,000 shows as it is.
     #[test]
     fn d3_3_you_can_borrow_rounds_down_to_the_base_amounts() {
         let d = defs();
@@ -327,7 +332,7 @@ mod tests {
         assert_eq!((l.weekly(), l.daily(), l.daily_principal()), (7000, 1001, 1001));
     }
 
-    /// economy-complete.md D 3.3 elapsed days: rows from the oracle table (stamp, now) = days.
+    /// economy-complete.md D15, D 3.3 elapsed days: rows from the oracle table (stamp, now) = days.
     #[test]
     fn d3_3_elapsed_days_follow_the_noon_rule() {
         assert_eq!(elapsed_days(719, 100_000), 0, "a stamp below minute 720 counts nothing");
