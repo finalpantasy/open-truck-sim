@@ -54,6 +54,7 @@ mod controls;
 mod cruise;
 mod sound_extra;
 mod truck_lights;
+mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod daynight;
 mod fly;
 mod gputimes;

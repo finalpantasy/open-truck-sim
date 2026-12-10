@@ -6,15 +6,15 @@
 //! F hazards, K high beam, H horn (held). Stock lamp ids in the route advisor's lamp layout are
 //! in `docs/ui.md`.
 //!
-//! Not measured against stock: the flash rate (taken from the sound's blinker loop, about 85 a
-//! minute) and the two steering shares of the auto-cancel.
+//! Flash rate: stock `blinker_delay` 0.4 s on, 0.4 s off (lamp-wiring.md 5). Not measured against stock: the
+//! two steering shares of the auto-cancel.
 
 use std::sync::Mutex;
 
 use wts_audio::truck_sound::TurnSignal;
 
-/// Seconds of one flash, on and off. The same number as the sound's blinker loop.
-const PERIOD: f32 = wts_audio::truck_synth::BLINK_SECONDS;
+/// Seconds of one flash, on and off: twice the stock `blinker_delay`.
+const PERIOD: f32 = 2.0 * crate::lamp_wiring::BLINKER_DELAY; // on 0.4 s, off 0.4 s (lamp-wiring 5)
 /// Steering share (of full lock) past which a signal is armed to cancel.
 const ARM: f32 = 0.30;
 /// Steering share under which an armed signal cancels.
