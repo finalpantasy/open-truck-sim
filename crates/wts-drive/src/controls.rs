@@ -67,28 +67,7 @@ pub fn trailer_brake_level(service: f32, manual: f32, parking_share: f32) -> f32
 
 // ---- 3. Parking brake -----------------------------------------------------------------------------------
 
-/// Air pressure (relative) a parking-brake release costs, and the floor under which it costs nothing (spec 3.1
-/// [code], truck-physics N7.4).
-pub const PARK_RELEASE_AIR: f32 = 0.071;
-/// Relative air pressure at or below which the parking brake applies itself (spec 3.2 [code]; measured fall: CPL7).
-pub const PARK_AUTO_AIR: f32 = 0.24;
-
-/// The parking-brake key toggled the flag to `applied`. Returns the new relative air pressure and the coupled
-/// trailer's parking share (1.0 applied, 0 released) (spec 3.1 [code]).
-pub fn park_key(applied: bool, air: f32) -> (f32, f32) {
-    if applied {
-        (air, 1.0)
-    } else {
-        (if air > PARK_RELEASE_AIR { air - PARK_RELEASE_AIR } else { air }, 0.0)
-    }
-}
-
-/// Automatic apply (spec 3.2 [code]): true when the flag is off, the air-brake setting is on, the truck class has air
-/// brakes and the relative pressure is at most 0.24.
-pub fn park_auto_apply(applied: bool, air_setting: bool, air_brakes: bool, air: f32) -> bool {
-    !applied && air_setting && air_brakes && air <= PARK_AUTO_AIR
-}
-
+// Key toggle, release air cost and the automatic apply (spec 3.1, 3.2) are `crate::coupling` (coupling-complete 11).
 /// The flag at truck setup: OR-ed with `g_park_brake_init` (default 0) (spec 3.3 [code]).
 pub fn park_at_setup(saved: bool, park_brake_init: bool) -> bool {
     saved || park_brake_init
@@ -96,12 +75,7 @@ pub fn park_at_setup(saved: bool, park_brake_init: bool) -> bool {
 
 // ---- 4. Manual trailer brake ----------------------------------------------------------------------------
 
-/// Manual trailer brake `T` (spec 4 [code]): rises at 0.75 per s while the key is held and a trailer is coupled
-/// (state 5), else falls at 20 per s, snapping when under one step.
-pub fn trailer_brake_step(t: f32, held: bool, coupled: bool, dt: f32) -> f32 {
-    let goal = if held && coupled { 1.0 } else { 0.0 };
-    approach(t, goal, 0.75 * dt, 20.0 * dt)
-}
+// Built in `crate::coupling::manual_brake_step` (coupling-complete); spec 4 agrees.
 
 // ---- 5. Engine brake and retarder -------------------------------------------------------------------------
 
@@ -536,34 +510,7 @@ pub fn truck_lift_refused(last_liftable: bool, overload: bool) -> bool {
 
 // ---- 10. Coupling ----------------------------------------------------------------------------------------
 
-/// Coupling blend rate per second, attach and detach (3.0 s) (spec 10 [code]).
-pub const COUPLING_BLEND_RATE: f32 = 1.0 / 3.0;
-/// Detach: ride-height factors step back to 1.0 at this rate per second (spec 10 [code]) ...
-pub const RIDE_RESET_RATE: f32 = 0.4;
-
-/// ... and snap to 1.0 inside 0.97..1.03.
-pub fn ride_reset_step(f: f32, dt: f32) -> f32 {
-    let f = approach(f, 1.0, RIDE_RESET_RATE * dt, RIDE_RESET_RATE * dt);
-    if (0.97..=1.03).contains(&f) { 1.0 } else { f }
-}
-
-/// Can attach (spec 10 [code]): heading dot at least -0.30902 (108 deg), trailer up y at least 0.64279 (50 deg),
-/// kingpin to fifth wheel horizontal distance squared at most 1.0 m^2 (0.01 with `g_trailer_advanced_coupling`).
-/// Height and brakes are not tested.
-pub fn can_attach(heading_dot: f32, trailer_up_y: f32, horizontal_dist2: f32, advanced: bool) -> bool {
-    heading_dot >= -0.30902 && trailer_up_y >= 0.64279 && horizontal_dist2 <= if advanced { 0.01 } else { 1.0 }
-}
-
-/// Coupling key gate (spec 10 [code]): connection not disabled, truck hold byte 0, speed under 1 km/h (the key's speed
-/// scale: CPL1), and not in states 1, 2 or 4.
-pub fn coupling_key_allowed(disabled: bool, hold: bool, speed_kmh: f32, state: u8) -> bool {
-    !disabled && !hold && speed_kmh.abs() < 1.0 && !matches!(state, 1 | 2 | 4)
-}
-
-/// Pull force during attach: `(1 - B) m 0.000981` along a trailer body axis (axis: CPL3) (spec 10 [code]).
-pub fn coupling_pull(blend: f32, mass: f32) -> f32 {
-    (1.0 - blend) * mass * 0.000981
-}
+// Built in `crate::coupling` from coupling-complete.md, which section 10 only summarizes.
 
 #[cfg(test)]
 mod tests {
@@ -606,22 +553,8 @@ mod tests {
     }
 
     #[test]
-    fn parking_brake() {
-        assert_eq!(park_key(true, 0.9), (0.9, 1.0));
-        let (air, share) = park_key(false, 0.9);
-        assert!((air - 0.829).abs() < 1e-6 && share == 0.0);
-        assert_eq!(park_key(false, 0.05).0, 0.05);
-        assert!(park_auto_apply(false, true, true, 0.24));
-        assert!(!park_auto_apply(false, true, true, 0.25));
-        assert!(!park_auto_apply(false, false, true, 0.1));
+    fn parking_brake_setup() {
         assert!(!park_at_setup(false, false) && park_at_setup(false, true) && park_at_setup(true, false));
-    }
-
-    #[test]
-    fn manual_trailer_brake() {
-        assert!((run(0.0, 1.0, |t| trailer_brake_step(t, true, true, DT)) - 0.75).abs() < 1e-3);
-        assert_eq!(run(0.0, 1.0, |t| trailer_brake_step(t, true, false, DT)), 0.0);
-        assert_eq!(run(1.0, 0.05, |t| trailer_brake_step(t, false, true, DT)), 0.0);
     }
 
     #[test]
@@ -792,18 +725,4 @@ mod tests {
         assert!((1.0 / LIFT_RATE - 5.0).abs() < 1e-6);
     }
 
-    #[test]
-    fn coupling_rules() {
-        assert!(can_attach(-0.3, 0.7, 0.99, false));
-        assert!(!can_attach(-0.31, 0.7, 0.5, false));
-        assert!(!can_attach(1.0, 0.6, 0.5, false));
-        assert!(!can_attach(1.0, 1.0, 0.02, true));
-        assert!(coupling_key_allowed(false, false, 0.5, 0));
-        assert!(!coupling_key_allowed(false, false, 1.0, 0));
-        assert!(!coupling_key_allowed(false, false, 0.0, 4));
-        assert!((3.0 * COUPLING_BLEND_RATE - 1.0).abs() < 1e-6);
-        assert_eq!(ride_reset_step(1.02, 0.0), 1.0);
-        assert!((ride_reset_step(1.5, 0.5) - 1.3).abs() < 1e-6);
-        assert!((coupling_pull(0.5, 10000.0) - 4.905).abs() < 1e-4);
-    }
 }
