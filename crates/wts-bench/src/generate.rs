@@ -110,11 +110,10 @@ fn load_sector(vfs: &Vfs, map: &str, stem: &str) -> Result<Links> {
     let path = format!("map/{map}/{stem}.base");
     let base = Sector::parse(&vfs.read(&path)?).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     collect(&base.items, &base.nodes, &mut out);
-    if let Ok(bytes) = vfs.read(&format!("map/{map}/{stem}.aux")) {
-        if let Ok(aux) = Sector::parse(&bytes) {
+    if let Ok(bytes) = vfs.read(&format!("map/{map}/{stem}.aux"))
+        && let Ok(aux) = Sector::parse(&bytes) {
             collect(&aux.items, &aux.nodes, &mut out);
         }
-    }
     Ok(out)
 }
 

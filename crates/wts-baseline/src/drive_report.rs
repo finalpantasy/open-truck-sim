@@ -270,11 +270,10 @@ pub fn main(mut args: Vec<String>) -> Result<()> {
                 for m in &ma {
                     let other = find(&mb, m.name);
                     let (x, y) = (m.value, other.and_then(|o| o.value));
-                    if let (Some(x), Some(y)) = (x, y) {
-                        if x.abs() > 1e-9 {
+                    if let (Some(x), Some(y)) = (x, y)
+                        && x.abs() > 1e-9 {
                             worst_pct = worst_pct.max(((y - x) / x * 100.0).abs());
                         }
-                    }
                     let _ = writeln!(
                         out,
                         "| {la}, {lb} | {} | {} | {} | {} | {} | {} |",

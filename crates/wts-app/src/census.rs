@@ -764,7 +764,7 @@ pub fn census(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         let out = sector_out(&tables, &lights, &pkg, cached);
         let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if n % 25 == 0 {
+        if n.is_multiple_of(25) {
             eprintln!("  {n}/{} sectors, {:.0} s", ids.len(), t.elapsed().as_secs_f64());
         }
         Some(out)
