@@ -136,6 +136,10 @@ gate_log_line "$GL" land claude/x 0 "" lint 125; gate_log_line "$GL" land claude
 check "gate log: pass line" 'sed -n 1p "$GL" | grep -q "\"result\":\"pass\",\"class\":\"pass\",\"step\":\"lint\",\"exit\":0,\"seconds\":125,\"minutes\":2.1"'
 check "gate log: fail class and minutes" 'sed -n 2p "$GL" | grep -q "\"result\":\"fail\",\"class\":\"killed\".*\"minutes\":10.0"'
 check "gate log: each line is one JSON object" '[ $(wc -l < "$GL") -eq 2 ] && ! grep -v "^{.*}$" "$GL" | grep -q .'
+gate_log_final "$T/final.jsonl" land claude/w 0 1 "" slot-wait 5; gate_log_final "$T/final.jsonl" land claude/v 3 3 killed build 9; gate_log_final "$T/final.jsonl" land claude/u 0 0 "" lint 7
+check "gate log: exit 0 but tip off main logs died and the verdict code" 'tail -n 3 "$T/final.jsonl" | sed -n 1p | grep -q "\"result\":\"fail\",\"class\":\"died\",\"step\":\"slot-wait\",\"exit\":1"'
+check "gate log: a failed step keeps its class and code" 'tail -n 3 "$T/final.jsonl" | sed -n 2p | grep -q "\"class\":\"killed\".*\"exit\":3"'
+check "gate log: a landed run still logs pass" 'tail -n 1 "$T/final.jsonl" | grep -q "\"result\":\"pass\",\"class\":\"pass\""'
 gate_log_start "$GL" land claude/dead "$dead"; gate_log_start "$GL" land claude/live $$
 gate_log_start "$GL" land claude/x $$; gate_log_line "$GL" land claude/x 0 "" main-watch 300
 out=$(land_status "$GL" claude/dead); rc=$?

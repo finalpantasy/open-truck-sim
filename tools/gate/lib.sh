@@ -84,6 +84,16 @@ gate_log_line() {
     return 0
 }
 
+# The line a run logs when it exits (2026-12-10: a land-self killed while waiting for a slot logged "pass ... exit 0"
+# from its raw step exit although nothing landed). <v> is the verdict exit code (0 only when the tip is on main):
+# a non-zero verdict logs that code, and class "died" when the step itself returned 0.
+# gate_log_final <file> <mode> <branch> <rc> <v> <class> <step> <seconds>
+gate_log_final() {
+    local rc=$4 v=$5 cls=$6
+    if [ "$v" -ne 0 ]; then [ "$rc" -eq 0 ] && cls=died; rc=$v; fi
+    gate_log_line "$1" "$2" "$3" "$rc" "$cls" "$7" "$8"
+}
+
 # The start line of a run (2026-12-10: two land-selfs were killed outright, so no exit trap ran, no verdict was
 # printed and no line was logged; their callers saw exit 0 from their own wrapper). A start line with no later
 # line for the branch, whose PID is gone, is a run that died. gate_log_start <file> <mode> <branch> <pid>
