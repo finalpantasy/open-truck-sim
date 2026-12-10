@@ -134,6 +134,22 @@ pub fn shown(entries: &[Entry], arm: Arm, no_ferry: bool) -> [f64; 2] {
     }
 }
 
+/// [`shown`] with the truck's own item tc (gps-complete 16.9 correction): in arms A and C the tc of the offset term is
+/// section 4's tc of the item the truck is on (`truck_tc`), not the entry's; with no truck item (`None`) the entry's is used.
+/// Arm B has no tc term.
+pub fn shown_truck_tc(entries: &[Entry], arm: Arm, no_ferry: bool, truck_tc: Option<f64>) -> [f64; 2] {
+    let Some(tc) = truck_tc else { return shown(entries, arm, no_ferry) };
+    let i = match arm {
+        Arm::A { next, .. } => next,
+        Arm::C { prev, .. } => prev,
+        _ => return shown(entries, arm, no_ferry),
+    };
+    let Some(last) = entries.len().checked_sub(1) else { return [0.0, 0.0] };
+    let mut e = entries.to_vec();
+    e[i.min(last)].tc = tc;
+    shown(&e, arm, no_ferry)
+}
+
 /// The checkpoint pair: max(0, shown - the suffix pair at the checkpoint entry) (8.2).
 pub fn checkpoint(entries: &[Entry], shown: [f64; 2], checkpoint: usize, no_ferry: bool) -> [f64; 2] {
     if shown[0] < 0.0 || entries.is_empty() {
@@ -236,7 +252,7 @@ mod tests {
         Entry { own, tc, ..Entry::default() }
     }
 
-    /// Spec 11.1 / 8.4 numbers: the first two entries of the Barstow route (entries.tsv) and the rest as one entry.
+    /// Spec gps-complete 11.1 / 8.4 numbers: the first two entries of the Barstow route (entries.tsv) and the rest as one entry.
     fn barstow() -> Vec<Entry> {
         let mut v = vec![entry([0.0, 0.0], 20.0), entry([3383.436, 152.8996], 20.0), entry([330_243.875, 15_684.8389], 20.0)];
         fill_suffix(&mut v);
@@ -284,8 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn s16_9_arms_a_and_c_take_tc_from_the_trucks_item() {
+        // gps-complete 16.9: shown distance / d is 20 on a normal truck item and 3 on a slow one (entry items tc 20).
+        let v = barstow();
+        let base = shown(&v, Arm::A { next: 0, d: 0.0 }, false);
+        for (tc, arm) in [(3.0, Arm::A { next: 0, d: 88.5 }), (20.0, Arm::A { next: 0, d: 88.5 }), (3.0, Arm::C { prev: 0, d: 88.5 })] {
+            let s = shown_truck_tc(&v, arm, false, Some(tc));
+            assert!((s[0] - base[0] - tc * 88.5).abs() < 1e-9 && (s[1] - base[1] - tc * 88.5 / 17.2).abs() < 1e-9, "tc {tc}");
+        }
+        // 16.8: no truck item keeps the entry's tc.
+        assert_eq!(shown_truck_tc(&v, Arm::A { next: 0, d: 5.0 }, false, None), shown(&v, Arm::A { next: 0, d: 5.0 }, false));
+        // 16.9: arm B has no tc term.
+        assert_eq!(shown_truck_tc(&v, Arm::B { prev: 0, f: 0.5 }, false, Some(3.0)), shown(&v, Arm::B { prev: 0, f: 0.5 }, false));
+    }
+
+    #[test]
     fn s8_2_arm_a_rises_by_tc_per_metre_driving_away() {
-        // 8.4: distance rises about 20 x the distance driven away from the first entry, time by that / 17.2.
+        // gps-complete 8.4: distance rises about 20 x the distance driven away from the first entry, time by that / 17.2.
         let v = barstow();
         let (a, b) = (shown(&v, Arm::A { next: 0, d: 0.0 }, false), shown(&v, Arm::A { next: 0, d: 10.0 }, false));
         assert!((b[0] - a[0] - 200.0).abs() < 1e-9 && (b[1] - a[1] - 200.0 / 17.2).abs() < 1e-9);
@@ -293,7 +324,7 @@ mod tests {
 
     #[test]
     fn s8_2_arm_b_interpolates_both_with_one_fraction() {
-        // 8.4: along edge 1 (D 3,383.44, time 152.90) distance fell 185.75 and time 8.40 at f = 0.0549 travelled.
+        // gps-complete 8.4: along edge 1 (D 3,383.44, time 152.90) distance fell 185.75 and time 8.40 at f = 0.0549 travelled.
         let v = barstow();
         let start = shown(&v, Arm::B { prev: 0, f: 1.0 }, false);
         let moved = shown(&v, Arm::B { prev: 0, f: 1.0 - 0.0549 }, false);
@@ -336,7 +367,7 @@ mod tests {
 
     #[test]
     fn s8_3_strip_rounding() {
-        // 8.4: 333,627 m -> 334 km -> 207.54 -> 207 mi; 15,837.7 s -> 264 min.
+        // gps-complete 8.4: 333,627 m -> 334 km -> 207.54 -> 207 mi; 15,837.7 s -> 264 min.
         assert_eq!(strip_distance(333_627.0, true), 207);
         assert_eq!(strip_distance(333_627.0, false), 334);
         assert_eq!(minutes(15_837.7), 264);
@@ -349,7 +380,7 @@ mod tests {
 
     #[test]
     fn s8_3_panel_rounding() {
-        // 8.4: floor 333,627 -> 207.30 -> 207 mi; with a waypoint 335,702 -> 208.6 -> 208.
+        // gps-complete 8.4, 16.1: floor 333,627 -> 207.30 -> 207 mi; with a waypoint 335,702 -> 208.6 -> 208.
         assert_eq!(panel_distance(333_627.0, true), (207, PanelUnit::Miles));
         assert_eq!(panel_distance(335_702.4, true), (208, PanelUnit::Miles));
         // 11.3: 256.21 m -> floor 256 x 1.0936133 = 279.97 -> 279 yd.

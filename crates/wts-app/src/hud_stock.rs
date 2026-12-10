@@ -201,7 +201,7 @@ pub fn weight_mode(metric: bool) -> u8 {
     if metric { 0 } else { 3 }
 }
 
-/// 2.3: the job card's mass. Truncated, never rounded; m <= 0 writes nothing.
+/// 2.3 and hud-complete.md 5.2: the job card's mass. Truncated, never rounded; m <= 0 writes nothing.
 /// The spec leaves the number's text open (`%s`); a stock still on a job (run/hud-stock/pics/stock-right.png, 18 582 kg)
 /// reads "40,966 lb": grouped by thousands, one space before the unit. Asked in re-questions.md.
 pub fn write_mass<W: Write>(out: &mut W, kg: f32, mode: u8) {
@@ -1045,6 +1045,7 @@ mod hud_complete_tests {
 
     #[test]
     fn s5_2_mass_modes() {
+        // hud-complete.md 5.2
         assert_eq!(text(|b| write_mass(b, 999.9, 0)), "999 kg");
         assert_eq!(text(|b| write_mass(b, 18_999.0, 0)), "18 t");
         assert_eq!(text(|b| write_mass(b, 500.0, 1)), "1,102 lb"); // under 1 long ton: lb
