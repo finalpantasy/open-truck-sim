@@ -51,7 +51,7 @@ const MAX_LINES: usize = 8;
 /// Greedy word wrap of `text` (words split by single spaces) without allocation: the byte ranges
 /// of its lines and their count. `too_wide` says whether a candidate line overflows; a single
 /// word that overflows still gets its own line.
-fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
+pub(crate) fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
     let mut lines = [(0, 0); MAX_LINES];
     let (mut n, mut start, mut end) = (0, 0, 0);
     let mut at = 0;

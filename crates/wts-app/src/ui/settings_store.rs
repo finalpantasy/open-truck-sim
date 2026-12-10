@@ -58,7 +58,7 @@ impl Settings {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = format!("view={}\nvsync={}\nsize={}x{}\nmute={}\nvolume={}\nmetric={}\ninput_mode={}\ngearbox={}\n", self.view, u8::from(self.vsync), self.size.0, self.size.1, u8::from(self.mute), self.volume, u8::from(self.metric), self.input_mode, self.gearbox);
-        std::fs::write(path, text)
+        wts_save::atomic::write_atomic(path, text.as_bytes(), wts_save::atomic::Backup::Off)
     }
 
     /// The user's own flags for `ots play` plus the settings' flags, each flag once: a flag the settings supply is dropped from `rest`.

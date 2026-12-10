@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 100;
+pub const BUILDER_VERSION: u32 = 101;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -332,6 +332,8 @@ impl SectorPackage {
                     put(&mut b, &m.meshlet_triangles);
                     put(&mut b, &m.meshlets);
                     put(&mut b, &m.submeshes);
+                    put(&mut b, &m.extras);
+                    put(&mut b, &m.extras_subs);
                 }
                 StoredMesh::Bent(m) => {
                     b.push(1);
@@ -394,7 +396,6 @@ impl SectorPackage {
                     let min: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     let max: Vec<f32> = bytemuck::pod_collect_to_vec(r.take(12)?);
                     meshes.push(StoredMesh::Baked(CookedMesh {
-                        extras_subs: Vec::new(),
                         min: [min[0], min[1], min[2]],
                         max: [max[0], max[1], max[2]],
                         vertices: r.pods()?,
@@ -403,6 +404,8 @@ impl SectorPackage {
                         meshlet_triangles: r.pods()?,
                         meshlets: r.pods()?,
                         submeshes: r.pods()?,
+                        extras: r.pods()?,
+                        extras_subs: r.pods()?,
                         ..Default::default()
                     }));
                 }
@@ -985,7 +988,8 @@ mod tests {
     #[test]
     fn package_round_trips_through_the_cache_layout() {
         wts_trace::init("test");
-        let mesh = CookedMesh { vertices: vec![Default::default(); 3], indices: vec![0, 1, 2], min: [-1.0, 0.0, -2.0], max: [1.0, 2.0, 3.0], ..Default::default() };
+        let extra = wts_cook::mesh::VertexExtra { color: [1, 2, 3, 4], uv1: [0.25, 0.5], uv2: [0.75, 1.0], spare: 9 };
+        let mesh = CookedMesh { extras: vec![extra; 3], extras_subs: vec![[2, 0]], vertices: vec![Default::default(); 3], indices: vec![0, 1, 2], min: [-1.0, 0.0, -2.0], max: [1.0, 2.0, 3.0], ..Default::default() };
         // A recipe: one triangle strip piece, three copies along a straight 6 m curve.
         let piece = Arc::new(SourcePiece::cook(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0], [1.0, 0.0, -2.0]], &[[0.0, 1.0, 0.0]; 4], &[[0.0; 2]; 4], &[0, 2, 1, 1, 2, 3]));
         let curve = crate::bent::CurveRec { p0: [-104_000.0, 0.0, 16_000.0], m0: [0.0, 0.0, -6.0], p1: [-104_000.0, 0.0, 15_994.0], m1: [0.0, 0.0, -6.0], r0: 0.0, r1: 0.0 };
@@ -1034,12 +1038,15 @@ mod tests {
         let (mut a, mut b) = (CookedMesh::default(), CookedMesh::default());
         q.decode_mesh(0, &mut a);
         assert_eq!((a.indices.clone(), a.vertices.len(), a.max), (vec![0, 1, 2], 3, [1.0, 2.0, 3.0]));
+        assert_eq!((a.extras.clone(), a.extras_subs.clone()), (vec![extra; 3], vec![[2u32, 0]]), "extras survive the cache");
         // The recipe decodes to the same mesh before and after the cache, into a used buffer too.
         p.decode_mesh(1, &mut b);
         q.decode_mesh(1, &mut a);
         assert_eq!((a.vertices.len(), a.indices.len(), a.meshlets.len(), a.submeshes.len()), (12, 18, 1, 1));
         assert_eq!(bytemuck::cast_slice::<_, u8>(&a.vertices), bytemuck::cast_slice::<_, u8>(&b.vertices));
-        assert_eq!((&a.indices, a.min, a.max), (&b.indices, [0.0, 0.0, -6.0], [1.0, 0.0, 0.0]));
+        // The road curve (road-node-roll 3.2) evaluates a cubic, so positions carry f64 rounding of about 1e-11 m.
+        assert_eq!(&a.indices, &b.indices);
+        assert!(a.min.iter().zip([0.0, 0.0, -6.0]).chain(a.max.iter().zip([1.0, 0.0, 0.0])).all(|(x, y)| (x - y).abs() < 1e-5), "{:?} {:?}", a.min, a.max);
         assert_eq!((q.mesh_vertex_count(0), q.mesh_vertex_count(1), q.mesh_is_recipe(1)), (3, 12, true));
         assert!(q.info.cached && q.info.items == 7 && q.info.missing == ["x"]);
         assert!(SectorPackage::from_bytes(&bytes, 43).is_none(), "another key");

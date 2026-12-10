@@ -50,9 +50,14 @@ impl Coinsurance {
     /// Stock writes no autosave after it (measured; `damage-effects.md` 5.2 step 5 says it does).
     pub fn pays(&self, cost: i64) -> i64 {
         let pct = (self.ratio * 100.0) as i32;
-        let k = pct as f32 * 0.01;
-        let part = (k * cost as f32) as i64;
+        // R5-6: part = trunc(pct x 0.01 x C), 0.01 and C single precision (ratio 0.10 at C 1200 gives 119, not 120).
+        let part = (pct as f32 * 0.01 * cost as f32) as i64;
         cost.min(self.fixed.max(part))
+    }
+
+    /// `pays` for a player with or without insurance data: with none the whole cost is paid (R5-6).
+    pub fn pays_with(&self, has_insurance: bool, cost: i64) -> i64 {
+        if has_insurance { self.pays(cost) } else { cost }
     }
 }
 
@@ -76,6 +81,25 @@ mod tests {
         c.midnights(1);
         assert_eq!(c.fixed, 1100);
         assert!((c.ratio - 0.11).abs() < 1e-6);
+    }
+
+    #[test]
+    fn r5_6_copay_is_single_precision() {
+        let c = Coinsurance { fixed: 0, ratio: 0.10, accident_severity: 0.0 };
+        assert_eq!(c.pays(1200), 119);
+    }
+
+    #[test]
+    fn r5_6_svc_coinsurance_oracle_rows() {
+        let mut n = 0;
+        for l in include_str!("../tests/data/svc_coinsurance.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = l.split('\t').collect();
+            let c = Coinsurance { fixed: f[0].parse().unwrap(), ratio: f[1].parse().unwrap(), accident_severity: 0.0 };
+            let (cost, ins, pay): (i64, bool, i64) = (f[2].parse().unwrap(), f[3] == "1", f[4].parse().unwrap());
+            assert_eq!(c.pays_with(ins, cost), pay, "row {l}");
+            n += 1;
+        }
+        assert_eq!(n, 300);
     }
 
     #[test]

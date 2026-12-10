@@ -293,9 +293,10 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
         driver_pool: crate::career_saves::current_pool(),
         used: crate::career_saves::current_used(),
+        relations: profile.cached_stats,
     };
     std::fs::create_dir_all(slot_dir)?;
-    std::fs::write(slot_dir.join("info.sii"), first::info_text())?;
+    wts_save::atomic::write_atomic(&slot_dir.join("info.sii"), first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
     println!("save: new career \"{}\": first save", profile.name);
     first::game(&start).map_err(|e| anyhow::anyhow!("{e}"))
 }

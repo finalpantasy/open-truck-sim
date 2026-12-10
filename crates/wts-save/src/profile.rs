@@ -89,6 +89,8 @@ pub struct Profile {
     pub user_data4: String,
     /// Number of `active_mods` entries.
     pub active_mods: u32,
+    /// `cached_stats[20]`: a game save's `economy.relations` must equal it (save-format.md 13.1 load rule).
+    pub cached_stats: [u8; 20],
 }
 
 /// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
@@ -139,6 +141,13 @@ impl Profile {
             online_user_name: unquote(get("online_user_name")),
             user_data4: unquote(get("user_data[4]")),
             active_mods: u.array("active_mods").len() as u32,
+            cached_stats: {
+                let mut b = [0u8; 20];
+                for (i, v) in u.array("cached_stats").iter().take(20).enumerate() {
+                    b[i] = v.trim().parse().unwrap_or(0);
+                }
+                b
+            },
         })
     }
 
@@ -466,6 +475,27 @@ fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
     found.then_some(out)
 }
 
+/// `cached_discovery`: entry 20*i..20*i+19 is SHA-1 of the single byte i, i = 0..39 (spec save-format.md 13.1).
+pub(crate) fn cached_discovery() -> Vec<u8> {
+    use sha1::{Digest, Sha1};
+    (0u8..40).flat_map(|i| Sha1::digest([i]).to_vec()).collect()
+}
+
+/// `cached_stats`: 20 bytes from the OS random source; if it fails, the SHA-1 of an 8-byte value (spec 13.1).
+pub(crate) fn random_cached_stats(seed: u64) -> [u8; 20] {
+    let mut b = [0u8; 20];
+    if getrandom::fill(&mut b).is_err() {
+        b = fallback_cached_stats(seed);
+    }
+    b
+}
+
+/// The fallback when the OS random source fails: the SHA-1 of an 8-byte value (spec 13.1).
+pub(crate) fn fallback_cached_stats(seed: u64) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(seed.to_le_bytes()).into()
+}
+
 /// The text of a fresh `profile.sii`, in the order the game writes its fields.
 fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
     let mut t = String::from("SiiNunit
@@ -494,14 +524,14 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
  customization: 0
  cached_stats: 20
 ");
-    for i in 0..20 {
-        t.push_str(&format!(" cached_stats[{i}]: 0
+    for (i, b) in random_cached_stats(id).iter().enumerate() {
+        t.push_str(&format!(" cached_stats[{i}]: {b}
 "));
     }
     t.push_str(" cached_discovery: 800
 ");
-    for i in 0..800 {
-        t.push_str(&format!(" cached_discovery[{i}]: 0
+    for (i, b) in cached_discovery().iter().enumerate() {
+        t.push_str(&format!(" cached_discovery[{i}]: {b}
 "));
     }
     t.push_str(&format!(" version: 6
@@ -519,11 +549,7 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
 
 /// Writes `<target>.atomic`, then renames it over the target (spec `save-format.md` 9.1).
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut name = p.file_name().unwrap_or_default().to_os_string();
-    name.push(".atomic");
-    let tmp = p.with_file_name(name);
-    std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
-    std::fs::rename(&tmp, p).map_err(|e| Error::Io(p.into(), e))
+    crate::atomic::write_atomic(p, bytes, crate::atomic::Backup::Off).map_err(|e| Error::Io(p.into(), e))
 }
 
 /// The `config.cfg` of a new profile: the values `new-game.md` 2.5 and 3 measured for a fresh one. The game
@@ -558,6 +584,26 @@ pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s13_1_cached_discovery_is_sha1_of_bytes_0_to_39() {
+        let d = cached_discovery();
+        assert_eq!(d.len(), 800);
+        // SHA-1(0x00) = 5ba93c9db0cff93f52b521d7420e43f6eda2784f
+        assert_eq!(d[0..20], [0x5b,0xa9,0x3c,0x9d,0xb0,0xcf,0xf9,0x3f,0x52,0xb5,0x21,0xd7,0x42,0x0e,0x43,0xf6,0xed,0xa2,0x78,0x4f]);
+    }
+
+    #[test]
+    fn s13_1_new_profile_writes_discovery_and_random_stats() {
+        let n = NewProfile { name: "A".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() };
+        let t = new_profile_text(&n, 1_796_659_578);
+        let d = cached_discovery();
+        for i in [0usize, 20, 799] {
+            assert!(t.contains(&format!(" cached_discovery[{i}]: {}", d[i])));
+        }
+        assert_ne!(random_cached_stats(1), random_cached_stats(1));
+        assert!(t.contains(" cached_stats: 20"));
+    }
 
     #[test]
     fn new_profile_reads_back_and_refuses_a_second_one() {

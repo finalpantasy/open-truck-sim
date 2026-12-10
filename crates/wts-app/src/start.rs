@@ -252,7 +252,7 @@ pub fn set_setting(key: &str, value: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
     }
-    std::fs::write(&path, text).with_context(|| path.display().to_string())
+    wts_save::atomic::write_atomic(&path, text.as_bytes(), wts_save::atomic::Backup::Off).with_context(|| path.display().to_string())
 }
 
 // ---- where the start-up time goes ---------------------------------------------------

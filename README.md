@@ -22,6 +22,10 @@ Open Truck Sim is a free, open-source truck simulator engine written in Rust. It
 
 Every screenshot and map on this page is unedited output of the engine. Each caption lists what is wrong in it.
 
+## News
+
+- [2026-12-10](docs/news/2026-12-10.md): the function oracle reached 2,652,108 rows with 0 failures; economy tables landed as tests; 25 oracle-checked branches are in the landing queue; a plan for an optional AI traffic upgrade.
+
 ## Both games, one world
 
 ![Road maps of American Truck Simulator and Euro Truck Simulator 2 side by side, amber highways on a dark ground, with the line "ETS2 and ATS together in one world, on a new engine"](docs/media/worldmap-both-games.jpg)
@@ -41,7 +45,7 @@ The logo, icon, colors and typeface are in [docs/brand](docs/brand/README.md).
 
 ## Progress
 
-![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5, M2 4 of 6, and M3 has 6 items partly working, M4 5 of 7 partly, M5 1 of 6](docs/media/progress.svg)
+![Progress chart: milestone M0 has 6 of 6 items working, M1 4 of 5 with 1 partly, M2 4 of 6 with 2 partly, M3 has 6 items partly working, M4 5 of 7 partly, M5 1 of 6 partly](docs/media/progress.svg)
 
 You can drive the stock truck around the stock ATS map today. A new career starts the way it does in the stock game: profile, home city, truck choice, the first quick job with its intro, the delivery results and the company name and logo. The desktop opens on Escape, and its Quick Job screen lists offers you can take. Saves use the stock format: stock saves load in Open Truck Sim, and saves written by Open Truck Sim load in the real game (checked for quick job and Freight Market takes and for trailer purchases). Job pay, XP, deadlines and the bank follow rules read from the stock game; pay and fuel prices match 238 values taken from it. It is not a full game yet: mods, two-player sessions and most of the desktop's other screens are still to come. All 20 scripted test jobs deliver.
 
@@ -108,8 +112,13 @@ Performance work waits until the pictures and the truck match the stock game at 
 | Picture difference from the game, 12 ATS spots | mean color difference (dE) 16.2 | Lower is closer. A perfect match is 0 |
 | Picture difference from the game, 54 Barstow job-route spots | mean dE 8.5 | Chase camera, sky and time pinned to match the stock stills |
 | Automated tests | 1,127 | Counted 2026-12-09 |
+| Oracle rows with 0 failures | 2,652,108 (959 runs) | Counted 2026-12-10 from run logs; 36 runs stopped on setup errors and are not counted |
 
 These come from one PC. The one frame-time comparison with the stock game so far is in [docs/optimizations.md](docs/optimizations.md): stock was faster at that spot, and a run at matched settings is owed.
+
+### How stock behavior is checked
+
+Stock rules are read from the game once, written down as plain behavior specs, and then checked by running the original function in an emulator on a table of inputs. Our Rust code must give the same answer on every row. As of 2026-12-10, 2,652,108 rows across 959 runs finished with 0 failures, covering 35 areas from engine torque and tires to jobs, HUD, GPS and terrain. The economy tables (XP, loans, delivery window: 1,508 rows) are already tests on `main`. The oracle and the specs stay outside this repository, so the clean-room rule holds; the tests in this repository carry only the resulting tables. Details are in the [news entry](docs/news/2026-12-10.md).
 
 ### What made it faster, and what did not
 
@@ -118,9 +127,9 @@ It is written for SCS engineers, modders and other engine writers. The ideas and
 
 ### Where the code is
 
-![Bar chart of lines of Rust per crate: wts-app 52,124, wts-world 15,866, wts-render 12,952, wts-audio 10,349, wts-drive 8,447 and fifteen smaller crates shown](docs/media/code-by-crate.svg)
+![Bar chart of lines of Rust per crate: wts-app 50,610, wts-world 18,821, wts-render 12,175, wts-drive 11,416, wts-audio 9,666, wts-nav 8,156, wts-save 7,855, wts-traffic-real 7,459 and 26 smaller crates 61,258 together](docs/media/code-by-crate.svg)
 
-About 178,600 lines of Rust in 32 crates, plus about 2,650 lines of GLSL.
+About 187,400 lines of Rust in 34 crates, plus about 2,500 lines of GLSL.
 
 ## What is Open Truck Sim?
 
@@ -141,6 +150,8 @@ About 178,600 lines of Rust in 32 crates, plus about 2,650 lines of GLSL.
 | M3 | Living world: day and night, sky, weather, lights, traffic, sound |
 | M4 | The full game loop: jobs, trailers, economy, saves, UI, mod loading, two-player sessions |
 | M5 | ATS, ETS2 and community maps merged into one world, variable map scale, editor, photo mode |
+
+Traffic comes in two steps. First the stock AI model is finished (lane changes, right of way, revive) and checked against the game. Then an optional upgrade, `traffic_model = stock | real`, targets the most common player complaints: merges, brake checks, right of way, gridlock and fines for crashes the AI caused. Stock stays the default, and whether it ships as presets (stock, realistic, busy) is open. The draft plan is in the [news entry](docs/news/2026-12-10.md).
 
 The order of work is parity first: the same picture at the same spot and the same truck behavior as the stock game. New looks come after that.
 

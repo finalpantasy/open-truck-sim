@@ -1,5 +1,5 @@
 //! Loan weekly installment W (economy-complete.md D 3, section 0.1a) over the oracle grid: 216 rows,
-//! amount 1,000..700,000 x rate 0..0.23 x weeks 1..26. Daily charge is ceil(W / 7).
+//! amount 1,000..700,000 x rate 0..0.23 x weeks 1..26. Daily charge is ceil(f32(W) x f32(1/7)), economy-complete.md D 3.4 correction (a multiple of 7 rounds up).
 
 use wts_economy::bank::Loan;
 use wts_economy::defs::LoanOffer;
@@ -13,7 +13,7 @@ fn loan_w_grid() {
         let w: i64 = c[3].parse().unwrap();
         let l = Loan::new(&offer, 0);
         assert_eq!(l.weekly(), w, "row `{line}`");
-        assert_eq!(l.daily(), (w + 6) / 7, "daily, row `{line}`");
+        assert_eq!(l.daily(), (w as f32 * 0.142_857_15_f32).ceil() as i64, "daily, row `{line}`");
         n += 1;
     }
     assert_eq!(n, 216);
