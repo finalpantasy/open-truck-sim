@@ -57,6 +57,7 @@ mod controls;
 mod assists;
 mod cruise;
 mod sound_extra;
+mod lamp_hook; // brake and reverse lamp inputs (lamp-wiring 3)
 mod truck_lights;
 mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod daynight;
