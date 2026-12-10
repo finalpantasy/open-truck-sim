@@ -22,13 +22,15 @@ struct Taken {
     now: u32,
     /// The job's cargo, source and target company: what [`crate::save::JobSave`] carries.
     key: (String, String, String),
+    /// The offer itself: the save has no record of a generated market (a new career's save has `job_offer: 0`).
+    offer: crate::save::stock_take::OfferIn,
 }
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 
 /// The job menu calls this when a desktop take is made: `company` is `<company>.<city>` of the slot.
-pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob) {
-    let t = Taken { vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()) };
+pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn) {
+    let t = Taken { vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer };
     *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
 }
 
@@ -60,11 +62,28 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
         tank_liters: TANK_FALLBACK_L,
         freight_market: false,
     };
-    let take = crate::save::stock_take::build(&t.vfs, &rules, game, &inp).with_context(|| format!("quick take of {} slot {}", t.company, t.slot))?;
+    // The save's own offer slot when it has one; else the offer the market made (save-job-take.md 2, 5.1).
+    let from_save = crate::save::stock_take::build(&t.vfs, &rules, game, &inp);
+    let (take, runtime) = match from_save {
+        Ok(take) => (take, None),
+        Err(e) => {
+            println!("save: the offer is not in the save ({e:#}); taking it from the market's values");
+            let mut o = t.offer.clone();
+            o.variant = crate::save::stock_take::variant_of_def(&t.vfs, &o.trailer_definition)?;
+            o.trailer_definition = format!("trailer_def.{}", o.trailer_definition.strip_prefix("trailer_def.").unwrap_or(&o.trailer_definition));
+            let take = crate::save::stock_take::build_runtime(&t.vfs, &rules, game, &inp, o.clone()).with_context(|| format!("quick take of {} slot {}", t.company, t.slot))?;
+            let rt = wts_save::game::RuntimeOffer { cargo: o.cargo, target: o.target, shortest_distance_km: o.km, ferry_time: o.ferry, ferry_price: 0, urgency: o.urgency, units_count: o.units, fill_ratio: 1.0 };
+            (take, Some(rt))
+        }
+    };
     if game.id(player, "current_job").map_err(err)?.is_some() {
         tear_down(game)?;
     }
-    game.take_job(&take).map_err(err)?;
+    match runtime {
+        Some(rt) => game.take_job_offer(&take, &rt),
+        None => game.take_job(&take),
+    }
+    .map_err(err)?;
     println!("save: the desktop take is in the save: {} slot {}", t.company, t.slot);
     Ok(())
 }
