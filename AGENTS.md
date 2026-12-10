@@ -13,9 +13,10 @@ Repo code is Rust (release builds). One-off scripts: use whatever runs fastest, 
 allowed when it is faster for the job. Never leave a Python call waiting on stdin. Ghidra scripts are Java.
 
 ## Reverse engineering first (owner 2026-12-08)
-Read `docs/reverse-engineering.md` before any RE or implementation work. No code for a system until its
-spec says `Status: COMPLETE`: one full read with a coverage table, every number tagged code/data/measured,
-worked examples checked against the running game. Gaps go back to the reader; never tune to match.
+Read `docs/reverse-engineering.md` before any RE or implementation work. Code only from a spec
+with one full read and a coverage table. Settled rules (tagged code/data/measured) may be built before
+`Status: COMPLETE` (owner 12-09); open rules stay stubs citing their RUN id. Land those with
+`--no-spec "partial: <spec> <rule ids>"`. Gaps go back to the reader; never tune to match.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
@@ -92,8 +93,10 @@ spec states it, stop and send the question to the coordinator.
 - Done or blocked: (1) write `A:/dev/world-truck-sim/run/done/<branch-name>.md` (slashes become
   dashes); first line `DONE` or `BLOCKED`, the main or commit hash, one sentence; then the report:
   what works, what does not (defects by position first), what was not checked, picture paths.
-  (2) Send the session that started you one direct message with that first line. Then start your
-  next task from main; do not wait for a "landed" message. No progress messages.
+  (2) Send the session that started you one direct message with that first line. Then take the top
+  unclaimed line of `run/lanes/backlog.md` (put your branch on it) and start it from main; do not
+  wait for a "landed" message or the coordinator. No progress messages. Never sleep-poll: run long
+  jobs in the background.
 - Coordinator: run `just inbox` at the start of every turn; land or answer anything waiting over
   20 minutes first; delete a done note once its branch is landed; read what landed and revert a
   landing that makes a slice step worse; name every worker's files in the brief (Gemini's too);

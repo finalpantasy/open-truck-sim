@@ -9,7 +9,9 @@ one spawn per expiry, then 42 live vehicles against stock's 34.6).
 - A system (traffic, HUD, jobs and economy, career start, saves, GPS, chase camera, rules, sound,
   truck physics, render passes, world content) is implemented only from a spec whose header says
   `Status: COMPLETE`.
-- The coordinator does not brief implementation work against an INCOMPLETE spec. A brief names the spec file and its status.
+- Exception (owner 2026-12-09): after its full read, the settled rules (tagged code/data/measured) of an
+  INCOMPLETE spec may be built; open rules stay stubs citing their RUN id until the check comes back. Land with
+  `--no-spec "partial: <spec> <rule ids>"`. A brief names the spec file, its status and the rule ids to build.
 - Do not write question-by-question specs. A new question extends the system's spec and its coverage table.
 
 ## 2. What complete means
