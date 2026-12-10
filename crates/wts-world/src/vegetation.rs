@@ -1569,7 +1569,6 @@ pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
 
 /// R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
 /// `None` = dropped. `draw` is the one draw (0..1) taken only in the 0.4..0.6 band with a B material.
-#[allow(dead_code)]
 pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
     if w > 0.6 {
         Some(false)
