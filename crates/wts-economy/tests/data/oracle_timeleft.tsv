@@ -1,0 +1,15 @@
+now	dl	text
+0	1406	<color value=W>23 @@hours_short@@ 26 @@minutes_short@@
+791	1406	<color value=W>10 @@hours_short@@ 15 @@minutes_short@@
+814	1406	<color value=W>9 @@hours_short@@ 52 @@minutes_short@@
+826	1406	<color value=W>9 @@hours_short@@ 40 @@minutes_short@@
+830	1406	<color value=W>9 @@hours_short@@ 36 @@minutes_short@@
+1346	1406	<color value=W>1 @@hours_short@@ 0 @@minutes_short@@
+1347	1406	<color value=W>59 @@minutes_short@@
+1405	1406	<color value=W>1 @@minutes_short@@
+1406	1406	<color value=W>0 @@minutes_short@@
+1407	1406	<color value=R>+1 @@minutes_short@@
+1466	1406	<color value=R>+1 @@hours_short@@ 0 @@minutes_short@@
+1467	1406	<color value=R>+1 @@hours_short@@ 1 @@minutes_short@@
+2000	1406	<color value=R>+9 @@hours_short@@ 54 @@minutes_short@@
+5000	1406	<color value=R>+59 @@hours_short@@ 54 @@minutes_short@@
