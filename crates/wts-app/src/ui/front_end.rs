@@ -124,6 +124,17 @@ struct Input {
     shot: bool,
 }
 
+impl Input {
+    /// Between two `--do` steps: nothing a step set (keys, a click, typed text, wheel rows) carries into the next one.
+    /// The cursor stays: the next step moves it.
+    fn end_step(&mut self) {
+        self.keys.clear();
+        self.clicked = false;
+        self.text.clear();
+        self.wheel = 0;
+    }
+}
+
 /// What the returning-player box (A 2.3) goes on to after Yes or No.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resume {
@@ -132,7 +143,7 @@ enum Resume {
 }
 
 /// Which screen is up.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Main,
     Wizard,
@@ -971,6 +982,8 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let mut input = Input::default();
         let fit = Fit::new(window);
         for step in script.unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+            // Nothing a step set (keys, a click, typed text) carries into the next one.
+            input.end_step();
             let (verb, id) = step.split_once(':').unwrap_or((step, "0"));
             match verb {
                 "type" => {
@@ -1022,6 +1035,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
             } else if let Some(e) = fe.current().items.iter().find(|i| i.id == id) {
                 let rect = fit.rect(e.coords);
                 input.cursor = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+            } else {
+                // The id is not on this page: say so instead of clicking wherever the cursor was left.
+                println!("ots menu: --do {step}: no item {id} on page {:?} (wizard {:?}); step skipped", fe.page, fe.wizard.step);
+                continue;
             }
             fe.frame(&mut o, &mut r, window, &mut input);
             if verb == "click" {
@@ -1171,5 +1188,21 @@ mod input_save_tests {
         assert_eq!(text.matches("g_input_configured").count(), 1);
         assert!(text.contains("uset g_trans \"0\"") && text.contains("uset g_hshifter_layout \"splitter\""));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod script_step_tests {
+    use super::*;
+
+    /// Playthrough blocker 5b: a `key:` or `click:` step left its key or click in the input, so the next step
+    /// (a page later) fired it again and the chain fell back to an earlier screen.
+    #[test]
+    fn a_step_leaves_no_key_click_or_text_for_the_next() {
+        let mut i = Input { cursor: [10.0, 20.0], clicked: true, text: "Al".into(), wheel: 3, ..Input::default() };
+        i.keys.push(KeyCode::Enter);
+        i.end_step();
+        assert!(i.keys.is_empty() && !i.clicked && i.text.is_empty() && i.wheel == 0);
+        assert_eq!(i.cursor, [10.0, 20.0]);
     }
 }

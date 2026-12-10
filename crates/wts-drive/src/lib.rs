@@ -29,10 +29,18 @@ pub mod state;
 pub mod tire_slip;
 pub mod air_brake;
 pub mod phys_rules;
+pub mod phys_partial;
 mod trailer;
 pub mod truck;
 mod brake_torque;
 mod wheels;
+#[cfg(test)]
+mod drivetrain_tsv;
+pub mod drivetrain_search;
+pub mod drivetrain_ctl;
+pub mod drivetrain_engine;
+pub mod drivetrain_stall;
+pub mod drivetrain_window;
 
 pub use collision::{CollisionView, CollisionWorld, Hit, SectorCollision};
 pub use data::{TrailerChoice, TrailerSpec, TruckChoice, TruckSpec, trailer_wheel_part};

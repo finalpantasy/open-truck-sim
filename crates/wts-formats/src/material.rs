@@ -152,7 +152,9 @@ impl Material {
                     }
                 }
                 Some(Tok::Num(v)) => {
-                    m.attributes.push((key, vec![*v]));
+                    let mut vals = vec![*v];
+                    crate::material_clamps::convert_attribute(&key, &mut vals);
+                    m.attributes.push((key, vals));
                     i += 1;
                 }
                 Some(Tok::Punct('{')) | Some(Tok::Punct('(')) => {
@@ -165,6 +167,7 @@ impl Material {
                         i += 1;
                     }
                     i += 1;
+                    crate::material_clamps::convert_attribute(&key, &mut vals);
                     m.attributes.push((key, vals));
                 }
                 Some(Tok::Word(w)) if base == "substance" => {
@@ -289,5 +292,29 @@ mod tests {
     fn non_ascii_word_does_not_panic() {
         let m = Material::parse("effect : \"eut2.dif\" {\n\tnote : voilà\n\tother : Åx\n\tshininess : 3\n}", "/m/c.mat").unwrap();
         assert_eq!(m.attribute("shininess"), Some(&[3.0][..]));
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+
+    /// material-constants.md sections 2 to 4 applied at parse time.
+    #[test]
+    fn s2_parse_applies_setter_clamps() {
+        let m = Material::parse("effect : \"eut2.dif.spec\" {\n\tdiffuse : { 7 , -1 , 0.5 }\n\tshininess : 9000\n\treflection : 3\n\tqueue_bias : 263\n\tlod_switch_distance : 50\n}", "/m/d.mat").unwrap();
+        assert_eq!(m.attribute("diffuse"), Some(&[5.0, 0.0, 0.5][..]));
+        assert_eq!(m.attribute("shininess"), Some(&[8192.0][..]));
+        assert_eq!(m.attribute("reflection"), Some(&[1.0][..]));
+        assert_eq!(m.attribute("queue_bias"), Some(&[7.0][..]));
+        assert_eq!(m.attribute("lod_switch_distance"), Some(&[2.0][..]));
+    }
+
+    #[test]
+    fn s2_s3_parse_vector_and_glass_and_heightmap() {
+        let m = Material::parse("effect : \"eut2.glass\" {\n\tspecular : ( 9 , 1 , -2 )\n\tglass_tint_opacity : 4\n\theightmap_height_range : { 100 , 300 }\n}", "/m/g.mat").unwrap();
+        assert_eq!(m.attribute("specular"), Some(&[5.0, 1.0, 0.0][..]));
+        assert_eq!(m.attribute("glass_tint_opacity"), Some(&[1.0][..]));
+        assert_eq!(m.attribute("heightmap_height_range"), Some(&[1.0, 3.0][..]));
     }
 }

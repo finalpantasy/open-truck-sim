@@ -191,11 +191,11 @@ impl QuadWord {
         (self.0 >> 4 & 0xf) as usize
     }
 
-    /// Which corners (V0..V3) take material B. Per-corner mode on: each flagged corner;
-    /// off: any flag set gives all four corners B.
-    pub fn takes_b(self, per_corner: bool) -> [bool; 4] {
-        let flags = [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0);
-        if per_corner { flags } else { [flags.iter().any(|&f| f); 4] }
+    /// Which corners (V0..V3) take material B: each corner reads its own flag in every item kind (terrain-complete.md 6.3,
+    /// rule 20: the emit pass writes alpha 255 when the flag is set, 0 when clear; no mode switch). `_per_corner` stays for
+    /// the callers and is ignored: the old "mode off: any flag gives all four B" reading (format-unknowns A.1 (a)) is overruled.
+    pub fn takes_b(self, _per_corner: bool) -> [bool; 4] {
+        [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0)
     }
 
     /// Colour index (into the grid's colour list) of corners V0..V3.
@@ -234,9 +234,8 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
     };
     let cols = w.colors();
     let col = std::array::from_fn(|k| {
-        // The ground builder reads palette entry 0 only: one constant tint for every corner (spec terrain-vertex-colour.md 7).
-        let _ = cols[k];
-        let c = colors.first().copied().unwrap_or(0x00ff_ffff);
+        // Each corner reads its own palette nibble (terrain-complete.md 6.3, which overrules terrain-vertex-colour.md 7.1); a missing entry is white.
+        let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
         [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
     });
     (key, col)
@@ -375,12 +374,24 @@ pub fn with_grey(colour: [u8; 4], x: f64, z: f64) -> [u8; 4] {
     [m(colour[0]), m(colour[1]), m(colour[2]), colour[3]]
 }
 
+/// Cell (`i` from x, `j` from z, both 0..256) of the height table T (terrain-complete.md 4.3).
+pub fn height_table_cell(i: usize, j: usize) -> f32 {
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(noise_table)[(i & 255) << 8 | (j & 255)]
+}
+
+/// Cell of the colour table Tc (terrain-complete.md 4.3), real halves.
+pub fn colour_table_cell(i: usize, j: usize) -> f32 {
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(colour_table)[(i & 255) << 8 | (j & 255)]
+}
+
 /// The table of [`noise`] (spec terrain-noise.md 1.2), row i (from x) high byte, column j (from z) low byte.
 fn noise_table() -> Box<[f32]> {
     build_table(false)
 }
 
-/// The colour table (spec terrain-vertex-colour.md 2): the same base noise on the index maps (i, j), (i/2, j/2), (2i, 2j) with weights 0.25, 1, 0.0625.
+/// The colour table (spec terrain-vertex-colour.md 2): the same base noise on the index maps (i, j), (i x 0.5, j x 0.5) real halves, (2i, 2j) with weights 0.25, 1, 0.0625.
 fn colour_table() -> Box<[f32]> {
     build_table(true)
 }
@@ -395,7 +406,8 @@ fn build_table(colour: bool) -> Box<[f32]> {
     }
     fn s(x: i32, y: i32) -> f32 {
         let (x1, x0, y1, y0) = (x.wrapping_add(1), x.wrapping_sub(1), y.wrapping_add(1), y.wrapping_sub(1));
-        (r(x, y1) + r(x, y0) + r(x1, y) + r(x0, y)) / 8.0 + (r(x1, y1) + r(x0, y1) + r(x1, y0) + r(x0, y0)) / 16.0 + r(x, y) / 4.0
+        // terrain-noise.md 1.2 (TN-1 pass): each term divided on its own, summed in pairs, in exactly this grouping (1 ulp in 16% of cells otherwise).
+        ((r(x, y1) / 8.0 + r(x, y0) / 8.0) + (r(x1, y) / 8.0 + r(x0, y) / 8.0)) + ((r(x1, y1) / 16.0 + r(x0, y1) / 16.0) + (r(x1, y0) / 16.0 + r(x0, y0) / 16.0)) + r(x, y) / 4.0
     }
     fn n(a: f32, b: f32) -> f32 {
         let (ia, ib) = (a.trunc(), b.trunc());
@@ -410,10 +422,10 @@ fn build_table(colour: bool) -> Box<[f32]> {
         for j in 0..256 {
             let fj = j as f32;
             t[i << 8 | j] = if colour {
-                // Integer halving of the index, as the spec says.
-                0.25 * n(fi, fj) + n((i / 2) as f32, (j / 2) as f32) + 0.0625 * n(2.0 * fi, 2.0 * fj)
+                // Real halves of the index, not integer halving (terrain-complete.md 4.3; terrain-vertex-colour.md correction 2026-12-10).
+                n(fi, fj) * 0.25 + n(fi * 0.5, fj * 0.5) + n(2.0 * fi, 2.0 * fj) * 0.0625
             } else {
-                0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj)
+                n(2.0 * fi, fj) * 0.25 + n(fi, fj * 0.5) + n(4.0 * fi, 2.0 * fj) * 0.0625
             };
         }
     }
@@ -536,7 +548,8 @@ mod tests {
     #[test]
     fn grey_factor_stays_near_one_and_applies_to_rgb_only() {
         let (lo, hi) = (0..256).flat_map(|x| (0..256).map(move |z| grey_factor(f64::from(x), f64::from(z)))).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
-        assert!((0.69..0.71).contains(&lo) && (1.29..1.31).contains(&hi), "{lo} {hi}");
+        // Real-halves table: bytes 91 to 166 (terrain-complete.md 6.1), factor 2 x byte / 255.
+        assert!((lo - 2.0 * 91.0 / 255.0).abs() < 1e-6 && (hi - 2.0 * 166.0 / 255.0).abs() < 1e-6, "{lo} {hi}");
         let c = with_grey([100, 50, 200, 77], 12.0, 34.0);
         assert_eq!(c[3], 77);
     }
@@ -654,7 +667,7 @@ mod tests {
         let q = QuadWord(0x1654_3621);
         assert_eq!((q.a(), q.b()), (1, 2));
         assert_eq!(q.takes_b(true), [true, false, false, true]);
-        assert_eq!(q.takes_b(false), [true; 4]);
+        assert_eq!(q.takes_b(false), [true, false, false, true]);
         assert_eq!(QuadWord(0x21).takes_b(false), [false; 4]);
         assert_eq!(q.colors(), [3, 5, 4, 6]);
         // V1 is one row on, V2 one column on.
@@ -673,13 +686,15 @@ mod tests {
         let (key, col) = cell_paint(q, true, &mats, &pal);
         assert_eq!(key, "/m/a.mat+/m/b.mat");
         assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
-        // Every corner takes palette entry 0 (here white), whatever colour index its nibble holds.
-        assert!(col.iter().all(|c| c[..3] == [128, 128, 128]), "{col:?}");
-        let (_, pink) = cell_paint(q, true, &mats, &[0x00ca_caec, 0x00ff_ffff]);
-        assert!(pink.iter().all(|c| c[..3] == pink[0][..3] && c[0] > c[1] && c[1] == c[2]), "{pink:?}");
-        // Mode off: one flag gives all four corners B, so the cell is plain B.
+        // Each corner takes its own palette nibble (terrain-complete.md 6.3): only V1 (nibble 1) is pink, the others white.
+        assert!(col[0][..3] == [128, 128, 128] && col[2][..3] == [128, 128, 128] && col[3][..3] == [128, 128, 128], "{col:?}");
+        assert!(col[1][0] > col[1][1] && col[1][1] == col[1][2] && col[1][1] < 128, "{col:?}");
+        // Mode off reads the same flags: bit 9 is V0 only, so the cell is the pair with alpha 255 at V0 (terrain-complete.md 6.3).
         let (key, col) = cell_paint(0x210, false, &mats, &pal);
-        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/a.mat+/m/b.mat", [255, 0, 0, 0]));
+        // Palette tint example (6.3): 0x00cacaec -> red 0.8388, green and blue 0.5906 at half scale: 107 and 76.
+        let (_, tint) = cell_paint(0x1000, true, &mats, &pal);
+        assert_eq!(tint[0][..3], [107, 76, 76]);
         // No flags, or A = B: plain A.
         assert_eq!(cell_paint(0x10, true, &mats, &pal).0, "/m/a.mat");
         assert_eq!(cell_paint(0xf00, true, &mats, &pal).0, "/m/a.mat");
@@ -802,5 +817,45 @@ terrain_profile : terrain.profile12
         assert_eq!(quad_offset(&q, 1, 6), Some([1.0, 2.0, 3.0]));
         assert_eq!(quad_offset(&q, 6, 1), None);
         assert_eq!(quad_offset(&q, 0, 0), None);
+    }
+}
+
+/// Road join rows and the road no-noise bit (terrain-complete.md 4.1, 4.4, fourth-pass names). `flags` is the item header
+/// word, `road_flags` the road's own flag word. Join setting: bits 4-5 left, 6-7 right (public TruckLib names for
+/// `Terrain.Transition`; which pair is which side stays RUN TC-R5), the 2-bit value 0/1/2/3 = 16/8/4/32 rows; x3 with
+/// header bit 30, x15 instead when `road_flags` bit 1 is set.
+pub fn road_join_rows_of(flags: u32, road_flags: u32, left: bool) -> usize {
+    let setting = (flags >> if left { 4 } else { 6 }) & 3;
+    let base = join_rows(setting, false);
+    if road_flags & 2 != 0 {
+        base * 15
+    } else if flags & (1 << 30) != 0 {
+        base * 3
+    } else {
+        base
+    }
+}
+
+/// Road no-noise bit: `road_flags` bit 3 (the road's own flag word, not the header `flags`).
+pub fn road_no_noise(road_flags: u32) -> bool {
+    road_flags & 8 != 0
+}
+
+/// Terrain item header `flags` bit 24: fine terrain (name only; effect not specified here).
+pub const TERRAIN_FINE: u32 = 1 << 24;
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+
+    #[test]
+    fn s4_4_road_join_rows_and_no_noise_bits() {
+        assert_eq!([0u32, 1, 2, 3].map(|s| road_join_rows_of(s << 4, 0, true)), [16, 8, 4, 32]);
+        assert_eq!([0u32, 1, 2, 3].map(|s| road_join_rows_of(s << 6, 0, false)), [16, 8, 4, 32]);
+        assert_eq!(road_join_rows_of(1 << 30, 0, true), 48);
+        assert_eq!(road_join_rows_of(1 << 30 | 1 << 4, 2, true), 120, "bit 1 gives x15 instead of x3");
+        assert!(road_no_noise(8) && !road_no_noise(!8));
+        assert_eq!(terrain_flags::QUIET, 1 << 15);
+        assert_eq!(TERRAIN_FINE, 0x100_0000);
     }
 }

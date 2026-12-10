@@ -47,6 +47,7 @@ pub struct Hook {
     start_liters: f32,
     told: usize,
     under: Under,
+    scale: wts_rules::fatigue::TimeScaleSetter,
 }
 
 /// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
@@ -104,7 +105,7 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
+        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -141,7 +142,8 @@ impl Hook {
     /// Once a frame while the truck is simulated.
     pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
-        let scale = fuel::time_scale(s.speed, in_city, on_item);
+        // R5F-6: held = parking brake. Not wired yet: screen_open and multiplayer (no source here).
+        let scale = self.scale.update(&wts_rules::fatigue::ScaleSituation { held: s.flags & 2 != 0, speed_mps: s.speed, on_item, slow_item: in_city, multiplayer: false, screen_open: false });
         SCALE.store(scale.to_bits(), Relaxed);
         let input = RulesInput {
             dt,
@@ -216,6 +218,9 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
     let num = |b: usize, field: &'static str| g.get(b, field).map_or(0.0, one);
     let mean = |b: usize, field: &'static str| match g.get(b, field) {
         Ok(Value::F32Arr(a)) if !a.is_empty() => a.iter().map(|x| f32::from_bits(*x)).sum::<f32>() / a.len() as f32,
+        // A text save spells an integral float as an integer.
+        Ok(Value::U32Arr(a)) if !a.is_empty() => a.iter().map(|x| *x as f32).sum::<f32>() / a.len() as f32,
+        Ok(Value::I32Arr(a)) if !a.is_empty() => a.iter().map(|x| *x as f32).sum::<f32>() / a.len() as f32,
         _ => 0.0,
     };
     let mut fuel = None;
@@ -240,6 +245,8 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
         d.trailer[T_WHEELS] = mean(t, "wheels_wear");
         d.trailer_unfixable[T_WHEELS] = mean(t, "wheels_wear_unfixable");
         d.cargo = num(t, "cargo_damage");
+        // rules.md 3.1: the trailer has its own integrity odometer (g_t = 1 + 1e-6 km).
+        d.trailer_odometer_km = f64::from(num(t, "integrity_odometer")) + f64::from(num(t, "integrity_odometer_float_part"));
     }
     Ok(fuel)
 }
@@ -262,6 +269,42 @@ mod absent_save {
         let e = saved_wear(&dir, "autosave", &mut d).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(e.is::<SaveAbsent>(), "got: {e}");
+    }
+
+    /// An `ots` first save (text) with wear on the driven truck and trailer reloads with that damage.
+    #[test]
+    fn a_save_written_by_ots_reloads_with_its_damage() {
+        use wts_save::first::{self, CareerStart};
+        use wts_save::game::Placement;
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("scs.flatbed.single_53_4.flatbed".into(), at, true)), job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let mut text = first::game_text(&start);
+        let truck_wear = " cabin_wear: 0.25\n chassis_wear: 0.125\n engine_wear: 0.5\n transmission_wear: 0.0625\n cabin_wear_unfixable: 0.03125\n engine_wear_unfixable: 0.015625\n wheels_wear: 2\n wheels_wear[0]: 0.25\n wheels_wear[1]: 0.75\n integrity_odometer: 120\n";
+        assert!(text.contains(" fuel_relative: 1\n") && text.contains(" cargo_damage: 0\n"));
+        text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.375\n{truck_wear}"), 1);
+        text = text.replacen(" integrity_odometer: 0\n", "", 1);
+        text = text.replacen(" cargo_damage: 0\n", " cargo_damage: 0.0625\n trailer_body_wear: 0.125\n", 1);
+        // Integral values come back as integers from a text save: wheels at 1 must read 1, not 0.
+        text = text.replacen(" integrity_odometer: 0\n", " integrity_odometer: 300\n wheels_wear: 2\n wheels_wear[0]: 1\n wheels_wear[1]: 1\n", 1);
+        let dir = std::env::temp_dir().join(format!("ots-saved-damage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("save/1")).unwrap();
+        std::fs::write(dir.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n brand: kenworth\r\n map_path: \"/map/usa.mbd\"\r\n company_name: \"Co\"\r\n cached_experience: 0\r\n cached_distance: 0\r\n profile_name: \"T\"\r\n}\r\n\r\n}\r\n").unwrap();
+        std::fs::write(dir.join("save/1/info.sii"), first::info_text()).unwrap();
+        let doc = wts_save::from_text::to_document(&text).expect("text save parses");
+        let game = wts_save::game::GameSave::from_text(doc);
+        let prof = wts_save::profile::Profile::open(&dir).unwrap();
+        prof.write_game("autosave", "1", &game, "Autosave", 1).unwrap();
+        let mut d = wts_rules::damage::DamageState::default();
+        let fuel = saved_wear(&dir, "autosave", &mut d);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(fuel.expect("the written save reads"), Some(0.375));
+        use wts_rules::damage::{CABIN, CHASSIS, ENGINE, TRANSMISSION, T_BODY, WHEELS};
+        assert_eq!([d.truck[CABIN], d.truck[CHASSIS], d.truck[ENGINE], d.truck[TRANSMISSION], d.truck[WHEELS]], [0.25, 0.125, 0.5, 0.0625, 0.5]);
+        assert_eq!((d.truck_unfixable[CABIN], d.truck_unfixable[ENGINE]), (0.03125, 0.015625));
+        assert_eq!(d.odometer_km, 120.0);
+        assert_eq!((d.cargo, d.trailer[T_BODY]), (0.0625, 0.125));
+        assert_eq!((d.trailer[wts_rules::damage::T_WHEELS], d.trailer_odometer_km), (1.0, 300.0));
     }
 }
 

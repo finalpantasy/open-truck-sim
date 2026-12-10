@@ -11,6 +11,7 @@ pub mod assets;
 pub mod backing;
 pub mod defs;
 pub mod delivery;
+pub mod dynamic_cargo;
 pub mod market;
 pub mod market_input;
 pub mod market_km;

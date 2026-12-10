@@ -30,6 +30,7 @@ pub mod menu_hq;
 pub mod menu_intro;
 pub mod menu_form_bar;
 pub mod menu_main;
+pub mod menu_mod_deps;
 pub mod launchpad_widgets;
 pub mod menu_mods;
 pub mod front_end;
@@ -39,6 +40,7 @@ pub mod menu_desktop;
 pub mod desktop_topbar; // desktop top bar (desktop-jobs-complete.md R6)
 pub mod system_menu; // the desktop System rows (menus-and-autosave.md 3)
 pub mod menu_quick_job;
+pub mod quick_job_rows; // Quick Job row line 2 states and line 3 Expected (R22)
 pub mod menu_branding;
 pub mod menu_garage_intro;
 pub mod results_shot;

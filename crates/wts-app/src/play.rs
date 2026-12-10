@@ -96,6 +96,7 @@ mod collide_view; // collision hook
 pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
 #[path = "interior_cam.rs"]
 pub(crate) mod interior_cam; // interior camera hook (interior_cam.rs): fov speed and zoom terms, look sensitivity and limits
+pub(crate) mod interior_eye; // cameras-complete.md ICAM-1..4: prefix-match eye locator lookup
 #[path = "frame_trace.rs"]
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
@@ -1182,8 +1183,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => truck_name,
     };
     // first job hook (first_gate.rs, row 33): a profile whose save has no truck of its own drives its brand: the truck folder of
-    // `truck_desktop/<brand>.sii` and that file as the preset, not a string swap of the brand.
-    let truck_name = match crate::save::take_brand_fallback().and_then(|b| crate::career_hook::desktop_truck(&vfs, &b)) {
+    // `truck_desktop/<brand>.sii` and that file as the preset, not a string swap of the brand. Profile truck hook (profile_truck.rs, B08): else the brand of a --profile with no save.
+    let truck_name = match crate::save::take_brand_fallback().or_else(|| crate::profile_truck::brand(save_hook.stock.as_ref().map(|s| s.0.as_path()), truck_arg_given || teaser.preset.is_some(), save_hook.loaded.is_some())).and_then(|b| crate::career_hook::desktop_truck(&vfs, &b)) {
         Some((_, _)) if truck_arg_given => truck_name,
         Some((truck, file)) => {
             if teaser.preset.is_none() {
@@ -1396,7 +1397,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
-    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque };
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -1962,7 +1963,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         app.day_keys.drain(..).for_each(|k| day.key(k));
         let lights = f32::from(u8::from(app.lights));
         let low_beam = lights * crate::truck_lights::low_beam(); // light switch stage (truck_lights.rs)
-        f.renderer.set_lamps(lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0)));
+        let (brake_lamp, reverse_lamp) = crate::lamp_hook::frame(crate::lamp_hook::power(crate::brakes::engine_running(), crate::brakes::cranking()), cur.brake, controls.brake, cur.gear); // lamp-wiring 3: power gate, all brake sources (lamp_hook.rs)
+        f.renderer.set_lamps(lights, low_beam, brake_lamp, reverse_lamp);
         f.renderer.set_lamp_signals(f32::from(u8::from(signal_lights.left)), f32::from(u8::from(signal_lights.right)), f32::from(u8::from(signal_lights.high_beam))); // lights hook: arrows and high beam lenses
         f.renderer.set_engine_off(!crate::brakes::engine_running()); // screens follow the engine (OTS_ENGINE=off forces dark)
         f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
@@ -2050,7 +2052,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
-        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, f32::from(u8::from(cur.brake > 0.02)), f32::from(u8::from(cur.gear < 0))], seated });
+        flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
         if let Some(w) = &mut wipers {
             w.emit_drops(&mut f.renderer, pos, rot, DVec3::from(cam.position), seated, weather.is_rain());
         }
@@ -2120,6 +2122,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.empty_garbage();
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
+        }
+        if crate::desktop_wait::armed() {
+            crate::desktop_wait::report(f.not_drawn(cam_pos)); // desktop-wait hook: the desktop closes when none are missing
         }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {
