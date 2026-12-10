@@ -232,9 +232,9 @@ on_exit() {
     trap - EXIT
     if [ -n "$W" ]; then cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || rm -rf "$W"; git -C "$M" worktree prune; fi
     release_land; release_slot
-    [ -n "${step:-}" ] && gate_log_line "$M/run/gate-log.jsonl" "$mode" "${b:-batch}" "$rc" "$fclass" "$step" "$((SECONDS - gate_start))"
     case "$mode" in dry|batchdry) gate_verdict "$M" "$rc" "$step" dry "${tips[@]+"${tips[@]}"}" || v=$? ;;
         *) gate_verdict "$M" "$rc" "$step" land "${tips[@]+"${tips[@]}"}" || v=$? ;; esac
+    [ -n "${step:-}" ] && gate_log_final "$M/run/gate-log.jsonl" "$mode" "${b:-batch}" "$rc" "$v" "$fclass" "$step" "$((SECONDS - gate_start))"
     exit $v
 }
 trap on_exit EXIT
