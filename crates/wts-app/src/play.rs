@@ -604,6 +604,7 @@ impl App {
     fn key(&mut self, code: KeyCode, down: bool) {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
         crate::controls::held(code, down);
+        crate::cam_hook::key(code, down); // cam hook: look presets
         if down && !job_menu::key(code) {
             crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
@@ -650,6 +651,7 @@ impl ApplicationHandler for App {
                 }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
+                    crate::cam_hook::key(k, event.state == ElementState::Pressed); // cam hook: look presets
                 }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
@@ -1072,7 +1074,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
-    let cam_rules = flag(&mut args, "--cam-rules"); // cam hook (cam_hook.rs): horizon lock of the cab view
+    let cam_rules = flag(&mut args, "--cam-rules"); if cam_rules { crate::cam_hook::enable(); } // cam hook (cam_hook.rs): horizon lock of the cab view
     let mut toll_gates = crate::toll_hook::from_args(&mut args); // toll hook (toll_hook.rs): --toll-gate test gates
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
     let econ_on = flag(&mut args, "--econ") || first_job; // econ hook
@@ -2050,13 +2052,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // ---- the camera
         let fwd = rot * Vec3::NEG_Z;
         let truck_yaw = f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees();
+        let cam_look = crate::cam_hook::look(view_mode == View::Interior, crate::controls::look(), interior_cam::limits(), crate::controls::look_stick() != (0.0, 0.0), (cur.gear as i32) < 0, f64::from(cur.speed), f64::from(dt)); // cam hook (cam_hook.rs): look presets, auto-center
         let cam = match view_mode {
             View::Chase => {
                 let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
             View::Interior => { let fwd = if cam_rules { crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK) * Vec3::NEG_Z } else { fwd }; let truck_yaw = if cam_rules { f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees() } else { truck_yaw }; // cam hook (cam_hook.rs): horizon lock
-            camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32) } // controls hook: mouse look; interior_cam hook: speed and zoom fov
+            camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0 + cam_look.0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1 - cam_look.1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32) } // controls hook: mouse look; interior_cam hook: speed and zoom fov
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)

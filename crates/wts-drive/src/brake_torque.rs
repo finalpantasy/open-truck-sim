@@ -1,4 +1,5 @@
 //! Brake torque rules as pure functions (behavior spec `brake-torque` sections 2, 3, 4 and 9).
+//! Parity: truck-physics-complete 5.6, 5.7.
 //!
 //! Settled rules only (`[code]`/`[data]` rows of the oracle tables BT-1 to BT-8 and the yaw-side
 //! table). Open items stay with their callers: the pedal path (section 1, 8 item 5), the trailer
@@ -164,6 +165,7 @@ mod tests {
         assert!((a - b).abs() <= rel * b.abs().max(1.0), "{what}: got {a}, table {b}");
     }
 
+    // truck-physics-complete 5.6, 5.7
     #[test]
     fn s9_bt1_base_torque_no_rotor_is_21000() {
         let t = rows(include_str!("../tests/data/brake-base.tsv"));

@@ -1,4 +1,5 @@
 //! Tire force under slip as pure functions: the settled rules of `tire-slip.md`.
+//! Parity: truck-physics-complete 5.2, 5.3, 5.5.
 //!
 //! Nothing here touches the truck state. Each function is one rule of the spec with its inputs spelled out, so
 //! the wheel step of `wheels.rs` can call them (a later wave wires it in; this round only adds the rules and tests).
@@ -429,6 +430,7 @@ mod tests {
     const TILT: &str = include_str!("../tests/data/tire_slip/tire-tilt.tsv");
     const WEATHER: &str = include_str!("../tests/data/tire_slip/tire-weather.tsv");
 
+    // truck-physics-complete 5.2, 5.3, 5.5
     #[test]
     fn s_b_combined_slip_ratio_all_oracle_rows() {
         let t = rows(Q);

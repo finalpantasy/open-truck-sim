@@ -30,6 +30,7 @@ pub mod tire_slip;
 pub mod air_brake;
 pub mod phys_rules;
 pub mod phys_partial;
+pub mod phys_n7;
 pub mod truck_heat;
 mod trailer;
 pub mod truck;
