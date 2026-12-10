@@ -89,9 +89,6 @@ pub fn spec_json(vfs: &Vfs, truck: &str, chassis: Option<&str>, engine: Option<&
     }))
 }
 
-fn stem(p: &str) -> &str {
-    p.trim_end_matches(".sii").rsplit('/').next().unwrap_or(p)
-}
 
 /// The header of a stock recording. `state` is the game's `state` JSON, `cvars` the values read back from the log.
 pub fn stock_header(game_sii: &Path, state: &Value, cvars: &[(String, String)], extra: Value) -> Result<Value> {
@@ -127,27 +124,30 @@ pub fn ours_config(stock: &Value) -> Result<Value> {
 }
 
 /// Differences between the stock and our configuration, one line each. Empty = same truck, engine, transmission.
+/// Compared by the numbers both sides read from the same definition files (a part's file name differs from its unit name).
 pub fn mismatches(stock: &Value, ours: &Value) -> Vec<String> {
     let mut out = vec![];
-    let s = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_str).map(|x| stem(x).to_string()).unwrap_or_default();
-    let (sc, oc) = (stock["chassis"].as_str().unwrap_or(""), s(ours, "/chassis"));
-    if !oc.is_empty() && stem(sc) != oc {
-        out.push(format!("chassis: stock {sc}, ours {oc}"));
+    let d = &stock["def"];
+    let f = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_f64).unwrap_or(f64::NAN);
+    let name = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or("?").to_string();
+    let differs = |p: &str| (f(d, p) - f(ours, p)).abs() > 1e-3 * f(d, p).abs().max(1.0);
+    if differs("/axles") || differs("/kerb_kg") || differs("/wheel_radius_m") {
+        out.push(format!("chassis: stock {} ({} axles, {:.0} kg, wheel r {:.3} m), ours {} ({} axles, {:.0} kg, r {:.3} m)", stock["chassis"].as_str().unwrap_or("?"), f(d, "/axles"), f(d, "/kerb_kg"), f(d, "/wheel_radius_m"), name(ours, "/chassis"), f(ours, "/axles"), f(ours, "/kerb_kg"), f(ours, "/wheel_radius_m")));
     }
-    let (se, oe) = (stock["engine"].as_str().unwrap_or(""), s(ours, "/engine/name"));
-    if stem(se) != oe && !oe.ends_with(stem(se)) {
-        out.push(format!("engine: stock {se}, ours {oe}"));
+    if ["/engine/torque_nm", "/engine/rpm_idle", "/engine/rpm_limit", "/engine/volume_l"].iter().any(|p| differs(p)) {
+        out.push(format!("engine: stock {} ({} N m, {}-{} rpm), ours {} ({} N m, {}-{} rpm)", stock["engine"].as_str().unwrap_or("?"), f(d, "/engine/torque_nm"), f(d, "/engine/rpm_idle"), f(d, "/engine/rpm_limit"), name(ours, "/engine/name"), f(ours, "/engine/torque_nm"), f(ours, "/engine/rpm_idle"), f(ours, "/engine/rpm_limit")));
     }
-    let (st, ot) = (stock["transmission"].as_str().unwrap_or(""), s(ours, "/transmission/name"));
-    if stem(st) != ot && !ot.ends_with(stem(st)) {
-        out.push(format!("transmission: stock {st}, ours {ot}"));
+    let (sf, of) = (d.pointer("/transmission/forward").and_then(Value::as_array), ours.pointer("/transmission/forward").and_then(Value::as_array));
+    let ratios_differ = sf.map(Vec::len) != of.map(Vec::len) || sf.zip(of).is_some_and(|(a, b)| a.iter().zip(b).any(|(x, y)| (x.as_f64().unwrap_or(0.0) - y.as_f64().unwrap_or(0.0)).abs() > 1e-3));
+    if ratios_differ || differs("/transmission/differential_ratio") || differs("/transmission/retarder_steps") {
+        out.push(format!("transmission: stock {} ({} gears, diff {:.2}, retarder {}), ours {} ({} gears, diff {:.2}, retarder {})", stock["transmission"].as_str().unwrap_or("?"), sf.map_or(0, Vec::len), f(d, "/transmission/differential_ratio"), f(d, "/transmission/retarder_steps"), name(ours, "/transmission/name"), of.map_or(0, Vec::len), f(ours, "/transmission/differential_ratio"), f(ours, "/transmission/retarder_steps")));
     }
     let mode = stock.pointer("/cvars/g_trans").and_then(Value::as_str).unwrap_or("?");
     if !matches!(mode, "0" | "3") {
-        out.push(format!("transmission mode g_trans {mode} ({}): our sim has only an automatic gearbox, it is driven as automatic", mode_name(mode)));
+        out.push(format!("transmission mode g_trans {mode} ({}): our sim has only an automatic gearbox and is driven as automatic", mode_name(mode)));
     }
-    if stock["trailer_coupled"].as_bool() == Some(true) {
-        out.push("trailer: our side takes the trailer and cargo of the loaded save job (see its log line `trailer:`), checked after the run".into());
+    if let Some(n) = stock["events"].as_array().map(Vec::len).filter(|n| *n > 0) {
+        out.push(format!("{n} stock gear presses are not replayed (no manual gearbox in our sim)"));
     }
     out
 }

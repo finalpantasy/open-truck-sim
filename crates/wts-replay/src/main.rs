@@ -90,16 +90,15 @@ fn run(rec_path: &str, ots: Option<String>) -> Result<()> {
     let mut notes: Vec<String> = vec![];
     if let Some(h) = &hdr {
         println!("stock configuration: {} {} | chassis {} engine {} transmission {} | g_trans {} | trailer {}", h["brand"], h["model"], h["chassis"], h["engine"], h["transmission"], h["cvars"]["g_trans"], h["trailer"]);
-        let o = cfg::ours_config(h)?;
-        println!("our sim would load: chassis {} engine {} transmission {}", o["chassis"], o["engine"]["name"], o["transmission"]["name"]);
-        notes = cfg::mismatches(h, &o);
+        match cfg::ours_config(h) {
+            Ok(o) => {
+                println!("our sim would load: chassis {} engine {} transmission {}", o["chassis"], o["engine"]["name"], o["transmission"]["name"]);
+                notes = cfg::mismatches(h, &o);
+            }
+            Err(e) => notes.push(format!("our sim cannot load this truck's parts: {e:#}")),
+        }
         for n in &notes {
             println!("!! CONFIG MISMATCH !! {n}");
-        }
-        if !h["events"].as_array().is_none_or(Vec::is_empty) {
-            let m = format!("{} stock gear presses are not replayed (our sim has no manual gearbox)", h["events"].as_array().map_or(0, Vec::len));
-            println!("!! CONFIG MISMATCH !! {m}");
-            notes.push(m);
         }
     } else {
         println!("!! this recording has no configuration header: stock truck unknown !!");
@@ -114,7 +113,18 @@ fn run(rec_path: &str, ots: Option<String>) -> Result<()> {
         port: 48733,
         log: PathBuf::from(format!("{rec_path}.ours.log")),
     };
-    let frames = ours::replay(&cfg, &rec)?;
+    let frames = match ours::replay(&cfg, &rec) {
+        Ok(f) => f,
+        Err(e) => {
+            notes.push(format!("our sim did not drive: {e:#}"));
+            let sum = json!({ "rec": rec_path, "config": hdr, "notes": notes, "ours_failed": format!("{e:#}"), "rows": [] });
+            std::fs::write(format!("{rec_path}.summary.json"), serde_json::to_string_pretty(&sum)?)?;
+            for n in &notes {
+                println!("!! CONFIG MISMATCH !! {n}");
+            }
+            return Ok(());
+        }
+    };
     let mut rows = compare(&rec, &frames);
     std::fs::write(format!("{rec_path}.diff.csv"), csv(&rec, &frames))?;
     println!("stock {:.1} s, {} ticks; ours {} frames at 60 Hz; per-frame values in {rec_path}.diff.csv", rec.last().map_or(0.0, |s| s.t), rec.len(), frames.len());
@@ -191,12 +201,14 @@ fn matrix(dir: PathBuf, full: bool) -> Result<()> {
         let s = |k: &str| c[k].as_str().unwrap_or("?").to_string();
         let truck = format!("{} {}", c["brand"].as_str().unwrap_or("?"), c["model"].as_str().unwrap_or("?"));
         let trailer = c["trailer"]["cargo_kg"].as_f64().map_or("bobtail".to_string(), |k| format!("{k:.0} kg"));
+        let failed = v["ours_failed"].as_str().map(|e| format!("OUR SIM DID NOT DRIVE: {}", e.lines().next().unwrap_or("")));
         let ch: Vec<String> = v["rows"].as_array().map(|r| r.iter().map(|x| format!("{} {:.2}", x["channel"].as_str().unwrap_or(""), x["max_abs"].as_f64().unwrap_or(0.0))).collect()).unwrap_or_default();
-        let n = v["notes"].as_array().map_or(0, Vec::len);
-        println!("{:<14} {:<22} {:<16} {:<22} {:<5} {:<9} {:<4} {}", name, truck, s("engine"), s("transmission"), c["cvars"]["g_trans"].as_str().unwrap_or("?"), trailer, n, ch.join(", "));
+        let notes: Vec<String> = if c.is_null() { vec!["no configuration header".into()] } else { cfg::ours_config(c).map_or_else(|e| vec![format!("our sim cannot load this truck's parts: {e:#}")], |o| cfg::mismatches(c, &o)) };
+        let n = notes.len();
+        println!("{:<14} {:<22} {:<16} {:<22} {:<5} {:<9} {:<4} {}", name, truck, s("engine"), s("transmission"), c["cvars"]["g_trans"].as_str().unwrap_or("?"), trailer, n, failed.unwrap_or_else(|| ch.join(", ")));
         if full {
-            for note in v["notes"].as_array().into_iter().flatten() {
-                println!("    ! {}", note.as_str().unwrap_or(""));
+            for note in &notes {
+                println!("    ! {note}");
             }
             let t = std::fs::read_to_string(format!("{}.table.txt", v["rec"].as_str().unwrap_or("").to_string())).unwrap_or_default();
             println!("{}", t.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n"));
