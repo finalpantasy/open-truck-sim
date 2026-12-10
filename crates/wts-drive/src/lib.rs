@@ -20,6 +20,7 @@
 //! Tracy zone).
 
 pub mod collision;
+pub mod controls;
 pub mod data;
 pub mod state;
 mod trailer;
