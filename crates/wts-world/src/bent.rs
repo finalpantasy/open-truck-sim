@@ -166,7 +166,14 @@ impl BendParams {
     /// World position and normal of model vertex `v` (normal `n`) in copy `k`.
     #[inline]
     pub fn bend(&self, k: u32, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
-        let along = f64::from(((self.z_hi - v[2]) / self.div).clamp(0.0, 1.0));
+        self.place(&self.frame_at(k, v[2]), v, n)
+    }
+
+    /// The curve frame a vertex at model depth `z` in copy `k` sits in. It depends on `z` and
+    /// `k` only, so the vertices of one row of a piece share one (see [`BendCache`]).
+    #[inline]
+    pub fn frame_at(&self, k: u32, z: f32) -> BendFrame {
+        let along = f64::from(((self.z_hi - z) / self.div).clamp(0.0, 1.0));
         if self.kind == KIND_CURVE {
             let t0 = f64::from(k) / f64::from(self.copies);
             let t = (t0 + along * self.cover).min(1.0);
@@ -175,15 +182,82 @@ impl BendParams {
                 f64::from(self.start_off[1]) * (1.0 - t) + f64::from(self.end_off[1]) * t,
             ];
             let (p, right, up, fwd) = self.curve.frame(t);
-            let world = p + right * (f64::from(v[0] * self.scale) + off[0]) + up * (f64::from(v[1] * self.scale) + off[1]);
-            (world, right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]))
+            BendFrame { p, right, up, fwd, off }
         } else {
-            let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (1.0 - along, -(v[0] + self.offset), -n[0], -n[2]) } else { (along, v[0] + self.offset, n[0], n[2]) };
+            let along = if self.kind == KIND_TEMPLATE_LEFT { 1.0 - along } else { along };
             let t = (f64::from(k) + along) / f64::from(self.copies);
             let (p, right, up, fwd) = self.curve.frame_road(t);
-            let world = p + right * f64::from(x) + up * f64::from(v[1]);
-            (world, right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz))
+            BendFrame { p, right, up, fwd, off: [0.0; 2] }
         }
+    }
+
+    /// World position and normal of vertex `v` (normal `n`) in `frame` (from [`Self::frame_at`] for `v[2]`).
+    #[inline]
+    pub fn place(&self, f: &BendFrame, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
+        if self.kind == KIND_CURVE {
+            let world = f.p + f.right * (f64::from(v[0] * self.scale) + f.off[0]) + f.up * (f64::from(v[1] * self.scale) + f.off[1]);
+            (world, f.right * f64::from(n[0]) + f.up * f64::from(n[1]) - f.fwd * f64::from(n[2]))
+        } else {
+            let (x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (-(v[0] + self.offset), -n[0], -n[2]) } else { (v[0] + self.offset, n[0], n[2]) };
+            let world = f.p + f.right * f64::from(x) + f.up * f64::from(v[1]);
+            (world, f.right * f64::from(nx) + f.up * f64::from(n[1]) - f.fwd * f64::from(nz))
+        }
+    }
+}
+
+/// A curve frame: point, right, up and forward, and a curve model's sideways and up offset there.
+#[derive(Clone, Copy)]
+pub struct BendFrame {
+    p: DVec3,
+    right: DVec3,
+    up: DVec3,
+    fwd: DVec3,
+    off: [f64; 2],
+}
+
+/// Remembers the frames of one copy's rows: the vertices of a piece share a few model depths, and a
+/// frame (curve point, tangent, normalizations) costs more than the placing of a vertex. Direct
+/// mapped by the depth's bits; a hit is exact, so the result is the one `bend` gives.
+pub struct BendCache {
+    slots: Vec<Option<(u32, u32, BendFrame)>>,
+    generation: u32,
+}
+
+impl BendCache {
+    const SLOTS: usize = 256;
+
+    pub fn new() -> Self {
+        BendCache { slots: vec![None; Self::SLOTS], generation: 0 }
+    }
+
+    /// Forget everything: the next vertex belongs to another copy or another use.
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// `p.bend(k, v, n)`, reusing the frame of an earlier vertex at the same depth in this copy.
+    #[inline]
+    pub fn bend(&mut self, p: &BendParams, k: u32, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
+        let bits = v[2].to_bits();
+        let at = (bits.wrapping_mul(0x9E37_79B1) >> 24) as usize % Self::SLOTS;
+        if CACHE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            return p.bend(k, v, n);
+        }
+        let f = match self.slots[at] {
+            Some((g, b, f)) if g == self.generation && b == bits => f,
+            _ => {
+                let f = p.frame_at(k, v[2]);
+                self.slots[at] = Some((self.generation, bits, f));
+                f
+            }
+        };
+        p.place(&f, v, n)
+    }
+}
+
+impl Default for BendCache {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -499,6 +573,7 @@ impl BentMesh {
     pub fn measure(&self, pieces: &[Arc<SourcePiece>]) -> Vec<[f32; 4]> {
         let anchor = DVec3::from(self.anchor);
         let mut out = Vec::with_capacity(self.submeshes.len());
+        let mut cache = BendCache::new();
         let mut pos: Vec<Vec3> = Vec::new();
         let mut first = 0usize;
         for &count in &self.submeshes {
@@ -507,7 +582,8 @@ impl BentMesh {
             pos.clear();
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
-                pos.extend((0..piece.pos.len()).map(|i| (p.bend(s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
+                cache.clear();
+                pos.extend((0..piece.pos.len()).map(|i| (cache.bend(p, s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
             }
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for v in &pos {
@@ -545,6 +621,7 @@ impl BentMesh {
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
+        let mut cache = BendCache::new();
         let mut bases: Vec<u32> = Vec::new();
         let mut first = 0usize;
         for (si, &count) in self.submeshes.iter().enumerate() {
@@ -595,8 +672,9 @@ impl BentMesh {
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
                 bases.push((out.vertices.len() - vertex_base) as u32);
+                cache.clear();
                 out.vertices.extend((0..piece.pos.len()).map(|i| {
-                    let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
+                    let (world, n) = cache.bend(p, s.k, piece.pos[i], piece.nrm[i]);
                     Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
                 }));
                 if indexed {
@@ -907,4 +985,12 @@ mod tests {
         assert!((w - DVec3::new(96.0, 5.0, -2.0)).length() < 1e-9, "{w:?}");
         assert!((n - DVec3::Y).length() < 1e-9);
     }
+}
+
+static CACHE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook: with `false`, every vertex computes its own frame (the way `bend` always did), so a test can
+/// compare the bytes of an expansion with and without [`BendCache`].
+pub fn set_frame_cache(on: bool) {
+    CACHE_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }
