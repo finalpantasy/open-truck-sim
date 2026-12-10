@@ -127,7 +127,7 @@ pub const CVARS: &[Cvar] = &[
     ("g_tire_smoke", Ty::Int, "0", File::Home, false),
     ("g_pedestrian", Ty::Int, "1", File::Home, false),
     ("s_master_volume", Ty::Float, "0.75", File::Local, true),
-    ("s_master_mute", Ty::Float, "0.75", File::Local, true),
+    ("s_master_mute", Ty::Int, "0", File::Local, true),
     ("s_output_driver", Ty::Text, "", File::Home, true),
     ("s_ui_music_volume", Ty::Float, "0.5", File::Local, true),
     ("s_intro_music_volume", Ty::Float, "0.5", File::Local, false),
