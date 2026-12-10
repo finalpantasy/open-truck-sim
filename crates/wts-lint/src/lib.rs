@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+pub mod rustfmt_check;
 pub mod spec;
 
 /// One broken rule at one line (1-based; 0 for the whole file).
