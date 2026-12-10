@@ -125,6 +125,22 @@ impl ViewParams {
     }
 }
 
+/// Item view range (world-items-complete.md V2.3): the pop distance of an item with view byte `b`, metres from the
+/// camera to the item's bounds in the ground plane: `1.1 x (10 x b) + 0.125`.
+pub fn item_view_range_m(view_byte: u8) -> f32 {
+    1.1 * (10.0 * view_byte as f32) + 0.125
+}
+
+/// V2.4, the x and z axes of the range shape: false when the item's ground-plane bounds (`min`/`max` as `[x, z]`,
+/// world metres) lie wholly outside the square of half-width [`item_view_range_m`] around the camera `cam` (`[x, z]`).
+/// Height is ignored (the shape spans +-10,000 m vertically). The two diagonal axes of the octagon are not applied
+/// yet: the units of the stored diagonal bounds are an open question (reader-questions.md, 2026-12-09), so this test
+/// keeps a few more items than the game near the octagon corners and never drops one the game keeps.
+pub fn item_in_view_range(cam: [f32; 2], min: [f32; 2], max: [f32; 2], view_byte: u8) -> bool {
+    let r = item_view_range_m(view_byte);
+    (0..2).all(|a| min[a] <= cam[a] + r && max[a] >= cam[a] - r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +156,25 @@ mod tests {
         }
         assert_eq!(ViewDistance::from_step(9), ViewDistance::Ultra);
         assert_eq!(ViewDistance::default().step(), 2);
+    }
+
+    // world-items-complete.md V2.3 and its table rows: byte 40 -> 440.125 m, byte 12 -> 132.125 m.
+    #[test]
+    fn item_range_matches_the_spec_rows() {
+        assert!((item_view_range_m(40) - 440.125).abs() < 1e-3);
+        assert!((item_view_range_m(12) - 132.125).abs() < 1e-3);
+        assert!((item_view_range_m(90) - 990.125).abs() < 1e-3);
+    }
+
+    // V2.4: measured to the bounds, not the origin; height ignored.
+    #[test]
+    fn item_range_is_measured_to_the_bounds() {
+        let (min, max) = ([1000.0, 0.0], [1100.0, 50.0]);
+        assert!(item_in_view_range([1000.0 - 440.0, 10.0], min, max, 40));
+        assert!(!item_in_view_range([1000.0 - 440.2, 10.0], min, max, 40));
+        assert!(item_in_view_range([1100.0 + 440.0, 10.0], min, max, 40));
+        assert!(!item_in_view_range([1100.0 + 440.2, 10.0], min, max, 40));
+        assert!(item_in_view_range([1050.0, 25.0], min, max, 40));
+        assert!(!item_in_view_range([1050.0, -441.0], min, max, 40));
     }
 }

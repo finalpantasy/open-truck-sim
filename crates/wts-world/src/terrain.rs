@@ -191,11 +191,11 @@ impl QuadWord {
         (self.0 >> 4 & 0xf) as usize
     }
 
-    /// Which corners (V0..V3) take material B. Per-corner mode on: each flagged corner;
-    /// off: any flag set gives all four corners B.
-    pub fn takes_b(self, per_corner: bool) -> [bool; 4] {
-        let flags = [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0);
-        if per_corner { flags } else { [flags.iter().any(|&f| f); 4] }
+    /// Which corners (V0..V3) take material B: each corner reads its own flag in every item kind (terrain-complete.md 6.3,
+    /// rule 20: the emit pass writes alpha 255 when the flag is set, 0 when clear; no mode switch). `_per_corner` stays for
+    /// the callers and is ignored: the old "mode off: any flag gives all four B" reading (format-unknowns A.1 (a)) is overruled.
+    pub fn takes_b(self, _per_corner: bool) -> [bool; 4] {
+        [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0)
     }
 
     /// Colour index (into the grid's colour list) of corners V0..V3.
@@ -667,7 +667,7 @@ mod tests {
         let q = QuadWord(0x1654_3621);
         assert_eq!((q.a(), q.b()), (1, 2));
         assert_eq!(q.takes_b(true), [true, false, false, true]);
-        assert_eq!(q.takes_b(false), [true; 4]);
+        assert_eq!(q.takes_b(false), [true, false, false, true]);
         assert_eq!(QuadWord(0x21).takes_b(false), [false; 4]);
         assert_eq!(q.colors(), [3, 5, 4, 6]);
         // V1 is one row on, V2 one column on.
@@ -689,9 +689,12 @@ mod tests {
         // Each corner takes its own palette nibble (terrain-complete.md 6.3): only V1 (nibble 1) is pink, the others white.
         assert!(col[0][..3] == [128, 128, 128] && col[2][..3] == [128, 128, 128] && col[3][..3] == [128, 128, 128], "{col:?}");
         assert!(col[1][0] > col[1][1] && col[1][1] == col[1][2] && col[1][1] < 128, "{col:?}");
-        // Mode off: one flag gives all four corners B, so the cell is plain B.
+        // Mode off reads the same flags: bit 9 is V0 only, so the cell is the pair with alpha 255 at V0 (terrain-complete.md 6.3).
         let (key, col) = cell_paint(0x210, false, &mats, &pal);
-        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/a.mat+/m/b.mat", [255, 0, 0, 0]));
+        // Palette tint example (6.3): 0x00cacaec -> red 0.8388, green and blue 0.5906 at half scale: 107 and 76.
+        let (_, tint) = cell_paint(0x1000, true, &mats, &pal);
+        assert_eq!(tint[0][..3], [107, 76, 76]);
         // No flags, or A = B: plain A.
         assert_eq!(cell_paint(0x10, true, &mats, &pal).0, "/m/a.mat");
         assert_eq!(cell_paint(0xf00, true, &mats, &pal).0, "/m/a.mat");
