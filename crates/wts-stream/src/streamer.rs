@@ -245,6 +245,14 @@ impl Streamer {
         }
     }
 
+    /// Sets both radii (the career Loading cover widens them to the pre-stream square, firstjob-complete R29a).
+    /// Needs `unload > load`; the sectors beyond the new unload radius leave on the next update.
+    pub fn set_radii(&mut self, load: f64, unload: f64) {
+        assert!(load > 0.0 && unload > load, "unload_radius must be larger than load_radius");
+        self.cfg.load_radius = load;
+        self.cfg.unload_radius = unload;
+    }
+
     pub fn config(&self) -> &StreamConfig {
         &self.cfg
     }
