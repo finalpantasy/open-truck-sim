@@ -169,7 +169,7 @@ pub fn cook_mesh_ex(pieces: &[MeshInput<'_>], extras: &[PieceExtra<'_>]) -> Cook
     let mut out = CookedMesh { min: [f32::MAX; 3], max: [f32::MIN; 3], ..Default::default() };
     let any_extra = extras.iter().any(|e| !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty());
     for (pi, piece) in pieces.iter().enumerate() {
-        if any_extra && piece.positions.len() > 0 && piece.indices.len() >= 3 {
+        if any_extra && !piece.positions.is_empty() && piece.indices.len() >= 3 {
             let e = extras.get(pi).copied().unwrap_or_default();
             out.extras.extend((0..piece.positions.len()).map(|i| {
                 let uv0 = piece.uvs.get(i).copied().unwrap_or([0.0; 2]);

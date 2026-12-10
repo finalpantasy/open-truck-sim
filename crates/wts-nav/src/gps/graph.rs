@@ -734,7 +734,7 @@ mod tests {
         raw.roads.push(rroad(8, 2, 3, 0, 50.0));
         raw.nodes[2].back = 8;
         let g = build_from(&raw, &one_way_defs());
-        assert_eq!(g.company.items[0].points[1].pass, true);
+        assert!(g.company.items[0].points[1].pass);
         let n2 = g.find_node(2, u16::MAX).unwrap();
         let q = g.company.query(super::super::company::p32([49.0, 0.0, 0.0])).unwrap();
         assert_eq!(q.node, n2);
@@ -799,7 +799,7 @@ mod tests {
         assert!(!it.skip);
         assert_eq!(it.points.iter().map(|p| p.own).collect::<Vec<_>>(), vec![true, false]);
         // Record 1 (node 2) fails by itself and the road 3 -> 2 has no lane leaving node 2 (its point 1): node 2 fails.
-        assert_eq!(it.points[1].pass, false);
+        assert!(!it.points[1].pass);
         // The prefab point position is the placed control node: node 0 at the origin, node 1 10 m along -z.
         assert_eq!(it.points[1].pos, [0.0, 0.0, -10.0]);
     }
@@ -897,7 +897,7 @@ pub struct ItemVariants {
 /// The lanes of one side of a road with template variants (spec 14.6): token and name by the side's rule,
 /// variants searched last to first for the token with an empty or matching name list; a hit that lists no
 /// lanes for the side, and no hit, keep the look's own lanes.
-pub fn side_lanes<'a>(look: &'a load::LookLanes, item: ItemVariants, right: bool) -> &'a Vec<String> {
+pub fn side_lanes(look: &load::LookLanes, item: ItemVariants, right: bool) -> &Vec<String> {
     let (token, name) = if right {
         (item.rvar, if look.template_right { Some(item.rtv) } else { None })
     } else if look.template_left {

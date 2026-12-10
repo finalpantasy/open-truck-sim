@@ -280,13 +280,13 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for (index, mat) in m.desc.materials.get(look).into_iter().flatten().enumerate() {
                 // Mean vertex colour of the pieces that use it (128 is neutral in the game's files).
                 let (mut sum, mut n) = ([0u64; 4], 0u64);
-                for c in m.pieces.iter().filter(|p| p.material as usize == index).flat_map(|p| &p.colors) {
+                for c in m.pieces.iter().filter(|p| p.material == index).flat_map(|p| &p.colors) {
                     (0..4).for_each(|k| sum[k] += c[k] as u64);
                     n += 1;
                 }
                 let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
                 // UV sets of the pieces with this material: the mask and the span of each set.
-                for p in m.pieces.iter().filter(|p| p.material as usize == index) {
+                for p in m.pieces.iter().filter(|p| p.material == index) {
                     let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
                     println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
                 }
@@ -300,7 +300,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for l in wts_formats::locator::load(&vfs, pmd)? {
                 println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
             }
-            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).map_err(anyhow::Error::from).and_then(|b| wts_formats::locator::hookups(&b)) {
+            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).and_then(|b| wts_formats::locator::hookups(&b)) {
                 names.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|n| (i, n))).for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
             }
         }
@@ -323,7 +323,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 (F::Rgb9e5, _) => (67, false),
             };
             let top = t.mips.first().context("no levels")?;
-            let mut h = vec![0u32; 31];
+            let mut h = [0u32; 31];
             (h[0], h[1], h[2], h[3], h[6]) = (124, 0x1007 | if block { 0x80000 } else { 0x8 }, t.height, t.width, 1);
             h[4] = if block { top.len() as u32 } else { t.width * 4 };
             (h[18], h[19], h[20], h[26]) = (32, 4, u32::from_le_bytes(*b"DX10"), 0x1000);

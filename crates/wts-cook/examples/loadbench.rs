@@ -85,12 +85,11 @@ fn classes(cache: &Path) -> Result<()> {
         r.0 += 1;
         r.1 += u64::from(e.raw_len);
         r.2 += u64::from(e.stored_len);
-        if e.kind == KIND_TEXTURE && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc) {
-            if let Some(v) = store.blob(e, &mut dec).ok().and_then(TextureView::new) {
+        if e.kind == KIND_TEXTURE && !Format::from_code(u32::from(e.aux[0] & 15)).is_some_and(Format::is_bc)
+            && let Some(v) = store.blob(e, &mut dec).ok().and_then(TextureView::new) {
                 let full = 32 - v.header.width.max(v.header.height).leading_zeros();
                 plain.push(format!("  {:>5} x {:<5} mips {:>2} of {:>2}  {}", v.header.width, v.header.height, v.header.mip_count, full, store.path(e)));
             }
-        }
     }
     println!("| Class | Blobs | Ready bytes (GiB) | On disk (GiB) | Ratio |");
     println!("|---|---|---|---|---|");

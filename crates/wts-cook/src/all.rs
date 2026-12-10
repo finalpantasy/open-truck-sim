@@ -438,11 +438,10 @@ impl<'a> Cooker<'a> {
                 }
                 return Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.mesh_level)?));
             }
-            if kind == KIND_TEXTURE && self.opts.tex_shuffle {
-                if let Some(stream) = crate::codec::tex_shuffle(&raw) {
+            if kind == KIND_TEXTURE && self.opts.tex_shuffle
+                && let Some(stream) = crate::codec::tex_shuffle(&raw) {
                     return Ok((raw.len(), store::CODEC_TEX, zstd::bulk::compress(&stream, self.opts.level)?));
                 }
-            }
             Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.level)?))
         });
         let (raw_len, codec, bytes) = match packed {
@@ -599,7 +598,7 @@ impl<'a> Cooker<'a> {
             None => None,
         };
         let key = key_of(KIND_MESH, crate::billboard::REV, &[name.as_bytes(), &pmd, &pmg, clip.as_deref().unwrap_or(&[]), &if clip.is_some() { crate::posed::REV.to_le_bytes().to_vec() } else { Vec::new() }]);
-        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
+        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
     }
 
     /// One material. Also returns the textures it uses.

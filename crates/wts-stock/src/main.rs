@@ -454,11 +454,10 @@ impl Game {
         let mut s = Settle::new(need);
         let end = Instant::now() + Duration::from_secs(max_s);
         while Instant::now() < end {
-            if let Some((p, v)) = self.in_world() {
-                if s.push(p, v, Instant::now()) {
+            if let Some((p, v)) = self.in_world()
+                && s.push(p, v, Instant::now()) {
                     return Ok(p);
                 }
-            }
             std::thread::sleep(Duration::from_millis(500));
         }
         bail!("the truck did not settle within {max_s} s")
@@ -701,11 +700,10 @@ fn copy_profile(profile: &Path, dest_root: &Path, slots: &[String], manifest_all
         copy_dir(&profile.join("save").join(s), &dest.join("save").join(s))?;
     }
     let mut m = read_manifest(profile);
-    if !manifest_all {
-        if let Some(o) = m["slots"].as_object_mut() {
+    if !manifest_all
+        && let Some(o) = m["slots"].as_object_mut() {
             o.retain(|k, _| slots.contains(k));
         }
-    }
     write_manifest(&dest, &m)?;
     Ok(dest)
 }

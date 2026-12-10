@@ -266,7 +266,7 @@ mod tests {
         // Modesto (9.3c pass 13): the f32-placed exit lands on step -27,950,778 = stock's P; the f64 exit on -27,950,777.
         assert_eq!(grid(-109_182.725_39), -27_950_778);
         assert_eq!(grid(-109_182.721_48), -27_950_777);
-        assert_eq!(p32([-109_182.725_39, 7.003_9, -3_093.800_8]), [-109_182.726_562_5, 7.003_906_25, -3_093.800_781_25]);
+        assert_eq!(p32([-109_182.725_39, 7.003_9, -3_093.800_8]), [-109_182.73, 7.003_906_3, -3_093.800_8]);
         // Half a step rounds away from zero on both sides.
         assert_eq!(grid(1.0 / 512.0), 1);
         assert_eq!(grid(-1.0 / 512.0), -1);

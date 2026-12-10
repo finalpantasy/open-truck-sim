@@ -28,7 +28,7 @@ fn row(vfs: &Vfs, map: &str, file: &str) -> Option<Row> {
             ItemData::Road(road) => {
                 let (Some(a), Some(b)) = (pos.get(&road.node0_uid), pos.get(&road.node1_uid)) else { continue };
                 let run = (b[0] - a[0]).hypot(b[2] - a[2]);
-                if run < 1.0 || run > SECTOR {
+                if !(1.0..=SECTOR).contains(&run) {
                     continue;
                 }
                 r.road_m += run;
@@ -78,11 +78,10 @@ pub fn where_rule(vfs: &Vfs, map: &str, x: i32, z: i32) -> Result<()> {
         Sector::parse(&vfs.read(&format!("map/{map}/sec{x:+05}{z:+05}.{ext}")).ok()?).ok()
     };
     let inside = |p: [f64; 2]| (p[0] / SECTOR).floor() as i32 == x && (p[1] / SECTOR).floor() as i32 == z;
-    if let Ok(b) = vfs.read(&format!("map/{map}/sec{x:+05}{z:+05}.desc")) {
-        if let Ok(d) = rw_scsmap::files::Desc::parse(&b) {
+    if let Ok(b) = vfs.read(&format!("map/{map}/sec{x:+05}{z:+05}.desc"))
+        && let Ok(d) = rw_scsmap::files::Desc::parse(&b) {
             println!("desc: {d:?}");
         }
-    }
     for ext in ["base", "aux", "snd"] {
         let Some(s) = read(x, z, ext) else { continue };
         let pos: HashMap<u64, [f64; 2]> = s.nodes.iter().map(|n| (n.uid, [n.position[0].to_f64(), n.position[2].to_f64()])).collect();
