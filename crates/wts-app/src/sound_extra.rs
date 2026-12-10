@@ -25,6 +25,8 @@ pub struct Engine {
     pub peak: f32,
     /// `resistance_torque`, N m at 2000 rev/min.
     pub resistance: f32,
+    /// Engine definition `rpm_limit`: the wobble value and the turbo rule's reference rpm (`sound-rules` 1.3).
+    pub rpm_limit: f32,
 }
 
 /// The extra fields: normalized torque `x` and the zero-torque level `A` (`[inferred]` scale: 0 at the engine's own
@@ -42,10 +44,24 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
         hazard_switch: lights.hazard,
         wiper_mode,
         retarder_level: level,
+        rpm_limit: engine.rpm_limit, // sound-rules 1.3: the def value, not the 2500 default
         lights_stage: if !lights_on { 0 } else if crate::truck_lights::low_beam() > 0.0 { 2 } else { 1 },
         high_beam: lights.high_beam,
         flash_to_pass: false, // no flash-to-pass key in `ots play` yet
         listener: LISTENER.get(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_def_rpm_limit_reaches_the_sound_state() {
+        // sound-rules 1.3: wobble value and turbo reference are the def's rpm_limit, not the 2500 default.
+        let frame = crate::truck_lights::Frame { signal: wts_audio::truck_sound::TurnSignal::Off, stalk: wts_audio::truck_sound::TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false };
+        let s = state(Engine { peak: 2000.0, resistance: 100.0, rpm_limit: 2100.0 }, 1000.0, 0.0, &frame, false, 0);
+        assert_eq!(s.rpm_limit, 2100.0);
     }
 }

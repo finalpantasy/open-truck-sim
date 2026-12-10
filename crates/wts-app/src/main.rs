@@ -54,13 +54,16 @@ mod compare;
 mod brakes;
 mod cameras;
 mod controls;
+mod assists;
 mod cruise;
 mod sound_extra;
+mod lamp_hook; // brake and reverse lamp inputs (lamp-wiring 3)
 mod truck_lights;
 mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod daynight;
 mod diag; // session log and panic report (docs/diagnostics.md)
 mod fly;
+mod gfx_rules; // specs/graphics-effects.md CPU rules
 mod gputimes;
 mod hud;
 mod career_hook; // new career after the first delivery: results, Company Branding, garage intro
@@ -96,9 +99,13 @@ mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
 mod ui;
+mod pure_mode; // -pure: no mods (specs/mod-loading.md 2.5)
 mod logo;
 mod weather;
+mod cab_toys; // cab toys (specs/cab-toys.md), gated by g_toy_physics
 mod worldmap;
+mod beacon_rules; // beacons (specs/beacons.md), not wired in
+mod wheel_particle_rules; // tire smoke and spray (specs/wheel-particles.md), not wired in
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 

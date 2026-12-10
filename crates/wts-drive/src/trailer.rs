@@ -18,6 +18,8 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use crate::collision::CollisionView;
 use crate::data::{AxleSpec, PhysicsSii, SuspensionClass, TrailerSpec};
 use crate::state::{MAX_WHEELS, TrailerState};
+use crate::accessory_fields;
+use crate::mass;
 use crate::wheels::{self, Forces, G, H, Pose, Wheel, WheelConsts, WheelInput, spring_curve};
 
 /// Share of the pivot's position error taken out per sub-step (ours).
@@ -156,6 +158,9 @@ pub(crate) struct Trailer {
     pub mass: f32,
     /// Centre of mass, trailer model frame (8.4).
     pub com: Vec3,
+    /// Truck and trailer bodies collide (`item-collision-and-curves` 1.3): on exactly when the articulation angle is over the limit.
+    /// Nothing reads it yet: the bodies do not collide with each other here.
+    pub bodies_collide: bool,
     inv_inertia: Vec3,
     wheel: WheelConsts,
     /// Trailer origin in the truck's physics frame.
@@ -209,11 +214,10 @@ impl Trailer {
         let mass = spec.mass_kg + cargo_kg;
 
         // Centre of mass, 8.4.
+        // `mass-and-centre` 11.6 (11.3 and 11.5 of the trailer): through `mass::trailer_com`.
         let (lo, hi) = spec.cog_cargo_mass;
-        let k = if hi > lo { ((cargo_kg - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
-        let (o0, o1) = (Vec3::from(spec.cog_cargo_offset.0), Vec3::from(spec.cog_cargo_offset.1));
-        let o = o0 + (o1 - o0) * k;
-        let com = Vec3::new(o.x, (o.y + spec.cog_height - setup.stability).max(0.05), o.z);
+        let o = mass::trailer_com(cargo_kg, lo, hi, spec.cog_cargo_offset.0, spec.cog_cargo_offset.1, spec.cog_height, setup.stability);
+        let com = Vec3::new(o[0], o[1], o[2]);
 
         // Inertia, 6.7: the truck's box with a = |y_cg - H|. The spec did not
         // read the length and assumes 1.5 times the axle span (`[inferred]`,
@@ -299,6 +303,7 @@ impl Trailer {
             spec,
             mass,
             com,
+            bodies_collide: false,
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
             wheel: WheelConsts { sway: 0.0, rebound, high_speed, ..setup.wheel },
             pos: pivot - rot * kingpin,
@@ -415,6 +420,14 @@ impl Trailer {
     /// How far each axle is raised, 0 to 1.
     pub fn lift(&self) -> [f32; MAX_WHEELS / 2] {
         self.lift
+    }
+
+    /// One frame of the switch (`item-collision-and-curves` 1.3, `accessory_fields::articulation_switch`). The limit is the
+    /// `master_collision_angle` default (90 degrees): `TrailerSpec` does not carry the file's value yet (spec gap, data.rs).
+    pub(crate) fn update_articulation(&mut self, truck_rot: Quat) {
+        let q = truck_rot.inverse() * self.rot;
+        let limit = accessory_fields::master_collision_angle(-1.0);
+        self.bodies_collide = accessory_fields::articulation_switch(self.bodies_collide, q.w, q.length(), limit).0;
     }
 
     pub fn body(&self) -> Body {

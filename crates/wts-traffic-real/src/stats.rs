@@ -106,6 +106,32 @@ pub struct Recorder {
     pub ttc_lt15: u64,
     pub decel_gt3: u64,
     pub car_over_limit: u64,
+    /// Diagnostic (unweighted, per step): speed / desired speed of free-flowing cars, and how many of those
+    /// steps had a desired speed above the limit. Shows how far an IDM driver sits below its own v0.
+    pub free_v_over_v0: Samples,
+    pub free_car_steps: u64,
+    pub free_car_v0_over_limit: u64,
+    /// xorshift state for the speed-weighted acceptance in `sample`.
+    rng_state: u64,
+}
+
+/// Speed above which a free-flowing sample is always kept (m/s, above any freeway speed in the model).
+const POINT_SAMPLE_VREF: f32 = 45.0;
+
+impl Recorder {
+    /// Spot-speed sampling. NHTSA's Speeds Survey counts each vehicle once as it passes a point (a flow
+    /// sample); sampling all vehicles at an instant (a density sample) over-counts slow ones by 1/v. Keeping a
+    /// step-sample with probability v / POINT_SAMPLE_VREF turns the density sample into the flow sample
+    /// (Treiber and Kesting 2013, Traffic Flow Dynamics, sec. 2.1: time mean vs space mean speed).
+    fn keep_spot_sample(&mut self, v: f32) -> bool {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        let u = (x >> 40) as f32 / (1u64 << 24) as f32;
+        u < v / POINT_SAMPLE_VREF
+    }
 }
 
 impl Recorder {
@@ -135,6 +161,10 @@ impl Recorder {
             ttc_lt15: 0,
             decel_gt3: 0,
             car_over_limit: 0,
+            free_v_over_v0: s(),
+            free_car_steps: 0,
+            free_car_v0_over_limit: 0,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
         }
     }
 
@@ -191,13 +221,22 @@ impl Recorder {
                 }
             }
             if free {
-                self.free_speed[cls].push(v);
                 let limit = w.road.lane(f.lane[i]).speed_limit;
-                if limit > 0.0 {
-                    let r = v / limit;
-                    self.speed_ratio.push(r);
-                    if cls == 0 && r > 1.0 {
-                        self.car_over_limit += 1;
+                if cls == 0 && limit > 0.0 {
+                    let d = &f.driver[i];
+                    let v0 = (d.v0_factor * limit).min(d.governed);
+                    self.free_v_over_v0.push(v / v0);
+                    self.free_car_steps += 1;
+                    self.free_car_v0_over_limit += (v0 > limit) as u64;
+                }
+                if self.keep_spot_sample(v) {
+                    self.free_speed[cls].push(v);
+                    if limit > 0.0 {
+                        let r = v / limit;
+                        self.speed_ratio.push(r);
+                        if cls == 0 && r > 1.0 {
+                            self.car_over_limit += 1;
+                        }
                     }
                 }
             }
@@ -315,6 +354,8 @@ pub fn speed_metrics(r: &mut Recorder, limit_mph: f32) -> Vec<Metric> {
         m("car free speed 85th percentile", p85, "mph", Target::Info, "NHTSA Speeds Survey III: 78 mph on 65-75 mph freeways"),
         m("car free speed 85th percentile / limit", p85 / limit_mph, "", Target::Range(1.04, 1.20), "NHTSA Speeds Survey III (78 / 75 to 78 / 65)"),
         m("share of free-flowing cars over the limit", over, "", Target::Range(0.6, 0.8), "NHTSA Speeds Survey III (about 70 %)"),
+        m("diagnostic: free-car share with desired speed over limit", r.free_car_v0_over_limit as f32 / (r.free_car_steps as f32).max(1.0), "", Target::Info, "driver table v0_factor"),
+        m("diagnostic: free-car mean speed / desired speed", r.free_v_over_v0.mean(), "", Target::Info, "IDM+ approach to v0"),
         m("truck free speed mean", mph(r.free_speed[1].mean()), "mph", Target::Info, "reported only"),
     ]
 }
@@ -458,6 +499,7 @@ mod tests {
             }
         }
         r.free_speed[1].push(62.0 * MPH);
+        r.free_v_over_v0.push(0.97);
         let ms = speed_metrics(&mut r, limit);
         assert!(ms.iter().all(|x| x.pass()), "{ms:?}");
         let tr = ms.iter().find(|x| x.name == "truck free speed mean").unwrap();
