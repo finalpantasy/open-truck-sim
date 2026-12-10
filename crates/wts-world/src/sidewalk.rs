@@ -143,6 +143,7 @@ fn load_models(vfs: &Vfs, jobs: &Jobs, paths: HashSet<String>) -> HashMap<String
 fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<String, wts_formats::sii::Unit>, map: &Loaded, area: Region, out: &mut Ground) {
     wts_trace::zone!("world road edges");
     let mut roads = Vec::new();
+    let roads_by_uid: HashMap<u64, [Token; 4]> = map.items.iter().filter_map(|i| if let ItemData::Road(r) = &i.data { Some((i.header.uid, [r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left])) } else { None }).collect();
     for item in &map.items {
         let ItemData::Road(r) = &item.data else { continue };
         let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
@@ -164,10 +165,12 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             Some(DataPayload::Road(d)) => [crate::build::inner_ground(defs, &d.right.terrain), crate::build::inner_ground(defs, &d.left.terrain)],
             _ => [None, None],
         };
-        roads.push((r, a, b, look, tokens, ground, item.header.uid, over));
+        // R4.8a: per slot w0 = this item's edge def width, w1 = the same slot of the next road item (node 1 forward link).
+        let widths = edge_widths(edge_defs, &roads_by_uid, b.forward_item_uid, item.header.uid, tokens);
+        roads.push((r, a, b, look, tokens, ground, item.header.uid, over, widths));
     }
     let mut paths = HashSet::new();
-    for (_, _, _, look, tokens, _, _, over) in &roads {
+    for (_, _, _, look, tokens, _, _, over, _) in &roads {
         paths.extend(look.get("template_right").into_iter().chain(look.get("template_left")).map(str::to_string));
         for t in tokens.iter().copied().chain(over.iter().flatten().map(|o| o.2)) {
             if let Some(m) = edge_defs.get(&t.to_string()).and_then(|u| u.get("model")) {
@@ -177,7 +180,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     }
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
-    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over)| {
+    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over, widths)| {
         let is = |m: &str| crate::build::is_stand_in(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         built.item = *uid; // 15.1: a road edge is the road item's ground
@@ -189,32 +192,32 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         // The last field names the edge-override list that replaces this part (R5.6): the right list the right
         // template's outer edge; the left list the left template's outer edge, or with no left template the right
         // template's inner edge.
-        let mut places: Vec<(Token, Side, f32, Option<usize>)> = Vec::new();
+        let mut places: Vec<(Token, Side, f32, Option<usize>, (f64, f64))> = Vec::new();
         let has_left = get(look.get("template_left")).and_then(|t| x_range(vfs, t, r.left_template_look.0, r.left_template_variant.0, offset));
         if let Some((lo, hi)) = get(look.get("template_right")).and_then(|t| x_range(vfs, t, r.right_template_look.0, r.right_template_variant.0, offset)) {
-            places.push((tokens[0], Side::Right, hi, Some(0)));
-            places.push((tokens[1], Side::Left, -lo, if has_left.is_none() { Some(1) } else { None }));
+            places.push((tokens[0], Side::Right, hi, Some(0), widths[0]));
+            places.push((tokens[1], Side::Left, -lo, if has_left.is_none() { Some(1) } else { None }, widths[1]));
         }
         // The left template is laid turned half round: its +x is the world's -x.
         if let Some((lo, hi)) = has_left {
-            places.push((tokens[2], Side::Left, hi, Some(1)));
-            places.push((tokens[3], Side::Right, -lo, None));
+            places.push((tokens[2], Side::Left, hi, Some(1), widths[2]));
+            places.push((tokens[3], Side::Right, -lo, None, widths[3]));
         }
         // Edges copy with the template (R4.4: one placer, N copies of the template's unit).
         let unit = COPY_LENGTH * look.get("template_repeat").and_then(|s| s.trim().parse::<f32>().ok()).filter(|r| *r >= 1.0).unwrap_or(1.0);
         let copies = crate::build::copy_count(length, unit) as u32;
-        let mut passes: Vec<(Token, Side, f32, crate::build::Pass, Option<Token>)> = Vec::new();
-        for (t, side, at, list) in places {
+        let mut passes: Vec<(Token, Side, f32, crate::build::Pass, Option<Token>, (f64, f64))> = Vec::new();
+        for (t, side, at, list, w) in places {
             let entries: Vec<(i16, u16)> = list.map_or_else(Vec::new, |l| over[l].iter().map(|o| (o.0, o.1)).collect());
             for (pass, which) in crate::build::edge_passes(&entries, copies) {
                 match (which, list) {
-                    (None, _) => passes.push((t, side, at, pass, None)),
-                    (Some(i), Some(l)) => passes.push((over[l][i].2, side, at, pass, Some(over[l][i].3))),
+                    (None, _) => passes.push((t, side, at, pass, None, w)),
+                    (Some(i), Some(l)) => passes.push((over[l][i].2, side, at, pass, Some(over[l][i].3), (0.0, 0.0))), // ROAD-R48b: override copies get no morph yet
                     _ => {}
                 }
             }
         }
-        for (t, side, at, pass, entry_look) in passes {
+        for (t, side, at, pass, entry_look, w) in passes {
             if t.0 == 0 {
                 continue;
             }
@@ -236,7 +239,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             let own = u.get("look").map(token).or(entry_look.filter(|l| l.0 != 0).map(|l| l.0));
             let look = own.unwrap_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 });
             let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-            crate::build::bend_template_sel(a, b, length, m, look, variant.map_or(0, token), &[], side, at, stand_in, unit, pass.as_sel(), &mut built);
+            bend_edge(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, unit, pass.as_sel(), w, &mut built);
             count += 1;
         }
         (built, count, missing)
@@ -246,6 +249,67 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         out.missing.extend(missing);
         if !b.batches.is_empty() {
             out.builds.push(b);
+        }
+    }
+}
+
+/// R4.8a items 1-3 (roads-complete.md): the four edge slots' (w0, w1), in the order of the item's edge tokens
+/// (right_edge_right, right_edge_left, left_edge_right, left_edge_left). w0 = the `width` of this item's own
+/// `road_edge` def in the slot, w1 = the `width` of the def in the same slot of the road item linked forward at this
+/// item's end node. No such item or no def there: w1 = 0 and no morph. ROAD-R48b (open): the item runtime "skip"
+/// flag (bit 25) has no source yet and is taken as clear; the second gate flag of item 5 is not applied.
+fn edge_widths(edge_defs: &BTreeMap<String, wts_formats::sii::Unit>, roads: &HashMap<u64, [Token; 4]>, forward: u64, uid: u64, tokens: [Token; 4]) -> [(f64, f64); 4] {
+    let width = |t: Token| {
+        if t.0 == 0 {
+            return 0.0;
+        }
+        edge_defs.get(&t.to_string()).and_then(|u| u.get("width")).and_then(|w| w.trim().parse::<f64>().ok()).unwrap_or(0.0)
+    };
+    let next = Some(forward).filter(|n| *n != uid).and_then(|n| roads.get(&n));
+    let next_tokens = next.copied();
+    std::array::from_fn(|i| (width(tokens[i]), next_tokens.map_or(0.0, |n| width(n[i]))))
+}
+
+/// [`crate::build::bend_template_sel`] for a road edge, with the R4.8a width morph: x is scaled by
+/// w(t) = (w1/w0 - 1) x (3t^2 - 2t^3) + 1 on the item-wide t of each vertex (R4.3 lateral, R4.8 morph).
+/// `width` = (w0, w1); (0, 0) or equal widths give w = 1 and the same vertices as the plain bend.
+#[allow(clippy::too_many_arguments)]
+fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: crate::build::StandIn<'_>, unit: f32, sel: crate::build::CopySel<'_>, width: (f64, f64), out: &mut Built) {
+    use crate::legacy_road::build_order::{Slot, copy_t, lateral, mirror_dir, width_morph};
+    if !(width.0 > 0.0 && width.1 > 0.0 && width.0 != width.1) {
+        return crate::build::bend_template_sel(a, b, length, template, look, variant, &[], side, offset, stand_in, unit, sel, out);
+    }
+    let look = template.look_index(look);
+    let variant = template.variant_index(variant);
+    let Some(mats) = template.desc.materials.get(look) else { return };
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part)).collect();
+    if shown.iter().all(|p| p.positions.is_empty()) {
+        return;
+    }
+    let copies = crate::build::copy_count(length, unit);
+    let slot = if side == Side::Left { Slot::LeftTemplate } else { Slot::RightTemplate };
+    for piece in shown {
+        let Some(mat) = mats.get(piece.material) else { continue };
+        let ground = stand_in.ground.filter(|_| (stand_in.is)(mat));
+        if stand_in.only && ground.is_none() {
+            continue;
+        }
+        let batch = out.batches.entry(ground.map_or_else(|| mat.clone(), str::to_string)).or_default();
+        for k in (0..copies).filter(|k| sel.has(*k as u32)) {
+            let base = batch.pos.len() as u32;
+            for (i, v) in piece.positions.iter().enumerate() {
+                let n = piece.normals[i];
+                let t = copy_t(k as u32, copies as u32, f64::from(v[2]), f64::from(unit), slot.mirror() < 0.0);
+                let x = lateral(f64::from(v[0]), slot, width_morph(width.0, width.1, t), f64::from(offset), 0.0);
+                let [nx, _, nz] = mirror_dir([f64::from(n[0]), 0.0, f64::from(n[2])], slot);
+                let (p, right, up, fwd) = crate::build::frame(a, b, t);
+                let world = p + right * x + up * f64::from(v[1]);
+                let nn = right * nx + up * f64::from(n[1]) - fwd * nz;
+                batch.pos.push((world - out.anchor).as_vec3().to_array());
+                batch.nrm.push(nn.as_vec3().to_array());
+                batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
+            }
+            batch.idx.extend(piece.indices.iter().map(|i| base + i));
         }
     }
 }
@@ -825,6 +889,36 @@ fn tag_since(out: &mut Ground, since: &mut (usize, usize, u64), next: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn edge_def(width: &str) -> wts_formats::sii::Unit {
+        let text = format!("road_edge : e\n{{\n width: {width}\n}}\n");
+        wts_formats::sii::parse(&text, &mut |_| None).remove(0)
+    }
+
+    #[test]
+    fn r48a_widths_are_per_slot_from_own_def_to_the_next_item() {
+        let (a, b, c) = (Token::from_str("sh_a").unwrap(), Token::from_str("sh_b").unwrap(), Token::from_str("sh_c").unwrap());
+        let defs: BTreeMap<String, wts_formats::sii::Unit> = [(a, "2.0"), (b, "3.0"), (c, "1.5")].into_iter().map(|(t, w)| (t.to_string(), edge_def(w))).collect();
+        let none = Token(0);
+        let roads: HashMap<u64, [Token; 4]> = [(7, [b, none, c, none])].into();
+        // Slot 0 has a def on both items, slot 1 only on this one, slot 2 only on the next, slot 3 on neither.
+        let w = edge_widths(&defs, &roads, 7, 1, [a, a, none, none]);
+        assert_eq!(w, [(2.0, 3.0), (2.0, 0.0), (0.0, 1.5), (0.0, 0.0)]);
+        // No forward item, or the item itself: w1 unset, no morph (R4.8a 1).
+        assert_eq!(edge_widths(&defs, &roads, 0, 1, [a; 4]), [(2.0, 0.0); 4]);
+        assert_eq!(edge_widths(&defs, &roads, 7, 7, [a; 4]), [(2.0, 0.0); 4]);
+    }
+
+    #[test]
+    fn r48a_morph_is_a_smooth_step_over_the_whole_item() {
+        use crate::legacy_road::build_order::width_morph;
+        // q = 3 / 2: w(0) = 1, w(1) = q, w(0.5) = 1 + (q - 1) / 2 (R4.8a 2); N pieces share one t (R4.8a 3).
+        assert_eq!(width_morph(2.0, 3.0, 0.0), 1.0);
+        assert!((width_morph(2.0, 3.0, 1.0) - 1.5).abs() < 1e-12);
+        assert!((width_morph(2.0, 3.0, 0.5) - 1.25).abs() < 1e-12);
+        assert_eq!(width_morph(2.0, 2.0, 0.7), 1.0);
+        assert_eq!(width_morph(0.0, 3.0, 0.7), 1.0);
+    }
 
     #[test]
     fn outline_ground_runs_away_from_the_prefab() {
