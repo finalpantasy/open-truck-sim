@@ -216,6 +216,9 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
     let num = |b: usize, field: &'static str| g.get(b, field).map_or(0.0, one);
     let mean = |b: usize, field: &'static str| match g.get(b, field) {
         Ok(Value::F32Arr(a)) if !a.is_empty() => a.iter().map(|x| f32::from_bits(*x)).sum::<f32>() / a.len() as f32,
+        // A text save spells an integral float as an integer.
+        Ok(Value::U32Arr(a)) if !a.is_empty() => a.iter().map(|x| *x as f32).sum::<f32>() / a.len() as f32,
+        Ok(Value::I32Arr(a)) if !a.is_empty() => a.iter().map(|x| *x as f32).sum::<f32>() / a.len() as f32,
         _ => 0.0,
     };
     let mut fuel = None;
@@ -240,6 +243,8 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
         d.trailer[T_WHEELS] = mean(t, "wheels_wear");
         d.trailer_unfixable[T_WHEELS] = mean(t, "wheels_wear_unfixable");
         d.cargo = num(t, "cargo_damage");
+        // rules.md 3.1: the trailer has its own integrity odometer (g_t = 1 + 1e-6 km).
+        d.trailer_odometer_km = f64::from(num(t, "integrity_odometer")) + f64::from(num(t, "integrity_odometer_float_part"));
     }
     Ok(fuel)
 }
@@ -277,6 +282,8 @@ mod absent_save {
         text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.375\n{truck_wear}"), 1);
         text = text.replacen(" integrity_odometer: 0\n", "", 1);
         text = text.replacen(" cargo_damage: 0\n", " cargo_damage: 0.0625\n trailer_body_wear: 0.125\n", 1);
+        // Integral values come back as integers from a text save: wheels at 1 must read 1, not 0.
+        text = text.replacen(" integrity_odometer: 0\n", " integrity_odometer: 300\n wheels_wear: 2\n wheels_wear[0]: 1\n wheels_wear[1]: 1\n", 1);
         let dir = std::env::temp_dir().join(format!("ots-saved-damage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("save/1")).unwrap();
@@ -295,6 +302,7 @@ mod absent_save {
         assert_eq!((d.truck_unfixable[CABIN], d.truck_unfixable[ENGINE]), (0.03125, 0.015625));
         assert_eq!(d.odometer_km, 120.0);
         assert_eq!((d.cargo, d.trailer[T_BODY]), (0.0625, 0.125));
+        assert_eq!((d.trailer[wts_rules::damage::T_WHEELS], d.trailer_odometer_km), (1.0, 300.0));
     }
 }
 
