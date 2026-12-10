@@ -207,6 +207,8 @@ pub struct Tuning {
     pub trailer_stability: f32,
     /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
     pub anti_slip: bool,
+    /// `g_auto_diff_lock` (N2, default 0): the lock engages itself after 1 s of spin from a standstill.
+    pub auto_diff_lock: bool,
     /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin's own springs are not simulated, so it changes nothing yet.
     pub cabin_suspension_stiffness: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
@@ -256,6 +258,7 @@ impl Default for Tuning {
             body_friction: 0.5,
             trailer_stability: 0.5,
             anti_slip: false,
+            auto_diff_lock: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
             air_nominal: 0.0,
@@ -458,6 +461,8 @@ pub struct Truck {
     air: air_brake::AirState,
     /// Differential lock (4.5).
     diff_lock: bool,
+    /// The automatic lock's timer and the engine (oil) temperature (`truck_heat`).
+    heat: crate::truck_heat::Heat,
     // Anti-slip (5.7): smoothed brake request per wheel, what is left after
     // the axle's smaller one is taken off, the throttle limit, and the torque
     // the driven tires passed and were sent in the last sub-step.
@@ -711,6 +716,7 @@ impl Truck {
             trailer: None,
             air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
+            heat: crate::truck_heat::Heat::new(ambient),
             slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
             throttle_limit: 1.0,
@@ -862,6 +868,16 @@ impl Truck {
     /// driven speed.
     pub fn set_diff_lock(&mut self, on: bool) {
         self.diff_lock = on;
+        self.heat.manual_lock();
+    }
+
+    /// Engine (oil) temperature, degrees C (N4, N6.3): the ambient air at creation, then warming while it runs.
+    pub fn engine_temperature(&self) -> f32 {
+        self.heat.engine_temp
+    }
+
+    pub fn set_engine_temperature(&mut self, t: f32) {
+        self.heat.engine_temp = t;
     }
 
     pub fn diff_lock(&self) -> bool {
@@ -1418,6 +1434,16 @@ impl Truck {
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
         self.controller(&input, speed, fwd.y);
+        // N2, N6.1, N6.3: the automatic lock and the engine temperature, once a tick.
+        {
+            let n = self.wheel_count;
+            let driven = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega);
+            let (running, rpm) = (self.engine_running(), self.engine_omega * RPM);
+            let (auto, wear, amb, pedal) = (self.tuning.auto_diff_lock, self.tuning.wear, self.tuning.ambient_c, self.pedal);
+            let mut locked = self.diff_lock;
+            self.heat.tick(auto, input.throttle, driven, speed, &mut locked, running, wear, pedal, rpm, amb, DT);
+            self.diff_lock = locked;
+        }
         // The throttle the engine sees. Stock takes it to 0 for the whole of an automatic gear
         // change (from the decision until the clutch is closed again) and filters the pedal;
         // both measured in `accel`, where the spec (4.8) had "no throttle cut" as `[inferred]`.
@@ -1630,7 +1656,8 @@ impl Truck {
         let p = self.clutch;
         let rpm_e = self.engine_omega * RPM;
         let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
-        let u_idle = (((e.rpm_idle - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
+        let idle_eff = crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, self.heat.engine_temp);
+        let u_idle = (((idle_eff - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
         let asked = if self.tuning.anti_slip { self.pedal.min(self.throttle_limit) } else { self.pedal };
         let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
         let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
@@ -1916,6 +1943,7 @@ mod tests {
                 volume: 15.0,
                 resistance_torque: 150.0,
                 rpm_idle: 600.0,
+                cold_start_rpm: 600.0,
                 rpm_limit: 2100.0,
                 rpm_limit_hysteresis: 50.0,
                 rpm_limit_neutral: 2100.0,
