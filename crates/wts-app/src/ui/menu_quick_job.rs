@@ -16,6 +16,14 @@ pub const FIXED_PAY: f64 = 350.0;
 const KM_PER_MI: f64 = 1.609_344;
 const LB_PER_KG: f64 = 2.204_622_621_85;
 
+/// The row texts of `quick_job_rows.rs`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    pub from_state: String,
+    pub to_state: String,
+    pub window: (u32, u32),
+}
+
 /// One offer as the screen shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
@@ -34,6 +42,8 @@ pub struct Offer {
     pub urgency: u8,
     /// Game minute the offer expires.
     pub expiry: u32,
+    /// R22 lines 2 and 3 (ui/quick_job_rows.rs): state codes and the delivery window.
+    pub extra: Extra,
 }
 
 /// The letter a character stands for with case and accent ignored (Latin-1 and Latin Extended-A letters).
@@ -484,9 +494,11 @@ impl QuickJob {
                 o.rect(r[0], r[1], 5.0 * u, r[3], AMBER);
             }
             let x = r[0] + 16.0 * u;
-            o.text(1, x, r[1] + 6.0 * u, TEXT, &format!("{} ({})", of.cargo, mass_text(of.mass_kg)));
-            o.text(0, x, r[1] + 32.0 * u, DIM, &format!("{} > {}", of.from_city, of.to_city));
-            o.text(0, x, r[1] + 52.0 * u, DIM, &format!("{} > {}", of.from_company, of.to_company));
+            let head = format!("{} ({})", of.cargo, mass_text(of.mass_kg));
+            o.text(1, x, r[1] + 6.0 * u, TEXT, &head);
+            o.text(0, x + o.text_width(1, &head) + 14.0 * u, r[1] + 10.0 * u, DIM, &format!("{} > {}", of.from_company, of.to_company)); // stand-in for the two logos (not specified)
+            o.text(0, x, r[1] + 32.0 * u, DIM, &format!("{} > {}", super::quick_job_rows::place_text(&of.from_city, &of.extra.from_state), super::quick_job_rows::place_text(&of.to_city, &of.extra.to_state)));
+            o.text(0, x, r[1] + 52.0 * u, DIM, &super::quick_job_rows::expected_text(of.extra.window.0, of.extra.window.1));
             o.text(0, x, r[1] + 72.0 * u, DIM, &format!("Offer expires in {}", validity_text(of.expiry, self.now)));
             o.text_right(1, r[0] + r[2] - 20.0 * u, r[1] + 20.0 * u, AMBER, &pay_text(of.pay));
             o.text_right(0, r[0] + r[2] - 20.0 * u, r[1] + 52.0 * u, TEXT, &per_mile_text(of.pay, of.fixed, of.km));
@@ -572,7 +584,7 @@ mod tests {
 
 
     fn offer(id: usize, pay: f64, to: &str, expiry: u32) -> Offer {
-        Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry }
+        Offer { id, cargo: "Concrete Tubes".into(), mass_kg: 9.0 * 2766.91, from_company: "Plaster & Sons".into(), from_city: "St. George".into(), to_company: "Bitumen".into(), to_city: to.into(), km: 381.0, pay, fixed: FIXED_PAY, urgency: 0, expiry, extra: Extra::default() }
     }
 
     /// Oracle rows of the stock pay-per-distance text (desktop-qjrow-perdist.tsv): pay, fixed, km, unit factor, text shown.
