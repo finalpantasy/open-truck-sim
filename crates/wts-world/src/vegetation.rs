@@ -1403,3 +1403,227 @@ mod tests {
         }));
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settled rules of vegetation-complete.md as pure functions with tests (Status INCOMPLETE: open rows R44 sign, R49 runtime
+// bits, R54 rand() order, R57 mesh byte, R66 wind stay stubs; RUN VEG-C1..C6). Not yet wired into the generators.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// R20: scale draw `v = (n * K) * (max - min) + min * 127.5` with `K = 127.5 * 2^-23` in f32; no draw when max <= min.
+/// `n` is the 23-bit value `u >> 9`. Returns the scale byte-space value (127.5 = scale 1.0).
+#[allow(dead_code)]
+pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
+    if max <= min {
+        return min * 127.5;
+    }
+    let k = 127.5f32 * (1.0 / 8_388_608.0);
+    (n as f32 * k) * (max - min) + min * 127.5
+}
+
+/// R19: model pick `r = n * 2^-23`, first model whose cumulative occurrence share exceeds r; no weights = 1 each.
+#[allow(dead_code)]
+pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
+    let r = n as f64 / 8_388_608.0;
+    let total: f64 = occurrence.iter().sum();
+    let mut sum = 0.0;
+    for (m, o) in occurrence.iter().enumerate() {
+        sum += o;
+        if r < sum / total {
+            return m;
+        }
+    }
+    occurrence.len().saturating_sub(1)
+}
+
+/// R51: grass factor from `g_grass_density`: 0 = none, 1 = 2.0, >= 2 = 1.0.
+#[allow(dead_code)]
+pub(crate) fn grass_factor(setting: i32) -> f64 {
+    match setting {
+        i32::MIN..=0 => 0.0,
+        1 => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// R51: tuft cell side in metres: `grassFactor x density`, density the mean of two materials' densities, else the one.
+#[allow(dead_code)]
+pub(crate) fn tuft_cell(setting: i32, a: Option<f64>, b: Option<f64>) -> f64 {
+    let d = match (a, b) {
+        (Some(a), Some(b)) => (a + b) * 0.5,
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => 0.0,
+    };
+    grass_factor(setting) * d
+}
+
+/// R52: tuft band in metres from the `.grass` raw numbers: start = raw x 0.01, end = raw / 1000 x 105.
+#[allow(dead_code)]
+pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
+    (start_raw * 0.01, end_raw / 1000.0 * 105.0)
+}
+
+/// R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
+/// `None` = dropped. `draw` is the one draw (0..1) taken only in the 0.4..0.6 band with a B material.
+#[allow(dead_code)]
+pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
+    if w > 0.6 {
+        Some(false)
+    } else if w >= 0.4 {
+        if !has_b {
+            None
+        } else if draw >= 0.5 {
+            Some(false)
+        } else {
+            Some(true)
+        }
+    } else if has_b {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// R58: which model level to draw. `levels` = [sprite, med, hi] availability; `level` = 0 (low) or 2 (hi). Level 0 picks sprite,
+/// then med, then hi; level 2 picks hi, then med, then sprite. With G = 2 med is never used (R24), so it stays last resort.
+#[allow(dead_code)]
+pub(crate) fn pick_level(level: u8, has: [bool; 3]) -> Option<usize> {
+    let order: [usize; 3] = if level == 0 { [0, 1, 2] } else { [2, 1, 0] };
+    order.into_iter().find(|&i| has[i])
+}
+
+/// R59: decoded leaves vertex colour flags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct LeafColour {
+    pub grey: f32,
+    pub fade_in: bool,
+    pub fade_out: bool,
+    pub wind: f32,
+    pub wind_vertical: f32,
+    pub shadow_off: bool,
+    pub phase: f32,
+    pub wiggle: f32,
+}
+
+/// R59: packed mode (g >= 0.5 and b >= 0.5), else plain mode. Channels are 0..1.
+#[allow(dead_code)]
+pub(crate) fn leaf_colour(r: f32, g: f32, b: f32, a: f32) -> LeafColour {
+    let grey = r * 2.0;
+    if g >= 0.5 && b >= 0.5 {
+        let gg = (255.0 * g).round() - 128.0;
+        let band = (gg / 42.0).floor();
+        let wind_vertical = (gg - 42.0 * band) / 41.0 * 1.5;
+        let bb = (255.0 * b).round() - 128.0;
+        let shadow_off = bb >= 64.0;
+        let wind = (bb - if shadow_off { 64.0 } else { 0.0 }) / 63.0 * 1.5;
+        let aa = (255.0 * a).round();
+        LeafColour {
+            grey,
+            fade_in: band == 1.0,
+            fade_out: band == 2.0,
+            wind,
+            wind_vertical,
+            shadow_off,
+            phase: (aa / 16.0).floor() / 15.0 * std::f32::consts::PI,
+            wiggle: (aa % 16.0) / 15.0,
+        }
+    } else {
+        let q = |c: f32| (2.0 * c - 1.004).clamp(0.0, 1.0);
+        LeafColour { grey, fade_in: g >= 0.5, fade_out: b >= 0.5, wind: q(b), wind_vertical: 0.0, shadow_off: false, phase: q(g), wiggle: q(a) }
+    }
+}
+
+/// R63: position of an instanced leaves word from four u16 A.x, A.y, A.z, A.w.
+#[allow(dead_code)]
+pub(crate) fn instance_position(a: [u16; 4]) -> [f64; 3] {
+    let w = a[3] as f64;
+    let hi = |shift: u32, mask: u32| ((a[3] as u32 >> shift) & mask) as f64 * 65536.0;
+    let _ = w;
+    [
+        (a[0] as f64 + hi(0, 63)) / 512.0 - 4096.0,
+        (a[1] as f64 + hi(6, 15)) / 512.0 - 1024.0,
+        (a[2] as f64 + hi(10, 63)) / 512.0 - 4096.0,
+    ]
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn r20_scale_value() {
+        assert_eq!(scale_value(0, 0.6, 0.6), 0.6 * 127.5);
+        assert_eq!(scale_value(0, 0.35, 0.5), 0.35 * 127.5);
+        let top = scale_value(8_388_607, 0.35, 0.5);
+        assert!((top - 0.5 * 127.5).abs() < 1e-2);
+        assert_eq!(scale_value(5, 1.0, 0.5), 127.5);
+    }
+
+    #[test]
+    fn r19_model_pick() {
+        assert_eq!(pick_model(0, &[1.0, 1.0]), 0);
+        assert_eq!(pick_model(4_194_304, &[1.0, 1.0]), 1);
+        assert_eq!(pick_model(8_388_607, &[1.0, 3.0]), 1);
+        assert_eq!(pick_model(1_000_000, &[1.0, 3.0]), 0);
+    }
+
+    #[test]
+    fn r51_r52_tuft_numbers() {
+        // Stock check: share_80 density 35 at setting 2 -> 35 m, setting 1 -> 70 m.
+        assert_eq!(tuft_cell(2, Some(35.0), None), 35.0);
+        assert_eq!(tuft_cell(1, Some(35.0), None), 70.0);
+        assert_eq!(tuft_cell(0, Some(35.0), None), 0.0);
+        assert_eq!(tuft_cell(2, Some(10.0), Some(20.0)), 15.0);
+        assert_eq!(tuft_band(50.0, 2000.0), (0.5, 210.0));
+        assert_eq!(tuft_band(50.0, 1000.0), (0.5, 105.0));
+    }
+
+    #[test]
+    fn r53_blend() {
+        assert_eq!(blend_material(0.9, true, 0.0), Some(false));
+        assert_eq!(blend_material(0.5, true, 0.5), Some(false));
+        assert_eq!(blend_material(0.5, true, 0.49), Some(true));
+        assert_eq!(blend_material(0.5, false, 0.0), None);
+        assert_eq!(blend_material(0.2, true, 0.0), Some(true));
+        assert_eq!(blend_material(0.2, false, 0.0), None);
+    }
+
+    #[test]
+    fn r58_level_choice() {
+        assert_eq!(pick_level(0, [true, true, true]), Some(0));
+        assert_eq!(pick_level(2, [true, true, true]), Some(2));
+        assert_eq!(pick_level(2, [true, true, false]), Some(1));
+        assert_eq!(pick_level(2, [true, false, false]), Some(0));
+        assert_eq!(pick_level(0, [false, false, true]), Some(2));
+        assert_eq!(pick_level(0, [false; 3]), None);
+    }
+
+    #[test]
+    fn r59_leaf_colour() {
+        // Plain mode: g and b below 0.5 never fade.
+        let p = leaf_colour(0.5, 0.2, 0.2, 0.0);
+        assert!(!p.fade_in && !p.fade_out && p.grey == 1.0);
+        // Plain mode flags.
+        assert!(leaf_colour(0.5, 0.6, 0.1, 0.0).fade_in);
+        assert!(leaf_colour(0.5, 0.1, 0.6, 0.0).fade_out);
+        // Packed: g byte 128 + 42 -> band 1 fade_in; b byte 128 + 64 -> shadow off, wind 0.
+        let k = leaf_colour(0.5, (128.0 + 42.0) / 255.0, (128.0 + 64.0) / 255.0, 0.0);
+        assert!(k.fade_in && !k.fade_out && k.shadow_off);
+        assert!(k.wind.abs() < 1e-6 && k.wind_vertical.abs() < 1e-6);
+        // Packed: g byte 128 + 84 -> band 2 fade_out.
+        assert!(leaf_colour(0.5, (128.0 + 84.0) / 255.0, 1.0, 0.0).fade_out);
+        // Alpha: 255 -> phase 15/15 pi, wiggle 15/15.
+        let a = leaf_colour(0.5, 1.0, 1.0, 1.0);
+        assert!((a.phase - std::f32::consts::PI).abs() < 1e-6 && a.wiggle == 1.0);
+    }
+
+    #[test]
+    fn r63_instance_position() {
+        assert_eq!(instance_position([0, 0, 0, 0]), [-4096.0, -1024.0, -4096.0]);
+        assert_eq!(instance_position([512, 1024, 2048, 0]), [-4095.0, -1022.0, -4092.0]);
+        // High bits: A.w & 63 adds 65536/512 = 128 m to x.
+        assert_eq!(instance_position([0, 0, 0, 1])[0], -4096.0 + 128.0);
+        assert_eq!(instance_position([0, 0, 0, 1 << 6])[1], -1024.0 + 128.0);
+        assert_eq!(instance_position([0, 0, 0, 1 << 10])[2], -4096.0 + 128.0);
+    }
+}
