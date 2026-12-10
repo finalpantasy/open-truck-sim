@@ -94,8 +94,12 @@ impl ClassDrivers {
     fn car() -> Self {
         Self {
             profiles: default_profiles(),
-            // NHTSA National Traffic Speeds Survey III: ~70 % of freeway drivers over the limit.
-            v0_factor: Dist::new(1.07, 0.06, 0.85, 1.30, 0.6),
+            // Desired speed = free-flow speed (Treiber, Hennecke, Helbing 2000, PRE 62: v0 is the speed on a free road).
+            // NHTSA Speeds Survey III (DOT HS 812 485) free-flow (headway over 5 s) speeds: 68-70 % of limited-access
+            // traffic over the limit. P(v0_factor > 1) = 0.70 needs mean = 1 + 0.524 x sd_eff; sd_eff = 0.06 x
+            // sqrt(1 + 0.36 x 0.35) = 0.0637 (profile shifts widen the latent z to variance 1.35), so mean 1.033.
+            // The old 1.07 put 87 % of drivers over the limit, which contradicted this source.
+            v0_factor: Dist::new(1.033, 0.06, 0.85, 1.30, 0.6),
             // Desired T, below the measured highD mean 2.1-2.7 s (which includes loose following).
             t_headway: Dist::new(1.3, 0.3, 0.6, 3.0, -0.6),
             s0: Dist::new(2.0, 0.4, 1.0, 4.0, -0.4),
@@ -413,7 +417,7 @@ mod tests {
         }
         let n = N as f32;
         println!("car v0 {:.3} T {:.2}; truck v0 {:.3} T {:.2}", cv / n, ct / n, tv / n, tt / n);
-        assert!((cv / n - 1.07).abs() < 0.02 && (ct / n - 1.3).abs() < 0.1);
+        assert!((cv / n - 1.033).abs() < 0.02 && (ct / n - 1.3).abs() < 0.1);
         assert!((tv / n - 1.0).abs() < 0.02 && (tt / n - 1.9).abs() < 0.1);
     }
 
@@ -456,7 +460,7 @@ mod tests {
         assert_eq!(t.car.profiles.len(), 1);
         assert_eq!(t.car.profiles[0].name, "rookie");
         assert_eq!(t.car.red_runner_prob, 0.01);
-        assert_eq!(t.car.v0_factor.mean, 1.07);
+        assert_eq!(t.car.v0_factor.mean, 1.033);
         assert_eq!(t.truck.profiles.len(), 3);
         assert_eq!(t.reaction_unexpected, 1.25);
         let t2: DriverTable = serde_json::from_str(r#"{"car":{"t_headway":{"mean":2.0,"sd":0.1,"min":1.0,"max":3.0}}}"#).unwrap();
