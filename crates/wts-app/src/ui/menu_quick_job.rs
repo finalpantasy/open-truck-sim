@@ -91,51 +91,6 @@ fn price_order(a: &Offer, b: &Offer) -> std::cmp::Ordering {
     b.pay.round().total_cmp(&a.pay.round()).then_with(|| city_cmp(&a.to_city, &b.to_city)).then_with(|| a.expiry.cmp(&b.expiry))
 }
 
-/// The letter a character stands for with case and accent ignored (Latin-1 and Latin Extended-A letters).
-fn base_letter(c: char) -> char {
-    let l = c.to_lowercase().next().unwrap_or(c);
-    match l {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ŗ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' => 't',
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        _ => l,
-    }
-}
-
-/// City-name order of the job list (economy-complete 11.1, A-R13): one character at a time, first ignoring case and
-/// accents, then by the lower-case code point; "ß" counts as "ss"; a name that is a prefix of another comes first.
-pub fn city_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let chars = |s: &str| s.chars().flat_map(|c| if c == 'ß' { vec!['s', 's'] } else { vec![c] }).collect::<Vec<char>>();
-    let (a, b) = (chars(a), chars(b));
-    for (x, y) in a.iter().zip(&b) {
-        let o = base_letter(*x).cmp(&base_letter(*y));
-        if o.is_ne() {
-            return o;
-        }
-        let o = x.to_lowercase().next().cmp(&y.to_lowercase().next());
-        if o.is_ne() {
-            return o;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-/// The order of two offers in `g_cargo_sort` 0: price high first, then destination city, then the soonest expiry.
-fn price_order(a: &Offer, b: &Offer) -> std::cmp::Ordering {
-    b.pay.round().total_cmp(&a.pay.round()).then_with(|| city_cmp(&a.to_city, &b.to_city)).then_with(|| a.expiry.cmp(&b.expiry))
-}
-
 /// `g_cargo_sort` 0 (the default): price high first, ties by destination city A-Z, then the soonest expiry (R21).
 pub fn sort_by_price(offers: &mut [Offer]) {
     offers.sort_by(price_order);
