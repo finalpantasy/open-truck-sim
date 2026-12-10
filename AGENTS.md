@@ -51,6 +51,7 @@ spec states it, stop and send the question to the coordinator.
 
 ## Build, run, git
 - Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
+- Before queueing a test run, `just fmt-check` (seconds) catches syntax errors.
 - GPU and `ots` runs: `spira-tool heavy --gpu -n <name>-run -t 580 -- <ots command> --hidden --mute`,
   10 minutes max, at most four queued per worker, each run answering as much as it can (`--shots`,
   `--thread-report` and the check together). Compile and unit tests first. Never `--exclusive-gpu`:

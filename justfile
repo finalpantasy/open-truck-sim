@@ -171,3 +171,7 @@ parity *args:
 # Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
 parity-check:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check
+
+# Only the rustfmt syntax check on .rs files changed from main (`--all-rs`: every file). Seconds: run before queueing a test run.
+fmt-check *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin wts-lint -- --fmt-only {{args}}
