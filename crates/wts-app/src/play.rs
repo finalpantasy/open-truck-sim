@@ -1667,8 +1667,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut dt = 1.0 / 60.0f64;
     let mut time_s = 0.0f64;
     let mut n = 0u64;
-    // firstjob-complete D 2.3 (spawn, h4): first control is the interior camera; a saved view wins.
-    let mut view_mode = if save_hook.loaded.as_ref().is_some_and(|s| s.view == "interior") || first_picked { View::Interior } else { View::Chase };
+    // C4/C5 (cab_start.rs): the stored slot decides; no save -> interior; no first-job override.
+    let mut view_mode = if crate::cab_start::start_is_interior(save_hook.loaded.as_ref().and_then(|s| crate::cab_start::slot_of_view(&s.view)), true) { View::Interior } else { View::Chase };
     let mut last_tcur = TrailerState::default();
     let mut last_coupled = false;
     let mut spin = [0.0f32; wts_drive::MAX_WHEELS];

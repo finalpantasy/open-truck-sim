@@ -54,6 +54,7 @@ mod compare;
 mod brakes;
 mod cam_look; // pure camera rules from cameras-complete (look clamp, range blend, auto-center, horizon lock), not yet wired
 mod cameras;
+mod cab_start; // start camera slot rules (cameras-complete section 1)
 mod controls;
 mod assists;
 mod cruise;
