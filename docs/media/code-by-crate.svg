@@ -1,26 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
-<rect width="900" height="600" rx="14" fill="#0d1117"/>
-<text x="32" y="44" fill="#e6edf3" font-size="20" font-weight="700">Where the code is</text>
-<text x="32" y="66" fill="#8b949e" font-size="13">Lines of Rust per crate, 2026-12-09 (blank lines and comments included)</text>
-<text x="150" y="104" fill="#e6edf3" font-size="13" text-anchor="end">wts-app</text><rect x="162" y="92" width="430" height="15" rx="3" fill="#d29922"/><text x="600" y="104" fill="#8b949e" font-size="12">52124  · the ots program</text>
-<text x="150" y="127" fill="#e6edf3" font-size="13" text-anchor="end">wts-world</text><rect x="162" y="115" width="131" height="15" rx="3" fill="#58a6ff"/><text x="301" y="127" fill="#8b949e" font-size="12">15866  · map sectors to draw lists</text>
-<text x="150" y="150" fill="#e6edf3" font-size="13" text-anchor="end">wts-render</text><rect x="162" y="138" width="107" height="15" rx="3" fill="#58a6ff"/><text x="277" y="150" fill="#8b949e" font-size="12">12952  · Vulkan renderer</text>
-<text x="150" y="173" fill="#e6edf3" font-size="13" text-anchor="end">wts-audio</text><rect x="162" y="161" width="85" height="15" rx="3" fill="#3fb950"/><text x="255" y="173" fill="#8b949e" font-size="12">10349  · sound bank reader and mixer</text>
-<text x="150" y="196" fill="#e6edf3" font-size="13" text-anchor="end">wts-drive</text><rect x="162" y="184" width="70" height="15" rx="3" fill="#3fb950"/><text x="240" y="196" fill="#8b949e" font-size="12">8447  · truck physics</text>
-<text x="150" y="219" fill="#e6edf3" font-size="13" text-anchor="end">wts-nav</text><rect x="162" y="207" width="69" height="15" rx="3" fill="#3fb950"/><text x="239" y="219" fill="#8b949e" font-size="12">8418  · road graph and GPS</text>
-<text x="150" y="242" fill="#e6edf3" font-size="13" text-anchor="end">wts-save</text><rect x="162" y="230" width="68" height="15" rx="3" fill="#d29922"/><text x="238" y="242" fill="#8b949e" font-size="12">8300  · stock profiles and saves</text>
-<text x="150" y="265" fill="#e6edf3" font-size="13" text-anchor="end">wts-freight</text><rect x="162" y="253" width="54" height="15" rx="3" fill="#d29922"/><text x="224" y="265" fill="#8b949e" font-size="12">6576  · cargo jobs</text>
-<text x="150" y="288" fill="#e6edf3" font-size="13" text-anchor="end">wts-traffic</text><rect x="162" y="276" width="48" height="15" rx="3" fill="#3fb950"/><text x="218" y="288" fill="#8b949e" font-size="12">5803  · traffic and signals</text>
-<text x="150" y="311" fill="#e6edf3" font-size="13" text-anchor="end">wts-cook</text><rect x="162" y="299" width="46" height="15" rx="3" fill="#58a6ff"/><text x="216" y="311" fill="#8b949e" font-size="12">5540  · asset cooker</text>
-<text x="150" y="334" fill="#e6edf3" font-size="13" text-anchor="end">wts-lab-ideas</text><rect x="162" y="322" width="41" height="15" rx="3" fill="#8b949e"/><text x="211" y="334" fill="#8b949e" font-size="12">4970  · experiments</text>
-<text x="150" y="357" fill="#e6edf3" font-size="13" text-anchor="end">wts-jobs</text><rect x="162" y="345" width="32" height="15" rx="3" fill="#d29922"/><text x="202" y="357" fill="#8b949e" font-size="12">3933  · job system</text>
-<text x="150" y="380" fill="#e6edf3" font-size="13" text-anchor="end">wts-formats</text><rect x="162" y="368" width="26" height="15" rx="3" fill="#58a6ff"/><text x="196" y="380" fill="#8b949e" font-size="12">3097  · model and material readers</text>
-<text x="150" y="403" fill="#e6edf3" font-size="13" text-anchor="end">wts-bus</text><rect x="162" y="391" width="25" height="15" rx="3" fill="#8b949e"/><text x="195" y="403" fill="#8b949e" font-size="12">3022  · data bus and telemetry</text>
-<text x="150" y="426" fill="#e6edf3" font-size="13" text-anchor="end">wts-input</text><rect x="162" y="414" width="24" height="15" rx="3" fill="#3fb950"/><text x="194" y="426" fill="#8b949e" font-size="12">2883  · wheels and pedals</text>
-<text x="150" y="449" fill="#e6edf3" font-size="13" text-anchor="end">wts-rules</text><rect x="162" y="437" width="24" height="15" rx="3" fill="#d29922"/><text x="194" y="449" fill="#8b949e" font-size="12">2857  · fuel, damage, fines, fatigue</text>
-<text x="150" y="472" fill="#e6edf3" font-size="13" text-anchor="end">wts-baseline</text><rect x="162" y="460" width="23" height="15" rx="3" fill="#8b949e"/><text x="193" y="472" fill="#8b949e" font-size="12">2822  · stock-game measuring</text>
-<text x="150" y="495" fill="#e6edf3" font-size="13" text-anchor="end">wts-economy</text><rect x="162" y="483" width="23" height="15" rx="3" fill="#d29922"/><text x="193" y="495" fill="#8b949e" font-size="12">2734  · money, pay, XP, bank</text>
-<text x="150" y="518" fill="#e6edf3" font-size="13" text-anchor="end">rw-scsmap</text><rect x="162" y="506" width="22" height="15" rx="3" fill="#58a6ff"/><text x="192" y="518" fill="#8b949e" font-size="12">2724  · map sector reader</text>
-<text x="150" y="541" fill="#e6edf3" font-size="13" text-anchor="end">wts-stream</text><rect x="162" y="529" width="19" height="15" rx="3" fill="#58a6ff"/><text x="189" y="541" fill="#8b949e" font-size="12">2343  · sector streaming</text>
-<text x="32" y="574" fill="#8b949e" font-size="12">178,625 lines of Rust in 32 crates; 12 smaller crates not shown</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 426" width="900" height="426" font-family="Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-label="Lines of Rust per crate">
+<title>Lines of Rust per crate</title>
+<rect width="900" height="426" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="32" y="44" fill="#1f2328" font-size="20" font-weight="700">Lines of Rust per crate</text>
+<text x="32" y="66" fill="#57606a" font-size="13">187,416 lines in 34 crates, non-blank lines in .rs files, tests included</text>
+<text x="200" y="106" fill="#1f2328" font-size="13" text-anchor="end">wts-app</text><rect x="210" y="90" width="470" height="22" rx="4" fill="#0969da"/><text x="688" y="106" fill="#1f2328" font-size="13">50,610</text>
+<text x="200" y="140" fill="#1f2328" font-size="13" text-anchor="end">wts-world</text><rect x="210" y="124" width="175" height="22" rx="4" fill="#0969da"/><text x="393" y="140" fill="#1f2328" font-size="13">18,821</text>
+<text x="200" y="174" fill="#1f2328" font-size="13" text-anchor="end">wts-render</text><rect x="210" y="158" width="113" height="22" rx="4" fill="#0969da"/><text x="331" y="174" fill="#1f2328" font-size="13">12,175</text>
+<text x="200" y="208" fill="#1f2328" font-size="13" text-anchor="end">wts-drive</text><rect x="210" y="192" width="106" height="22" rx="4" fill="#0969da"/><text x="324" y="208" fill="#1f2328" font-size="13">11,416</text>
+<text x="200" y="242" fill="#1f2328" font-size="13" text-anchor="end">wts-audio</text><rect x="210" y="226" width="89" height="22" rx="4" fill="#0969da"/><text x="307" y="242" fill="#1f2328" font-size="13">9,666</text>
+<text x="200" y="276" fill="#1f2328" font-size="13" text-anchor="end">wts-nav</text><rect x="210" y="260" width="75" height="22" rx="4" fill="#0969da"/><text x="293" y="276" fill="#1f2328" font-size="13">8,156</text>
+<text x="200" y="310" fill="#1f2328" font-size="13" text-anchor="end">wts-save</text><rect x="210" y="294" width="73" height="22" rx="4" fill="#0969da"/><text x="291" y="310" fill="#1f2328" font-size="13">7,855</text>
+<text x="200" y="344" fill="#1f2328" font-size="13" text-anchor="end">wts-traffic-real</text><rect x="210" y="328" width="69" height="22" rx="4" fill="#0969da"/><text x="287" y="344" fill="#1f2328" font-size="13">7,459</text>
+<text x="200" y="378" fill="#1f2328" font-size="13" text-anchor="end">26 smaller crates</text><rect x="210" y="362" width="570" height="22" rx="4" fill="#8c959f"/><text x="788" y="378" fill="#1f2328" font-size="13">61,258</text>
 </svg>
