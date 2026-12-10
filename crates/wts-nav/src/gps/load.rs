@@ -217,8 +217,8 @@ pub fn params(vfs: &Vfs, map: &str) -> Params {
             set(&format!("{prefix}turn_oposite_side_duration"), &mut s.opposite_turn);
         }
     }
-    if let Ok(bytes) = vfs.read(&format!("map/{map}.mbd")) {
-        if let Ok(m) = wts_formats::map::files::Mbd::parse(&bytes) {
+    if let Ok(bytes) = vfs.read(&format!("map/{map}.mbd"))
+        && let Ok(m) = wts_formats::map::files::Mbd::parse(&bytes) {
             if m.body.time_compression > 0.0 {
                 p.tc_normal = m.body.time_compression;
             }
@@ -226,7 +226,6 @@ pub fn params(vfs: &Vfs, map: &str) -> Params {
                 p.tc_slow = m.body.city_time_compression;
             }
         }
-    }
     p
 }
 

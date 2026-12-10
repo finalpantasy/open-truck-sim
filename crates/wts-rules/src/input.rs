@@ -55,22 +55,37 @@ pub struct Report {
     pub hold_s: f32,
 }
 
-/// One contact (spec 3.2, 3.3).
+/// One contact (damage-effects.md 15.1 rules 1 to 3).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Contact {
-    /// Relative speed of the two bodies along the contact normal, m/s.
+    /// `|vA - vB|` along the contact normal, m/s.
     pub normal_speed_mps: f32,
-    /// Up component of the contact normal in the truck's own frame, -1..1.
-    pub normal_up: f32,
-    /// The other body is a light object (physics group of light objects that passes its test).
-    pub light_object: bool,
-    /// Mass of each vehicle in the contact, kg (None: that body is not a vehicle).
-    pub own_mass_kg: Option<f32>,
-    pub other_mass_kg: Option<f32>,
+    /// The truck body's rotation quaternion x and z parts (roll and pitch; yaw does not matter). Both 0 is upright.
+    pub quat_x: f32,
+    pub quat_z: f32,
+    pub a: ContactBody,
+    pub b: ContactBody,
+    /// The contact's ignore flag: skipped.
+    pub ignore: bool,
+    /// The scripted-group test (15.1 rule 1e) is true.
+    pub script_test: bool,
+    /// Flag byte of the script record; `None` when no record exists.
+    pub script_flag: Option<u8>,
     /// The contact is on the trailer, not the truck.
     pub on_trailer: bool,
     /// A dragged, badly coupled trailer: the drag contact speed term, m/s.
     pub drag_speed_mps: Option<f32>,
+}
+
+/// One body of a contact pair (15.1 rules 1 and 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContactBody {
+    /// Physics group.
+    pub group: u8,
+    /// The body's mass value (a static body is 0).
+    pub mass: f32,
+    /// Body value of an AI traffic vehicle; `None` when the body is not one.
+    pub ai_vehicle_value: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

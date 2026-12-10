@@ -168,11 +168,10 @@ impl WorldDefs {
             for (p, &dist) in descs.iter().zip(dists) {
                 lods.push((dist, p.to_string()));
             }
-        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1))) {
-            if let Some(hi) = v.get("hi_poly_model") {
+        } else if let Some(v) = u.get("vegetation_model").and_then(|n| self.vegetation_models.get(n.split_once('.').map_or(n, |x| x.1)))
+            && let Some(hi) = v.get("hi_poly_model") {
                 lods.push((0.0, hi.to_string()));
             }
-        }
         lods.sort_by(|a, b| a.0.total_cmp(&b.0));
         (!lods.is_empty()).then_some(lods)
     }
