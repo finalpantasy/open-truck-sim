@@ -478,7 +478,7 @@ impl Wizard {
         if self.step == Step::Truck {
             let now = std::time::Instant::now();
             let dt = self.last_tick.replace(now).map_or(0, |t| now.duration_since(t).as_micros() as i64);
-            self.fade.step(dt, true); // R55: no 3D model yet, so it is loaded at once
+            self.fade.advance(dt, true); // R55: no 3D model yet, so it is loaded at once
         }
         if self.step == Step::Hq
             && let Some(t) = self.hq_map.tick(at, drag)
@@ -954,6 +954,8 @@ pub mod prefs {
     /// R55: each fade lasts 0.3 s; the wait lasts at least 0.4 s and then until the model is loaded.
     pub const FADE_US: i64 = 300_000;
     pub const WAIT_US: i64 = 400_000;
+    /// The longest piece of one frame's time [`Fade::advance`] feeds the state machine at once.
+    pub const SLICE_US: i64 = 10_000;
 
     /// R55: the fade state machine. 0 idle, 1 fading out, 2 waiting for the model then fading in, 3 fading in.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -983,6 +985,18 @@ pub mod prefs {
             if next != self.state {
                 self.state = next;
                 self.timer = 0;
+            }
+        }
+        /// A long frame (a scripted `wait:MS` runs one frame after a sleep) crosses several phases: `dt` goes in as
+        /// slices of at most [`SLICE_US`], so out, wait and in all complete when the time has really passed.
+        pub fn advance(&mut self, mut dt: i64, loaded: bool) {
+            loop {
+                let slice = dt.min(SLICE_US);
+                self.step(slice, loaded);
+                dt -= slice;
+                if dt <= 0 {
+                    break;
+                }
             }
         }
         #[allow(dead_code)] // drawn once a 3D model view exists (R55)
@@ -1068,6 +1082,26 @@ pub mod prefs {
             assert_eq!(f.state, 1);
             f.step(1, true);
             assert_eq!(f.state, 2);
+        }
+
+        /// Scripted `--do wait:MS`: the page opens in the wait phase, one slept frame must reach idle so Truck Confirm
+        /// (step 210) is accepted; before, one frame moved one phase and the click that followed was ignored.
+        #[test]
+        fn one_long_frame_crosses_every_phase_to_idle() {
+            let mut f = Fade::open();
+            f.advance(1_000_000, true);
+            assert!(f.idle(), "0.4 s wait + 0.3 s in are over after 1 s: {f:?}");
+            f.change();
+            f.advance(1_000_000, true);
+            assert!(f.idle(), "a model change: 0.3 out, 0.4 wait, 0.3 in");
+            let mut g = Fade::open();
+            g.advance(690_000, true);
+            assert!(!g.idle(), "0.7 s is not over yet");
+            g.advance(20_000, true);
+            assert!(g.idle());
+            let mut h = Fade::open();
+            h.advance(5_000_000, false);
+            assert_eq!(h.state, 2, "still waits for an unloaded model");
         }
     }
 }
