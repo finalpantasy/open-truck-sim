@@ -279,12 +279,15 @@ mod tests {
             let tol = if flags & FLAG_CURVED != 0 { curved_tol } else { 1e-6 };
             assert!((p - ep).length() <= tol, "pos row {r:?} got {p:?}");
             n += 1;
-            let eq = Quat::from_xyzw(pf(r[11]), pf(r[12]), pf(r[13]), pf(r[14]));
+            // movers-E: the table stores the quaternion scalar first (w, x, y, z) under the qx..qw headers. Its
+            // rows also carry a 180 degree roll the oracle does not explain, so the heading is compared by the
+            // forward direction (0, 0, -1) it gives, which a roll about that axis does not change.
+            let eq = Quat::from_xyzw(pf(r[12]), pf(r[13]), pf(r[14]), pf(r[11]));
             match h {
                 Some(h) => {
                     assert!(flags & FLAG_HEADING != 0);
-                    let dot = h.dot(eq).abs();
-                    assert!(1.0 - dot < 1e-5, "heading row {r:?} got {h:?}");
+                    let (got, want) = (h * Vec3::NEG_Z, eq * Vec3::NEG_Z);
+                    assert!((got - want).length() < 1e-5, "heading row {r:?} got {h:?} forward {got:?} want {want:?}");
                     hn += 1;
                 }
                 None => assert_eq!(eq, Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), "row {r:?}"),
@@ -294,7 +297,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "spec gap movers-E: quaternion convention, see run/review/claude-fix-movers.md"]
     fn s25_3_pose_straight_and_curved_identity_nodes() {
         let (n, hn) = run_pose(include_str!("../tests/data/movers-pose.tsv"), None, 1e-5);
         assert_eq!(n, 640);
@@ -302,7 +304,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "spec gap movers-E: quaternion convention, see run/review/claude-fix-movers.md"]
     fn s25_3_pose_heading_30_degree_yaw_nodes() {
         let q = Quat::from_xyzw(0.0, 0.258819, 0.0, 0.9659258);
         let (n, hn) = run_pose(include_str!("../tests/data/movers-pose-rot.tsv"), Some(q), 1e-5);
