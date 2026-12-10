@@ -276,3 +276,106 @@ fn radio_screen_buttons() {
     assert_eq!(radio_volume_step(0.99, 1.0, true, false), 1.0);
     assert_eq!(radio_volume_step(0.1, 1.0, false, true), 0.0);
 }
+
+#[test]
+fn mx_t_full_cvar_to_bus_table() {
+    // (volume cvar, mute cvar, bus, path) for all 19 records, gap6-mix [code].
+    let want: [(&str, &str, u32, &str); 19] = [
+        ("s_master_volume", "s_master_mute", 0, "bus:/"),
+        ("s_truck_engine_volume", "s_truck_engine_mute", 10, "outside/exterior/truck_engine"),
+        ("s_truck_exhaust_volume", "s_truck_exhaust_mute", 11, "outside/exterior/truck_exhaust"),
+        ("s_truck_turbo_volume", "s_truck_turbo_mute", 12, "outside/exterior/truck_turbo"),
+        ("s_truck_effects_volume", "s_truck_effects_mute", 13, "outside/exterior/truck_effects"),
+        ("s_truck_noise_volume", "s_truck_noise_mute", 14, "outside/exterior/truck_noise"),
+        ("s_trailer_volume", "s_trailer_mute", 15, "outside/exterior/trailer"),
+        ("s_traffic_volume", "s_traffic_mute", 16, "outside/exterior/traffic"),
+        ("s_world_volume", "s_world_mute", 17, "outside/exterior/world"),
+        ("s_ambient_volume", "s_ambient_mute", 8, "outside/unprocessed/ambient"),
+        ("s_interior_volume", "s_interior_mute", 5, "cabin/interior"),
+        ("s_radio_volume", "s_radio_mute", 26, "bus:/radio"),
+        ("s_navigation_volume", "s_navigation_mute", 22, "game/navigation"),
+        ("s_voiceover_volume", "s_voiceover_mute", 23, "game/voiceover/speaker"),
+        ("s_cbeffects_volume", "s_cbeffects_mute", 24, "game/voiceover/effects"),
+        ("s_music_volume", "s_music_mute", 19, "game/music"),
+        ("s_ui_volume", "s_ui_mute", 20, "game/ui"),
+        ("s_ui_music_volume", "s_ui_music_mute", 21, "game/ui_music"),
+        ("s_intro_music_volume", "s_intro_music_mute", 25, "game/intro"),
+    ];
+    for (i, w) in want.iter().enumerate() {
+        let r = RECORDS[i];
+        assert_eq!((r.volume_cvar, r.mute_cvar, r.bus, r.path), *w, "record {i}");
+        assert_eq!(BUS_PATHS[r.bus as usize].trim_start_matches("bus:/"), r.path.trim_start_matches("bus:/"), "path map {i}");
+        assert_eq!(record_of_bus(r.bus), Some(i));
+    }
+    assert_eq!(BUS_PATHS.len(), 27);
+    assert_eq!(BUS_PATHS[18], "game");
+    assert_eq!(BUS_PATHS[23], "game/voiceover/speaker");
+}
+
+#[test]
+fn mx_11_master_zero_only_two_screens() {
+    assert!(!master_zero_wanted(ZeroScreen::Other), "loading screens never zero");
+    assert!(master_zero_wanted(ZeroScreen::DemoPlayback { media_running: true }));
+    assert!(!master_zero_wanted(ZeroScreen::DemoPlayback { media_running: false }));
+    let ok = |mode, flag, check, wf| ZeroScreen::DrivingAcademy { child_running: true, mode, scenario_flag: flag, world_check: check, world_flags: wf };
+    for mode in 0..10u8 {
+        assert_eq!(master_zero_wanted(ok(mode, true, false, 0)), matches!(mode, 3 | 4 | 5 | 7), "mode {mode}");
+    }
+    assert!(!master_zero_wanted(ok(3, false, false, 0)));
+    assert!(!master_zero_wanted(ok(3, true, true, 0)));
+    assert!(!master_zero_wanted(ok(3, true, false, 0x1)));
+    assert!(master_zero_wanted(ok(3, true, false, 0x400)), "only bits under 0x3ff count");
+    assert!(!master_zero_wanted(ZeroScreen::DrivingAcademy { child_running: false, mode: 3, scenario_flag: true, world_check: false, world_flags: 0 }));
+}
+
+#[test]
+fn mx_11_zero_saved_once_restored_not_persisted() {
+    let mut z = MasterZero::default();
+    assert_eq!(z.update(false, 0.6), None);
+    assert_eq!(z.update(true, 0.6), Some(0.0));
+    assert!(z.zeroed());
+    assert_eq!(z.update(true, 0.0), None, "once only, the saved value is not overwritten by the zero");
+    assert_eq!(z.persistable(0.0), 0.6);
+    assert_eq!(z.update(false, 0.0), Some(0.6));
+    assert!(!z.zeroed());
+    assert_eq!(z.persistable(0.3), 0.3);
+}
+
+#[test]
+fn mx_17_s_init_copied_on_store_and_applied_at_startup() {
+    let d = SInit::default();
+    assert_eq!((d.master_volume, d.ui_music_volume, d.intro_music_volume), (0.75, 0.5, 0.5));
+    let mut c = MixerCvars::default();
+    c.volume[0] = 0.2;
+    c.mute[0] = true;
+    c.volume[17] = 0.3;
+    c.volume[18] = 0.4;
+    c.mute[18] = true;
+    let mut s = SInit::default();
+    s.store_from_live(&c, 0.9); // a zeroed screen persists the saved 0.9, not the live 0
+    assert_eq!((s.master_volume, s.master_mute, s.ui_music_volume, s.intro_music_volume, s.intro_music_mute), (0.9, true, 0.3, 0.4, true));
+    let lines = s.config_lines();
+    assert!(lines[0].contains("s_init_master_volume") && lines[5].contains("s_init_intro_music_mute"));
+    let mut next = MixerCvars::default();
+    s.apply_startup(&mut next);
+    assert_eq!((next.volume[0], next.mute[0], next.volume[17], next.volume[18], next.mute[18]), (0.9, true, 0.3, 0.4, true));
+    let mut m = BusMixer::default();
+    s.apply_buses(&mut m);
+    assert!((m.bus(BUS_UI_MUSIC).unwrap().stored() - 0.3).abs() < 1e-7);
+    assert!((m.bus(0).unwrap().stored() - 0.9).abs() < 1e-7);
+}
+
+#[test]
+fn mx_10_no_pause_counter_in_mixer() {
+    for src in [include_str!("../src/mixer_bus.rs"), include_str!("../src/mixer.rs")] {
+        assert!(!src.to_lowercase().contains("pause_counter"));
+    }
+}
+
+#[test]
+fn mx_15_no_cab_is_not_of_placement_flag() {
+    assert!(no_cab_from_placement(false));
+    assert!(!no_cab_from_placement(true));
+    assert_eq!(aero_wnd(1, true, no_cab_from_placement(true), 0.7), 0.7);
+    assert_eq!(aero_wnd(1, true, no_cab_from_placement(false), 0.7), 2.0);
+}
