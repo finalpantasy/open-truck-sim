@@ -662,16 +662,24 @@ impl Pass {
 
 /// Roads-complete R4.4, R5.7: the passes of one side's template: the base pass (copies no override covers, the
 /// item's variant) then one pass per accepted variant override, in list order, each with its own variant.
-/// `list` is the item's `(position, count, variant)` entries. No side has a hand-over yet (R1.6 is not wired), so no
-/// position-0 entry is dropped.
-pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant: u64) -> Vec<(Pass, u64)> {
+/// `list` is the item's `(position, count, variant)` entries. With a hand-over (`handover`, R1.6) a position-0 entry is dropped
+pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant: u64, handover: bool) -> Vec<(Pass, u64)> {
     use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
     let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
-    let accepted = accept_overrides_indexed(&over, copies, true, false);
-    let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    let accepted = accept_overrides_indexed(&over, copies, true, handover);
+    let mut skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    // Hand-over parts are placed on copy 0 only (R1.6), so the base pass leaves copy 0 to them.
+    if handover {
+        skip.push((0, 1));
+    }
     let mut passes = vec![(Pass { only: None, skip }, base_variant)];
     passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, list[i].2)));
     passes
+}
+
+/// Roads-complete R1.6, R4.4: the hand-over pass of a side: copy 0 only, drawn in the neighbour's model look.
+pub(crate) fn handover_pass() -> Pass {
+    Pass { only: Some((0, 1)), skip: Vec::new() }
 }
 /// Roads-complete R4.4, R5.6: the passes of one edge part: the base pass (copies no accepted edge override covers) then one
 /// pass per accepted override, in list order, tagged with the list entry it came from. `list` is `(position, count)`.
@@ -1317,11 +1325,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut stage_ms = Vec::new();
     // Side profiles (right, left: token, coefficient) of the road that ends at each node.
     let mut road_ends = HashMap::new();
+    let mut end_looks: HashMap<u64, [u64; 2]> = HashMap::new();
     {
         wts_trace::zone!("world collect");
         for item in &map.items {
             if let ItemData::Road(r) = &item.data {
                 road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
+                // The look of the road that ends at each node: its template looks (hand-over, roads-complete R1.6).
+                end_looks.insert(r.node1_uid, [r.right_template_look.0, r.left_template_look.0]);
             }
         }
         for item in &map.items {
@@ -1646,9 +1657,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
             if let Some(t) = right {
                 let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
-                for (sel, variant) in variant_passes(&list, copy_count(length, unit) as u32, r.right_template_variant.0) {
+                // Hand-over (R1.6): the road ending at the start node has another model look on this side.
+                let copies = copy_count(length, unit) as u32;
+                let handover = end_looks.get(&r.node0_uid).map(|l| l[0]).filter(|&nl| nl != r.right_template_look.0 && copies > 1);
+                let passes = variant_passes(&list, copies, r.right_template_variant.0, handover.is_some());
+                for (sel, variant) in passes {
                     bend_template_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
                     bend_template_recipe_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, memo, sel.as_sel(), &mut out);
+                }
+                if let Some(nl) = handover {
+                    let sel = handover_pass();
+                    bend_template_sel(a, b, length, t, nl, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, nl, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, memo, sel.as_sel(), &mut out);
                 }
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
@@ -1658,9 +1678,18 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             }
             if let Some(t) = left {
                 let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
-                for (sel, variant) in variant_passes(&list, copy_count(length, unit) as u32, r.left_template_variant.0) {
+                // Hand-over (R1.6): the road ending at the start node has another model look on this side.
+                let copies = copy_count(length, unit) as u32;
+                let handover = end_looks.get(&r.node0_uid).map(|l| l[1]).filter(|&nl| nl != r.left_template_look.0 && copies > 1);
+                let passes = variant_passes(&list, copies, r.left_template_variant.0, handover.is_some());
+                for (sel, variant) in passes {
                     bend_template_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
                     bend_template_recipe_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, memo, sel.as_sel(), &mut out);
+                }
+                if let Some(nl) = handover {
+                    let sel = handover_pass();
+                    bend_template_sel(a, b, length, t, nl, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, nl, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, memo, sel.as_sel(), &mut out);
                 }
                 inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
@@ -2006,6 +2035,16 @@ mod tests {
 
     /// Roads-complete R4.4, R5.7: base pass skips the covered copies, one pass per accepted entry with its own variant;
     /// Roads-complete R4.4, R5.6: the edge passes use the same clamp, drop and overlap rules; the base pass skips the covered copies.
+    /// Roads-complete R1.6: with a hand-over the base pass leaves copy 0 to the hand-over pass and a position-0 variant
+    /// override is dropped; the hand-over pass covers copy 0 only.
+    #[test]
+    fn handover_follows_r1_6() {
+        let p = variant_passes(&[(0, 2, 9), (3, 1, 8)], 5, 7, true);
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![1, 2, 4], vec![3]]);
+        assert_eq!((0..5).filter(|k| handover_pass().as_sel().has(*k)).collect::<Vec<_>>(), vec![0]);
+    }
+
     #[test]
     fn edge_passes_follow_r4_4_and_r5_6() {
         let p = edge_passes(&[], 5);
@@ -2019,10 +2058,10 @@ mod tests {
     /// an entry overlapping an accepted one is dropped (first wins), a negative position clamps, a range clips to N.
     #[test]
     fn variant_passes_follow_r4_4_and_r5_7() {
-        let p = variant_passes(&[], 5, 7);
+        let p = variant_passes(&[], 5, 7, false);
         assert_eq!(p.len(), 1);
         assert!((0..5).all(|k| p[0].0.as_sel().has(k)) && p[0].1 == 7);
-        let p = variant_passes(&[(1, 2, 20), (2, 2, 30), (-1, 2, 40), (4, 9, 50), (0, 0, 60)], 5, 7);
+        let p = variant_passes(&[(1, 2, 20), (2, 2, 30), (-1, 2, 40), (4, 9, 50), (0, 0, 60)], 5, 7, false);
         // (2,2) overlaps (1,2): dropped. (-1,2) -> position 0, count 1. (4,9) clips to copy 4. (0,0) dropped.
         let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
         assert_eq!(covered, vec![vec![3], vec![1, 2], vec![0], vec![4]]);
