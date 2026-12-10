@@ -132,7 +132,7 @@ enum Resume {
 }
 
 /// Which screen is up.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Main,
     Wizard,
@@ -971,6 +971,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let mut input = Input::default();
         let fit = Fit::new(window);
         for step in script.unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+            // Nothing a step set (keys, a click, typed text) carries into the next one.
+            input.keys.clear();
+            input.clicked = false;
+            input.text.clear();
             let (verb, id) = step.split_once(':').unwrap_or((step, "0"));
             match verb {
                 "type" => {
@@ -1022,6 +1026,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
             } else if let Some(e) = fe.current().items.iter().find(|i| i.id == id) {
                 let rect = fit.rect(e.coords);
                 input.cursor = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+            } else {
+                // The id is not on this page: say so instead of clicking wherever the cursor was left.
+                println!("ots menu: --do {step}: no item {id} on page {:?} (wizard {:?}); step skipped", fe.page, fe.wizard.step);
+                continue;
             }
             fe.frame(&mut o, &mut r, window, &mut input);
             if verb == "click" {
