@@ -33,8 +33,7 @@ pub struct Opt {
 }
 
 
-/// The table row of a cvar. `s_master_volume` (and any cvar without an Options row in 4.1) returns None: spec gap, the
-/// row is missing from `new-game-options-complete.md` 4.1 (only section 7 example 2 names it); question for the reader.
+/// The table row of a cvar (None: a cvar that is not an Options row or a local-file cvar, NGO-F1).
 pub fn lookup(name: &str) -> Option<Opt> {
     crate::options_table::TABLE.iter().find(|o| o.name == name).copied()
 }
@@ -128,7 +127,9 @@ mod tests {
         assert_eq!(lookup("g_mph").unwrap().file, CfgFile::Profile);
         assert_eq!(lookup("g_mph").unwrap().default, Some("0"));
         assert_eq!(lookup("g_mph").unwrap().stock, Some("1"));
-        assert!(lookup("s_master_volume").is_none(), "spec gap: no 4.1 row");
+        let mv = lookup("s_master_volume").unwrap();
+        assert_eq!((mv.file, mv.hook, mv.default, mv.stock), (CfgFile::Local, true, Some("0.75"), Some("0.75")));
+        assert_eq!(lookup("s_master_mute").unwrap().default, Some("0"));
         let m = lookup("s_interior_volume").unwrap();
         assert_eq!((m.file, m.default), (CfgFile::Local, Some("0.5")));
         assert_eq!(lookup("r_mode_width").unwrap().file, CfgFile::Home);
@@ -200,5 +201,54 @@ mod tests {
         assert!(p.dir.join("config_local.cfg").exists() && p.dir.join("save").is_dir(), "NGO-D3/D8");
         assert!(matches!(Profile::create(&d, &NewProfile { name: "Final Pantasy".into(), male: true, face: 10, map_path: "/map/usa.mbd".into() }, 1), Err(crate::profile::Error::Exists(_))), "NGO-P4");
         let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// NGO-D5: the `config_local.cfg` of a new profile: header, then all 69 local-file cvars at their creation values
+/// (4.1b); `g_input_configured` is "0" until the Input Wizard ends (NGO-D6).
+pub fn new_profile_local_cfg() -> String {
+    let mut t = String::from(HEADER);
+    for (k, v) in crate::options_table::LOCAL_AT_CREATION {
+        t.push_str(&format!("uset {k} \"{v}\"\n"));
+    }
+    t
+}
+
+/// NGO-F4: the stock value of a `constant c_*` line of `controls.sii` (None: not a known constant).
+pub fn controls_constant(name: &str) -> Option<&'static str> {
+    crate::options_table::CONTROLS_CONSTANTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+}
+
+/// The `constant c_*` names and stock values to write into a new profile's `controls.sii`.
+pub fn controls_constants() -> &'static [(&'static str, &'static str)] {
+    crate::options_table::CONTROLS_CONSTANTS
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+
+    #[test]
+    fn ngo_d5_local_cfg_has_all_69() {
+        let t = new_profile_local_cfg();
+        assert!(t.starts_with("# prism3d variable config data\n\n"));
+        assert_eq!(t.lines().filter(|l| l.starts_with("uset ")).count(), 69);
+        for want in ["uset s_master_volume \"0.75\"", "uset s_master_mute \"0\"", "uset s_interior_volume \"0.5\"", "uset g_input_configured \"0\"", "uset g_hshifter_layout \"splitter\"", "uset g_eye_preset_1 \"\"", "uset g_steer_anim_range \"900\""] {
+            assert!(t.contains(want), "{want}");
+        }
+        // every line's cvar is a local-file cvar (NGO-F2)
+        for (k, _) in crate::options_table::LOCAL_AT_CREATION {
+            assert_eq!(lookup(k).unwrap().file, CfgFile::Local, "{k}");
+        }
+    }
+
+    #[test]
+    fn ngo_f4_controls_constants() {
+        assert_eq!(controls_constants().len(), 25);
+        assert_eq!(controls_constant("c_asteersens"), Some("2.4"));
+        assert_eq!(controls_constant("c_rsteersens"), Some("0.4"));
+        assert_eq!(controls_constant("c_throt_dz"), Some("0.1"));
+        assert_eq!(controls_constant("c_ff_gearbox"), Some("0.32"));
+        assert!(lookup("c_ff_gain").is_none(), "constants are not cvars");
     }
 }
