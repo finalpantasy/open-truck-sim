@@ -299,13 +299,16 @@ mod tests {
         assert_eq!(a, b, "same 69 names");
     }
 
-    // Disagreements found at merge time, not edited away: (1) order: the creation file lists the mute cvars first
-    // (spec 4.1b file order), options.rs lists them in Options-row order; (2) `s_master_mute`: spec lines 132 and 334
-    // say default 0 and creation 0, options.rs CVARS has "0.75".
+    // The two tables come from different spec sections: LOCAL_AT_CREATION in 4.1b file order (NGO-D5), CVARS in
+    // Options-row order (4.1). Same 69 names, and every creation value equals the code default (4.1b: every default
+    // text equals the written value; g_input_configured is "0" at fresh creation).
     #[test]
-    #[ignore = "options.rs s_master_mute default is 0.75, spec rows 132/334 say 0; CVARS order is Options-row order, 4.1b creation order differs"]
     fn local_at_creation_matches_options_defaults() {
-        let d = options::defaults(File::Local);
-        assert_eq!(LOCAL_AT_CREATION, &d[..], "names, order and values");
+        let mut d = options::defaults(File::Local);
+        let mut c = LOCAL_AT_CREATION.to_vec();
+        assert_eq!(c.len(), 69);
+        d.sort();
+        c.sort();
+        assert_eq!(c, d, "names and values");
     }
 }
