@@ -377,6 +377,37 @@ fn is_test_attr(t: &str) -> bool {
 /// Citations in one source file. `path_is_test`: file under `tests/` or named `tests.rs` / `*_tests.rs`.
 /// A citation counts as tested inside a `#[test]` fn or `#[cfg(test)]` item, or in the comment block right above one.
 pub fn scan_source(text: &str, path_is_test: bool, specs: &[String]) -> Vec<Cite> {
+    scan_source_ctx(text, path_is_test, specs, &BTreeMap::new())
+}
+
+/// Bare rule ids in a comment (`R19`, `MS-1..MS-11`, `VL-3`) of a file that names the spec elsewhere (file context).
+/// An item counts for the one context spec that defines it; ids no context spec (or several) defines are ignored.
+pub fn context_cites(comment: &str, ctx: &BTreeMap<String, Spec>) -> Vec<(String, Vec<Item>)> {
+    let mut out = Vec::new();
+    let b = comment.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let word_start = b[i].is_ascii_uppercase() && (i == 0 || !(is_alnum(b[i - 1]) || b"-_.".contains(&b[i - 1])));
+        if !word_start {
+            i += 1;
+            continue;
+        }
+        for it in parse_refs(&comment[i..]).into_iter().filter(|it| !it.prefix.is_empty()) {
+            let key = it.key();
+            let hits: Vec<&String> = ctx.iter().filter(|(_, sp)| sp.rules.contains(&key)).map(|(k, _)| k).collect();
+            if hits.len() == 1 {
+                out.push((hits[0].clone(), vec![it]));
+            }
+        }
+        while i < b.len() && !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// [`scan_source`] plus file-context citations: `ctx` holds the specs this file names (empty: none).
+pub fn scan_source_ctx(text: &str, path_is_test: bool, specs: &[String], ctx: &BTreeMap<String, Spec>) -> Vec<Cite> {
     let mut cites: Vec<Cite> = Vec::new();
     let mut depth: i32 = 0;
     let mut region: Option<i32> = None;
@@ -423,7 +454,12 @@ pub fn scan_source(text: &str, path_is_test: bool, specs: &[String]) -> Vec<Cite
                 }
             }
         }
-        for (spec, items) in find_cites(line, specs) {
+        let mut found = find_cites(line, specs);
+        if !ctx.is_empty()
+            && let Some(at) = line.find("//") {
+                found.extend(context_cites(&line[at..], ctx));
+            }
+        for (spec, items) in found {
             cites.push(Cite { spec, items, line: ln + 1, tested: tested_here });
             if is_comment {
                 block.push(cites.len() - 1);
@@ -534,6 +570,21 @@ mod tests {
         assert!(r.contains("R 1.2") && r.contains("DC2"));
         let c = parse_refs(" R1.2 and DC-02");
         assert!(c.iter().any(|i| i.key() == "R 1.2") && c.iter().any(|i| i.key() == "DC2"));
+    }
+
+    #[test]
+    fn bare_ids_credit_by_file_context() {
+        let mk = |n: &str, r: &[&str]| (n.to_string(), Spec { name: n.into(), rules: r.iter().map(|s| s.to_string()).collect() });
+        let m: BTreeMap<String, Spec> = [mk("vegetation-complete", &["R19", "R20", "R30", "R31", "MS1"]), mk("sound-complete", &["MS1", "MS2"])].into_iter().collect();
+        let src = "//! vegetation-complete\n// R19, R20 and R30-31; MS-1 is shared, MS-2 is sound; ZZ9\n\n#[test]\nfn t() {\n    // R30\n}\n";
+        let names: Vec<String> = m.keys().cloned().collect();
+        let cites = scan_source_ctx(src, false, &names, &m);
+        let (mut counts, mut bad) = (BTreeMap::new(), Vec::new());
+        credit("f.rs", &cites, &m, &mut counts, &mut bad);
+        let v = &counts["vegetation-complete"];
+        assert_eq!(v.implemented.iter().cloned().collect::<Vec<_>>(), ["R19", "R20", "R30", "R31"]);
+        assert_eq!(v.tested.iter().cloned().collect::<Vec<_>>(), ["R30"]);
+        assert_eq!(counts["sound-complete"].implemented.iter().cloned().collect::<Vec<_>>(), ["MS2"]);
     }
 
     #[test]
