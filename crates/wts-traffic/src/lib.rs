@@ -21,6 +21,7 @@ pub mod limits;
 pub mod params;
 pub mod signals;
 pub mod sim;
+pub mod spawn_check;
 pub mod speed;
 pub mod timers;
 pub mod trains;
