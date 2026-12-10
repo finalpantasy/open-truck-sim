@@ -266,6 +266,7 @@ impl Chase {
     /// One frame of the recenter animation: progress by speed over the largest angle (30 to 80 degrees), ease-out curve.
     fn step_blend(&mut self, dt: f64) {
         let Some(mut b) = self.blend else { return };
+        #[allow(clippy::approx_constant)]
         let span = b.d_az.abs().max(b.d_el.abs()).to_radians().clamp(0.5236, 1.3963);
         b.t = (b.t + dt * b.speed / span).min(1.0);
         let f = 1.0 - (1.0 - b.t).powi(2);

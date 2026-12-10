@@ -29,7 +29,9 @@ mod veg_pool;
 pub mod signs;
 pub mod terrain;
 pub mod vegetation;
+pub mod sun;
 pub mod visibility;
+pub mod weather;
 
 pub use build::{Area, Draw, Instance, MeshClass, Scene, build};
 pub use loader::WorldLoader;

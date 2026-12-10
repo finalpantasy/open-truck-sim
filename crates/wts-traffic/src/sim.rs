@@ -910,8 +910,8 @@ impl Sim {
                 run_len += 1;
                 if k > 0 {
                     let from_same = same_prefab && g.edges[prev_edge as usize].semaphore == ed.semaphore;
-                    if ed.kind == kind::PREFAB && ed.semaphore >= 0 && !from_same {
-                        if let Some(sig) = signals.find(g.items[ed.item as usize].uid, ed.semaphore) {
+                    if ed.kind == kind::PREFAB && ed.semaphore >= 0 && !from_same
+                        && let Some(sig) = signals.find(g.items[ed.item as usize].uid, ed.semaphore) {
                             // The stop point is where the guarded lane starts. Where the lane bends
                             // just before it (a lane that fans out inside the junction), the vehicle
                             // stops one lane piece earlier, at the last start it can stand straight
@@ -938,7 +938,6 @@ impl Sim {
                                 consider(room, 0.0, 0.0, 2, &mut obstacles);
                             }
                         }
-                    }
                     if ed.traffic_rule == self.stop_rule && self.stop_rule != u16::MAX && car.stop_served != edge {
                         consider(start - kind_i.front - STOP_MARGIN, 0.0, 0.0, 3, &mut obstacles);
                         stop_ahead = start - kind_i.front < 3.0;

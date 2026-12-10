@@ -78,12 +78,11 @@ impl Flight {
             return Ok(());
         }
         wts_trace::span!("detail ring step");
-        if let (Some(new), Some(old)) = (self.ring.chunk, self.ring.old) {
-            if self.renderer.chunk_ready(new) || self.renderer.chunk_failed(new) {
+        if let (Some(new), Some(old)) = (self.ring.chunk, self.ring.old)
+            && (self.renderer.chunk_ready(new) || self.renderer.chunk_failed(new)) {
                 self.renderer.remove_chunk(old);
                 self.ring.old = None;
             }
-        }
         if self.ring.busy {
             let made = self.ring.done.try_lock().ok().and_then(|mut d| d.take());
             if let Some(m) = made {

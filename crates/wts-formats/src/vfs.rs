@@ -391,13 +391,12 @@ impl Vfs {
             let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
             let mut blob = a.packed(p)?;
             for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
-                if k > kind {
-                    if let Some(c) = at(k) {
+                if k > kind
+                    && let Some(c) = at(k) {
                         let pad = blob.len().next_multiple_of(meta.image_align);
                         blob.resize(pad, 0);
                         blob.extend(a.packed(a.payload(c)?)?);
                     }
-                }
             }
             (blob, first)
         } else {
@@ -437,13 +436,12 @@ impl Vfs {
             let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
             let mut blob = a.packed(p)?;
             for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
-                if k > kind {
-                    if let Some(c) = at(k) {
+                if k > kind
+                    && let Some(c) = at(k) {
                         let pad = blob.len().next_multiple_of(meta.image_align);
                         blob.resize(pad, 0);
                         blob.extend(a.packed(a.payload(c)?)?);
                     }
-                }
             }
             (blob, first)
         } else {

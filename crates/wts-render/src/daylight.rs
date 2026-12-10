@@ -106,7 +106,7 @@ pub fn clear_variant(vfs: &Vfs, climate: &str) -> usize {
         .find(|u| u.kind == "climate_profile" && u.name == name)
         .and_then(|u| u.get("clear_skyboxes_count").and_then(number))
         .map_or(0, |n| n as usize);
-    if count == 0 { VARIANT } else { CLEAR_PICK.min(count - 1) }
+    if count == 0 { VARIANT } else { CLEAR_PICK }
 }
 
 /// Which of the clear entries is shown (see [`clear_variant`]).

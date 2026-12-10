@@ -190,11 +190,10 @@ impl TextDoc {
                 } else if let Some((k, v)) = t.split_once(':') {
                     u.attrs.push((i, k.trim().to_string(), v.trim().to_string()));
                 }
-            } else if let Some(h) = t.strip_suffix('{') {
-                if let Some((k, id)) = h.split_once(" : ") {
+            } else if let Some(h) = t.strip_suffix('{')
+                && let Some((k, id)) = h.split_once(" : ") {
                     cur = Some(TextUnit { kind: k.trim().into(), id: id.trim().into(), line: i, attrs: vec![] });
                 }
-            }
         }
         TextDoc { lines, units }
     }

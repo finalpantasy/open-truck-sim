@@ -38,9 +38,9 @@ pub struct Spec {
 /// `Some(true)` when the first Status line says COMPLETE, `Some(false)` for INCOMPLETE, None when absent.
 pub fn spec_status(text: &str) -> Option<bool> {
     for line in text.lines().take(60) {
-        let t = line.trim_start_matches(|c: char| c == '-' || c == '*' || c == '|' || c == ' ');
+        let t = line.trim_start_matches(['-', '*', '|', ' ']);
         if let Some(rest) = t.strip_prefix("Status") {
-            let rest = rest.trim_start_matches(|c: char| c == ':' || c == '*' || c == '|' || c == ' ');
+            let rest = rest.trim_start_matches([':', '*', '|', ' ']);
             if rest.starts_with("INCOMPLETE") {
                 return Some(false);
             }
@@ -161,8 +161,8 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
         rest = &rest[n..];
         let mut range_end = None;
         for sepr in ["-", "\u{2013}", "..", " to "] {
-            if let Some(r) = rest.strip_prefix(sepr) {
-                if let Some((mut it2, n2)) = parse_item(r) {
+            if let Some(r) = rest.strip_prefix(sepr)
+                && let Some((mut it2, n2)) = parse_item(r) {
                     if it2.prefix.is_empty() {
                         it2.prefix = it.prefix.clone();
                         it2.sep = it.sep;
@@ -170,7 +170,6 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
                     range_end = Some((it2, sepr.len() + n2));
                     break;
                 }
-            }
         }
         match range_end {
             Some((it2, n2)) => {
@@ -211,11 +210,10 @@ pub fn parse_rules(text: &str) -> BTreeSet<String> {
         if let Some(h) = line.strip_prefix('#') {
             let level = 1 + h.bytes().take_while(|c| *c == b'#').count();
             let h = h.trim_start_matches('#').trim_start();
-            if level == 1 {
-                if let Some(p) = part_letter(h) {
+            if level == 1
+                && let Some(p) = part_letter(h) {
                     part = p;
                 }
-            }
             let h = h.strip_prefix('[').unwrap_or(h);
             let (own, body) = match parse_item(h) {
                 Some((it, n)) => (it, &h[n..]),
@@ -235,11 +233,10 @@ pub fn parse_rules(text: &str) -> BTreeSet<String> {
             rules.insert(it.key());
         } else if let Some(row) = line.strip_prefix('|') {
             let cell = row.split('|').next().unwrap_or("").trim().trim_matches('*').trim();
-            if let Some((it, n)) = parse_item(cell) {
-                if n == cell.len() && !it.prefix.is_empty() && it.sep.is_empty() {
+            if let Some((it, n)) = parse_item(cell)
+                && n == cell.len() && !it.prefix.is_empty() && it.sep.is_empty() {
                     rules.insert(it.key());
                 }
-            }
         }
     }
     rules
@@ -461,11 +458,10 @@ pub fn parse_baseline(text: &str) -> BTreeMap<String, (usize, usize)> {
     let mut m = BTreeMap::new();
     for l in text.lines() {
         let f: Vec<&str> = l.split('\t').collect();
-        if f.len() == 3 {
-            if let (Ok(a), Ok(b)) = (f[1].parse(), f[2].parse()) {
+        if f.len() == 3
+            && let (Ok(a), Ok(b)) = (f[1].parse(), f[2].parse()) {
                 m.insert(f[0].to_string(), (a, b));
             }
-        }
     }
     m
 }
