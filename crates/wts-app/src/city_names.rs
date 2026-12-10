@@ -1,5 +1,5 @@
 //! City names from `city_data` units (`/def/city/<token>.sui`, listed by `/def/city*.sii`).
-//! Spec: gps-complete.md section 5 (destination line) and hud-complete.md 5.3 (city name, then the state's short
+//! Spec: gps-complete.md section 5 (destination line) and hud-complete.md 5.3 and hud-complete.md 5.3a (city name, then the state's short
 //! name); new-game.md (tooltip line 1 is `city_name_localized`, a locale key). Reads: `city_name`, `city_name_localized`,
 //! `short_city_name`, `short_city_name_localized`, `map_x_offsets[]`, `map_y_offsets[]`, `vehicle_brands[]`.
 //! No spec states where stock draws the short name or how the offsets apply, so those are parsed only (see the done note).
