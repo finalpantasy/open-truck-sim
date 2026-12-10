@@ -110,10 +110,36 @@ impl Career {
         if !info.is_file() {
             wts_save::atomic::write_atomic(&info, first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
         }
-        let game = first::game(&self.start(hq_city)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let game = game_for(&self.start(hq_city))?;
         // Autosaves carry an empty name (C 5.2).
         self.profile.write_game(slot, slot, &game, "", now).map_err(|e| anyhow::anyhow!("{e}"))
     }
+}
+
+
+/// The garage unit name of a city: the stock garage table keeps the first 12 characters (a unit-name part over 12
+/// characters fails the whole file; save-format-complete 7.1, `garage.san_francisc`).
+fn garage_name(city: &str) -> &str {
+    city.char_indices().nth(12).map_or(city, |(i, _)| &city[..i])
+}
+
+/// [`first::game`] for a city whose name is over 12 characters (`san_francisco`): the garage units, the HQ garage's
+/// owned status and the economy's garage list use the 12-character name, the city fields keep the full one.
+pub fn game_for(start: &CareerStart) -> Result<wts_save::game::GameSave> {
+    let hq = start.hq_city.as_str();
+    if garage_name(hq) == hq {
+        return first::game(start).map_err(|e| anyhow::anyhow!("{e}"));
+    }
+    let short = CareerStart { hq_city: garage_name(hq).to_string(), ..start.clone() };
+    let text = first::game_text(&short);
+    let swap = |key: &str| (format!(" {key}: {}\n", short.hq_city), format!(" {key}: {hq}\n"));
+    let mut text = text;
+    for key in ["hq_city", "last_visited_city", "visited_cities[0]"] {
+        let (a, b) = swap(key);
+        text = text.replace(&a, &b);
+    }
+    let doc = wts_save::from_text::to_document(&text).map_err(|e| anyhow::anyhow!("first save: {e}"))?;
+    Ok(wts_save::game::GameSave::from_text(doc))
 }
 
 /// The keep-time profile save of the career load finish (C 5.3, C-45): the profile on disk goes to `profile.bak.sii`;
@@ -259,6 +285,22 @@ mod tests {
         assert_eq!(a, driver_pool(&names, 10, &LEVEL_XP, 1_796_659_578), "same time, same pool");
         assert_ne!(a, driver_pool(&names, 10, &LEVEL_XP, 1_796_659_579), "the pool follows the time");
         assert_eq!(name_indexes("a\n name[0]: \"+Ann\"\n name[12]: \"Bo\"\n"), vec![0, 12]);
+    }
+
+    /// HQ Confirm in `san_francisco` (13 characters) logged `bad unit id garage.san_francisco`: the stock garage unit is
+    /// `garage.san_francisc` (12), owned (status 6), and the city fields keep the full name.
+    #[test]
+    fn hq_confirm_in_a_long_named_city_uses_the_12_character_garage_unit() {
+        let (dir, c) = career("longhq");
+        load_finish(&c).unwrap();
+        hq_confirm(&c, "san_francisco").unwrap();
+        let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
+        let g = g.replace("\r\n", "\n");
+        assert!(!g.contains("garage.san_francisco"), "no 13-character unit name");
+        assert!(g.contains("garage : garage.san_francisc {\n vehicles: 1"), "the HQ garage is the owned one");
+        assert_eq!(g.matches("garage : garage.").count(), 124, "no extra garage unit");
+        assert!(g.contains(" hq_city: san_francisco\n") && g.contains(" last_visited_city: san_francisco\n"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
