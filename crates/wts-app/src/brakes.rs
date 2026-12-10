@@ -90,3 +90,8 @@ pub fn engine_running() -> bool {
 pub fn cranking() -> bool {
     CRANKING.load(Relaxed)
 }
+
+/// The engine brake level 0 or 1 (key held): the third brake source of the brake lamp (lamp-wiring 3, `[inferred]`).
+pub fn engine_brake_level() -> f32 {
+    f32::from(u8::from(ENGINE.load(Relaxed)))
+}

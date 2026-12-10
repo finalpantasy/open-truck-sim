@@ -7,3 +7,6 @@ publish.workspace = true
 
 [dependencies]
 wts-formats = { workspace = true }
+
+[dev-dependencies]
+rw-scsmap = { workspace = true }

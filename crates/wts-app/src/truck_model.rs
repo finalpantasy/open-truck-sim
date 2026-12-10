@@ -396,6 +396,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
     let mut placed: Vec<Placed> = Vec::new();
     let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
+    let mut cam_cabin: Vec<(usize, Vec3)> = Vec::new(); // chase camera hook (chase_cam.rs, N1)
     let mut lamp_parts = Vec::new(); // flares hook (crate::flares): the models that may carry lamps
     let mut waiting: Vec<&Part> = parts.iter().collect();
     let mut triangles = [0usize; 3];
@@ -462,6 +463,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                     }
                     for l in &c.locators {
                         let (lp, lr) = frame(l);
+                        if l.name == "cam_cabin" {
+                            cam_cabin.push((parts.iter().position(|q| std::ptr::eq(q, part)).unwrap_or(usize::MAX), pos + rot * lp)); // chase camera hook: N1, accessory order
+                        }
                         locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
                         if matches!(place, Place::Locator(n) if n == "r_bumper") {
                             // The bumper carries its own rear plate locator; the chassis one sits inside it.
@@ -568,8 +572,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     }
     // chase camera hook (chase_cam.rs): the pull-in sweep starts at the exact `cam_cabin` locator; a model without
     // one (the W900 has only cam_cabin_a/b/c) starts it at the vehicle origin, as stock does.
-    println!("truck model: cam_cabin {:?}", locators.get("cam_cabin").map(|l| l.0));
-    super::chase_cam::set_cab_point(locators.get("cam_cabin").map(|l| l.0));
+    let cab_point = super::chase_cam::pick_cab_point(&cam_cabin);
+    println!("truck model: cam_cabin {cab_point:?}");
+    super::chase_cam::set_cab_point(cab_point);
     // interior camera hook (interior_cam.rs): the unit's fov, mouse sensitivity and look limits
     {
         let num = |k: &str, d: f64| camera.as_ref().and_then(|u| u.get(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
