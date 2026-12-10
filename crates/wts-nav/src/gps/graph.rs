@@ -44,7 +44,7 @@ pub fn fixed(p: P3) -> P3 {
     p.map(|c| (c * 256.0).round() / 256.0)
 }
 
-/// Road kept (2.1).
+/// Road kept (2.1; gps-complete 15.3: the hide-in-UI-map bit 25 drops a road from the GPS graph).
 pub fn road_kept(hflags: u32) -> bool {
     hflags & (ROAD_SECRET | ROAD_HIDDEN) == 0
 }
@@ -161,7 +161,7 @@ impl Builder<'_> {
         let ctry = (na.flags >> 8) as u8;
         let tc = self.p.tc(na.flags);
         let slow = na.flags & cost::NODE_SLOW != 0;
-        let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
+        let left_hand = road_mirrored(r.hflags, 0);
         for forward in [true, false] {
             // route-advisor 1.3: lanes_right run first node → second in right-hand traffic.
             let right = forward != left_hand;
@@ -471,7 +471,7 @@ fn road_sides(raw: &Raw, defs: &Defs, g: &GpsGraph) -> Vec<Option<super::RoadSid
             let r = &raw.roads[it.raw as usize];
             let look = defs.looks.get(&r.look)?;
             let vars = ItemVariants { rvar: r.rvar, lvar: r.lvar, rtv: r.rtv, ltv: r.ltv };
-            let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
+            let left_hand = road_mirrored(r.hflags, 0);
             Some(super::RoadSides { left_hand, fwd_lanes: !side_lanes(look, vars, !left_hand).is_empty(), back_lanes: !side_lanes(look, vars, left_hand).is_empty() })
         })
         .collect()
@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn s2_1_hidden_and_secret_items_dropped() {
-        // gps-complete 2, 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
+        // gps-complete 2: hidden and secret items are dropped. gps-complete 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
         assert!(road_kept(0));
         assert!(!road_kept(ROAD_HIDDEN));
         assert!(!road_kept(ROAD_SECRET));
@@ -919,4 +919,29 @@ pub fn side_lanes(look: &load::LookLanes, item: ItemVariants, right: bool) -> &V
         }
     }
     own
+}
+
+/// Whether a road is mirrored (left-hand traffic), gps-complete 15.2: header flag bit 15, unless the road look carries
+/// an override integer (1 forces not mirrored, 2 forces mirrored; 0 or absent keeps the flag). Which look field holds
+/// the override is not identified, so callers pass 0 today; stock `usa` has no road with bit 15 set.
+pub fn road_mirrored(hflags: u32, look_override: u32) -> bool {
+    match look_override {
+        1 => false,
+        2 => true,
+        _ => hflags & ROAD_LEFT_HAND != 0,
+    }
+}
+
+#[cfg(test)]
+mod mirrored_tests {
+    use super::*;
+
+    #[test]
+    fn s15_2_mirrored_is_bit_15_unless_the_look_overrides() {
+        // gps-complete 15.2
+        assert!(!road_mirrored(0, 0));
+        assert!(road_mirrored(ROAD_LEFT_HAND, 0));
+        assert!(!road_mirrored(ROAD_LEFT_HAND, 1), "1 forces not mirrored");
+        assert!(road_mirrored(0, 2), "2 forces mirrored");
+    }
 }
