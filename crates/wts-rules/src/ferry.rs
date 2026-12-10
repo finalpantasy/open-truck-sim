@@ -1,4 +1,4 @@
-//! Ferry and train boarding prompt (spec `tolls-borders-ferries.md` 3.2 and answer A11).
+//! Ferry and train boarding prompt (spec `tolls-borders-ferries.md` 3.2 and answer A11; tolls-enforcement-complete F2, A9).
 //!
 //! The prompt tests the Ferry map item's node position (no `unload_offset`) against the truck's own
 //! local box in x and z. It can only start below 1.5 m/s, stays while the node is inside, and is
@@ -96,6 +96,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete F2
     fn the_prompt_needs_the_node_inside_the_box_not_near_it() {
         let mut p = FerryPrompt::default();
         assert!(!p.frame(NODE, &at(NODE[0] + 13.0, NODE[1] + 16.0), &B, 0.5, true));
@@ -104,6 +105,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete F2
     fn the_box_turns_with_the_truck() {
         let mut p = FerryPrompt::default();
         // truck turned 90 degrees: local z points along world x
@@ -114,6 +116,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete F2, A9
     fn the_prompt_starts_only_below_one_and_a_half_and_then_stays() {
         let mut p = FerryPrompt::default();
         let t = at(NODE[0], NODE[1]);
@@ -126,6 +129,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete F2
     fn kind_eight_off_drops_the_prompt_at_once() {
         let mut p = FerryPrompt::default();
         let t = at(NODE[0], NODE[1]);
@@ -135,6 +139,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete F2
     fn the_key_opens_the_screen_or_refuses_a_special_transport_job() {
         let mut p = FerryPrompt::default();
         assert_eq!(p.press(false), None);
