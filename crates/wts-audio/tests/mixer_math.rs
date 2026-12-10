@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use wts_audio::limiter::Limiter;
-use wts_audio::mixer::{self, CENTRE, Config, Handle, Listener, MAX_VOICES, Mixer, SPEED_OF_SOUND, Sound, Spatial, VoiceParams, hermite, pan_gains, spatialize};
+use wts_audio::mixer::{self, CENTRE, Config, Handle, Listener, MAX_VOICES, Mixer, REAL_VOICES, SPEED_OF_SOUND, Sound, Spatial, VoiceParams, hermite, pan_gains, spatialize};
 
 const RATE: u32 = 48_000;
 
@@ -198,8 +198,8 @@ fn every_voice_at_once_and_one_too_many() {
     let voices: Vec<_> = (0..MAX_VOICES).map(|_| h.play(&sound, VoiceParams::default(), true).unwrap()).collect();
     assert!(h.play(&sound, VoiceParams::default(), true).is_none());
     let out = render(&mut m, 1000);
-    assert!((out[1000] - 0.001 * MAX_VOICES as f32).abs() < 1e-5);
-    assert_eq!(h.stats().voices(), MAX_VOICES as u32);
+    assert!((out[1000] - 0.001 * REAL_VOICES as f32).abs() < 1e-5);
+    assert_eq!(h.stats().voices(), REAL_VOICES as u32);
     for v in voices {
         h.stop(v, 0.0).unwrap();
     }

@@ -217,7 +217,7 @@ fn main() {
             let raw = std::fs::read(&target).unwrap_or_else(|e| fail(e));
             let bak = target.with_extension("sii.bak");
             if !bak.exists() {
-                std::fs::write(&bak, &raw).unwrap_or_else(|e| fail(e));
+                wts_save::atomic::write_atomic(&bak, &raw, wts_save::atomic::Backup::Off).unwrap_or_else(|e| fail(e));
             }
             let bytes = if g.is_text() {
                 text::to_text(&g.doc).into_bytes()
@@ -228,7 +228,7 @@ fn main() {
                     None => bin,
                 }
             };
-            std::fs::write(&target, bytes).unwrap_or_else(|e| fail(e));
+            wts_save::atomic::write_atomic(&target, &bytes, wts_save::atomic::Backup::Off).unwrap_or_else(|e| fail(e));
             println!("wrote {} (backup {})", target.display(), bak.display());
         }
     }

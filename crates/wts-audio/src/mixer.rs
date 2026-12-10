@@ -25,7 +25,26 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::limiter::Limiter;
 
 /// Voices that can sound at once.
-pub const MAX_VOICES: usize = 256;
+pub const MAX_VOICES: usize = 512;
+/// Voices that are mixed at once; the rest of the live voices are virtual (silent, still advancing).
+/// Sound-complete.md VL-1 [code]: 128 real voices, 512 in all. Fixed, not options.
+pub const REAL_VOICES: usize = 128;
+/// A voice whose audibility (gain after distance roll-off) is under this is virtual, whatever else plays.
+/// VL-2, VL-3 [code]: 0.001 linear.
+pub const VIRTUAL_THRESHOLD: f32 = 0.001;
+/// Channel priority when none is set: lower numbers win (0..=256). VL-4.
+pub const PRIORITY_DEFAULT: u16 = 128;
+
+/// Priority of a core sound by its sound class (20 classes). VL-6 [code]; the class names are unread.
+pub const CORE_CLASS_PRIORITY: [u16; 20] = [256, 70, 50, 55, 60, 55, 100, 100, 150, 120, 120, 70, 10, 70, 10, 20, 15, 50, 200, 10];
+
+/// The priority a core sound gets: its own field when it is 0 or more, else its class's table value. VL-6.
+pub fn core_priority(class: usize, own: i32) -> u16 {
+    if own >= 0 { own.min(256) as u16 } else { CORE_CLASS_PRIORITY[class.min(19)] }
+}
+
+// VL-8..VL-10 (per-event instance caps and stealing modes) are not built: the bank reader does not decode
+// the max-instances field, and the stealing mode per event is open (game check VOICE-1). Nothing is guessed.
 /// Frames between parameter updates inside one render call.
 pub const BLOCK: usize = 128;
 /// Metres per second, dry air at 20 °C.
@@ -98,11 +117,14 @@ pub struct VoiceParams {
     /// Mixed into the cab path ([`Handle::cab_paths`]) instead of straight to the output: the truck's outside-bus
     /// sounds, which the cab view hears only through the window return buses.
     pub cab: bool,
+    /// Channel priority, 0..=256, lower is more important ([`PRIORITY_DEFAULT`]). Decides which voices are real
+    /// when more than [`REAL_VOICES`] play (VL-4).
+    pub priority: u16,
 }
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None, cab: false }
+        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None, cab: false, priority: PRIORITY_DEFAULT }
     }
 }
 
@@ -366,6 +388,8 @@ struct Voice {
     fade_step: f32,
     /// Ended; waiting for room in the event ring.
     done: bool,
+    /// Virtual: silent in the mix, position still advancing (VL-3, VL-4).
+    virt: bool,
 }
 
 impl Voice {
@@ -383,6 +407,7 @@ impl Voice {
             fade: 1.0,
             fade_step: 0.0,
             done: false,
+            virt: false,
         }
     }
 }
@@ -392,6 +417,8 @@ pub struct Mixer {
     commands: Consumer<Command>,
     events: Producer<Event>,
     voices: Box<[Voice]>,
+    /// Scratch for choosing the real voices: (priority and audibility key, slot). Never grows.
+    rank: Vec<(u64, u16)>,
     listener: Listener,
     master: f32,
     master_now: f32,
@@ -431,6 +458,7 @@ pub fn new(config: Config) -> (Handle, Mixer) {
         commands: command_rx,
         events: event_tx,
         voices: (0..MAX_VOICES).map(|_| Voice::empty()).collect(),
+        rank: Vec::with_capacity(MAX_VOICES),
         listener: Listener::default(),
         master: 1.0,
         master_now: 1.0,
@@ -530,6 +558,33 @@ impl Mixer {
         }
     }
 
+    /// Chooses which voices are real for this call. VL-3: under the threshold a voice is virtual. VL-4: when more
+    /// than [`REAL_VOICES`] remain, the lowest priority number wins, then the highest audibility; the others are
+    /// virtual (not dropped) and come back when a real voice frees up. No allocation.
+    fn assign_real(&mut self) {
+        self.rank.clear();
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            v.virt = false;
+            if v.sound.is_none() || v.done {
+                continue;
+            }
+            let a = audibility(v, &self.listener);
+            if a < VIRTUAL_THRESHOLD {
+                v.virt = true;
+            } else {
+                // Audibility is positive, so its bits order like the number; inverted, loud sorts first.
+                let key = (u64::from(v.params.priority) << 32) | u64::from(!a.to_bits());
+                self.rank.push((key, i as u16));
+            }
+        }
+        if self.rank.len() > REAL_VOICES {
+            self.rank.select_nth_unstable(REAL_VOICES);
+            for &(_, i) in &self.rank[REAL_VOICES..] {
+                self.voices[usize::from(i)].virt = true;
+            }
+        }
+    }
+
     /// Fills `out` (interleaved stereo, `out.len() / 2` frames). Never
     /// allocates, locks or blocks.
     pub fn render(&mut self, out: &mut [f32]) {
@@ -542,6 +597,7 @@ impl Mixer {
         let out = &mut out[..];
         let frames = out.len() / 2;
         out.fill(0.0);
+        self.assign_real();
         let mut active = 0u32;
         let mut done_at = 0;
         while done_at < frames {
@@ -552,7 +608,7 @@ impl Mixer {
             cab.fill(0.0);
             for v in self.voices.iter_mut() {
                 if v.sound.is_some() && !v.done {
-                    active += 1;
+                    active += u32::from(!v.virt);
                     if v.params.cab {
                         mix_voice(v, &self.listener, self.rate, cab);
                     } else {
@@ -606,6 +662,14 @@ impl Mixer {
     }
 }
 
+/// What a voice would sound like: its gain after distance roll-off and any fade.
+fn audibility(v: &Voice, listener: &Listener) -> f32 {
+    let p = &v.params;
+    let gain = if p.gain.is_finite() { p.gain.max(0.0) } else { 0.0 };
+    let level = p.spatial.as_ref().map_or(1.0, |s| spatialize(listener, s).0);
+    gain * level * v.fade
+}
+
 /// Adds one block of one voice to `block` (interleaved stereo).
 fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32]) {
     let Some(sound) = v.sound.as_deref() else { return };
@@ -629,6 +693,9 @@ fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32
         }
     };
     let step_target = ((pitch * doppler).clamp(PITCH_RANGE.0, PITCH_RANGE.1) * sound.rate as f32 / out_rate as f32).max(1e-6);
+    if v.virt {
+        target = [0.0; 2];
+    }
     let fade0 = v.fade;
     let fade1 = (v.fade + v.fade_step * n as f32).max(0.0);
     target[0] *= fade1;
@@ -652,6 +719,25 @@ fn mix_voice(v: &mut Voice, listener: &Listener, out_rate: u32, block: &mut [f32
     };
     let loop_len = (loop_end - loop_start) as f64;
     let looping = v.looping;
+    if v.virt && v.gain == [0.0; 2] {
+        // A virtual voice costs no mixing: its position moves on, nothing is read or added (VL-4).
+        let mut pos = v.position + f64::from(step_target) * n as f64;
+        if pos >= loop_end as f64 {
+            if looping {
+                pos -= loop_len * ((pos - loop_start as f64) / loop_len).floor();
+                v.wrapped = true;
+            } else {
+                v.done = true;
+            }
+        }
+        v.position = pos;
+        v.step = step_target;
+        v.fade = fade1;
+        if v.fade_step < 0.0 && fade1 <= 0.0 {
+            v.done = true;
+        }
+        return;
+    }
     let mut wrapped = v.wrapped;
     // One source frame as (left, right); outside the sound it is silence, and
     // around a loop seam it is the frame the loop continues with.
