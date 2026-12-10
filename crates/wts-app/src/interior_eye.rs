@@ -13,6 +13,16 @@ pub(crate) fn first_match<'a>(order: &'a [String], wanted: &str) -> Option<&'a S
     order.iter().find(|n| matches(n, wanted))
 }
 
+/// ICAM-2: the first match in file order wins (no preference for the exact name); returns its stored value.
+pub(crate) fn first_hit<T: Copy>(order: &[(String, T)], wanted: &str) -> Option<T> {
+    order.iter().find(|(n, _)| matches(n, wanted)).map(|(_, v)| *v)
+}
+
+/// 4.1 / 4.1b B2, B6: the locator term plus `head_offset`, a plain vehicle-space sum; a miss is a zero locator term.
+pub(crate) fn eye_sum(locator: Option<glam::Vec3>, head_offset: glam::Vec3) -> glam::Vec3 {
+    locator.unwrap_or(glam::Vec3::ZERO) + head_offset
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -29,5 +39,19 @@ mod tests {
     fn file_order_wins() {
         let o = vec!["x".to_string(), "interior_0".to_string(), "interior".to_string()];
         assert_eq!(first_match(&o, "interior").map(String::as_str), Some("interior_0"));
+    }
+    #[test]
+    // ICAM-2 (A8): two interior-prefixed locators, file order decides, not the exact name
+    fn first_hit_is_file_order() {
+        let o = vec![("interior_0".to_string(), 1), ("interior".to_string(), 2)];
+        assert_eq!(first_hit(&o, "interior"), Some(1));
+        assert_eq!(first_hit(&o, "cam_cabin"), None);
+    }
+    #[test]
+    // 4.1b Fallback rule (a) B2, 4.1 B6: miss = zero locator term; plain sum locator + head_offset
+    fn miss_is_zero_term_and_sum_is_plain() {
+        use glam::Vec3;
+        assert_eq!(eye_sum(None, Vec3::new(0.0, -0.05, 0.0)), Vec3::new(0.0, -0.05, 0.0));
+        assert_eq!(eye_sum(Some(Vec3::new(1.0, 2.0, 3.0)), Vec3::new(0.5, 0.0, 0.0)), Vec3::new(1.5, 2.0, 3.0));
     }
 }
