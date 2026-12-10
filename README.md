@@ -166,11 +166,11 @@ Requirements:
 ```
 cargo build --release -p wts-app
 target/release/ots probe --game "C:/path/to/American Truck Simulator"
-target/release/ots play --spot barstow
-target/release/ots play --city las_vegas --trailer --traffic
+target/release/ots play --game "C:/path/to/American Truck Simulator" --spot barstow
+target/release/ots play --game "C:/path/to/American Truck Simulator" --city las_vegas --trailer --traffic
 ```
 
-The first run cooks the game's assets into a cache, which takes a while. Later runs read the cache.
+Set `WTS_GAME` to the game folder to leave out `--game`. The first run cooks the game's assets into a cache under `%LOCALAPPDATA%\OpenTruckSim\cache` (set `OTS_CACHE_ROOT` to use another folder), which takes a while. Later runs read the cache.
 
 Keys in `ots play`:
 
