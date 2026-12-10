@@ -164,7 +164,7 @@ impl Profile {
         write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
         write_atomic(&dir.join("config.cfg"), NEW_PROFILE_CONFIG.as_bytes())?;
         // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
-        write_atomic(&dir.join("config_local.cfg"), crate::options::new_profile_local_cfg().as_bytes())?;
+        write_atomic(&dir.join("config_local.cfg"), crate::option_files::new_profile_local_cfg().as_bytes())?;
         Profile::open(&dir)
     }
 

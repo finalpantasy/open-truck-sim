@@ -545,6 +545,7 @@ mod tests {
 
     #[test]
     fn s2_1_hidden_and_secret_items_dropped() {
+        // gps-complete 2, 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
         assert!(road_kept(0));
         assert!(!road_kept(ROAD_HIDDEN));
         assert!(!road_kept(ROAD_SECRET));
@@ -603,6 +604,7 @@ mod tests {
 
     #[test]
     fn s14_3_dlc_guard_passes_zero_and_one_to_57() {
+        // gps-complete 14.3
         // Example: road 0x5c2f54524ac1000a, road flag word 0xd23b80 -> guard 0x3b = 59 -> left out.
         assert!(guard_ok(0));
         assert!(guard_ok(57 << 8 | 0x80));
@@ -612,6 +614,7 @@ mod tests {
 
     #[test]
     fn s14_3_failing_guard_road_left_out_of_the_graph() {
+        // gps-complete 14.3
         let mut raw = Raw::default();
         raw.nodes = vec![rnode(1, 0.0, 0, 7), rnode(2, 100.0, 0, 0)];
         raw.roads = vec![rroad(7, 1, 2, 0xd23b80, 100.0)];
@@ -624,6 +627,7 @@ mod tests {
 
     #[test]
     fn s14_4_repeated_node_id_reads_the_first_copy() {
+        // gps-complete 14.4
         // .base copy flags 0x121205 (no slow), .aux copy 0x3121204 (slow + city); the first one is used.
         let mut raw = Raw::default();
         raw.nodes = vec![rnode(1, 0.0, 0x121205, 7), rnode(2, 100.0, 0, 0), rnode(1, 0.0, 0x3121204, 7)];
@@ -819,6 +823,7 @@ mod tests {
 
     #[test]
     fn s14_6_variants_searched_last_to_first_by_token_and_name() {
+        // gps-complete 14.6
         let look = tmpl_look();
         // Token 0, name 10: the later of the two matching variants wins.
         let it = ItemVariants { rvar: 0, lvar: 0, rtv: 10, ltv: 0 };

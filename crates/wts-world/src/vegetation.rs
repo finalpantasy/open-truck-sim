@@ -461,7 +461,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         };
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
-                        let yaw = ((mt.unit() * 255.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
+                        let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
                         // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
                         let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         if out.len() >= cap {
@@ -699,6 +699,188 @@ pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Pla
     scatter_in(vfs, defs, map, area.into(), MAX_PLACEMENTS)
 }
 
+/// Leaves fade band, metres (spec vegetation-complete R65, `leaves_lod_start` / `leaves_lod_end` of game_data.sii): the
+/// dither factor is 0 at 240 m and 1 at 300 m; vertices are culled 8 m outside the band (232 and 308 m).
+pub const LEAVES_FADE_START: f64 = 240.0;
+pub const LEAVES_FADE_END: f64 = 300.0;
+
+/// Dither factor of a fading leaf vertex at `dist` metres (R61: `sat(dist x lod.x + lod.y)`, lod.x = 1/60, lod.y = -4).
+pub fn leaves_fade(dist: f64) -> f64 {
+    LeavesFade::default().factor(dist)
+}
+
+/// Class-0 leaves fade band read from `def/game_data.sii` (`leaves_lod_start` and `leaves_lod_end`, x of each vector);
+/// the constants above are the fallback.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeavesFade {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Default for LeavesFade {
+    fn default() -> Self {
+        Self { start: LEAVES_FADE_START, end: LEAVES_FADE_END }
+    }
+}
+
+impl LeavesFade {
+    pub fn load(vfs: &Vfs) -> Self {
+        let mut out = Self::default();
+        for u in wts_formats::defs::units(vfs, "def/game_data.sii") {
+            let x = |k: &str| u.get(k).and_then(|v| v.trim().trim_start_matches('(').split(',').next().and_then(|n| n.trim().parse::<f64>().ok()));
+            if let (Some(s), Some(e)) = (x("leaves_lod_start"), x("leaves_lod_end")) {
+                out = Self { start: s, end: e };
+            }
+        }
+        out
+    }
+
+    /// Dither factor at `dist` metres (R61: `sat(dist x lod.x + lod.y)`).
+    pub fn factor(&self, dist: f64) -> f64 {
+        let w = self.end - self.start;
+        (dist / w - self.start / w).clamp(0.0, 1.0)
+    }
+}
+
+/// Billboard card width factor for an on-screen size of `px` pixels (R64): zero below 1.25 px, full at 1.5 px, cubic ease.
+pub fn billboard_width(px: f64) -> f64 {
+    let t = ((px - 1.25) * 4.0).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// A card narrower than 1.25 px draws nothing (R64).
+pub fn billboard_visible(px: f64) -> bool {
+    billboard_width(px) > 0.0
+}
+
+/// Plant grey tint byte at world `x`, `z` (R30): `t = min(B[(X & 255) x 256 + (Z & 255)] x 0.2 + 0.5, 1)`, X, Z = floor(+ 0.5),
+/// The table B is the colour table behind [`crate::terrain::grey_factor`] (which returns twice the stored byte / 255).
+pub fn plant_grey(x: f64, z: f64) -> u8 {
+    (crate::terrain::grey_factor(x, z) * 127.5).round() as u8
+}
+
+/// R16: points kept per polygon; the rest are dropped.
+const POLYGON_POINT_CAP: usize = 12288;
+
+/// Centre strips stay off until two gaps are answered by the reader: which road pieces R32 calls segments (we use the item's
+/// R1.3 sample count) and where the strip corners lie (we use +- the look's `road_offset`; no spec states it).
+pub const CENTRE_STRIPS: bool = false;
+
+/// R35: the centre strip stream seed.
+fn centre_seed(item_seed: u32) -> u32 {
+    item_seed.wrapping_add(673).wrapping_mul(333)
+}
+
+/// Road centre strip plants (R32 to R35): per road item with a `center_vegetation` set and a look `road_offset` > 0, the strip
+/// between the carriageways cut into 4 m segments, one stream `((seed + 673) x 333)` for the whole item, every plant hi.
+/// Open: the engine's segment length (only the draw order across segments depends on it, not which points are kept).
+fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache: &mut HashMap<String, Models>, dmaps: &mut HashMap<String, Option<DistMap>>, out: &mut Vec<Placement>, cap: usize) {
+    for item in &map.items {
+        if out.len() >= cap {
+            return;
+        }
+        let ItemData::Road(r) = &item.data else { continue };
+        let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
+        if d.center_vegetation.0 == 0 || d.center_vegetation_density == 0 {
+            continue;
+        }
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
+        let half = look.get("road_offset").and_then(|o| o.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        if !crate::road_rules::builds_centre_strip(half as f32) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
+        let set = resolve(defs, cache, &d.center_vegetation.to_string());
+        let dmap = set.dmap.as_ref().and_then(|(path, tex)| dmaps.entry(format!("{path}|{tex:?}")).or_insert_with(|| vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))).as_ref());
+        if (if dmap.is_some() { set.unique.is_empty() } else { set.weighted.is_empty() }) {
+            continue;
+        }
+        let curve = Curve::from_nodes(a, b);
+        let near = match area.circle() {
+            Some(c) => curve.pts.iter().any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + half + 20.0),
+            None => area.holds(node_position(a)),
+        };
+        let length = curve.length();
+        if !near || length <= 0.0 {
+            continue;
+        }
+        let mut spheres = Vec::new();
+        spheres_of(&d.vegetation_spheres, &mut spheres);
+        let o = node_position(a);
+        for s in &mut spheres {
+            s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
+        }
+        // R34: the offset pulls each corner toward the opposite one, narrowing the strip on both sides.
+        let off = f64::from(d.center_vegetation_offset) * 0.1;
+        let strip_half = if off > 0.0 && 2.0 * half > 1e-5 { half - off } else { half };
+        // Segment count: roads-complete R1.3 sample count of the item (gap: that "segment" in R32 is this piece, not confirmed).
+        let steps = crate::road_rules::sample_count(length as f32, item.header.flags, true, false, 1).max(1) as usize;
+        let edge = |i: usize| {
+            let (p, right, _, _) = crate::build::frame(a, b, i as f64 / steps as f64);
+            (p - right * strip_half, p + right * strip_half)
+        };
+        let cell = f64::from(d.center_vegetation_density) * 0.1;
+        let (lo, hi) = SCALES[usize::from(d.center_vegetation_scale).min(8)];
+        let mut mt = Mt19937::new(centre_seed(d.random_seed));
+        let mut prev = edge(0);
+        for i in 1..=steps {
+            let next = edge(i);
+            let (v0, v1, v2, v3) = (prev.0, next.0, prev.1, next.1);
+            prev = next;
+            let corners = [v0, v1, v2, v3];
+            let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
+            let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
+            if spheres.iter().any(|(c, rad, k)| *k == 1 && corners.iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
+                continue;
+            }
+            let mut in_polygon = 0usize;
+            for cx in (min_x / cell).floor() as i64..(max_x / cell).ceil() as i64 {
+                for cz in (min_z / cell).floor() as i64..(max_z / cell).ceil() as i64 {
+                    for j in 0..veg_pool::POINTS {
+                        let (fx, fz) = veg_pool::point(j);
+                        let p = ((cx as f64 + fx) * cell, (cz as f64 + fz) * cell);
+                        if p.0 < min_x || p.0 > max_x || p.1 < min_z || p.1 > max_z {
+                            continue;
+                        }
+                        let y = if let Some(w) = in_triangle(p, v0, v1, v2) {
+                            w[0] * v0.y + w[1] * v1.y + w[2] * v2.y
+                        } else if let Some(w) = in_triangle(p, v3, v1, v2) {
+                            w[0] * v3.y + w[1] * v1.y + w[2] * v2.y
+                        } else {
+                            continue;
+                        };
+                        in_polygon += 1;
+                        if in_polygon > POLYGON_POINT_CAP {
+                            break;
+                        }
+                        let pos = DVec3::new(p.0, y, p.1);
+                        let plant = if let Some(m) = dmap {
+                            let byte = m.at(p.0, p.1);
+                            if byte == 0 {
+                                continue;
+                            }
+                            &set.unique[((usize::from(byte) + 1) >> 5).min(set.unique.len() - 1)]
+                        } else {
+                            &set.weighted[((mt.unit() * set.weighted.len() as f64) as usize).min(set.weighted.len() - 1)]
+                        };
+                        let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
+                        let scale = (scale * 127.5).trunc() / 127.5;
+                        let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
+                        let Some(held) = sphere_test(&spheres, pos, false) else { continue };
+                        if out.len() >= cap {
+                            return;
+                        }
+                        if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
+                            continue;
+                        }
+                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low: held == Some(2), position: pos.to_array(), yaw, scale });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Distance from a road's centre line to the edge of its surface, right side then left: how
 /// far the road look's template models reach (the side terrain starts there too, see the road
 /// build in build.rs). `None` for a look without template models (the old ETS2 looks).
@@ -896,6 +1078,9 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 }
             }
         }
+    }
+    if CENTRE_STRIPS {
+        centre_strips(vfs, defs, map, &area, &mut cache, &mut dmaps, &mut out, cap);
     }
     curve_plants(defs, map, &area, &mut out, cap);
     out
@@ -1165,5 +1350,56 @@ mod tests {
             assert!(!a.is_empty());
             assert!(a.iter().all(|p| p.scale >= lo - 0.01 && p.scale <= hi + 0.01), "type {t}");
         }
+    }
+
+    #[test]
+    fn centre_seed_follows_the_spec() {
+        assert_eq!(centre_seed(0), 673 * 333);
+        assert_eq!(centre_seed(u32::MAX), 672u32.wrapping_mul(333));
+    }
+
+    #[test]
+    fn leaves_fade_band_is_240_to_300() {
+        assert_eq!(leaves_fade(240.0), 0.0);
+        assert_eq!(leaves_fade(300.0), 1.0);
+        assert!((leaves_fade(270.0) - 0.5).abs() < 1e-12);
+        assert_eq!(leaves_fade(100.0), 0.0);
+        assert!((LeavesFade { start: 100.0, end: 200.0 }.factor(150.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn billboard_width_is_zero_at_1_25_and_full_at_1_5() {
+        assert_eq!(billboard_width(1.25), 0.0);
+        assert!(!billboard_visible(1.0));
+        assert!((billboard_width(1.5) - 1.0).abs() < 1e-12);
+        assert!((billboard_width(1.375) - 0.875).abs() < 1e-12);
+    }
+
+    /// Spec R30 acceptance: grey byte 91..166 over the table.
+    #[test]
+    fn plant_grey_matches_the_spec_range() {
+        let (mut sum, mut min, mut max) = (0u64, 255u8, 0u8);
+        for x in 0..256 {
+            for z in 0..256 {
+                let g = plant_grey(f64::from(x), f64::from(z));
+                sum += u64::from(g);
+                min = min.min(g);
+                max = max.max(g);
+            }
+        }
+        let mean = sum as f64 / 65536.0;
+        assert!((mean - 127.66).abs() < 0.2 && min == 91 && max == 166, "{min} {max} {mean}");
+    }
+
+    /// Spec R21: rotation byte / 255 of a turn.
+    #[test]
+    fn yaw_is_a_byte_over_255_of_a_turn() {
+        let out = run(&veg(10.0, 0.0, 40.0, 0), vec![], 4, &[], 1);
+        let step = std::f64::consts::TAU / 255.0;
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|p| {
+            let k = f64::from(p.yaw) / step;
+            (k - k.round()).abs() < 1e-3 && k.round() <= 254.0
+        }));
     }
 }

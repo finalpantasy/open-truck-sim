@@ -73,12 +73,19 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
 
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, &c.map, &nav_path)?;
-    let foffers = offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0);
-    let offer = job_num.checked_sub(1).and_then(|i| foffers.get(i)).ok_or_else(|| anyhow::anyhow!("job {job_num} seed {seed}: the offer list has {} entries (jobs are numbered from 1)", foffers.len()))?;
-    let (src, dst) = (&fsites[offer.source], &fsites[offer.dest]);
-    println!("\n=== JOB {job_num} (seed {seed}): {} ({}) -> {} ({}), {:.2} km ===", src.company, offer.cargo, dst.company, dst.city, offer.road_m / 1000.0);
-
-    let args = Args::from_save("barstow".into(), seed, job_num);
+    // `OTS_SIM_CITY` (default Barstow): whose offers `job_num` counts in; `OTS_SIM_FIRST=1`: the stock
+    // first-job selection of that city instead (as `play --first-job --city C --seed S`).
+    let city = std::env::var("OTS_SIM_CITY").unwrap_or_else(|_| "barstow".into());
+    let args = if std::env::var("OTS_SIM_FIRST").is_ok_and(|v| v == "1") {
+        println!("\n=== FIRST JOB of {city} (seed {seed}) ===");
+        Args::first_job(&city, seed)
+    } else {
+        let foffers = offers::offers(&fdefs, &fsites, &graph, &jobs, &city, seed, 20.0);
+        let offer = job_num.checked_sub(1).and_then(|i| foffers.get(i)).ok_or_else(|| anyhow::anyhow!("job {job_num} seed {seed}: the offer list has {} entries (jobs are numbered from 1)", foffers.len()))?;
+        let (src, dst) = (&fsites[offer.source], &fsites[offer.dest]);
+        println!("\n=== JOB {job_num} (seed {seed}): {} ({}) -> {} ({}), {:.2} km ===", src.company, offer.cargo, dst.company, dst.city, offer.road_m / 1000.0);
+        Args::from_save(city.clone(), seed, job_num)
+    };
     let mut job = Job::setup(args, &c, &vfs, &jobs, &graph, &spec, true)?;
     job.set_lockstep(true);
 
