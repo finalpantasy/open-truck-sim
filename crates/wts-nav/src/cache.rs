@@ -18,11 +18,11 @@ use crate::{Graph, Table};
 /// Bump when the build's output or the file layout changes.
 pub const FORMAT_VERSION: u32 = 12;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
-const DEFAULT_DIR: &str = "A:/dev/cache/wts-nav";
 
-/// Cache folder: `WTS_NAV_CACHE`, else `A:/dev/cache/wts-nav`.
+
+/// Cache folder: `WTS_NAV_CACHE`, else `wts-nav` under the cache root (`wts_formats::cache_root`).
 pub fn dir() -> PathBuf {
-    std::env::var_os("WTS_NAV_CACHE").map_or_else(|| PathBuf::from(DEFAULT_DIR), PathBuf::from)
+    std::env::var_os("WTS_NAV_CACHE").map_or_else(|| wts_formats::cache_root::dir("wts-nav"), PathBuf::from)
 }
 
 /// The cache file for a game folder as it is now.

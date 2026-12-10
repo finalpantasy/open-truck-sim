@@ -5,7 +5,7 @@
 //! force from [`pull_force`] and feeds the brake values to the wheels
 //! ([`wheel_brake_torque`]). Section numbers in comments are the spec's.
 //!
-//! Order inside one rendered frame (spec 12.2): all physics passes first (each pass runs
+//! Order inside one rendered frame (coupling-complete 12): all physics passes first (each pass runs
 //! [`Coupling::step`], then the wheel torque from the stored levels), then the player
 //! update once: [`hand_over`] (truck levels), then [`air_update`] (air system and the
 //! truck to trailer copy, state 5 only). A pedal change in frame n reaches the truck
@@ -15,7 +15,7 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 
 // ---------------------------------------------------------------- 1. states
 
-/// Coupling state (spec 1).
+/// Coupling state (coupling-complete 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Disconnected = 0,
@@ -26,22 +26,29 @@ pub enum State {
     Connected = 5,
 }
 
-/// Blend rate, 1/3 per second (3.0 s end to end) [code] (spec 1).
+/// Blend rate, 1/3 per second (3.0 s end to end) [code] (coupling-complete 1).
 pub const BLEND_RATE: f32 = 1.0 / 3.0;
-/// Pull force factor: (1 - B) x mass x 0.000981 (spec 11.2).
+/// Pull force factor: (1 - B) x mass x 0.000981 (coupling-complete 11.2).
 pub const PULL_FACTOR: f32 = 0.000981;
-/// Attach test: trailer forward dot truck forward at least this (108 degrees) (spec 2.1).
+/// Fifth-wheel joint (coupling-complete 6, code and measured): angular limits, solver iterations, limit stiffness and damping.
+pub const JOINT_PITCH_LIMIT_DEG: f32 = 20.0;
+pub const JOINT_ROLL_LIMIT_DEG: f32 = 3.0;
+pub const JOINT_SOLVER_POSITION_ITERATIONS: u32 = 4;
+pub const JOINT_SOLVER_VELOCITY_ITERATIONS: u32 = 4;
+pub const JOINT_ANGULAR_STIFFNESS: f32 = 240.0;
+pub const JOINT_ANGULAR_DAMPING: f32 = 6.0;
+/// Attach test: trailer forward dot truck forward at least this (108 degrees) (coupling-complete 2.1).
 pub const MIN_FORWARD_DOT: f32 = -0.30902;
-/// Attach test: trailer up-vector y at least this (50 degrees) (spec 2.1).
+/// Attach test: trailer up-vector y at least this (50 degrees) (coupling-complete 2.1).
 pub const MIN_UP_Y: f32 = 0.64279;
-/// Squared horizontal kingpin distance, simple coupling (1.0 m) (spec 2.1).
+/// Squared horizontal kingpin distance, simple coupling (1.0 m) (coupling-complete 2.1).
 pub const SIMPLE_DIST2: f32 = 1.0;
-/// Squared horizontal kingpin distance, advanced coupling (0.1 m) (spec 2.1).
+/// Squared horizontal kingpin distance, advanced coupling (0.1 m) (coupling-complete 2.1).
 pub const ADVANCED_DIST2: f32 = 0.01;
-/// Key and auto-start speed gate, strictly under 1 km/h (spec 11.1).
+/// Key and auto-start speed gate, strictly under 1 km/h (coupling-complete 11.1).
 pub const KEY_SPEED_KMH: f32 = 1.0;
 
-/// The nearest free trailer slot, as the attach test sees it (spec 2.1).
+/// The nearest free trailer slot, as the attach test sees it (coupling-complete 2.1).
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
     pub trailer_forward: Vec3,
@@ -52,7 +59,7 @@ pub struct Candidate {
     pub fifth_wheel_xz: [f32; 2],
 }
 
-/// "Can attach" (spec 2.1). No candidate: orientation passes, distance fails, so false.
+/// "Can attach" (coupling-complete 2.1). No candidate: orientation passes, distance fails, so false.
 /// Height and brake state are not tested.
 pub fn can_attach(candidate: Option<&Candidate>, advanced: bool) -> bool {
     let Some(c) = candidate else { return false };
@@ -64,7 +71,7 @@ pub fn can_attach(candidate: Option<&Candidate>, advanced: bool) -> bool {
     dx * dx + dz * dz <= if advanced { ADVANCED_DIST2 } else { SIMPLE_DIST2 }
 }
 
-/// Inputs of the key gate (spec 2.6, 11.1).
+/// Inputs of the key gate (coupling-complete 2.6, 11.1).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyGate {
     pub pressed: bool,
@@ -77,13 +84,13 @@ pub struct KeyGate {
 }
 
 impl KeyGate {
-    /// The key is read only when all of these hold (spec 11.1).
+    /// The key is read only when all of these hold (coupling-complete 11.1).
     pub fn open(&self) -> bool {
         self.pressed && self.trailer_exists && self.truck_exists && (self.speed_mps * 3.6).abs() < KEY_SPEED_KMH && !self.hold
     }
 }
 
-/// What a key press did (spec 11.1).
+/// What a key press did (coupling-complete 11.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyResult {
     /// Gate closed, wrong state/cvar pair, or can-attach failed.
@@ -107,13 +114,13 @@ pub struct Flags {
     pub disabled: bool,
     /// Cvar `g_trailer_advanced_coupling`.
     pub advanced: bool,
-    /// Set only after the trailer was seen out of range (spec 2.3).
+    /// Set only after the trailer was seen out of range (coupling-complete 2.3).
     pub armed: bool,
     /// The truck's stored flag for the auto-start (cleared = allowed).
     pub truck_flag: bool,
 }
 
-/// Leg animation of the trailer model (spec 11.9.1): position A moves toward a target at a speed per second.
+/// Leg animation of the trailer model (coupling-complete 11.9): position A moves toward a target at a speed per second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LegAnim {
     pub a: f32,
@@ -140,15 +147,15 @@ impl LegAnim {
 /// Events a [`Coupling::step`] can report; the caller does the sounds, lights and joint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StepEvents {
-    /// State 4 reached B == 1: the joint is fixed, brake level starts at 1.0 (spec 3).
+    /// State 4 reached B == 1: the joint is fixed, brake level starts at 1.0 (coupling-complete 3).
     pub connected: bool,
-    /// State 1 reached B == 0: link cleared, joint released, suspension re-applied (spec 4).
+    /// State 1 reached B == 0: link cleared, joint released, suspension re-applied (coupling-complete 4).
     pub disconnected: bool,
     /// State 2 finished: state 5 re-entered and the detach started.
     pub reset_done: bool,
 }
 
-/// The player's coupling state machine (spec 1 to 4).
+/// The player's coupling state machine (coupling-complete 1 to 4).
 #[derive(Clone, Debug)]
 pub struct Coupling {
     pub state: State,
@@ -158,7 +165,7 @@ pub struct Coupling {
     pub legs: LegAnim,
     /// The trailer has its no-legs flag (skips the detach leg animation).
     pub no_legs: bool,
-    /// Trailer brake level handed over at state 5 entry (spec 3: initial value 1.0; at detach start 0).
+    /// Trailer brake level handed over at state 5 entry (coupling-complete 3: initial value 1.0; at detach start 0).
     pub trailer_level: f32,
 }
 
@@ -169,15 +176,15 @@ impl Default for Coupling {
 }
 
 impl Coupling {
-    /// Instant attach (job start, quick job, save load, console): state 5, B = 1, no force, no sound (spec 2.4).
+    /// Instant attach (job start, quick job, save load, console): state 5, B = 1, no force, no sound (coupling-complete 2.4).
     pub fn attach_instant(&mut self) {
         self.state = State::Connected;
         self.b = 1.0;
         self.legs = LegAnim { a: 1.0, target: 1.0, speed: BLEND_RATE };
     }
 
-    /// Save-load: attach instantly, then restore the saved state and B (spec 2.4); a stored leg position
-    /// strictly inside 0.01..0.99 starts a retract to 0 at 1.0 per second (spec 11.9.1).
+    /// Save-load: attach instantly, then restore the saved state and B (coupling-complete 2.4); a stored leg position
+    /// strictly inside 0.01..0.99 starts a retract to 0 at 1.0 per second (coupling-complete 11.9).
     pub fn restore(&mut self, state: State, b: f32, leg_position: f32) {
         self.attach_instant();
         self.state = state;
@@ -189,7 +196,7 @@ impl Coupling {
         };
     }
 
-    /// Instant detach (console, job end): state 0, B = 0 now (spec 4).
+    /// Instant detach (console, job end): state 0, B = 0 now (coupling-complete 4).
     pub fn detach_instant(&mut self) {
         self.state = State::Disconnected;
         self.b = 0.0;
@@ -203,18 +210,18 @@ impl Coupling {
 
     fn enter_connected(&mut self) {
         self.state = State::Connected;
-        self.trailer_level = 1.0; // spec 3
+        self.trailer_level = 1.0; // coupling-complete 3
     }
 
     fn start_detach(&mut self) {
         self.state = State::Disconnecting;
-        self.trailer_level = 0.0; // spec 4
+        self.trailer_level = 0.0; // coupling-complete 4
         if !self.no_legs {
             self.legs = LegAnim { a: self.legs.a, target: 0.0, speed: BLEND_RATE };
         }
     }
 
-    /// The attach/detach key (spec 2.2, 4, 11.1). `settled` is the trailer's settled test ([`Ride::settled`]).
+    /// The attach/detach key (coupling-complete 2.2, 4, 11.1). `settled` is the trailer's settled test ([`Ride::settled`]).
     pub fn key(&mut self, gate: KeyGate, can_attach: bool, settled: bool) -> KeyResult {
         if !gate.open() {
             return KeyResult::Nothing;
@@ -254,7 +261,7 @@ impl Coupling {
         }
     }
 
-    /// Advanced coupling auto-start (spec 2.3): state 0, speed under 1 km/h, stored flag clear, test passes, armed.
+    /// Advanced coupling auto-start (coupling-complete 2.3): state 0, speed under 1 km/h, stored flag clear, test passes, armed.
     /// Returns true when state 3 was entered (the key then finishes it).
     pub fn auto_start(&mut self, speed_mps: f32, can_attach: bool) -> bool {
         if self.state == State::Disconnected
@@ -271,7 +278,7 @@ impl Coupling {
         }
     }
 
-    /// Armed flag upkeep: set once the trailer is seen out of range (spec 2.3), so a just-detached trailer does not re-attach.
+    /// Armed flag upkeep: set once the trailer is seen out of range (coupling-complete 2.3), so a just-detached trailer does not re-attach.
     pub fn observe_range(&mut self, in_range: bool) {
         if !in_range {
             self.flags.armed = true;
@@ -280,7 +287,7 @@ impl Coupling {
         }
     }
 
-    /// The per-pass stepper (spec 1, 11.2; once per physics pass in the world post-step, spec 12.1).
+    /// The per-pass stepper (coupling-complete 1, 11.2; once per physics pass in the world post-step, coupling-complete 12).
     /// `body` is the trailer body's pose and mass for the pull force; returns the force/torque to apply (if any).
     /// `settled` is the settled test of every linked trailer (state 2). `blocked` is the replay/menu flag that skips finishing.
     pub fn step(&mut self, dt: f32, body: &PullBody, settled: bool, blocked: bool) -> (Option<PullForce>, StepEvents) {
@@ -321,14 +328,14 @@ impl Coupling {
         }
     }
 
-    // State 2 done: "state 5 is re-entered and the detach immediately starts (state 1)" (spec 1, 4).
+    // State 2 done: "state 5 is re-entered and the detach immediately starts (state 1)" (coupling-complete 1, 4).
     fn enter_connected_after_reset(&mut self) {
         self.state = State::Connected;
         self.start_detach();
     }
 }
 
-/// Trailer body values the pull force needs (spec 11.2).
+/// Trailer body values the pull force needs (coupling-complete 11.2).
 #[derive(Clone, Copy, Debug)]
 pub struct PullBody {
     /// Mass value held on the trailer.
@@ -345,7 +352,7 @@ pub struct PullForce {
     pub torque: Vec3,
 }
 
-/// F = (1 - B) x m x 0.000981 along the trailer's own +Y axis in world; torque R(Pm - Ph) x F (spec 11.2).
+/// Attach pull force (coupling-complete 2.5, 11.2): F = (1 - B) x m x 0.000981 along the trailer's own +Y axis in world; torque R(Pm - Ph) x F.
 pub fn pull_force(b: f32, body: &PullBody) -> PullForce {
     let f = (1.0 - b) * body.mass * PULL_FACTOR;
     let force = body.rot * Vec3::new(0.0, f, 0.0);
@@ -355,7 +362,7 @@ pub fn pull_force(b: f32, body: &PullBody) -> PullForce {
 
 // ------------------------------------------------------- 4.1 settled / reset
 
-/// Ride-height factors of one vehicle and the height-timer path (spec 4.1, 11.3).
+/// Ride-height factors of one vehicle and the height-timer path (coupling-complete 4.1, 11.3).
 #[derive(Clone, Copy, Debug)]
 pub struct Ride {
     pub front: f32,
@@ -371,12 +378,12 @@ impl Ride {
         Ride { front: 1.0, rear: 1.0, adjust: false, timer_us: 0, reset_flag: true }
     }
 
-    /// Settled: kind (a) timer exactly 0; kind (b) both factors exactly 1.0 (spec 11.3).
+    /// Settled: kind (a) timer exactly 0; kind (b) both factors exactly 1.0 (coupling-complete 11.3).
     pub fn settled(&self) -> bool {
         if self.adjust { self.timer_us == 0 } else { self.front == 1.0 && self.rear == 1.0 }
     }
 
-    /// One reset step with the reset flag on (spec 4.1, 11.3). Returns whether anything changed.
+    /// One reset step with the reset flag on (coupling-complete 4.1, 11.3). Returns whether anything changed.
     pub fn reset_step(&mut self, dt: f32) -> bool {
         if self.adjust {
             let d = (dt * 1.0e6).round() as i64;
@@ -399,7 +406,7 @@ impl Ride {
         changed
     }
 
-    /// The per-frame handler: settled clears the flag, else one reset step (spec 4.1).
+    /// The per-frame handler: settled clears the flag, else one reset step (coupling-complete 4.1).
     pub fn frame(&mut self, dt: f32) {
         if !self.reset_flag {
             return;
@@ -428,7 +435,7 @@ fn adjust_factor(f: f32, dt: f32) -> f32 {
     }
 }
 
-/// Frames of state 2 for a factor `f` farthest out (spec 11.3): step frames plus one snap frame.
+/// Frames of state 2 for a factor `f` farthest out (coupling-complete 11.3): step frames plus one snap frame.
 pub fn state2_frames(f: f32, dt: f32) -> u32 {
     if (0.97..=1.03).contains(&f) {
         return 1;
@@ -439,7 +446,7 @@ pub fn state2_frames(f: f32, dt: f32) -> u32 {
 
 // -------------------------------------------------------------------- 5. brakes
 
-/// Manual trailer brake T (spec 5.1, 11.4): +0.75/s while held and coupled in state 5, else -20/s, snapping within one step.
+/// Manual trailer brake T (coupling-complete 5, 5.1, 11.4): +0.75/s while held and coupled in state 5, else -20/s, snapping within one step.
 pub fn manual_brake_step(t: f32, held: bool, coupled_state5: bool, dt: f32) -> f32 {
     let (target, rate) = if held && coupled_state5 { (1.0, 0.75) } else { (0.0, 20.0) };
     let s = rate * dt;
@@ -447,19 +454,19 @@ pub fn manual_brake_step(t: f32, held: bool, coupled_state5: bool, dt: f32) -> f
     if d.abs() <= s { target } else { t + s * d.signum() }
 }
 
-/// Auto-apply and release thresholds of the parking brake (spec 11.4, 11.7.1).
+/// Auto-apply and release thresholds of the parking brake (coupling-complete 11.4, 11.7.1).
 pub const AUTO_APPLY_BELOW: f32 = 0.24;
 pub const AUTO_RELEASE_ABOVE: f32 = 0.311;
-/// Pedal ramp toward the pedal value, per second (spec 11.7.1, as brake-torque.md 1).
+/// Pedal ramp toward the pedal value, per second (coupling-complete 11.7, as brake-torque.md 1).
 pub const PEDAL_RATE: f32 = 5.0;
 
-/// Auto-apply (spec 5.2, 11.4): P off, air-brake cvar on, pressure strictly below 0.24, class has air brakes.
+/// Auto-apply (coupling-complete 5.2, 11.4): P off, air-brake cvar on, pressure strictly below 0.24, class has air brakes.
 /// Sets P (and the truck lever target only). Returns the new P.
 pub fn parking_auto_apply(p: bool, air_cvar: bool, class_air: bool, pressure: f32) -> bool {
     p || (air_cvar && class_air && pressure < AUTO_APPLY_BELOW)
 }
 
-/// Brake values of one vehicle: service L, parking K, hold flag H (spec 11.7).
+/// Brake values of one vehicle: service L, parking K, hold flag H (coupling-complete 11.7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrakeValues {
     pub l: f32,
@@ -474,7 +481,7 @@ impl Default for BrakeValues {
     }
 }
 
-/// The driver values behind the five clear inputs of H (spec 13.2), already combined as the table says.
+/// The driver values behind the five clear inputs of H (coupling-complete 13), already combined as the table says.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DriverInputs {
     /// Joystick throttle `j_throttle_c` (0..1) and the combined pedal axis (signed).
@@ -484,7 +491,7 @@ pub struct DriverInputs {
     /// `keyboard.uparrow` OR `keyboard.w`, `keyboard.downarrow` OR `keyboard.s` (0..1).
     pub key_forward: f32,
     pub key_back: f32,
-    /// Clutch axis after its mapping, 0..1 (spec 13.2 row 5: `dclutch` plus joystick clutch).
+    /// Clutch axis after its mapping, 0..1 (coupling-complete 13 row 5: `dclutch` plus joystick clutch).
     pub clutch: f32,
     /// The transmission query at the "no" slot answers no (row 5).
     pub transmission_no: bool,
@@ -499,7 +506,7 @@ impl DriverInputs {
     pub fn brake_axis(&self) -> f32 {
         (self.joy_brake + (-self.pedal_axis).max(0.0)).clamp(0.0, 1.0)
     }
-    /// Any of the five inputs active (spec 13.2).
+    /// Any of the five inputs active (coupling-complete 13).
     pub fn any_active(&self) -> bool {
         self.throttle_axis() != 0.0
             || self.brake_axis() != 0.0
@@ -514,19 +521,19 @@ impl DriverInputs {
 pub struct HandOverIn {
     pub dt: f32,
     pub driver: DriverInputs,
-    /// Automatic brake request (spec 11.7.1 `max(automatic request, pedal ...)`).
+    /// Automatic brake request (coupling-complete 11.7 `max(automatic request, pedal ...)`).
     pub auto_request: f32,
     pub pedal: f32,
     /// Player parking-brake flag P (after [`parking_auto_apply`]).
     pub p: bool,
     pub air_cvar: bool,
     pub pressure: f32,
-    /// Transmission "parked" query and "model-object list non-empty" (spec 13.1).
+    /// Transmission "parked" query and "model-object list non-empty" (coupling-complete 13).
     pub parked: bool,
     pub model_list_nonempty: bool,
 }
 
-/// Player to truck, once per rendered frame after all physics passes (spec 11.7.1, 12.1, 13).
+/// Player to truck, once per rendered frame after all physics passes (coupling-complete 11.7, 12.1, 13).
 /// Order: clear H on driver input; set H when parked with a non-empty model list (the service level is then not written);
 /// K rules; level write.
 pub fn hand_over(v: &mut BrakeValues, i: &HandOverIn) {
@@ -549,7 +556,7 @@ pub fn hand_over(v: &mut BrakeValues, i: &HandOverIn) {
     }
 }
 
-/// Truck to trailer, state 5 only (spec 11.7.2): L = max(L_truck, T), K and H copied. Other states: L = 0, K = 1.0 (H untouched).
+/// Truck to trailer, state 5 only (coupling-complete 11.7; the 4-byte flag copy is not a brake level, coupling-complete 5.3): L = max(L_truck, T), K and H copied. Other states: L = 0, K = 1.0 (H untouched).
 pub fn copy_to_trailer(state: State, truck: &BrakeValues, t: f32, trailer: &mut BrakeValues) {
     if state == State::Connected {
         trailer.l = truck.l.max(t);
@@ -561,7 +568,7 @@ pub fn copy_to_trailer(state: State, truck: &BrakeValues, t: f32, trailer: &mut 
     }
 }
 
-/// Vehicle to wheels (spec 11.7.3): u = f x clamp(L + d, 0, 1); on parking-brake wheels u = max(u, H ? 1 : K). Returns the torque.
+/// Vehicle to wheels (coupling-complete 11.7): u = f x clamp(L + d, 0, 1); on parking-brake wheels u = max(u, H ? 1 : K). Returns the torque.
 pub fn wheel_brake_torque(l: f32, k: f32, h: bool, f: f32, d: f32, parking_wheel: bool, cap: f32) -> f32 {
     let mut u = f * (l + d).clamp(0.0, 1.0);
     if parking_wheel {
@@ -580,10 +587,10 @@ pub const FILL_ELECTRIC: f32 = 0.0041667;
 pub const BLEED_RATE: f32 = 0.000347;
 pub const APPLY_COST: f32 = 0.071;
 pub const APPLY_LIMIT: f32 = 14.08;
-/// Share of the pressure difference the truck and trailer move toward each other each update (spec 11.7.2).
+/// Share of the pressure difference the truck and trailer move toward each other each update (coupling-complete 11.7).
 pub const EQUALIZE: f32 = 0.25;
 
-/// The truck's air system (spec 11.7.4, 13.3).
+/// The truck's air system (coupling-complete 11.7, 13.3).
 #[derive(Clone, Copy, Debug)]
 pub struct Air {
     pub pressure: f32,
@@ -608,7 +615,7 @@ pub struct AirIn {
     pub rpm: f32,
     /// Engine fuel type token is `electric`.
     pub electric: bool,
-    /// clamp(engine damage + engine unfixable, 0, 1) and the chassis equivalent (spec 13.3).
+    /// clamp(engine damage + engine unfixable, 0, 1) and the chassis equivalent (coupling-complete 13).
     pub engine_damage: f32,
     pub chassis_damage: f32,
     /// Mean per-wheel brake level.
@@ -644,14 +651,14 @@ impl Air {
     }
 }
 
-/// Truck and trailer pressures move 25 % of their difference toward each other (spec 11.7.2, state 5 only).
+/// Truck and trailer pressures move 25 % of their difference toward each other (coupling-complete 11.7, state 5 only).
 pub fn equalize(truck: &mut f32, trailer: &mut f32) {
     let d = (*trailer - *truck) * EQUALIZE;
     *truck += d;
     *trailer -= d;
 }
 
-/// Damage distribution (spec 13.3): each part gets `amount x ratio x g`, g = 1 + 1e-6 x odometer km.
+/// Damage distribution (coupling-complete 13): each part gets `amount x ratio x g`, g = 1 + 1e-6 x odometer km.
 /// Order cabin, chassis, engine, transmission, wheel.
 pub const FIXABLE_RATIO: [f32; 5] = [0.8, 1.0, 0.5, 0.3, 0.15];
 pub const UNFIXABLE_RATIO: [f32; 5] = [0.04, 0.05, 0.02, 0.01, 0.01];
@@ -664,7 +671,7 @@ pub fn distribute_damage(amount: f32, odometer_km: f32, fixable: &mut [f32; 5], 
     }
 }
 
-/// (compressor factor c, bleed factor) from the part damage (spec 13.3): engine is index 2, chassis index 1.
+/// (compressor factor c, bleed factor) from the part damage (coupling-complete 13): engine is index 2, chassis index 1.
 pub fn air_damage_terms(fixable: &[f32; 5], unfixable: &[f32; 5]) -> (f32, f32) {
     ((fixable[2] + unfixable[2]).clamp(0.0, 1.0), (fixable[1] + unfixable[1]).clamp(0.0, 1.0))
 }
@@ -698,6 +705,7 @@ mod tests {
 
     #[test]
     fn s2_1_can_attach_conditions() {
+        // coupling-complete 2, 2.1
         assert!(can_attach(Some(&cand(1.0, 1.0, 0.9)), false));
         assert!(!can_attach(Some(&cand(1.0, 1.0, 1.1)), false));
         assert!(can_attach(Some(&cand(1.0, 1.0, 0.09)), true));
@@ -710,6 +718,7 @@ mod tests {
 
     #[test]
     fn s2_6_key_gate() {
+        // coupling-complete 2, 2.6, 11.1
         assert!(gate().open());
         assert!(!KeyGate { speed_mps: 0.28, ..gate() }.open()); // 1.008 km/h
         assert!(KeyGate { speed_mps: 0.27, ..gate() }.open());
@@ -720,6 +729,7 @@ mod tests {
 
     #[test]
     fn s2_2_simple_attach_runs_three_seconds_to_state5() {
+        // coupling-complete 1, 2, 2.2, 3
         let mut c = Coupling::default();
         assert_eq!(c.key(gate(), true, true), KeyResult::Attach);
         assert_eq!(c.state, State::Connecting);
@@ -732,12 +742,13 @@ mod tests {
         }
         assert_eq!(c.state, State::Connected);
         assert_eq!(c.b, 1.0);
-        assert_eq!(c.trailer_level, 1.0); // spec 3
+        assert_eq!(c.trailer_level, 1.0); // coupling-complete 3
         assert!((180..=182).contains(&n), "{n}");
     }
 
     #[test]
     fn s2_2_attach_refused_cases() {
+        // coupling-complete 2, 2.2
         let mut c = Coupling::default();
         assert_eq!(c.key(gate(), false, true), KeyResult::Nothing);
         c.flags.disabled = true;
@@ -750,6 +761,7 @@ mod tests {
 
     #[test]
     fn s2_3_advanced_auto_start_and_finish() {
+        // coupling-complete 2, 2.3
         let mut c = Coupling::default();
         c.flags.advanced = true;
         assert!(!c.auto_start(0.0, true)); // not armed
@@ -771,6 +783,7 @@ mod tests {
 
     #[test]
     fn s2_4_instant_and_restore() {
+        // coupling-complete 2, 2.4
         let mut c = Coupling::default();
         c.attach_instant();
         assert_eq!((c.state, c.b), (State::Connected, 1.0));
@@ -783,6 +796,7 @@ mod tests {
 
     #[test]
     fn s4_detach_settled_and_unsettled() {
+        // coupling-complete 4, 4.1
         let mut c = Coupling::default();
         c.attach_instant();
         assert_eq!(c.key(gate(), false, true), KeyResult::DetachNow);
@@ -822,6 +836,7 @@ mod tests {
 
     #[test]
     fn s11_2_blocked_step_skips_finish() {
+        // coupling-complete 11, 11.2
         let mut c = Coupling { state: State::Connecting, b: 0.999, ..Coupling::default() };
         let (_, ev) = c.step(DT60, &BODY(), true, true);
         assert!(!ev.connected && c.state == State::Connecting);
@@ -829,6 +844,7 @@ mod tests {
 
     #[test]
     fn s11_2_pull_force_table() {
+        // coupling-complete 2.5, 11, 11.2
         let h = std::f32::consts::FRAC_1_SQRT_2;
         let cases: [(State, f32, f32, Quat, f32, f32, [f32; 3], [f32; 3], f32); 6] = [
             (State::ConnectingWaiting, 0.0, 10000.0, Quat::IDENTITY, DT60, 0.0, [0.0, 9.81, 0.0], [-52.65616, 0.0, 0.0], 0.0),
@@ -862,6 +878,7 @@ mod tests {
 
     #[test]
     fn s11_2_oracle_blend_rows() {
+        // coupling-complete 11, 11.2
         let Some(rows) = rows("coupling-blend.tsv") else { return };
         for r in rows {
             let st = match r[0] as i32 { 1 => State::Disconnecting, 3 => State::ConnectingWaiting, _ => State::Connecting };
@@ -880,6 +897,7 @@ mod tests {
 
     #[test]
     fn s11_3_reset_step_examples() {
+        // coupling-complete 4.1, 11, 11.3
         let dt = 0.016667;
         let mut r = Ride { front: 2.0, rear: 2.0, ..Ride::new() };
         r.reset_step(dt);
@@ -913,6 +931,7 @@ mod tests {
 
     #[test]
     fn s11_3_settled_and_state2_frames() {
+        // coupling-complete 4.1, 11, 11.3
         assert!(Ride::new().settled());
         assert!(!Ride { front: 1.0001, ..Ride::new() }.settled());
         assert!(!Ride { adjust: true, timer_us: 1, ..Ride::new() }.settled());
@@ -939,6 +958,7 @@ mod tests {
 
     #[test]
     fn s11_3_oracle_settle_rows() {
+        // coupling-complete 11, 11.3
         let Some(rows) = rows("coupling-settle.tsv") else { return };
         for r in rows {
             let mut v = Ride { front: r[1], rear: r[2], adjust: r[0] == 1.0, timer_us: r[4] as i64, reset_flag: true };
@@ -954,6 +974,7 @@ mod tests {
 
     #[test]
     fn s11_9_1_leg_animation() {
+        // coupling-complete 11, 11.9
         let mut l = LegAnim { a: 0.0, target: 1.0, speed: BLEND_RATE };
         for _ in 0..180 {
             l.step(DT60);
@@ -969,6 +990,7 @@ mod tests {
 
     #[test]
     fn s5_1_manual_trailer_brake() {
+        // coupling-complete 5, 5.1, 11.4
         let mut t = 0.0;
         for _ in 0..60 {
             t = manual_brake_step(t, true, true, DT60);
@@ -984,6 +1006,7 @@ mod tests {
 
     #[test]
     fn s11_4_auto_apply_strict() {
+        // coupling-complete 5, 5.2, 11, 11.4
         assert!(parking_auto_apply(false, true, true, 0.239));
         assert!(!parking_auto_apply(false, true, true, 0.24));
         assert!(!parking_auto_apply(false, false, true, 0.1));
@@ -997,6 +1020,7 @@ mod tests {
 
     #[test]
     fn s11_7_1_hand_over_levels_and_park() {
+        // coupling-complete 11, 11.7
         let mut v = BrakeValues::default();
         v.h = false;
         hand_over(&mut v, &HandOverIn { pedal: 1.0, ..hin(false, 1.0) });
@@ -1020,6 +1044,7 @@ mod tests {
 
     #[test]
     fn s13_hold_flag_set_and_five_clear_inputs() {
+        // coupling-complete 13
         let base = BrakeValues::default();
         assert!(base.h); // starts at 1
         let mut v = base;
@@ -1058,6 +1083,7 @@ mod tests {
 
     #[test]
     fn s11_7_2_copy_to_trailer() {
+        // coupling-complete 5.3, 11, 11.7
         let truck = BrakeValues { l: 0.3, k: 0.5, h: false };
         let mut tr = BrakeValues::default();
         copy_to_trailer(State::Connected, &truck, 0.6, &mut tr);
@@ -1076,6 +1102,7 @@ mod tests {
 
     #[test]
     fn s11_7_3_wheel_torque_table() {
+        // coupling-complete 11, 11.7
         let cap = 21000.0;
         let rows: [(f32, f32, bool, f32, f32); 8] = [
             (0.0, 0.0, false, 0.0, 0.0),
@@ -1098,6 +1125,7 @@ mod tests {
 
     #[test]
     fn s11_7_3_oracle_wheel_rows() {
+        // coupling-complete 11, 11.7
         let Some(rows) = rows("coupling-wheelbrake.tsv") else { return };
         for r in rows {
             let (u, k, h, cap) = (r[0], r[1], r[2] == 1.0, r[4]);
@@ -1112,6 +1140,7 @@ mod tests {
 
     #[test]
     fn s11_7_4_air_system() {
+        // coupling-complete 11, 11.7
         // compressor latch: on below 0.84, stays on until above 1.0
         let mut a = Air { pressure: 0.80, ..Air::default() };
         a.update(&air(1000.0, 0.0, 0.0));
@@ -1147,6 +1176,7 @@ mod tests {
 
     #[test]
     fn s13_3_damage_terms_and_examples() {
+        // coupling-complete 13
         // worked example: engine 0.30 + 0.02 -> fills at rpm x 4.1667e-6 x (1 - 0.32)
         let mut a = Air { pressure: 0.5, ..Air::default() };
         let c = (0.30f32 + 0.02).clamp(0.0, 1.0);
@@ -1170,5 +1200,28 @@ mod tests {
         let (mut f, mut u) = ([0.0; 5], [0.0; 5]);
         distribute_damage(1.0, 100_000.0, &mut f, &mut u);
         assert!(near(f[0], 0.88, 1e-6));
+    }
+
+    #[test]
+    fn s12_pedal_change_reaches_truck_and_trailer_wheels_next_frame() {
+        // coupling-complete 12: all physics passes first (torque from the stored levels), then the player update
+        // (hand_over, then the trailer copy); both wheels see the new level in frame n + 1, none in frame n.
+        let cap = 21000.0;
+        let (mut truck, mut trailer) = (BrakeValues { l: 0.0, k: 0.0, h: false }, BrakeValues { l: 0.0, k: 0.0, h: false });
+        let torque = |v: &BrakeValues| wheel_brake_torque(v.l, 0.0, v.h, 1.0, 0.0, false, cap);
+        let frame_n = (torque(&truck), torque(&trailer));
+        hand_over(&mut truck, &HandOverIn { pedal: 1.0, ..hin(false, 1.0) });
+        copy_to_trailer(State::Connected, &truck, 0.0, &mut trailer);
+        let frame_n1 = (torque(&truck), torque(&trailer));
+        assert_eq!(frame_n, (0.0, 0.0));
+        assert!(frame_n1.0 > 0.0 && frame_n1.0 == frame_n1.1);
+    }
+
+    #[test]
+    fn s6_joint_constants() {
+        // coupling-complete 6
+        assert_eq!((JOINT_PITCH_LIMIT_DEG, JOINT_ROLL_LIMIT_DEG), (20.0, 3.0));
+        assert_eq!((JOINT_SOLVER_POSITION_ITERATIONS, JOINT_SOLVER_VELOCITY_ITERATIONS), (4, 4));
+        assert_eq!((JOINT_ANGULAR_STIFFNESS, JOINT_ANGULAR_DAMPING), (240.0, 6.0));
     }
 }

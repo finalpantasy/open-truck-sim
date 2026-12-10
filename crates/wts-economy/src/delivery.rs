@@ -1,4 +1,5 @@
 //! Delivery result: late and damage deductions, final pay, XP (spec `economy.md` sections 2 and 3).
+//! Rules: economy-complete.md C 2.2, C 2.3, C 2.4, C03, C07, C08, C09, C10, D38, D39.
 
 use crate::defs::EconomyDefs;
 use crate::pay::{by_rank, long_distance_step, pay, JobInputs, PayParts, Skills, FRAGILE_ABOVE};
@@ -166,7 +167,7 @@ mod tests {
         }
     }
 
-    /// C 2.3 step 3 on a total of 4102 at 2.5 % damage: deduction 423.
+    /// economy-complete.md C 2.3 and C07, step 3 on a total of 4102 at 2.5 % damage: deduction 423.
     #[test]
     fn spec_damage_example() {
         let mut r = job();
@@ -178,7 +179,7 @@ mod tests {
         assert_eq!(out.reward, 1);
     }
 
-    /// C 2.2 and 3: the mean over the trailer chain, 1 % or less is no damage, and the medal is the first
+    /// economy-complete.md C 2.2, C 3, C03, C13: the mean over the trailer chain, 1 % or less is no damage, and the medal is the first
     /// `reward_damage_level` entry strictly above the damage.
     #[test]
     fn c2_damage_is_the_chain_mean_and_one_percent_is_forgiven() {
@@ -206,7 +207,7 @@ mod tests {
         assert_eq!(deliver(&d, &r, 0, &Skills::default()).reward, 1, "the fixture ends at 2.0: the last index");
     }
 
-    /// C 2.7 step 8.
+    /// economy-complete.md C 2.7, C35, C46: step 8.
     #[test]
     fn c2_7_skills_open_only_on_a_level_change_with_a_skill_left() {
         assert!(opens_skills(0, 1, 0, 36));
@@ -214,7 +215,7 @@ mod tests {
         assert!(!opens_skills(40, 41, 36, 36));
     }
 
-    /// C 2.3 step 4 and 3: late money is trunc(float(total) x fraction), and being late shows even at $0.
+    /// economy-complete.md C 2.3, C 7: late money is trunc(float(total) x fraction), and being late shows even at $0.
     #[test]
     fn c2_3_late_money_truncates_and_late_is_reported_at_zero() {
         let mut r = job();
@@ -231,7 +232,7 @@ mod tests {
         assert!(out.late && out.late_deduction == 0, "{out:?}");
     }
 
-    /// C 2.4 step 1: X0 = ceil(max(1, job_distance)), the driven kilometres.
+    /// economy-complete.md C 2.4, C08, C09, C10, D39: X0 = ceil(max(1, job_distance)), the driven kilometres.
     #[test]
     fn c2_4_base_xp_is_the_driven_distance_rounded_up_and_at_least_one() {
         let d = defs();

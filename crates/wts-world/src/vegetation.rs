@@ -201,7 +201,8 @@ impl Curve {
 /// Everything one band needs besides the curve.
 struct Band<'a> {
     veg: &'a Vegetation,
-    models: &'a [Plant],
+    /// Occurrence weight of each model of `unique` (R19; 1 each without `occurrence[]`).
+    occ: &'a [f64],
     /// The set's models once each, in file order (what a distribution map indexes).
     unique: &'a [Plant],
     /// The set's distribution map, when it has one.
@@ -316,7 +317,7 @@ fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> 
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
     let cell = band.veg.density.to_f64();
     let length = curve.length();
-    if cell <= 0.0 || (if band.dmap.is_some() { band.unique.is_empty() } else { band.models.is_empty() }) || length <= 0.0 {
+    if cell <= 0.0 || band.unique.is_empty() || length <= 0.0 {
         return;
     }
     let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64());
@@ -456,11 +457,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             }
                             &band.unique[((usize::from(byte) + 1) >> 5).min(band.unique.len() - 1)]
                         } else {
-                            let n = band.models.len();
-                            &band.models[((mt.unit() * n as f64) as usize).min(n - 1)]
+                            &band.unique[pick_model(mt.next_u32() >> 9, band.occ)]
                         };
-                        let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
-                        let scale = (scale * 127.5).trunc() / 127.5;
+                        // R20: the byte-space scale from the 23-bit draw (taken only when the range is not one value).
+                        let scale = scale_value(if hi > lo { mt.next_u32() >> 9 } else { 0 }, lo, hi).trunc() / 127.5;
                         let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
                         // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
                         let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
@@ -489,12 +489,12 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     }
 }
 
-/// A vegetation set's models: each once (file order), each repeated per its occurrence weight,
+/// A vegetation set's models: each once (file order) with its occurrence weight (R19),
 /// and its distribution map file with the tile side in metres.
 #[derive(Clone, Default)]
 struct Models {
     unique: Vec<Plant>,
-    weighted: Vec<Plant>,
+    occ: Vec<f64>,
     dmap: Option<(String, [f64; 2])>,
 }
 
@@ -506,12 +506,12 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
     let mut out = Models::default();
     if let Some(u) = defs.vegetation.get(name) {
         // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
-        let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
+        let weights: Vec<f64> = u.all("occurrence").map(|w| w.trim().parse::<f64>().unwrap_or(1.0)).collect();
         for (i, m) in u.all("model").enumerate() {
             let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
             if let Some(hi) = vm.get("hi_poly_model") {
                 let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
-                out.weighted.extend(std::iter::repeat_n(plant.clone(), weights.get(i).copied().unwrap_or(1)));
+                out.occ.push(weights.get(i).copied().unwrap_or(1.0));
                 out.unique.push(plant);
             }
         }
@@ -680,8 +680,9 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                     continue;
                 }
                 let Some(vm) = defs.vegetation_models.get(&e.model) else { continue };
-                let hi = vm.get("hi_poly_model").or_else(|| vm.get("med_poly_model")).or_else(|| vm.get("sprite_model"));
-                let Some(hi) = hi else { continue };
+                // R58: the level to draw, hi first (level 2), then med, then the sprite.
+                let paths = [vm.get("sprite_model"), vm.get("med_poly_model"), vm.get("hi_poly_model")];
+                let Some(hi) = pick_level(2, paths.map(|p| p.is_some())).and_then(|i| paths[i]) else { continue };
                 out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: sprite, position: pos.to_array(), yaw: turn.to_radians() as f32, scale: scale as f32 });
             }
         }
@@ -792,7 +793,7 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
         let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
         let set = resolve(defs, cache, &d.center_vegetation.to_string());
         let dmap = set.dmap.as_ref().and_then(|(path, tex)| dmaps.entry(format!("{path}|{tex:?}")).or_insert_with(|| vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))).as_ref());
-        if (if dmap.is_some() { set.unique.is_empty() } else { set.weighted.is_empty() }) {
+        if set.unique.is_empty() {
             continue;
         }
         let curve = Curve::from_nodes(a, b);
@@ -861,10 +862,10 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
                             }
                             &set.unique[((usize::from(byte) + 1) >> 5).min(set.unique.len() - 1)]
                         } else {
-                            &set.weighted[((mt.unit() * set.weighted.len() as f64) as usize).min(set.weighted.len() - 1)]
+                            &set.unique[pick_model(mt.next_u32() >> 9, &set.occ)]
                         };
-                        let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
-                        let scale = (scale * 127.5).trunc() / 127.5;
+                        // R20: the byte-space scale from the 23-bit draw (taken only when the range is not one value).
+                        let scale = scale_value(if hi > lo { mt.next_u32() >> 9 } else { 0 }, lo, hi).trunc() / 127.5;
                         let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
                         let Some(held) = sphere_test(&spheres, pos, false) else { continue };
                         if out.len() >= cap {
@@ -1055,7 +1056,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, occ: &set.occ, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -1130,7 +1131,7 @@ mod tests {
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, occ: &vec![1.0; models.len()], unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -1406,12 +1407,12 @@ mod tests {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Settled rules of vegetation-complete.md as pure functions with tests (Status INCOMPLETE: open rows R44 sign, R49 runtime
-// bits, R54 rand() order, R57 mesh byte, R66 wind stay stubs; RUN VEG-C1..C6). Not yet wired into the generators.
+// bits, R54 rand() order, R57 mesh byte, R66 wind stay stubs; RUN VEG-C1..C6). Wired: R19, R20, R58 (scatter and curve plants),
+// R51 and R52 (detail.rs). Not wired: R53 (detail.rs shares a cell by mean corner weight, no per-point draw), R59 and R63 (shader side).
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// R20: scale draw `v = (n * K) * (max - min) + min * 127.5` with `K = 127.5 * 2^-23` in f32; no draw when max <= min.
 /// `n` is the 23-bit value `u >> 9`. Returns the scale byte-space value (127.5 = scale 1.0).
-#[allow(dead_code)]
 pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
     if max <= min {
         return min * 127.5;
@@ -1421,7 +1422,6 @@ pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
 }
 
 /// R19: model pick `r = n * 2^-23`, first model whose cumulative occurrence share exceeds r; no weights = 1 each.
-#[allow(dead_code)]
 pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
     let r = n as f64 / 8_388_608.0;
     let total: f64 = occurrence.iter().sum();
@@ -1436,7 +1436,6 @@ pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
 }
 
 /// R51: grass factor from `g_grass_density`: 0 = none, 1 = 2.0, >= 2 = 1.0.
-#[allow(dead_code)]
 pub(crate) fn grass_factor(setting: i32) -> f64 {
     match setting {
         i32::MIN..=0 => 0.0,
@@ -1457,7 +1456,6 @@ pub(crate) fn tuft_cell(setting: i32, a: Option<f64>, b: Option<f64>) -> f64 {
 }
 
 /// R52: tuft band in metres from the `.grass` raw numbers: start = raw x 0.01, end = raw / 1000 x 105.
-#[allow(dead_code)]
 pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
     (start_raw * 0.01, end_raw / 1000.0 * 105.0)
 }
@@ -1485,7 +1483,6 @@ pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
 
 /// R58: which model level to draw. `levels` = [sprite, med, hi] availability; `level` = 0 (low) or 2 (hi). Level 0 picks sprite,
 /// then med, then hi; level 2 picks hi, then med, then sprite. With G = 2 med is never used (R24), so it stays last resort.
-#[allow(dead_code)]
 pub(crate) fn pick_level(level: u8, has: [bool; 3]) -> Option<usize> {
     let order: [usize; 3] = if level == 0 { [0, 1, 2] } else { [2, 1, 0] };
     order.into_iter().find(|&i| has[i])

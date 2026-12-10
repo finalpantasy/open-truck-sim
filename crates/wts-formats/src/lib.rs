@@ -12,6 +12,7 @@
 //!   units and prefab descriptors from `rw_catalog` ([`sii`], [`ppd`]).
 
 pub mod anim;
+pub mod cache_root;
 pub mod collision;
 pub mod defs;
 pub mod locator;

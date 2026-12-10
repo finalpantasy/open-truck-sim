@@ -41,6 +41,7 @@ fn still_valid(e: &IndexEntry) -> bool {
     e.status == STATUS_OK || e.key[0] == READER_REVISION
 }
 
+/// Development-PC default for examples; the runtime default is `wts_formats::cache_root::dir("wts-cook-3002")`.
 pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook-3002";
 
 /// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
@@ -79,7 +80,7 @@ impl Default for Options {
         // The fast setting: cold cook time counts for more than disk (owner
         // 2026-12-05). `small()` is the measured smaller one.
         Options {
-            cache: PathBuf::from(DEFAULT_CACHE),
+            cache: wts_formats::cache_root::dir("wts-cook-3002"),
             budget: Duration::from_secs(540),
             level: 3,
             mesh_level: 3,

@@ -1,4 +1,4 @@
-//! Gate and trigger data rules (spec `tolls-enforcement-complete.md`, "Round 4: gate and trigger data", G1 to G6).
+//! Gate and trigger data rules (spec tolls-enforcement-complete G1, G2, G3, G4, G5, G6; "Round 4: gate and trigger data").
 //!
 //! Settled rules only: field defaults by class (G1), the load-time shape check (G2), the volume test (G3),
 //! the activation speed window (G4), the toll amount (G5) and the `ab_toll` barrier phases (G6).
@@ -263,6 +263,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G1, T1
     fn g1_defaults() {
         let t = TriggerDef::defaults(HookupClass::Trigger);
         assert!(t.max_speed == f32::MAX && !t.one_way && t.trailer_activation);
@@ -274,6 +275,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G2
     fn g2_worked() {
         let mut d = TriggerDef::defaults(HookupClass::Tollgate);
         d.distance = 3.0;
@@ -295,6 +297,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G2
     fn g2_oracle_validate() {
         let Some(rows) = proof("tollgate-validate.tsv") else { return };
         assert_eq!(rows.len(), 13);
@@ -319,6 +322,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G3
     fn g3_oracle_offset() {
         let Some(rows) = proof("tollgate-offset.tsv") else { return };
         assert_eq!(rows.len(), 7);
@@ -340,6 +344,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G3
     fn g3_autopass_point_and_latch() {
         let d = autopass();
         // identity pose at origin: point is +15 on z (behind the hookup)
@@ -353,6 +358,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G3
     fn g3_two_way_and_trailers() {
         let mut d = TriggerDef::defaults(HookupClass::GateTrigger);
         d.distance = 3.0;
@@ -372,6 +378,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G4
     fn g4_oracle_speed() {
         for name in ["tollgate-speedgate.tsv", "tollgate-activatable.tsv"] {
             let Some(rows) = proof(name) else { continue };
@@ -388,6 +395,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G4
     fn g4_worked() {
         let mut d = TriggerDef::defaults(HookupClass::Tollgate);
         d.validate();
@@ -398,6 +406,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G5, T6
     fn g5_oracle_amount() {
         let Some(rows) = proof("tollgate-amount.tsv") else { return };
         assert_eq!(rows.len(), 17);
@@ -420,6 +429,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G5, T6
     fn g5_worked() {
         let end = |d, rate| toll_amount(GateType::End, rate, RouteRecord::Ready(Some(d)));
         assert_eq!(end(15151.0, 0.066), 1);
@@ -428,6 +438,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete G6
     fn g6_barrier() {
         let p = |t| barrier_phase(AB_TOLL_INTERVALS, t);
         assert_eq!(p(0.5), BarrierPhase::Green);

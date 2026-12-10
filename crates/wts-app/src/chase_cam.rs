@@ -588,6 +588,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R9
     fn truck_alone_sits_where_stock_does() {
         let (at, yaw, down, fov) = Chase::default().place(&truck(None, 0.0));
         // Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
@@ -596,6 +597,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R8, R10
     fn trailer_starts_at_10_5_and_12_5_degrees_and_the_term_follows_the_view() {
         let tr = Trailer { forward: DVec3::NEG_Z, length: 12.7 };
         let (at, _, down, _) = Chase::default().place(&truck(Some(&tr), 0.0));
@@ -610,6 +612,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R12
     fn stick_adds_radians_a_second_and_recenter_snaps_or_eases() {
         let mut c = Chase::default();
         c.place(&truck(None, 0.0));
@@ -663,6 +666,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R13
     fn the_walk_keeps_the_farthest_of_each_shapes_nearest_hit() {
         let mut w = Farthest::default();
         // Copy 0: hit at 5 then nearer at 3 (a wall's two faces); copy 1: hit at 4; copy 2: no hit.
@@ -704,6 +708,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R13
     fn n11_pull_in_walk_matches_the_oracle_table() {
         let mut n = 0;
         for r in rows(include_str!("../tests/data/chase-pullin.tsv")) {
@@ -725,6 +730,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R13
     fn n1_cam_cabin_comes_from_the_first_accessory_that_has_it() {
         let cabin = Vec3::new(0.0, 3.9236, -0.1364);
         assert_eq!(pick_cab_point(&[(1, cabin)]), Some(cabin));
@@ -734,6 +740,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R13
     fn pull_in_rates_and_least_fraction() {
         // In at 0.9 of the length a second, out at 0.3, neither past the target.
         assert!((pull(1.0, 0.2, 0.1) - 0.91).abs() < 1e-12);
@@ -750,6 +757,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R8
     fn mouse_counts_wheel_notches_and_their_limits() {
         let mut p = Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None, recenter: false };
         let motion = DeviceEvent::MouseMotion { delta: (100.0, -50.0) };
@@ -781,6 +789,7 @@ mod tests {
     }
 
     #[test]
+    // cameras-mirrors-complete R11
     fn smoothing_zoom_and_pullback_follow_the_spec() {
         let mut c = Chase::default();
         c.place(&truck(None, 0.0));

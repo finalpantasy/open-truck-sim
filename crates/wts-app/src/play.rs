@@ -1066,8 +1066,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     });
     let shots = PathBuf::from(take(&mut args, "--shots").unwrap_or_else(|| "out/play".into()));
     let deadline: Option<u64> = take(&mut args, "--deadline").and_then(|a| a.parse().ok()).or(script.then_some(if route_follow || job_args.is_some() { 580 } else { 300 }));
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let cook = take(&mut args, "--cook").map_or_else(|| wts_formats::cache_root::dir("wts-cook-3002"), PathBuf::from);
+    let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
@@ -1304,7 +1304,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
-    let career_menu = crate::career_hook::wants(); /* career hook: the desktop Quick Job list */ let mut menu = job_menu::Menu::new(menu_args, career_menu || (job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none()), script && !career_menu, &c.map); // job menu hook 5 of 9
+    let career_menu = crate::career_hook::wants(); /* career hook: the desktop Quick Job list */ let mut menu = job_menu::Menu::new(menu_args, career_menu || (job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none()), script && !career_menu, &c.map); if let Some(m) = menu.as_mut() { m.drive_script = script; } // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
@@ -1398,6 +1398,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
     let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
+    let mut map_sound = crate::sound_extra::MapSound::start(vfs.clone(), &c.map, wts_world::map::MapIndex::open(&vfs, &c.map).sectors.into_iter().map(|s| (s.x, s.z, s.stem)).collect()); // map sound hook 1 of 2 (sound_extra.rs)
 
     let view = ViewDistance::from_step(view_step);
     let mut renderer = match (renderer_thread.take(), make_renderer.take()) {
@@ -2052,6 +2053,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
+        map_sound.frame(&mut sound, cam.position, day.hours().unwrap_or(12.0), dt as f32); // map sound hook 2 of 2: ambient areas, point sounds, reverb numbers (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
         flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
         if let Some(w) = &mut wipers {
@@ -2123,9 +2125,6 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.empty_garbage();
         if teaser.after_frame(&mut f, cam_pos, time_s)? {
             break; // teaser hook: the last still is saved
-        }
-        if crate::desktop_wait::armed() {
-            crate::desktop_wait::report(f.not_drawn(cam_pos)); // desktop-wait hook: the desktop closes when none are missing
         }
         // The long drive checks every frame; a move to another city is not a late frame.
         if (route_follow || n % 16 == 0) && settle.is_none() {

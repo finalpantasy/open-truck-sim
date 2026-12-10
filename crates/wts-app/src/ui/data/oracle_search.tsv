@@ -1,0 +1,276 @@
+id	haystack	needle	match
+1	Bakersfield	ker	1
+2	Bakersfield	KER	1
+3	Bakersfield	Ker	1
+4	Bakersfield	ss	0
+5	Bakersfield	ß	0
+6	Bakersfield	a	1
+7	Bakersfield	Á	0
+8	Bakersfield	á	0
+9	Bakersfield	alamo	0
+10	Bakersfield	ALAMO	0
+11	Bakersfield	álamo	0
+12	Bakersfield	los ang	0
+13	Bakersfield	angeles 	0
+14	Bakersfield	x	0
+15	Bakersfield	Bakersfield	1
+16	Bakersfield	bakersfield	1
+17	Bakersfield	s. g	0
+18	Bakersfield	&	0
+19	Bakersfield	strasse	0
+20	Bakersfield	STRASSE	0
+21	Bakersfield	strasse	0
+22	Bakersfield	e	1
+23	Bakersfield	E	1
+24	Bakersfield		1
+25	Bakersfield	Yuma 	0
+26	Straße	ker	0
+27	Straße	KER	0
+28	Straße	Ker	0
+29	Straße	ss	1
+30	Straße	ß	1
+31	Straße	a	1
+32	Straße	Á	0
+33	Straße	á	0
+34	Straße	alamo	0
+35	Straße	ALAMO	0
+36	Straße	álamo	0
+37	Straße	los ang	0
+38	Straße	angeles 	0
+39	Straße	x	0
+40	Straße	Bakersfield	0
+41	Straße	bakersfield	0
+42	Straße	s. g	0
+43	Straße	&	0
+44	Straße	strasse	1
+45	Straße	STRASSE	1
+46	Straße	strasse	1
+47	Straße	e	1
+48	Straße	E	1
+49	Straße		1
+50	Straße	Yuma 	0
+51	Strasse	ker	0
+52	Strasse	KER	0
+53	Strasse	Ker	0
+54	Strasse	ss	1
+55	Strasse	ß	1
+56	Strasse	a	1
+57	Strasse	Á	0
+58	Strasse	á	0
+59	Strasse	alamo	0
+60	Strasse	ALAMO	0
+61	Strasse	álamo	0
+62	Strasse	los ang	0
+63	Strasse	angeles 	0
+64	Strasse	x	0
+65	Strasse	Bakersfield	0
+66	Strasse	bakersfield	0
+67	Strasse	s. g	0
+68	Strasse	&	0
+69	Strasse	strasse	1
+70	Strasse	STRASSE	1
+71	Strasse	strasse	1
+72	Strasse	e	1
+73	Strasse	E	1
+74	Strasse		1
+75	Strasse	Yuma 	0
+76	Álamo	ker	0
+77	Álamo	KER	0
+78	Álamo	Ker	0
+79	Álamo	ss	0
+80	Álamo	ß	0
+81	Álamo	a	1
+82	Álamo	Á	1
+83	Álamo	á	1
+84	Álamo	alamo	1
+85	Álamo	ALAMO	1
+86	Álamo	álamo	1
+87	Álamo	los ang	0
+88	Álamo	angeles 	0
+89	Álamo	x	0
+90	Álamo	Bakersfield	0
+91	Álamo	bakersfield	0
+92	Álamo	s. g	0
+93	Álamo	&	0
+94	Álamo	strasse	0
+95	Álamo	STRASSE	0
+96	Álamo	strasse	0
+97	Álamo	e	0
+98	Álamo	E	0
+99	Álamo		1
+100	Álamo	Yuma 	0
+101	Alamo	ker	0
+102	Alamo	KER	0
+103	Alamo	Ker	0
+104	Alamo	ss	0
+105	Alamo	ß	0
+106	Alamo	a	1
+107	Alamo	Á	0
+108	Alamo	á	0
+109	Alamo	alamo	1
+110	Alamo	ALAMO	1
+111	Alamo	álamo	0
+112	Alamo	los ang	0
+113	Alamo	angeles 	0
+114	Alamo	x	0
+115	Alamo	Bakersfield	0
+116	Alamo	bakersfield	0
+117	Alamo	s. g	0
+118	Alamo	&	0
+119	Alamo	strasse	0
+120	Alamo	STRASSE	0
+121	Alamo	strasse	0
+122	Alamo	e	0
+123	Alamo	E	0
+124	Alamo		1
+125	Alamo	Yuma 	0
+126	álamo	ker	0
+127	álamo	KER	0
+128	álamo	Ker	0
+129	álamo	ss	0
+130	álamo	ß	0
+131	álamo	a	1
+132	álamo	Á	1
+133	álamo	á	1
+134	álamo	alamo	1
+135	álamo	ALAMO	1
+136	álamo	álamo	1
+137	álamo	los ang	0
+138	álamo	angeles 	0
+139	álamo	x	0
+140	álamo	Bakersfield	0
+141	álamo	bakersfield	0
+142	álamo	s. g	0
+143	álamo	&	0
+144	álamo	strasse	0
+145	álamo	STRASSE	0
+146	álamo	strasse	0
+147	álamo	e	0
+148	álamo	E	0
+149	álamo		1
+150	álamo	Yuma 	0
+151	Los Angeles	ker	0
+152	Los Angeles	KER	0
+153	Los Angeles	Ker	0
+154	Los Angeles	ss	0
+155	Los Angeles	ß	0
+156	Los Angeles	a	1
+157	Los Angeles	Á	0
+158	Los Angeles	á	0
+159	Los Angeles	alamo	0
+160	Los Angeles	ALAMO	0
+161	Los Angeles	álamo	0
+162	Los Angeles	los ang	1
+163	Los Angeles	angeles 	0
+164	Los Angeles	x	0
+165	Los Angeles	Bakersfield	0
+166	Los Angeles	bakersfield	0
+167	Los Angeles	s. g	0
+168	Los Angeles	&	0
+169	Los Angeles	strasse	0
+170	Los Angeles	STRASSE	0
+171	Los Angeles	strasse	0
+172	Los Angeles	e	1
+173	Los Angeles	E	1
+174	Los Angeles		1
+175	Los Angeles	Yuma 	0
+176	St. George	ker	0
+177	St. George	KER	0
+178	St. George	Ker	0
+179	St. George	ss	0
+180	St. George	ß	0
+181	St. George	a	0
+182	St. George	Á	0
+183	St. George	á	0
+184	St. George	alamo	0
+185	St. George	ALAMO	0
+186	St. George	álamo	0
+187	St. George	los ang	0
+188	St. George	angeles 	0
+189	St. George	x	0
+190	St. George	Bakersfield	0
+191	St. George	bakersfield	0
+192	St. George	s. g	0
+193	St. George	&	0
+194	St. George	strasse	0
+195	St. George	STRASSE	0
+196	St. George	strasse	0
+197	St. George	e	1
+198	St. George	E	1
+199	St. George		1
+200	St. George	Yuma 	0
+201	Plaster & Sons	ker	0
+202	Plaster & Sons	KER	0
+203	Plaster & Sons	Ker	0
+204	Plaster & Sons	ss	0
+205	Plaster & Sons	ß	0
+206	Plaster & Sons	a	1
+207	Plaster & Sons	Á	0
+208	Plaster & Sons	á	0
+209	Plaster & Sons	alamo	0
+210	Plaster & Sons	ALAMO	0
+211	Plaster & Sons	álamo	0
+212	Plaster & Sons	los ang	0
+213	Plaster & Sons	angeles 	0
+214	Plaster & Sons	x	0
+215	Plaster & Sons	Bakersfield	0
+216	Plaster & Sons	bakersfield	0
+217	Plaster & Sons	s. g	0
+218	Plaster & Sons	&	1
+219	Plaster & Sons	strasse	0
+220	Plaster & Sons	STRASSE	0
+221	Plaster & Sons	strasse	0
+222	Plaster & Sons	e	1
+223	Plaster & Sons	E	1
+224	Plaster & Sons		1
+225	Plaster & Sons	Yuma 	0
+226	Yuma	ker	0
+227	Yuma	KER	0
+228	Yuma	Ker	0
+229	Yuma	ss	0
+230	Yuma	ß	0
+231	Yuma	a	1
+232	Yuma	Á	0
+233	Yuma	á	0
+234	Yuma	alamo	0
+235	Yuma	ALAMO	0
+236	Yuma	álamo	0
+237	Yuma	los ang	0
+238	Yuma	angeles 	0
+239	Yuma	x	0
+240	Yuma	Bakersfield	0
+241	Yuma	bakersfield	0
+242	Yuma	s. g	0
+243	Yuma	&	0
+244	Yuma	strasse	0
+245	Yuma	STRASSE	0
+246	Yuma	strasse	0
+247	Yuma	e	0
+248	Yuma	E	0
+249	Yuma		1
+250	Yuma	Yuma 	0
+251		ker	0
+252		KER	0
+253		Ker	0
+254		ss	0
+255		ß	0
+256		a	0
+257		Á	0
+258		á	0
+259		alamo	0
+260		ALAMO	0
+261		álamo	0
+262		los ang	0
+263		angeles 	0
+264		x	0
+265		Bakersfield	0
+266		bakersfield	0
+267		s. g	0
+268		&	0
+269		strasse	0
+270		STRASSE	0
+271		strasse	0
+272		e	0
+273		E	0
+274			1
+275		Yuma 	0

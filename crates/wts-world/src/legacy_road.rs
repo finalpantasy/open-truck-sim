@@ -413,6 +413,35 @@ pub(crate) mod build_order {
             assert_eq!(copy_t(0, 4, 0.0, 15.0, true), 0.25);
         }
 
+        /// `bend_template` now calls `copy_t`, `lateral` and `mirror_dir`; the f32 formulas it used before stay here as
+        /// the oracle: both agree to well under a micron over a 15 m template and 30 m rail units, both sides.
+        #[test]
+        fn bend_template_math_matches_its_previous_inline_form() {
+            let mut worst = 0.0f64;
+            for unit in [15.0f32, 30.0] {
+                for left in [false, true] {
+                    let slot = if left { Slot::LeftTemplate } else { Slot::RightTemplate };
+                    for copies in [1u32, 3, 5] {
+                        for k in 0..copies {
+                            for zi in 0..=40 {
+                                let z = -(zi as f32) * 0.4;
+                                let (vx, offset, nx, nz) = (3.7f32 - zi as f32 * 0.31, 1.25f32, 0.6f32, -0.8f32);
+                                // The previous inline form.
+                                let along = f64::from(((0.0 - z) / unit).clamp(0.0, 1.0));
+                                let (along, x, onx, onz) = if left { (1.0 - along, -(vx + offset), -nx, -nz) } else { (along, vx + offset, nx, nz) };
+                                let old_t = (k as f64 + along) / copies as f64;
+                                let t = copy_t(k, copies, f64::from(z), f64::from(unit), slot.mirror() < 0.0);
+                                let new_x = lateral(f64::from(vx), slot, 1.0, f64::from(offset), 0.0);
+                                let [mx, _, mz] = mirror_dir([f64::from(nx), 0.0, f64::from(nz)], slot);
+                                worst = worst.max((t - old_t).abs()).max((new_x - f64::from(x)).abs()).max((mx - f64::from(onx)).abs()).max((mz - f64::from(onz)).abs());
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(worst < 1e-6, "worst difference {worst}");
+        }
+
         #[test]
         fn r4_4_spans_last_end_forced() {
             assert_eq!(copy_span(0, 3), (0.0, 1.0 / 3.0));

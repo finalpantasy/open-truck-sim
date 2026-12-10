@@ -1,3 +1,4 @@
+//! Rules: desktop-jobs-complete.md R5, R6, R7, R7a, R8, R8a, R9, R12a, R13, R14, R10, R11, R15, DJ9, DJ11, DJ12, DJ13, DJ15, DJ16, DJ17.
 //! The career desktop (`screen.index`, spec `desktop-jobs-complete.md` section 2): a top bar, the bottom menu bar of 11 buttons
 //! and 2 separators (2.2), a category panel above its button with the locked tiles greyed and their tooltips (R7-R8), Drive
 //! (R9) and Escape (R12a, R13-R15), and the Quick Job screen (`menu_quick_job.rs`). The garage scene behind it is the world the
@@ -62,13 +63,13 @@ pub const BAR: [Category; 13] = [
     Category { key: "quit", label: "System", kind: Kind::Menu, columns: 2, links: &[l("options.selector", "Options", LOCKED), l("options.bcg_theme", "Desktop Backgrounds", LOCKED), l("screen.save", "Save Game", LOCKED), l("screen.load", "Load Game", LOCKED), l("mbox.profile_chng", "Title Screen", LOCKED), l("mbox.quit", "Quit", LOCKED)] },
 ];
 
-/// A tile is locked when its screen is in the profile's `screen_access_list` (R8).
+/// A tile is locked when its screen is in the profile's `screen_access_list` (desktop-jobs-complete.md R8, R8a, DJ9).
 pub fn is_locked(access: &[String], screen: &str) -> bool {
     access.iter().any(|s| s == screen)
 }
 
 /// Where link `k` (data order) of a panel with `n` links and `columns` columns sits: (column, row from the bottom).
-/// The tiles are laid out bottom-up, `columns` to a row, left then right (R7, R7a): with 5 Jobs links and 2 columns the 5th is alone on top.
+/// The tiles are laid out bottom-up, `columns` to a row, left then right (desktop-jobs-complete.md R7, R7a, DJ9): with 5 Jobs links and 2 columns the 5th is alone on top.
 pub fn tile_cell(k: usize, columns: usize) -> (usize, usize) {
     let c = columns.max(1);
     (k % c, k / c)
@@ -85,7 +86,7 @@ pub enum DriveResult {
     Blocked,
 }
 
-/// R9: Drive.
+/// desktop-jobs-complete.md R9, DJ11: Drive.
 pub fn drive(assigned_has: bool, other_has: bool, blocked: bool) -> DriveResult {
     if blocked {
         DriveResult::Blocked
@@ -105,7 +106,7 @@ pub enum EscapeResult {
     Nothing,
 }
 
-/// R12a `back`: an open category panel closes first; else nothing when blocked or with no vehicle; else back to the cab.
+/// desktop-jobs-complete.md R12a, R13, R14, DJ12 `back`: an open category panel closes first; else nothing when blocked or with no vehicle; else back to the cab.
 pub fn escape(panel_open: bool, blocked: bool, has_vehicle: bool) -> EscapeResult {
     if panel_open {
         EscapeResult::ClosePanel
@@ -116,9 +117,92 @@ pub fn escape(panel_open: bool, blocked: bool, has_vehicle: bool) -> EscapeResul
     }
 }
 
+/// Whether Drive runs the online sync before handing the vehicle over: an online (World of Trucks) job is held and the
+/// online session is in an early state (desktop-jobs-complete.md R9 step 2, DJ11).
+pub fn drive_syncs_online(online_job_held: bool, session_early: bool) -> bool {
+    online_job_held && session_early
+}
+
+/// The kind of the player's current job, for the current-job link (desktop-jobs-complete.md R11, DJ16).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CurrentJob {
+    Online,
+    ExternalMarket,
+    Special,
+    Quick,
+    CargoMarket,
+    FreightMarket,
+    Bus,
+    Car,
+    None,
+}
+
+/// The screen the current-job link opens (desktop-jobs-complete.md R11, DJ16); nothing without a job. All truck detail
+/// screens carry the title "CURRENT JOB" (`@@job_detail_t@@`).
+pub fn current_job_screen(kind: CurrentJob) -> Option<&'static str> {
+    Some(match kind {
+        CurrentJob::Online => "job.detail.online",
+        CurrentJob::ExternalMarket => "job.detail.external.market",
+        CurrentJob::Special => "job.detail.special",
+        CurrentJob::Quick => "job.detail.quick",
+        CurrentJob::CargoMarket => "job.detail.cargo",
+        CurrentJob::FreightMarket => "job.detail.company",
+        CurrentJob::Bus => "job.bus_job_stat",
+        CurrentJob::Car => "job.detail.car",
+        CurrentJob::None => return None,
+    })
+}
+
+/// The request to close the UI to driving (desktop-jobs-complete.md R10, DJ15): a set "drive pending" mark asks for kind 1
+/// and is cleared; else a caller that passes "drive" on asks for kind 5; else none. Quick Job take passes "drive" on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LeaveRequest {
+    pub kind: Option<u8>,
+    pub clear_pending: bool,
+}
+
+pub fn leave_for_driving(drive_pending: bool, drive: bool) -> LeaveRequest {
+    if drive_pending {
+        LeaveRequest { kind: Some(1), clear_pending: true }
+    } else {
+        LeaveRequest { kind: drive.then_some(5), clear_pending: false }
+    }
+}
+
+/// The desktop's other input actions (desktop-jobs-complete.md R12a, DJ12); `back` is [`escape`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DesktopAction {
+    NavMap,
+    Radio,
+    EyeCfg,
+    GarageManager,
+    PhotoMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ActionResult {
+    Open(&'static str),
+    /// Leave the desktop for driving and start photo mode.
+    PhotoMode,
+    Nothing,
+}
+
+/// `navmap` opens the map, `radio` opens `misc.radio`, `eyecfg` `options.eye`, `gar_man` `screen.garageman`; `photo_mode` leaves
+/// for driving and starts photo mode when a vehicle is assigned, else nothing.
+pub fn desktop_action(a: DesktopAction, has_vehicle: bool) -> ActionResult {
+    match a {
+        DesktopAction::NavMap => ActionResult::Open("screen.map"),
+        DesktopAction::Radio => ActionResult::Open("misc.radio"),
+        DesktopAction::EyeCfg => ActionResult::Open("options.eye"),
+        DesktopAction::GarageManager => ActionResult::Open("screen.garageman"),
+        DesktopAction::PhotoMode if has_vehicle => ActionResult::PhotoMode,
+        DesktopAction::PhotoMode => ActionResult::Nothing,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Box_ {
-    /// R5, first desktop of the profile.
+    /// desktop-jobs-complete.md R5, first desktop of the profile.
     Hint,
     /// R9 step 4.
     NoVehicle,
@@ -470,7 +554,7 @@ mod tests {
         ["jobs.company", "jobs.online", "jobs.cargo.market", "jobs.external.market.online"].iter().map(|s| s.to_string()).collect()
     }
 
-    /// 2.2 and section 6: 11 buttons and 2 separators in the listed order.
+    /// desktop-jobs-complete.md R7, DJ9 (2.2 and section 6): 11 buttons and 2 separators in the listed order.
     #[test]
     fn the_bar_has_11_buttons_2_separators_in_spec_order() {
         assert_eq!(BAR.iter().filter(|c| c.kind != Kind::Separator).count(), 11);
@@ -481,7 +565,7 @@ mod tests {
         assert_eq!(BAR[11].kind, Kind::Separator);
     }
 
-    /// WE1 / R8: Quick Job open, the other four job screens greyed with their tooltips.
+    /// desktop-jobs-complete.md WE1, R8, R8a, DJ9: Quick Job open, the other four job screens greyed with their tooltips.
     #[test]
     fn jobs_panel_locks_match_the_save_list() {
         let access = locked_after_first_delivery();
@@ -492,7 +576,7 @@ mod tests {
         assert_eq!(jobs.links[2].locked, "To access the Cargo Market you must have a trailer assigned first.");
     }
 
-    /// R7: Freight Market bottom-left, External Contracts bottom-right, Cargo Market, External Market, Quick Job alone on top.
+    /// desktop-jobs-complete.md R7, R7a, DJ9: Freight Market bottom-left, External Contracts bottom-right, Cargo Market, External Market, Quick Job alone on top.
     #[test]
     fn jobs_tiles_fill_bottom_up_two_per_row() {
         let cells: Vec<_> = (0..5).map(|k| tile_cell(k, 2)).collect();
@@ -501,7 +585,7 @@ mod tests {
         assert!(r[4][1] < r[2][1] && r[2][1] < r[0][1], "Quick Job is the top row");
     }
 
-    /// R9 steps 2-4 and R12a/R13/R14.
+    /// desktop-jobs-complete.md R9, R12a, R13, R14, DJ11, DJ12: steps 2-4.
     #[test]
     fn drive_and_escape_follow_the_vehicle() {
         assert!(matches!(drive(true, false, false), DriveResult::ToCab));
@@ -516,6 +600,7 @@ mod tests {
 
     #[test]
     fn no_vehicle_drive_box_yes_opens_quick_job_and_escape_does_nothing() {
+        // desktop-jobs-complete.md R9 step 4, R14, QJ15: the NO VEHICLE box, Yes opens Quick Job.
         let mut d = Desktop::new(locked_after_first_delivery(), false, false, 607, true, "Level 0".into());
         assert_eq!(d.drive_pressed(), Out::None);
         assert_eq!(d.boxed, Some(Box_::NoVehicle));
@@ -524,7 +609,7 @@ mod tests {
         assert!(d.on_quick_job());
     }
 
-    /// WE3 ordering: the guard passes only with bit 3 and no held job; the answer closes the desktop.
+    /// desktop-jobs-complete.md WE3, DJ17, R10: the guard passes only with bit 3 and no held job; the answer closes the desktop.
     #[test]
     fn a_taken_job_closes_the_desktop_with_a_vehicle() {
         let mut d = Desktop::new(locked_after_first_delivery(), false, false, 607, true, String::new());
@@ -534,8 +619,43 @@ mod tests {
         assert!(matches!(drive(d.has_vehicle, false, false), DriveResult::ToCab));
     }
 
+    /// desktop-jobs-complete.md R11, DJ16: each job kind opens its detail screen; no job opens nothing.
+    #[test]
+    fn the_current_job_link_opens_the_screen_of_its_kind() {
+        assert_eq!(current_job_screen(CurrentJob::Quick), Some("job.detail.quick"));
+        assert_eq!(current_job_screen(CurrentJob::Online), Some("job.detail.online"));
+        assert_eq!(current_job_screen(CurrentJob::ExternalMarket), Some("job.detail.external.market"));
+        assert_eq!(current_job_screen(CurrentJob::Special), Some("job.detail.special"));
+        assert_eq!(current_job_screen(CurrentJob::CargoMarket), Some("job.detail.cargo"));
+        assert_eq!(current_job_screen(CurrentJob::FreightMarket), Some("job.detail.company"));
+        assert_eq!((current_job_screen(CurrentJob::Bus), current_job_screen(CurrentJob::Car)), (Some("job.bus_job_stat"), Some("job.detail.car")));
+        assert_eq!(current_job_screen(CurrentJob::None), None);
+    }
+
+    /// desktop-jobs-complete.md R10, DJ15: a drive-pending mark asks for kind 1 and clears; "drive" on asks for kind 5.
+    #[test]
+    fn leaving_a_screen_for_the_world_asks_kind_1_or_5() {
+        assert_eq!(leave_for_driving(true, true), LeaveRequest { kind: Some(1), clear_pending: true });
+        assert_eq!(leave_for_driving(true, false), LeaveRequest { kind: Some(1), clear_pending: true });
+        assert_eq!(leave_for_driving(false, true), LeaveRequest { kind: Some(5), clear_pending: false });
+        assert_eq!(leave_for_driving(false, false), LeaveRequest { kind: None, clear_pending: false });
+    }
+
+    /// desktop-jobs-complete.md R12a, DJ12, R9 step 2: the other input actions and the online sync before Drive.
+    #[test]
+    fn the_other_desktop_actions_and_the_online_sync() {
+        assert_eq!(desktop_action(DesktopAction::NavMap, false), ActionResult::Open("screen.map"));
+        assert_eq!(desktop_action(DesktopAction::Radio, false), ActionResult::Open("misc.radio"));
+        assert_eq!(desktop_action(DesktopAction::EyeCfg, true), ActionResult::Open("options.eye"));
+        assert_eq!(desktop_action(DesktopAction::GarageManager, true), ActionResult::Open("screen.garageman"));
+        assert_eq!(desktop_action(DesktopAction::PhotoMode, true), ActionResult::PhotoMode);
+        assert_eq!(desktop_action(DesktopAction::PhotoMode, false), ActionResult::Nothing);
+        assert!(drive_syncs_online(true, true) && !drive_syncs_online(true, false) && !drive_syncs_online(false, true));
+    }
+
     #[test]
     fn clock_matches_the_measured_top_bar() {
+        // desktop-jobs-complete.md R6, DJ13: the top bar clock.
         assert_eq!(clock_text(607), "Mon 10:07 am");
         assert_eq!(clock_text(1440 + 15 * 60 + 5), "Tue 3:05 pm");
     }

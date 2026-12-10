@@ -31,6 +31,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
+use crate::legacy_road::build_order::{Slot, copy_t, lateral, mirror_dir};
 use crate::bent::{BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo};
 use crate::map::Loaded;
 use crate::terrain::{self, Profile};
@@ -656,7 +657,9 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
     if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
-    let (z0, span, copies) = (0.0_f32, unit, copy_count(length, unit));
+    let copies = copy_count(length, unit);
+    // Slot of the part (roads-complete R4.7): its side and mirror factors give the lateral term and the normal flip.
+    let slot = if side == Side::Left { Slot::LeftTemplate } else { Slot::RightTemplate };
     for piece in shown {
         let Some(mat) = mats.get(piece.material) else { continue };
         let ground = stand_in.ground_for(mat);
@@ -668,16 +671,13 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
             let base = batch.pos.len() as u32;
             for (i, v) in piece.positions.iter().enumerate() {
                 let n = piece.normals[i];
-                let along = f64::from(((z0 - v[2]) / span).clamp(0.0, 1.0));
-                let (along, x, nx, nz) = if side == Side::Left {
-                    (1.0 - along, -(v[0] + offset), -n[0], -n[2])
-                } else {
-                    (along, v[0] + offset, n[0], n[2])
-                };
-                let t = (k as f64 + along) / copies as f64;
+                // R3.2 (clamped along, O3 interim) and R4.7 (a mirrored part runs backward); R4.3 lateral and normal flip.
+                let t = copy_t(k as u32, copies as u32, f64::from(v[2]), f64::from(unit), slot.mirror() < 0.0);
+                let x = lateral(f64::from(v[0]), slot, 1.0, f64::from(offset), 0.0);
+                let [nx, _, nz] = mirror_dir([f64::from(n[0]), 0.0, f64::from(n[2])], slot);
                 let (p, right, up, fwd) = frame(a, b, t);
-                let world = p + right * f64::from(x) + up * f64::from(v[1]);
-                let nn = right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz);
+                let world = p + right * x + up * f64::from(v[1]);
+                let nn = right * nx + up * f64::from(n[1]) - fwd * nz;
                 batch.pos.push((world - out.anchor).as_vec3().to_array());
                 batch.nrm.push(nn.as_vec3().to_array());
                 batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
