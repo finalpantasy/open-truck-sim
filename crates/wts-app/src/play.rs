@@ -1304,7 +1304,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
-    let career_menu = crate::career_hook::wants(); /* career hook: the desktop Quick Job list */ let mut menu = job_menu::Menu::new(menu_args, career_menu || (job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none()), script && !career_menu, &c.map); // job menu hook 5 of 9
+    let career_menu = crate::career_hook::wants(); /* career hook: the desktop Quick Job list */ let mut menu = job_menu::Menu::new(menu_args, career_menu || (job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none()), script && !career_menu, &c.map); if let Some(m) = menu.as_mut() { m.drive_script = script; } // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
     let mut route: Vec<u32> = Vec::new();
     let mut route_note = String::new();
