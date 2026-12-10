@@ -28,8 +28,8 @@ pub struct Opt {
     pub ty: &'static str,
     pub default: Option<&'static str>,
     pub stock: Option<&'static str>,
-    /// The cvar has a change hook (NGO-A6).
-    pub hook: bool,
+    /// The cvar has a change hook (NGO-A6); `None` for the second cvar of a paired row (type and hook not in the spec).
+    pub hook: Option<bool>,
 }
 
 
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(lookup("g_mph").unwrap().default, Some("0"));
         assert_eq!(lookup("g_mph").unwrap().stock, Some("1"));
         let mv = lookup("s_master_volume").unwrap();
-        assert_eq!((mv.file, mv.hook, mv.default, mv.stock), (CfgFile::Local, true, Some("0.75"), Some("0.75")));
+        assert_eq!((mv.file, mv.hook, mv.default, mv.stock), (CfgFile::Local, Some(true), Some("0.75"), Some("0.75")));
         assert_eq!(lookup("s_master_mute").unwrap().default, Some("0"));
         let m = lookup("s_interior_volume").unwrap();
         assert_eq!((m.file, m.default), (CfgFile::Local, Some("0.5")));
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn ngo_f1_f2_each_cvar_has_one_file() {
         let t = crate::options_table::TABLE;
-        assert!(t.len() > 150);
+        assert_eq!(t.len(), 209, "row count of 4.1 plus 4.1b");
         for (i, a) in t.iter().enumerate() {
             assert!(t[i + 1..].iter().all(|b| b.name != a.name), "{} twice", a.name);
             assert_ne!(a.file, CfgFile::Controls, "{} is a controls.sii row", a.name);
@@ -250,5 +250,20 @@ mod creation_tests {
         assert_eq!(controls_constant("c_throt_dz"), Some("0.1"));
         assert_eq!(controls_constant("c_ff_gearbox"), Some("0.32"));
         assert!(lookup("c_ff_gain").is_none(), "constants are not cvars");
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn paired_row_extras_are_unknown_and_empty_defaults_are_empty() {
+        for n in ["r_scale_y", "r_mode_height", "g_job_distance_limit"] {
+            let o = lookup(n).unwrap();
+            assert_eq!((o.ty, o.hook, o.default), ("unknown", None, None), "{n}");
+        }
+        assert_eq!(lookup("g_lang").unwrap().default, Some(""));
+        assert!(crate::options_table::TABLE.iter().all(|o| o.default != Some("(empty)") && o.stock != Some("(empty)")));
     }
 }
