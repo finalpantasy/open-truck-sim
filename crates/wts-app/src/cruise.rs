@@ -51,7 +51,7 @@ pub fn step_down_kmh(set_kmh: f32, u: f32, grid: f32) -> Option<f32> {
 }
 
 /// Spec C5 flags besides the brake input: what else cancels cruise.
-/// `park_or_state` stands for the two driver-state flags whose identity is open (C5b, RUN GAP5-ASSIST-1).
+/// C5 (gap6-assist 12-10): parking-brake flag, manual trailer brake level above 0, engine-brake position not 0.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Cancels {
     pub clutch: bool,
@@ -62,7 +62,11 @@ pub struct Cancels {
     pub neutral: bool,
     pub vehicle_block: bool,
     pub ai_controlled: bool,
-    pub park_or_state: bool,
+    pub parking_brake: bool,
+    /// Manual trailer brake level (key ramp); above 0 cancels.
+    pub trailer_brake: f32,
+    /// Engine-brake position; non-zero cancels.
+    pub engine_brake_pos: i32,
 }
 
 impl Cancels {
@@ -74,7 +78,9 @@ impl Cancels {
         neutral: false,
         vehicle_block: false,
         ai_controlled: false,
-        park_or_state: false,
+        parking_brake: false,
+        trailer_brake: 0.0,
+        engine_brake_pos: 0,
     };
 
     fn any(&self) -> bool {
@@ -84,7 +90,9 @@ impl Cancels {
             || self.neutral
             || self.vehicle_block
             || self.ai_controlled
-            || self.park_or_state
+            || self.parking_brake
+            || self.trailer_brake > 0.0
+            || self.engine_brake_pos != 0
     }
 }
 
@@ -359,7 +367,7 @@ mod tests {
 
     #[test]
     fn c5_cancel_conditions() {
-        let cases: [(&str, fn(&mut State, &mut f32)); 7] = [
+        let cases: [(&str, fn(&mut State, &mut f32)); 10] = [
             ("brake", |_, b| *b = 0.02),
             ("clutch", |s, _| s.cancels.clutch = true),
             ("engine brake key", |s, _| s.cancels.engine_brake_key = true),
@@ -367,6 +375,9 @@ mod tests {
             ("neutral", |s, _| s.cancels.neutral = true),
             ("vehicle block", |s, _| s.cancels.vehicle_block = true),
             ("ai", |s, _| s.cancels.ai_controlled = true),
+            ("parking brake", |s, _| s.cancels.parking_brake = true),
+            ("trailer brake", |s, _| s.cancels.trailer_brake = 0.01),
+            ("engine brake position", |s, _| s.cancels.engine_brake_pos = 2),
         ];
         for (name, f) in cases {
             let mut s = on(20.0);
