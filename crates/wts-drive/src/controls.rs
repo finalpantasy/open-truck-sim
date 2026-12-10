@@ -482,10 +482,11 @@ pub fn b2_gear_to_gear(selector_change_in_slot: bool, layout_kind: u8, split: u8
     (split & 2 != 0 && q == 0.0) || (split & 1 != 0 && k >= 1.0)
 }
 
-/// H-shifter automatic clutch: below 900 rpm, with a driver input above 0.01 and no engine hold flag, the target
-/// becomes neutral (spec 8.4 [code]). Which input and which flag: **RUN DRV-04**; the caller passes both.
-pub fn auto_clutch_anti_stall(engine_rpm: f32, input: f32, hold: bool) -> bool {
-    engine_rpm < 900.0 && input > 0.01 && !hold
+/// H-shifter automatic clutch anti-stall (driving-controls-complete DRV-04, spec 8.4 [code], settled 12-10): the applied
+/// target starts as the stored request; with `|engine rpm| < 900` (strict) and the service brake level (0..1) above 0.01
+/// it becomes neutral (0) unless the converter lock-inhibit flag (truck-physics-complete 4.3) is set. No throttle term.
+pub fn auto_clutch_target(request: i32, engine_rpm: f32, service_brake: f32, lock_inhibit: bool) -> i32 {
+    if engine_rpm.abs() < 900.0 && service_brake > 0.01 && !lock_inhibit { 0 } else { request }
 }
 
 // ---- 9. Lift axles ---------------------------------------------------------------------------------------
@@ -495,7 +496,7 @@ pub const LIFT_RATE: f32 = 0.2;
 
 /// The overload test (spec 9.2 [code]): only with `g_axle_drop_auto` on (default 1) and a trailer coupled; true above
 /// 21,000 kg, or above 16,000 kg with truck speed above 20 km/h. Which mass (cargo, trailer total or the chain) is open
-/// (**RUN DRV-05**): the caller passes `Some(mass)` with a trailer, `None` without.
+/// (driving-controls-complete DRV-05, settled 12-10): the mass is the first coupled trailer's own body mass (`Trailer::mass`), never the chain; whether that holds cargo stays RUN DRV-05. The caller passes `Some(mass)` with a trailer, `None` without.
 pub fn lift_overload(auto_drop: bool, trailer_mass: Option<f32>, truck_speed: f32) -> bool {
     match trailer_mass {
         Some(m) if auto_drop => m > 21000.0 || (m > 16000.0 && truck_speed.abs() > 20.0 * KMH),
@@ -712,11 +713,18 @@ mod tests {
         assert!(b2_gear_to_gear(true, 0, 1, 1.0, 1.0));
         assert!((neutral_shaft_step(1000.0, 0.0, 1.0) - 700.0).abs() < 1e-3);
         assert_eq!(neutral_shaft_step(100.0, 0.0, 1.0), 0.0);
-        assert!(auto_clutch_anti_stall(850.0, 0.5, false) && !auto_clutch_anti_stall(850.0, 0.5, true));
+        // driving-controls-complete DRV-04
+        assert_eq!(auto_clutch_target(3, 850.0, 0.5, false), 0);
+        assert_eq!(auto_clutch_target(3, 850.0, 0.5, true), 3, "lock-inhibit keeps the request");
+        assert_eq!(auto_clutch_target(3, 900.0, 0.5, false), 3, "strict below 900");
+        assert_eq!(auto_clutch_target(3, -850.0, 0.5, false), 0, "absolute engine speed");
+        assert_eq!(auto_clutch_target(3, 850.0, 0.01, false), 3, "brake must exceed 0.01");
+        assert_eq!(auto_clutch_target(-1, 850.0, 0.0, false), -1, "throttle plays no part");
     }
 
     #[test]
     fn lift_overload_acceptance() {
+        // driving-controls-complete DRV-05: the mass argument is the first trailer's own body mass; thresholds as 9.2.
         // 0.3: refused at 22,000 kg at rest and at 17,000 kg at 25 km/h; 17,000 kg at 15 km/h raises.
         assert!(lift_overload(true, Some(22000.0), 0.0));
         assert!(lift_overload(true, Some(17000.0), 25.0 / 3.6));
