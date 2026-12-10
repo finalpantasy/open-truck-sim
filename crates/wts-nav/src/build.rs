@@ -249,11 +249,10 @@ pub(crate) fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
         let path = format!("map/{map}/{stem}.base");
         let base = Sector::parse(&vfs.read(&path)?).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
         collect(&base.items, &base.nodes, &mut out);
-        if let Ok(bytes) = vfs.read(&format!("map/{map}/{stem}.aux")) {
-            if let Ok(aux) = Sector::parse(&bytes) {
+        if let Ok(bytes) = vfs.read(&format!("map/{map}/{stem}.aux"))
+            && let Ok(aux) = Sector::parse(&bytes) {
                 collect(&aux.items, &aux.nodes, &mut out);
             }
-        }
         Ok(out)
     });
     let mut raw = Raw::default();
@@ -751,8 +750,8 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let mut node_index: HashMap<u64, u32> = HashMap::with_capacity(raw.nodes.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(raw.nodes.len());
     for n in raw.nodes.drain(..) {
-        if !node_index.contains_key(&n.uid) {
-            node_index.insert(n.uid, nodes.len() as u32);
+        if let std::collections::hash_map::Entry::Vacant(e) = node_index.entry(n.uid) {
+            e.insert(nodes.len() as u32);
             nodes.push(n);
         }
     }
@@ -1032,14 +1031,13 @@ fn link_at_nodes(edges: &mut [PEdge], pts: &[P3], links: &mut Vec<(u32, u32, u32
                     best = Some((d, s));
                 }
             }
-            if !any {
-                if let Some((_, s)) = best {
+            if !any
+                && let Some((_, s)) = best {
                     links.push((e, s, link::CONTINUE));
                     has_pred[s as usize] = true;
                     edges[e as usize].flags |= eflag::LOOSE_LINK;
                     counts.loose_links += 1;
                 }
-            }
         }
         // A lane that starts here with nothing leading in takes the nearest end.
         for &(_, s) in sg {
@@ -1098,8 +1096,8 @@ fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[Ra
         if let Some(&item) = prefab_item.get(&f.prefab) {
             found = (0..lane_edges as u32).filter(|&e| edges[e as usize].item == item && !(if arriving { has_succ[e as usize] } else { has_pred[e as usize] })).collect();
         }
-        if found.is_empty() {
-            if let Some(at) = port_pos(f) {
+        if found.is_empty()
+            && let Some(at) = port_pos(f) {
                 let near = (0..lane_edges as u32)
                     .filter(|&e| edges[e as usize].flags & eflag::NOT_ROAD_LANE == 0)
                     .map(|e| {
@@ -1113,7 +1111,6 @@ fn add_ferries(vfs: &Vfs, raw: &Raw, node_index: &HashMap<u64, u32>, nodes: &[Ra
                     *by_reach += 1;
                 }
             }
-        }
         found
     };
     let mut cache: HashMap<(usize, bool), Vec<u32>> = HashMap::new();

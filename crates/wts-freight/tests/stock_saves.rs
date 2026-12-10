@@ -49,11 +49,10 @@ fn load(name: &str) -> Option<Vec<U>> {
             if let Some((kind, name)) = head.split_once(" : ") {
                 out.push(U { kind: kind.trim().into(), name: name.trim().into(), fields: Vec::new() });
             }
-        } else if let Some((k, v)) = l.split_once(": ") {
-            if let Some(u) = out.last_mut() {
+        } else if let Some((k, v)) = l.split_once(": ")
+            && let Some(u) = out.last_mut() {
                 u.fields.push((k.trim().into(), v.trim().trim_matches('"').into()));
             }
-        }
     }
     Some(out)
 }

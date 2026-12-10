@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn s4_ground_cost_slow_city_narrow_road() {
         let p = Params::default();
-        let g = ground(&p, 39.730_469, 3.0, 30.0 * MPH, flag::SLOW | flag::CITY | flag::NARROW);
+        let g = ground(&p, 39.730_47, 3.0, 30.0 * MPH, flag::SLOW | flag::CITY | flag::NARROW);
         assert!((g.t - 44.437_263).abs() < 2e-4, "{g:?}");
         assert!((g.t_fast - 3.895_144).abs() < 1e-5, "{g:?}");
         assert!((g.cost - 453.260_1).abs() < 0.008, "{g:?}");

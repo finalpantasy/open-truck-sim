@@ -289,7 +289,7 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
 pub fn dial(rpm_limit: f32) -> (f32, f32, f32) {
     let (step, divisor) = if rpm_limit > 3500.0 { (1000.0, 1000.0) } else { (500.0, 100.0) };
     let mut ticks = (rpm_limit.max(0.0) / step).ceil() as u32 + 1;
-    if ticks % 2 == 0 {
+    if ticks.is_multiple_of(2) {
         ticks += 1;
     }
     (step, (ticks - 1) as f32 * step, divisor)
@@ -775,7 +775,7 @@ pub fn cvar<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             let mut w = l.split_whitespace();
             (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"')))?
         })
-        .last()
+        .next_back()
 }
 
 #[cfg(test)]

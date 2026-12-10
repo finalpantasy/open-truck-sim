@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use anyhow::{Context, Result, bail};
 
-use diff::{CHANNELS, Ours, Row, Sample, compare, sample_from_json, stock_at};
+use diff::{CHANNELS, Ours, divergence_line, first_divergence, Row, Sample, compare, sample_from_json, stock_at};
 
 fn root() -> PathBuf {
     std::env::var_os("WTS_REPLAY_ROOT").map_or_else(|| PathBuf::from("A:/dev/world-truck-sim"), PathBuf::from)
@@ -128,17 +128,18 @@ fn run(rec_path: &str, ots: Option<String>) -> Result<()> {
     let mut rows = compare(&rec, &frames);
     std::fs::write(format!("{rec_path}.diff.csv"), csv(&rec, &frames))?;
     println!("stock {:.1} s, {} ticks; ours {} frames at 60 Hz; per-frame values in {rec_path}.diff.csv", rec.last().map_or(0.0, |s| s.t), rec.len(), frames.len());
+    let div = first_divergence(&rec, &frames);
     let tbl = table(&mut rows);
     std::fs::write(format!("{rec_path}.table.txt"), &tbl)?;
     let ours_log = std::fs::read_to_string(format!("{rec_path}.ours.log")).unwrap_or_default();
     let ours_trailer = ours_log.lines().find(|l| l.starts_with("trailer:")).unwrap_or("none").to_string();
     let sum = json!({
-        "rec": rec_path, "config": hdr, "notes": notes, "ours_trailer": ours_trailer, "seconds": rec.last().map_or(0.0, |s| s.t),
+        "rec": rec_path, "config": hdr, "notes": notes, "ours_trailer": ours_trailer, "first_divergence": div.as_ref().map(|d| json!({ "channel": d.channel, "unit": d.unit, "t": d.t, "tick": d.tick, "stock": d.stock, "ours": d.ours, "tolerance": d.tolerance })), "seconds": rec.last().map_or(0.0, |s| s.t),
         "rows": rows.iter().filter(|r| r.modelled).map(|r| json!({ "channel": r.channel, "unit": r.unit, "max_abs": r.max_abs, "mean_abs": r.mean_abs, "at": r.t })).collect::<Vec<_>>(),
         "unmodelled": rows.iter().filter(|r| !r.modelled).map(|r| r.channel).collect::<Vec<_>>(),
     });
     std::fs::write(format!("{rec_path}.summary.json"), serde_json::to_string_pretty(&sum)?)?;
-    println!("rank by the largest difference over the stock channel's span in this drive:\n{tbl}\nours trailer: {ours_trailer}");
+    println!("rank by the largest difference over the stock channel's span in this drive:\n{tbl}\nours trailer: {ours_trailer}\n{}", divergence_line(&div));
     Ok(())
 }
 

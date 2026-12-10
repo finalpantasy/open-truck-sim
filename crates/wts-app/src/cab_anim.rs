@@ -409,7 +409,7 @@ impl Cab {
         if let Some(s) = self.steering {
             // The wheel model rides this bone (`steering_wheel`). It turns about the bone's Y, which
             // points up the column at the driver: 900 degrees lock to lock (not read from the game yet).
-            self.local[s] = self.local[s] * Affine3A::from_rotation_y(-self.forced_steer.unwrap_or(state.steer) * 7.854);
+            self.local[s] *= Affine3A::from_rotation_y(-self.forced_steer.unwrap_or(state.steer) * 7.854);
         }
         for i in 0..self.local.len() {
             self.world[i] = match self.parent[i] {
