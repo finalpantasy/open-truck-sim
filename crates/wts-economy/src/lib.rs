@@ -6,7 +6,9 @@
 
 pub mod access;
 pub mod bank;
+pub mod bankevents;
 pub mod dealer;
+pub mod deadline;
 pub mod defs;
 pub mod delivery;
 pub mod drivers;
@@ -14,6 +16,8 @@ pub mod level;
 pub mod newgame;
 pub mod used_stock;
 pub mod pay;
+pub mod results;
+pub mod skills;
 pub mod used;
 pub mod save;
 

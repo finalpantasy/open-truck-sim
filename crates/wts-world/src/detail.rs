@@ -60,8 +60,6 @@ use wts_formats::map::kdop::node_position;
 
 use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile};
 
-/// `max_distance` of the stock `.grass` block (spec 10.4).
-const GRASS_MAX_DISTANCE: f64 = 105.0;
 /// Cap on plants from one [`scatter`] call.
 pub const MAX_DETAIL: usize = 60_000;
 
@@ -130,8 +128,13 @@ fn model_jitter(model: &str) -> f64 {
 
 /// Lattice points per square metre of a cell of `density` metres side (spec 10.5: 616 points per cell, setting 2 so
 /// the grass factor is 1; cells aligned to the world origin in stock, ours spread them at random).
+/// The graphics setting of the grass (`g_grass_density`): 2 is the stock default, grass factor 1 (R51).
+const GRASS_SETTING: i32 = 2;
+
 fn lattice_rate(density: f64) -> f64 {
-    616.0 / (density * density)
+    // R51: the cell side is the grass factor times the density.
+    let side = crate::vegetation::grass_factor(GRASS_SETTING) * density;
+    if side > 0.0 { 616.0 / (side * side) } else { 0.0 }
 }
 
 /// The first texture a `.mat` file names (its base texture), as a full path.
@@ -413,8 +416,9 @@ impl Strip {
             })
             .collect();
         // Spec 10.4: start = raw * 0.01 m, end = raw / 1000 * the `.grass` max distance (105 m), from the side edge.
-        let start = |v: u16, side: usize| edge[side] + f64::from(v) * 0.01;
-        let end = |v: u16, side: usize| edge[side] + f64::from(v) / 1000.0 * GRASS_MAX_DISTANCE;
+        // R52 through `tuft_band`: start = raw x 0.01 m, end = raw / 1000 x 105 m, each from its own raw value.
+        let start = |v: u16, side: usize| edge[side] + crate::vegetation::tuft_band(f64::from(v), 0.0).0;
+        let end = |v: u16, side: usize| edge[side] + crate::vegetation::tuft_band(0.0, f64::from(v)).1;
         Strip { line, range: [[start(tenths[0], 0), end(tenths[1], 0)], [start(tenths[2], 1), end(tenths[3], 1)]], paint }
     }
 
