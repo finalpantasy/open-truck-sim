@@ -197,7 +197,7 @@ impl Offences {
             let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
             self.police_cooldown_s = d.police.police_nearby_offence_timer;
             self.issued.push((k, amount));
-            events.push(RulesEvent::Offence { kind: k, message, amount });
+            events.push(RulesEvent::Offence { kind: k, message, amount, overspeed_mps: over });
             events.push(RulesEvent::Money { reason: MoneyReason::Fine(k), amount });
         }
     }
