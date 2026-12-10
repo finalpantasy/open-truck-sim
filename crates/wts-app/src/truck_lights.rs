@@ -188,6 +188,29 @@ pub fn lamp(id: i32) -> Option<bool> {
     }
 }
 
+/// The light switch's stage after parking lights: 1 while only the parking lights are on.
+static PARKING_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The light switch key (stock L): off, parking lights, low beam, off. `on` is whether the
+/// lights are on now; gives whether they are on after the press.
+pub fn switch(on: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let parking = PARKING_ONLY.load(Relaxed);
+    let (next_on, next_parking, name) = match (on, parking) {
+        (false, _) => (true, true, "parking lights"),
+        (true, true) => (true, false, "low beam"),
+        (true, false) => (false, false, "off"),
+    };
+    PARKING_ONLY.store(next_parking, Relaxed);
+    println!("light switch: {name}");
+    next_on
+}
+
+/// 1 when the low beam is lit with the lights on, 0 on parking lights only.
+pub fn low_beam() -> f32 {
+    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,27 +253,4 @@ mod tests {
         horn(1, false);
         assert!(!frame(0.01, 0.0, false).horn);
     }
-}
-
-/// The light switch's stage after parking lights: 1 while only the parking lights are on.
-static PARKING_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The light switch key (stock L): off, parking lights, low beam, off. `on` is whether the
-/// lights are on now; gives whether they are on after the press.
-pub fn switch(on: bool) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let parking = PARKING_ONLY.load(Relaxed);
-    let (next_on, next_parking, name) = match (on, parking) {
-        (false, _) => (true, true, "parking lights"),
-        (true, true) => (true, false, "low beam"),
-        (true, false) => (false, false, "off"),
-    };
-    PARKING_ONLY.store(next_parking, Relaxed);
-    println!("light switch: {name}");
-    next_on
-}
-
-/// 1 when the low beam is lit with the lights on, 0 on parking lights only.
-pub fn low_beam() -> f32 {
-    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
 }

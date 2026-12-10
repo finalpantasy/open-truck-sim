@@ -59,9 +59,9 @@ fn pos(s: &str) -> Option<[f64; 3]> {
 
 /// Parses "node 0x.. at p" or "kdop 0x.. vnode N at p" from a word list; returns the end and the rest.
 fn end<'a>(w: &'a [&'a str]) -> Option<((u64, u16), [f64; 3], &'a [&'a str])> {
-    match w.first()? {
-        &"node" => Some(((hex(w.get(1)?)?, u16::MAX), pos(w.get(3)?)?, &w[4..])),
-        &"kdop" => Some(((hex(w.get(1)?)?, w.get(3)?.parse().ok()?), pos(w.get(5)?)?, &w[6..])),
+    match *w.first()? {
+        "node" => Some(((hex(w.get(1)?)?, u16::MAX), pos(w.get(3)?)?, &w[4..])),
+        "kdop" => Some(((hex(w.get(1)?)?, w.get(3)?.parse().ok()?), pos(w.get(5)?)?, &w[6..])),
         _ => None,
     }
 }

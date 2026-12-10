@@ -99,12 +99,11 @@ pub fn filter(set: &EqSet, level: f32, rate: u32) -> Filter {
     let rate = rate as f32;
     let mut f = Filter { sections: [[0.0; 5]; FILTER_SECTIONS], count: 0, gain: level * db_to_gain(set.mid_db) };
     let mut push = |s: Option<[f32; 5]>| {
-        if let Some(s) = s {
-            if (f.count as usize) < FILTER_SECTIONS {
+        if let Some(s) = s
+            && (f.count as usize) < FILTER_SECTIONS {
                 f.sections[f.count as usize] = s;
                 f.count += 1;
             }
-        }
     };
     // 3-band EQ: the mid gain overall, the low and high bands as shelves relative to it (`[inferred]` shape).
     push(section(7, set.low_hz, std::f32::consts::FRAC_1_SQRT_2, set.low_db - set.mid_db, rate));
@@ -150,13 +149,11 @@ fn unit<'a>(text: &'a str, name: &str) -> Option<Vec<(&'a str, f32)>> {
         if l.starts_with('}') {
             break;
         }
-        if inside {
-            if let Some((k, v)) = l.split_once(':') {
-                if let Ok(v) = v.trim().parse::<f32>() {
+        if inside
+            && let Some((k, v)) = l.split_once(':')
+                && let Ok(v) = v.trim().parse::<f32>() {
                     out.push((k.trim(), v));
                 }
-            }
-        }
     }
     inside.then_some(out)
 }
