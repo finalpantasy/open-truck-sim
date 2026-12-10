@@ -369,7 +369,7 @@ mod tests {
         use wts_save::game::Placement;
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let job = FirstJob { cargo: "scaffolding".into(), source: ("gld_frm".into(), "san_diego".into()), target: ("pic_mkt".into(), "san_diego".into()), cargo_kg: 9000.0, planned_km: 31, target_at: [1.0, 2.0, 3.0] };
-        let start = CareerStart { hq_city: "san_diego".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("prestige.force_flat.single_53_3.flatbed_f".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "san_diego".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("prestige.force_flat.single_53_3.flatbed_f".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let text = wts_save::first::game_text(&start);
         let st = EconomyState::read_text(&wts_save::text::TextDoc::parse(&text)).unwrap();
         let j = st.job.unwrap();

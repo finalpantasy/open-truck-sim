@@ -107,6 +107,16 @@ impl Graph {
         self.nearest_by(p, y_weight, |e| e.flags & need == need)
     }
 
+    /// [`Graph::nearest_with`] leaving out the lanes in `skip` (edge numbers): the next nearest lane after those already tried.
+    pub fn nearest_excluding(&self, p: [f64; 3], y_weight: f32, need: u16, skip: &[u32]) -> Option<Hit> {
+        let base = self.edges.as_ptr();
+        self.nearest_by(p, y_weight, |e| {
+            // SAFETY: `keep` is only handed edges of `self.edges`.
+            let id = unsafe { (e as *const Edge).offset_from(base) } as u32;
+            e.flags & need == need && !skip.contains(&id)
+        })
+    }
+
     /// [`Graph::nearest`] among the lanes `keep` accepts.
     pub fn nearest_by(&self, p: [f64; 3], y_weight: f32, keep: impl Fn(&Edge) -> bool) -> Option<Hit> {
         if self.cells.is_empty() {
