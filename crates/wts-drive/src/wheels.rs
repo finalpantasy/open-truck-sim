@@ -43,10 +43,6 @@ pub(crate) fn approach(v: f32, target: f32, step: f32) -> f32 {
     if (target - v).abs() <= step { target } else { v + step.copysign(target - v) }
 }
 
-pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 /// Sign with zero for zero.
 pub(crate) fn sign(v: f32) -> f32 {
     if v > 0.0 {
@@ -91,8 +87,6 @@ pub(crate) struct Wheel {
     pub rate_at: usize,
     /// Normal load the tire sees: the spring part of the wheel force only (`mass-and-centre` 6).
     pub load: f32,
-    /// The tire has broken away along the wheel and follows the sliding law (`WheelConsts::rolling_hold`).
-    pub sliding: bool,
     pub contact: bool,
     /// Sub-steps since the last probe hit.
     pub air: u32,
@@ -160,9 +154,6 @@ pub(crate) struct WheelConsts {
     pub viscous: [f32; 2],
     pub mu_k: [f32; 2],
     pub mu_s: [f32; 2],
-    /// Force along the wheel over spring load up to which a tire that rolls does not break away.
-    /// At or under the static coefficient it does nothing (`Tuning::rolling_hold`).
-    pub rolling_hold: f32,
     pub rolling: f32,
     pub crr_ratio: f32,
     pub wheel_viscous: f32,
@@ -518,7 +509,6 @@ mod tests {
             viscous: [0.1, 0.1],
             mu_k: [0.75, 0.79],
             mu_s: [0.9, 0.85],
-            rolling_hold: 0.0,
             rolling: 0.0,
             crr_ratio: 1.0,
             wheel_viscous: 0.0,
