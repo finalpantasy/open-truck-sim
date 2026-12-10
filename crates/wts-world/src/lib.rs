@@ -31,6 +31,7 @@ mod standin;
 mod veg_pool;
 pub mod signs;
 pub mod terrain;
+pub mod terrain_rules;
 pub mod vegetation;
 pub mod sun;
 pub mod visibility;

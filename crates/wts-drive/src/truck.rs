@@ -34,7 +34,7 @@ use crate::drivetrain_stall::{self, StallIn};
 use crate::drivetrain_window::{self, WindowIn, WindowSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
 use crate::trailer::{self, Body, Trailer};
-use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, sign, spring_curve};
 
 pub mod contact; // collision hook: the truck against world obstacles (truck/contact.rs)
 pub use crate::wheels::{STEP_US, SUBSTEPS};
@@ -187,7 +187,7 @@ pub struct Tuning {
     pub auto_clutch: bool,
     /// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
     pub engine_torque_scale: f32,
-    /// Engine plus transmission wear `d`. 3.6 `[inferred]`: 0 for M2.
+    /// Engine wear `d` (the engine's two damage values summed; transmission damage does not enter, 3.6). 0 for M2.
     pub wear: f32,
     /// Steering sensitivity option `S` (7.3): the game's `c_rsteersens`, 0.4 in a fresh profile.
     /// Checked by the `turn` and `steer_*` scripts: the steering value rises as the stock curve does.
@@ -262,6 +262,17 @@ impl Default for Tuning {
 const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 /// Electric engine-brake helper `X` of 3.8: open, stubbed (no invented value).
 const ELECTRIC_BRAKE_X: f32 = 0.0;
+
+/// Brake fade `P` (brake-torque.md BT-4, `ocv-brk-fade.tsv`): `1 - 0.5 T / T_max`, no clamp, so above 1 below 0 C.
+/// TODO(q-brakes): this is `brake_torque::fade_factor` (branch claude/q-brakes, not merged here).
+fn fade_bt4(temperature: f32, max_temperature: f32) -> f32 {
+    1.0 - 0.5 * temperature / max_temperature
+}
+
+/// `K_b` of brake-torque.md section 2: `max(0, g_brake_intensity)`.
+fn brake_k_b(intensity: f32) -> f32 {
+    intensity.max(0.0)
+}
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -504,13 +515,14 @@ impl Truck {
         // the centre of mass where the axles carry exactly their kerb weights, at height
         // `cog_height / 2` at the default stability setting. The cabin's mass is not part of it.
         let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
-        let fuel = if e.electric { 0.0 } else { (spec.tank_liters * tuning.fuel_fraction.clamp(0.0, 1.0) * 0.832 / 2.0).round() * 2.0 };
+        let fuel = if e.electric { 0.0 } else { (spec.tank_liters * tuning.fuel_fraction.clamp(0.0, 1.0) * 0.832 / 2.0).ceil() * 2.0 /* rounds UP to an even kg (ocv-mass-fuel, mass-and-centre 11.3) */ };
         let mass = spec.mass_kg + fuel;
         let t = tuning.truck_stability;
         let cog = spec.cog_height * (0.5 - k_cls * (t - 0.5));
         let z_cg = spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0);
         let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
         let span = spec.axles.last().map_or(0.0, |x| x.z) - spec.axles.first().map_or(0.0, |x| x.z);
+        // ocv-mass-inertia-length: stock measures first wheel to last wheel; axles carry one z, so the same for stock trucks.
         let len = 1.5 * span;
         let inertia = Vec3::new(
             mass / 12.0 * (len * len + 1.0) + mass * a * a + mass * z_cg * z_cg,
@@ -632,7 +644,7 @@ impl Truck {
                     spring,
                     damper,
                     inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
-                    brake: ph.brake_torque_factor * base * tuning.brake_torque * tuning.brake_intensity * ph.inertia_scaling_const * weather * balance,
+                    brake: ph.brake_torque_factor * base * tuning.brake_torque * brake_k_b(tuning.brake_intensity) * ph.inertia_scaling_const * weather * balance,
                     powered: axle.powered,
                     steered: axle.steered,
                     parking: if any_fixed { !axle.steered } else { axle.powered },
@@ -1606,6 +1618,8 @@ impl Truck {
         }
         // Electric engines brake too (3.8) but the helper value `X` is not read (open item: electric engine-brake helper): stubbed at 0, so no electric engine brake as before.
         let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
+        // TODO(q-brakes, BT-8): brake_torque::diesel_engine_brake adds the cold boost (3.4, not modeled: 0) and
+        // brake_torque::electric_engine_brake the electric path (motor torque `T_e` is open); the clutch rule is already here.
         let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_level, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
@@ -1630,7 +1644,8 @@ impl Truck {
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
-        let fade = 1.0 - self.tuning.brake_fade * (self.brake_temp / self.spec.physics.max_brake_temperature).max(0.0).powf(self.tuning.brake_fade_power);
+        // TODO(q-brakes): replace with `brake_torque::fade_factor` once crates/wts-drive/src/brake_torque.rs is merged.
+        let fade = fade_bt4(self.brake_temp, self.spec.physics.max_brake_temperature);
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         self.torque_sent = t_wheel * c.driven;
@@ -1682,7 +1697,7 @@ impl Truck {
             gear: self.gear,
             stalled: self.stalled,
             auto_clutch: self.tuning.auto_clutch,
-            ctl_state: if self.phase == Phase::Waiting { 1 } else { 0 },
+            ctl_state: 0, // the driver-input mode of 3.7 / "Skipping the pedal-clutch rule" (snapshot sweep), not the controller state; no clutch binding yet
             p,
             w_c: self.w_c,
             w_cf: self.w_cf,
@@ -2091,5 +2106,19 @@ mod tests {
         let st = stopped.tick(Controls::default(), &view);
         assert_eq!(st.rpm, 0.0);
     }
-}
 
+    #[test]
+    fn bt4_fade_rows_unclamped() {
+        // ocv-brk-fade rows with T_max 200: 37 -> 0.9075, 152 -> 0.62, 200 -> 0.5, -10 -> 1.025 (above 1 below 0 C).
+        for (t, p) in [(37.0, 0.9075), (152.0, 0.62), (200.0, 0.5), (-10.0, 1.025)] {
+            assert!((fade_bt4(t, 200.0) - p).abs() < 1e-5, "T {t}");
+        }
+    }
+
+    #[test]
+    fn bt_k_b_floors_brake_intensity_at_zero() {
+        assert_eq!(brake_k_b(-0.5), 0.0);
+        assert_eq!(brake_k_b(1.0), 1.0);
+        assert_eq!(brake_k_b(1.5), 1.5);
+    }
+}

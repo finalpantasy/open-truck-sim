@@ -96,6 +96,8 @@ pub fn ctl_step(i: &CtlIn) -> CtlOut {
             o.rate = open_rate(i.kind, i.shift_time, i.gear, i.target);
             if i.pedal >= 1.0 {
                 o.state = 1;
+                // truck-drivetrain GB-C2: state 1 starts its wait timer at `0.5 * shift_time` (0 with a converter or electric engine).
+                o.timer = neutral_wait(i.kind, i.shift_time);
             }
         }
         1 => {

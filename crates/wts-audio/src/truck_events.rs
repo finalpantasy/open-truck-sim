@@ -14,7 +14,7 @@ use crate::decode;
 use crate::fev::{Bank, db_to_gain};
 use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
-use crate::cab_eq::{CabUnits, cab_paths, cabin_out};
+use crate::cab_eq::{CabUnits, cab_paths};
 use crate::mixer::{Filter, Handle, Sound, VoiceParams};
 use crate::truck_buses::listener_rolloff;
 use crate::truck_slots::{SlotEvents, SlotProto};
@@ -330,13 +330,15 @@ impl TruckSound for EventTruck {
         self.last_throttle = s.throttle;
         self.cab += (cab_now - self.cab) * toward(0.12);
         // The turbo event's `turbo` (`sound-rules` 1.3 fit, see `turbo_target`).
-        let (target, tau) = turbo_target(rpm, self.load, self.spool);
-        self.spool += (target - self.spool) * toward(tau);
+        // `sound-rules` 1.3 turbo rule (no outside source): 0.6 x torque fraction + 0.2 rpm / rpm_limit, 0.2 s half-life.
+        let torque = if s.torque_x >= 0.0 { s.torque_x } else { s.engine_load };
+        self.spool = crate::engine_feed::turbo_step(self.spool, torque, s.rpm, s.rpm_limit, s.engine_on, dt);
 
         // Cab view (`sound-rules` 2.3, 2.4): the outside buses reach the listener only through the mixer's cab path (the
         // window returns with the truck's own EQ), so their voices go there at bus level; outside the cab the path
         // passes them unchanged. The camera change is immediate. Each event rolls off with its own bank distances from its emitter (`sound-rules` 6).
-        let co = cabin_out(s.in_cab, s.cabin_rot, s.wnd_left);
+        // `sound-rules` 2.3 night pass: driver-side ramp only, shut window caps at 0.5, w = -1.8275 rad (VNL 2014; per-cab angle open).
+        let co = crate::engine_feed::cabin_out(s.in_cab, true, s.cabin_rot, crate::engine_feed::WINDOW_DIR_VNL, s.wnd_left, s.wnd_right);
         let paths = cab_paths(&self.cab_units, s.in_cab, co, s.wnd_left, s.wnd_right, audio.rate());
         if self.paths != Some(paths) && audio.cab_paths(paths).is_ok() {
             self.paths = Some(paths);

@@ -137,8 +137,9 @@ mod tests {
         // every other mass and speed of that gear must follow from the formula.
         let t = Table::parse(include_str!("../tests/data/drivetrain-shiftwin-load.tsv"));
         let (n_col, m_col, v_col, ta, tb) = (t.col("n"), t.col("mass"), t.col("v"), t.col("ta"), t.col("tb"));
+        // truck-drivetrain GB-W1: the load push (4.6 step 4) applies only to class standard; the `cls` column is 0 for the other class.
         let mut solved: Vec<(i32, f32)> = Vec::new();
-        for r in t.rows.iter().filter(|r| r[t.col("eb")] == 0.0 && r[m_col] == 36287.0 && r[v_col] == 0.0 && r[ta] == 2508.0 && r[tb] == 2508.0 && r[t.col("Q")] == 0.0 && r[t.col("grade")] == 0.0) {
+        for r in t.rows.iter().filter(|r| r[t.col("eb")] == 0.0 && r[t.col("cls")] != 0.0 && r[m_col] == 36287.0 && r[v_col] == 0.0 && r[ta] == 2508.0 && r[tb] == 2508.0 && r[t.col("Q")] == 0.0 && r[t.col("grade")] == 0.0) {
             let (base_up, up_target) = (1500.0f32, r[t.col("up")]);
             if up_target > base_up + 1.0 && up_target < 1999.0 {
                 // up = base + 0.3 s (2000 - base), s = 1 - 2A, A = X 0.5 T / (m r) - 0.04905
@@ -156,7 +157,7 @@ mod tests {
             }
             let n_max = r[t.col("nmax")] as i32;
             let k = gear_blend(r[n_col] as i32, n_max);
-            let a = load_accel(*x, k, r[ta], r[tb], r[m_col], r[t.col("radius")], r[v_col]);
+            let a = if r[t.col("cls")] != 0.0 { load_accel(*x, k, r[ta], r[tb], r[m_col], r[t.col("radius")], r[v_col]) } else { None };
             let w = window(&SPEC, &WindowIn { n: r[n_col] as i32, n_max, q: 0.0, f: r[t.col("f")], grade_deg: 0.0, step: 0.0, load_accel: a });
             assert!(near(w.0, r[t.col("down")], 2e-3) && near(w.1, r[t.col("up")], 2e-3), "{r:?} gave {w:?}");
             checked += 1;

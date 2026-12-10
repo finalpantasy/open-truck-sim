@@ -144,8 +144,9 @@ pub fn validate(r: &RawEngine) -> Engine {
 /// Electric engines brake too: `clamp(rpm / 100, 0, 1) * X * engine_brake * level`.
 pub fn engine_brake(kind: Kind, rpm: f32, p: f32, level: f32, idle_eff: f32, t_max: f32, engine_brake: f32, electric_x: f32) -> f32 {
     match kind {
-        Kind::Electric => (rpm / 100.0).clamp(0.0, 1.0) * electric_x * engine_brake * level,
+        // truck-drivetrain 3.8: "zero while `p > 0`" holds for every engine kind; brake-torque 9.3 only replaces the "zero for electric engines" clause.
         _ if p > 0.0 => 0.0,
+        Kind::Electric => (rpm / 100.0).clamp(0.0, 1.0) * electric_x * engine_brake * level,
         _ => ((rpm - idle_eff) / 600.0).clamp(0.0, 1.0) * t_max * engine_brake * level,
     }
 }

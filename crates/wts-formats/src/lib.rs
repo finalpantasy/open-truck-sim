@@ -19,6 +19,7 @@ pub mod material;
 pub mod material_clamps;
 pub mod modpack;
 pub mod stock;
+pub mod mod_mount;
 pub mod model;
 pub mod texture;
 pub mod vfs;
