@@ -81,7 +81,8 @@ fn main() {
         let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
         let fname = f.file_name().unwrap().to_string_lossy();
         let is_test = rel.contains("/tests/") || fname == "tests.rs" || fname.ends_with("_tests.rs") || fname.ends_with("_test.rs");
-        let cites = scan_source(&text, is_test, &stems);
+        let ctx: BTreeMap<String, Spec> = specs.iter().filter(|(k, _)| text.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let cites = scan_source_ctx(&text, is_test, &stems, &ctx);
         credit(&rel, &cites, &specs, &mut counts, &mut bad);
     }
     let mut now = BTreeMap::new();
