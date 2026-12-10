@@ -98,6 +98,8 @@ mod logo;
 mod weather;
 mod cab_toys; // cab toys (specs/cab-toys.md), gated by g_toy_physics
 mod worldmap;
+mod beacon_rules; // beacons (specs/beacons.md), not wired in
+mod wheel_particle_rules; // tire smoke and spray (specs/wheel-particles.md), not wired in
 
 const DEFAULT_GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
 
