@@ -1028,7 +1028,7 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
                 input.cursor = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
             } else {
                 // The id is not on this page: say so instead of clicking wherever the cursor was left.
-                println!("ots menu: --do {step}: no item {id} on page {:?} (wizard {:?}); not clicked", fe.page, fe.wizard.step);
+                println!("ots menu: --do {step}: no item {id} on page {:?} (wizard {:?}); step skipped", fe.page, fe.wizard.step);
                 continue;
             }
             fe.frame(&mut o, &mut r, window, &mut input);
@@ -1036,7 +1036,6 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
                 input.clicked = true;
                 fe.frame(&mut o, &mut r, window, &mut input);
             }
-            println!("ots menu: --do {step}: page {:?}, wizard {:?}", fe.page, fe.wizard.step);
         }
         fe.frame(&mut o, &mut r, window, &mut input);
         clear_frame(&mut r)?;
