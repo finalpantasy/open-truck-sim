@@ -34,7 +34,9 @@ Read from `crates/wts-render` on main (56a6560b). File and function names are fo
 - **No anti-aliasing.** Every `samples(TYPE_1)` in `lib.rs`, `mirrors.rs`, `cube.rs`, `ssao.rs`. The only
   smoothing is supersampling: `Options::supersample` (`lib.rs:184`) renders `width*ss` by `height*ss` and
   box-filters on readback (`lib.rs:2979`); `ots shot` defaults to 2 (`shot.rs:45`), `ots play` takes it from
-  the teaser frame (`play.rs:1078`), `ots fly` uses 1. The stock game has SMAA and TAA (`r_aa` 0..6: Disabled,
+  the teaser frame (`play.rs:1078`), `ots fly` uses 1. Stock's `r_scale_x` / `r_scale_y` default to 1 / 1 on a fresh home
+  (range 0.5 to 2.0 each, per axis), so `ots shot` at ss=2 is not stock: stock-parity captures must use `--ss 1`, or the
+  sidecar and report must say the picture is supersampled 2x. The stock game has SMAA and TAA (`r_aa` 0..6: Disabled,
   SMAA Low, Medium, High, Ultra, TAA, SMAA+TAA; `A:/dev/wts-re/specs/options-complete.md` line 71) with TAA
   tuning and sharpening cvars, and its shaders use no MSAA and no alpha-to-coverage
   (`A:/dev/wts-re/specs/effect-mult-alpha.md:32`).
@@ -49,7 +51,7 @@ Read from `crates/wts-render` on main (56a6560b). File and function names are fo
 - **Fog:** analytic. `apply_fog`/`fog_color` (`common.glsl:307-320`): none for `F.fog.w` m, then exponential
   extinction by distance and height, color leaning to a sun-side color. Values per hour from the climate file
   (`daylight.rs`: `fog`, `fog_sun`, `fog_curve`). No in-scatter from lights, no shafts. The stock game has
-  `r_sunshafts` (default on, `new-game-options-complete.md:127`); we draw none, so our "stock" already lacks
+  `r_sunshafts` (0 or 1; 1 on a fresh home, off only at the Low preset; `options-complete.md` 13.5 and 2.3; `new-game-options-complete.md:127`); we draw none, so our "stock" already lacks
   one stock effect. That is a parity gap, not an extra, and it belongs on the parity list first.
 - **Lighting:** sun plus flat sky ambient, a per-pixel loop over up to 64 map and vehicle lamps in `draw.frag`
   (`docs/research/night-lighting-cost.md`: more than 130 M light evaluations per frame in a night frame; the
@@ -91,6 +93,11 @@ How a graphics choice reaches the renderer today, from the code:
 4. The `--gfx` text goes into every captured picture's sidecar, so a side-by-side shows which options were on.
    Parity scripts pass nothing, so the stock path is what they exercise.
 
+Stock-backed keys should use the stock cvar names (`r_aa`, `r_ssao`, `r_sunshafts`, `r_sun_shadow_quality`,
+`r_far_shadow_disable`) so settings files and parity scripts line up; the short names below are aliases. Defaults are the stock
+values on a fresh home (`options-complete.md` 13.5): `r_aa` 0, `r_ssao` 1, `r_sunshafts` 1, `r_sun_shadow_quality` 1 at size 4096,
+`r_far_shadow_disable` 0, `r_scale_x` / `r_scale_y` 1. Stock defaults depend on the hardware profile (13.4).
+
 Keys (values, default first): `aa: off|smaa1x|taa|smaa_taa`, `shadow_filter: stock|stable|soft`,
 `shadow_fit: stock|depth`, `gi: off|ssgi|probes`, `volfog: off|fog|fog_lamps`, `sunshafts: off|on`.
 
@@ -114,7 +121,7 @@ Keys (values, default first): `aa: off|smaa1x|taa|smaa_taa`, `shadow_filter: sto
    needs a resolved single-sample normal and depth.
 
 **Pick.** Stage 1, SMAA 1x as `aa=smaa1x`: it fits the current LDR, no-velocity pipeline and is a stock mode
-(`r_aa` 1..4). Stage 2, TAA as `aa=taa` / `smaa_taa`, because it is the stock default class and the only thing
+(`r_aa` 1..4). Stage 2, TAA as `aa=taa` / `smaa_taa`, because it is stock's `r_aa` 5 (and 6 with SMAA) and the only thing
 that quiets vegetation shimmer. TAA's prerequisites are the real work: (a) a velocity target, written by the
 existing SSAO pre-pass shader (it already runs every opaque and cut-out draw once: add a second `RG16F`
 output, camera motion from depth for static geometry, previous transforms for movers, traffic and truck,
@@ -130,8 +137,10 @@ few percent on the pre-pass for the velocity output. The ledger has no post-proc
 must render to an intermediate image, not straight to present, so supersample readback and `present.rs`
 change too.
 
-**Option.** `aa = off | smaa1x | taa | smaa_taa`, default `off` (what we render today). Stock's own preset
-default is `r_aa` 6; which `r_aa` the parity captures used is not recorded in the repo (open question 1).
+**Option.** `aa = off | smaa1x | taa | smaa_taa`, default `off` (what we render today). Stock's `r_aa` default on a fresh
+home is 0 (Disabled); 6 (SMAA+TAA) is only the Ultra preset (Low 0, Medium 1, High 5, Ultra 6), so `off` matches the stock default.
+Stock's SMAA has four levels (`r_aa` 1..4: Low, Medium, High, Ultra); `smaa1x` here means level 1 (Low). Which `r_aa` the
+parity captures used is not recorded in the repo (open question 1).
 Plugs in through `GfxOptions::aa`, `RenderConfig::gfx`, CLI `--gfx aa=taa`, and an "Anti-aliasing" dropdown in
 the Graphics tab.
 
@@ -149,9 +158,12 @@ stay un-AA'd at first). App side: `gfx_options.rs`, arg lines in `play.rs` and `
 ## 3. Better shadows
 
 **Today.** Section 0: 4 snapped cascades of 2048 plus a 4096 far view, hardware PCF, normal-offset bias,
-far-edge blend, tree and plant distance limits, staggered far cascades. The stock options are shadow quality
-0..3 with texture size 1024, 2048, 4096, 4096 (`options-complete.md:94`), `r_far_shadow_disable` and cloud
-shadows. Known cost issue: at night the sun direction ticks each game second and invalidates all cascades
+far-edge blend, tree and plant distance limits, staggered far cascades. The stock options (`options-complete.md` lines 93 to 94) are a six-entry list of
+(`r_sun_shadow_quality`, `r_sun_shadow_texture_size`): Disabled (0, 2048), Very low (1, 2048), Low (1, 4096), Medium (2, 2048),
+High (2, 4096), Ultra (3, 4096); sizes are only 2048 or 4096. Fresh-home default: quality 1, size 4096 ("Low"),
+`r_fake_shadows` 2, and `r_far_shadow_disable` 0 (far shadows on; the Low, Medium and High presets set 1, Ultra 0).
+Our Off/Low/High combo maps onto that list, and our `stock` path (2048 cascades plus the 4096 far view) stands for the fresh-home
+entry (1, 4096) with far shadows on. Stock has no cloud-shadow option in the spec. Known cost issue: at night the sun direction ticks each game second and invalidates all cascades
 (`night-lighting-cost.md` item B), so any heavier filter makes that worse until it is fixed.
 
 **Candidates.**
@@ -223,7 +235,7 @@ list is the one `draw.frag` already loops over (up to 64 map and vehicle lights)
 `night-lighting-cost.md` fix 1 serves both. Stock parity first: `volfog=fog` must reproduce the analytic
 `apply_fog` result (same extinction law, same color lean) from the volume within the check below, so the
 lit terms are the only visible change; `fog_lamps` adds them. Screen-space shafts stay as the fallback for
-`sunshafts=on` only if the stock spec says that is what stock does.
+`sunshafts=on` only if the RE spec for stock `r_sunshafts` says that is what stock does.
 
 **Passes and resources.** (a) Injection compute: `RGBA16F` scatter+extinction volume, 160x90x64x8 B = 7.4 MiB,
 history copy 7.4 MiB; samples the shadow atlas for the sun term with per-froxel jitter. (b) Integration compute:
@@ -234,8 +246,9 @@ tiled light list. The temporal filter needs reprojection: it shares TAA's camera
 target. Weather: `weather.rs` already scales fog; the volume's density must read the same `WeatherState` so
 rain still thickens fog by the stock rule. Mirrors sample the same volume or skip it.
 
-**Option.** `volfog = off | fog | fog_lamps`, `sunshafts = off | on`, defaults `off` and `off` until the stock
-spec says what stock does (then `sunshafts` default follows stock). `off` runs the existing `apply_fog` path
+**Option.** `volfog = off | fog | fog_lamps`, `sunshafts = on | off`, defaults `off` and `on`: `sunshafts` default
+is stock `r_sunshafts`, 1 on a fresh home. Stock's shaft algorithm is not in the options spec and needs an RE spec, so until that
+is read and built, `on` draws nothing and our `stock` path stays a known parity gap, not an extra. `off` runs the existing `apply_fog` path
 unchanged. Plugs in as `GfxOptions::volfog`; pipelines built lazily; CLI `--gfx volfog=fog_lamps`; a "Volumetric
 fog" dropdown and a "Sun shafts" checkbox in Graphics.
 
@@ -307,7 +320,7 @@ list by position (light leaks through walls, sky bleeding into interiors, shimme
 truck underside, dark halos at depth edges) against stock pictures: GI may add warm bounce under trees and
 canopies, but must not push any stock-matched region brighter than stock by more than the 4% sun/ambient parity
 bound used in `docs/day-night.md` unless that region is named as the point of the option. (3) Timing: gate route
-and the Los Angeles city center, at most +0.8 ms p50 and +1.5 ms p99, 3 back-to-back runs, SSAO quality 2.
+and the Los Angeles city center, at most +0.8 ms p50 and +1.5 ms p99, 3 back-to-back runs, SSAO quality 1 (stock `r_ssao` default, Low; 0..3 is Disabled, Low, Medium, High) and again at 2 (Medium).
 
 **Order and files.** After section 2's target change (intermediate color and a post chain): `ssao.rs` (or new
 `ssgi.rs`), a new `ssgi.comp`, `fx_ao.glsl`, `lib.rs` (pass hook, attachment list), `gpu_types.rs` (`Frame`
@@ -337,11 +350,37 @@ in its gate numbers the day they are measured.
 
 1. Which `r_aa`, `r_ssao` and `r_sunshafts` values do the stock parity pictures use, and is the stock-default
    look TAA? The `aa` side-by-side needs the matching stock setting; the repo does not record it.
-2. Must stock `r_sunshafts` be built as parity (it is on by default in stock) before any extra volumetric work?
+2. Must stock `r_sunshafts` be built as parity (default 1 on a fresh home) before any extra volumetric work?
    Its stock behavior has not been read; an RE spec is needed.
 3. Can the main pass render to an intermediate target instead of straight to the readback/present image
    (needed for SMAA, TAA and GI's HDR copy)? It changes every pipeline's color format and the supersample readback.
-4. Is the settings menu meant to drive `ssao` and `shadows` already? I found no consumer in `wts-app` outside
+4. Is the settings menu meant to drive `ssao` (stock `r_ssao`, 0..3, default 1) and `shadows` already? I found no consumer in `wts-app` outside
    the settings screen; that decides whether `GfxOptions` replaces that struct or extends it.
 5. Is a hardware-RT path (ray-traced probes or shadows) acceptable as a high-end option later, given the
    streamed world has no acceleration structure today?
+
+## 8. Stock graphics cvars not covered yet
+
+Source: `A:/dev/wts-re/notes/gfx-vs-options-1210.md` (spec `options-complete.md`). Defaults are fresh-home values. Not in the
+spec at all: cloud shadows, fog, view distance.
+
+| Cvar | Default, range | Controls |
+|---|---|---|
+| `r_ssao` | 1, 0..3 | SSAO quality (Disabled, Low, Medium, High); the menu needs four levels |
+| `r_taa_tuning` | 0, 0..2 | TAA: adaptive clarity, soft, sharp (add `taa_tuning` with `aa=taa`) |
+| `r_taa_luma_sharpen` | 1.0, 0.0..2.0 | TAA luma sharpening (add `taa_sharpen`) |
+| `r_far_shadow_disable` | 0 | far shadows on or off |
+| `r_interior_shadow` | 0 (Ultra 1) | shadows inside interiors |
+| `r_fake_shadows` | 2 (1 when shadow quality 0) | companion to shadow quality |
+| `r_scale_x`, `r_scale_y` | 1 / 1, 0.5..2.0 | render scale per axis (our `ss` is square only) |
+| `r_dof` | 1 | depth of field |
+| `r_color_correction` | 1 | color correction pass |
+| `r_vsync` | 0..2 | vsync off, on, half rate |
+| `r_normal_maps` | 1 | normal maps |
+| `r_anisotropy_factor` | 0.25 UI, 0..1 | anisotropic filtering |
+| `r_texture_detail` | 0, 0..2 | texture resolution tier |
+| `r_deferred_mirrors`, `r_mirror_*` | 1 (0..2); view distance 80 | mirror quality, scale and distance |
+| `g_reflection`, `g_rain_reflection` | 1 | reflection detail, wet-road reflection |
+| `g_veg_detail`, `g_grass_density` | 2 / 2, 0..2 | vegetation and grass density |
+| `g_light_distance_factor`, `g_light_span_factor` | 1 / 1, 0..1 | light ranges |
+| `r_peak_brightness`, `r_hdr_*`, `r_sdr_*` | pending (RUN OC-4) | brightness and HDR screens |
