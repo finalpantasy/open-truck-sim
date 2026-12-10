@@ -44,8 +44,10 @@ use wts_world::{Area, SECTOR_SIZE, Scene};
 
 mod career_saves;
 mod census;
+mod load_bench;
 mod city_names;
 mod econ; // lane B1: ots econ SAVE
+mod mods_cmd;
 mod effect_cov;
 mod effect_flags;
 mod compare;
@@ -57,6 +59,7 @@ mod sound_extra;
 mod truck_lights;
 mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod daynight;
+mod diag; // session log and panic report (docs/diagnostics.md)
 mod fly;
 mod gputimes;
 mod hud;
@@ -77,6 +80,8 @@ mod flares;
 mod maplights;
 mod parity;
 mod perf_guard;
+#[cfg(all(test, not(any(feature = "alloc-guard", feature = "dhat-heap", feature = "mem-sites"))))]
+mod alloc_free_tests; // per-frame functions under a counting allocator
 mod tex_reload;
 #[cfg(feature = "mem-sites")]
 mod mem_sites;
@@ -1091,6 +1096,7 @@ fn main() -> Result<()> {
         }
     }
     let c = Common::parse(&mut args);
+    diag::start(&mut args, &c.game);
     let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
     let result = match cmd.as_str() {
         "probe" => probe(&c, args),
@@ -1113,8 +1119,10 @@ fn main() -> Result<()> {
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
         "econ" => econ::econ(&c, args),
+        "mods" => mods_cmd::mods(&c, args),
         "results-shot" => ui::results_shot::results_shot(&c, args),
         "census" => census::census(&c, args),
+        "load-bench" => load_bench::load_bench(&c, args),
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),
         "menu" => {

@@ -53,9 +53,29 @@ pub fn normalize(path: &str) -> String {
     format!("/{}", p.trim_start_matches('/'))
 }
 
-/// Hash of a normalized path; the index is sorted by it.
+/// Hash of a normalized path; the index is sorted by it. Paths up to 511
+/// bytes are normalized in a stack buffer (no heap allocation: material,
+/// mesh and texture keys are hashed on the frame thread).
 pub fn path_hash(path: &str) -> u64 {
-    xxh3_64(normalize(path).as_bytes())
+    const CAP: usize = 512;
+    let p = path.trim().as_bytes();
+    let mut buf = [0u8; CAP];
+    buf[0] = b'/';
+    let mut n = 1;
+    let mut lead = true;
+    for &b in p {
+        let b = if b == b'\\' { b'/' } else { b.to_ascii_lowercase() };
+        if lead && b == b'/' {
+            continue;
+        }
+        lead = false;
+        if n == CAP {
+            return xxh3_64(normalize(path).as_bytes());
+        }
+        buf[n] = b;
+        n += 1;
+    }
+    xxh3_64(&buf[..n])
 }
 
 struct Flat(Vec<u8>);
