@@ -2139,7 +2139,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             break; // teaser hook: the last still is saved
         }
         // The long drive checks every frame; a move to another city is not a late frame.
-        if (route_follow || n % 16 == 0) && settle.is_none() {
+        if (route_follow || n % 16 == 0) && settle.is_none() && !crate::career_hook::loading() { // career hook: no late checks under the loading cover (firstjob-complete R29c)
             late_checks += 1;
             if dt > 0.25 {
                 stall_until = time_s + 16.0;

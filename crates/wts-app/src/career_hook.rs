@@ -261,6 +261,11 @@ pub fn cinematic() -> bool {
     WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading | Phase::Intro(_))))
 }
 
+/// The full-screen loading cover is up: frames under it are not world frames and are not late frames (firstjob-complete R29b, R29c).
+pub fn loading() -> bool {
+    WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading)))
+}
+
 /// `player.flags` bits the flow has set (2, 3, 5, 6), for the save writer; `None` without `--career`. Bit 2 only
 /// once the intro boxes are done (C 2.4: 0 at minute 600, 4 after the intro), or once bit 3 is set (it follows them).
 pub fn flags() -> Option<u32> {
