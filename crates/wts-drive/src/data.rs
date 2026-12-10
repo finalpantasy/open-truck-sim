@@ -67,6 +67,8 @@ pub struct EngineSpec {
     /// `resistance_torque`, N m at 2000 rev/min.
     pub resistance_torque: f32,
     pub rpm_idle: f32,
+    /// `cold_start_rpm`, raised to the idle: the idle speed of a cold engine (A 3.4).
+    pub cold_start_rpm: f32,
     pub rpm_limit: f32,
     pub rpm_limit_hysteresis: f32,
     pub rpm_limit_neutral: f32,
@@ -545,6 +547,7 @@ impl TruckSpec {
             volume,
             resistance_torque,
             rpm_idle,
+            cold_start_rpm: num(&e, "cold_start_rpm").unwrap_or(0.0).max(rpm_idle),
             rpm_limit,
             rpm_limit_hysteresis: num(&e, "rpm_limit_hysteresis").unwrap_or(0.0).max(0.0),
             rpm_limit_neutral: band(num(&e, "rpm_limit_neutral").unwrap_or(2500.0)),
