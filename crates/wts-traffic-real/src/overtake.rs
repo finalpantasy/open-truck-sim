@@ -48,8 +48,8 @@ pub struct OvertakeParams {
     pub abort_point: f32,
     /// A pass still running after this many seconds is aborted if before the abort point. Chosen: 25 s.
     pub max_pass_t: f32,
-    /// Minimum passing sight distance (m) regardless of speed. MUTCD 2009 Table 3B-1: 450 ft at 55 mph
-    /// speed limit class, 1000 ft at 70 mph; floor chosen at 450 ft = 137 m.
+    /// Floor on the passing sight distance (m) at any speed: the lowest row of MUTCD 2009 Table 3B-1,
+    /// 450 ft at 25 mph = 137 m. The speed-dependent minimum is [`mutcd_min_sight`] (900 ft at 55 mph).
     pub min_sight: f32,
     /// Only start from a leader at most this far ahead (m). Chosen.
     pub max_start_gap: f32,
@@ -215,6 +215,30 @@ pub fn step(cfg: &OvertakeParams, state: PassState, view: &PassView, p: &DriverP
     }
 }
 
+/// MUTCD 2009 Table 3B-1 (minimum passing sight distances for no-passing zone markings): speed (mph)
+/// and distance (ft) rows, 25 to 70 mph.
+const MUTCD_3B1: [(f32, f32); 10] =
+    [(25.0, 450.0), (30.0, 500.0), (35.0, 550.0), (40.0, 600.0), (45.0, 700.0), (50.0, 800.0), (55.0, 900.0), (60.0, 1000.0), (65.0, 1100.0), (70.0, 1200.0)];
+
+/// Minimum passing sight distance (m) at speed `v` (m/s) from MUTCD 2009 Table 3B-1, linear between rows,
+/// clamped to the first and last row.
+pub fn mutcd_min_sight(v: f32) -> f32 {
+    const MPH: f32 = 0.44704;
+    const FT: f32 = 0.3048;
+    let mph = v / MPH;
+    let (first, last) = (MUTCD_3B1[0], MUTCD_3B1[MUTCD_3B1.len() - 1]);
+    let ft = if !(mph > first.0) {
+        first.1
+    } else if mph >= last.0 {
+        last.1
+    } else {
+        let k = MUTCD_3B1.iter().position(|r| r.0 >= mph).unwrap_or(MUTCD_3B1.len() - 1);
+        let (a, b) = (MUTCD_3B1[k - 1], MUTCD_3B1[k]);
+        a.1 + (b.1 - a.1) * (mph - a.0) / (b.0 - a.0)
+    };
+    ft * FT
+}
+
 /// Sight and oncoming-gap test for a pass that takes `t` s and `d` m of our travel.
 fn clear_of_oncoming(cfg: &OvertakeParams, view: &PassView, t: f32, d: f32, margin_t: f32) -> bool {
     // AASHTO d4: the opposing vehicle is assumed to drive during the pass even when unseen; unseen means
@@ -224,7 +248,9 @@ fn clear_of_oncoming(cfg: &OvertakeParams, view: &PassView, t: f32, d: f32, marg
     } else {
         view.v_desired
     };
-    let sight_need = (d + opp_v * t).max(cfg.min_sight.min(view.sight));
+    // MUTCD 2009 Table 3B-1: a stretch with less sight than the table value at this speed is marked
+    // no-passing, so a pass never starts or continues with less (the floor is not capped by `sight`).
+    let sight_need = (d + opp_v * t).max(cfg.min_sight.max(mutcd_min_sight(view.v_desired)));
     if view.sight < sight_need {
         return false;
     }
@@ -406,6 +432,26 @@ mod tests {
         // ... one at 400 m does not.
         v.oncoming_dist = 400.0;
         assert_eq!(step(&cfg, PassState::Wait, &v, &drv(0.0)), PassState::Wait);
+    }
+
+    #[test]
+    fn mutcd_table_3b1_rows() {
+        let ft = |x: f32| x * 0.3048;
+        assert!((mutcd_min_sight(55.0 * MPH) - ft(900.0)).abs() < 0.5);
+        assert!((mutcd_min_sight(25.0 * MPH) - ft(450.0)).abs() < 0.5);
+        assert!((mutcd_min_sight(70.0 * MPH) - ft(1200.0)).abs() < 0.5);
+        assert!((mutcd_min_sight(10.0) - ft(450.0)).abs() < 0.5);
+        assert!((mutcd_min_sight(52.5 * MPH) - ft(850.0)).abs() < 0.5);
+        // A pass at 55 mph with sight just under 900 ft waits even if the pass itself is short.
+        let cfg = OvertakeParams::default();
+        let mut v = base();
+        v.zone_left = 1500.0;
+        v.v_desired = 55.0 * MPH;
+        v.sight = ft(890.0);
+        let (t, d) = pass_needs(&cfg, &v);
+        if d + v.v_desired * t < ft(890.0) {
+            assert_eq!(step(&cfg, PassState::Wait, &v, &drv(0.0)), PassState::Wait);
+        }
     }
 
     #[test]

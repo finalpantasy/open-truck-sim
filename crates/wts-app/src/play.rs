@@ -2234,8 +2234,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
             // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.
-            let bodies = |at: [f64; 3], reach: f64, out: &mut Vec<spawn_sweep::Body>| {
-                spawn_sweep::parked_bodies(&ground.store, at, reach, &|id| f.loader.package(id).cloned(), out);
+            let bodies = |at: [f64; 3], reach: f64, viewer: [f64; 3], out: &mut Vec<spawn_sweep::Body>| {
+                spawn_sweep::parked_bodies(&ground.store, at, reach, viewer, &|id| f.loader.package(id).cloned(), out);
                 traffic.as_ref().inspect(|t| t.bodies(out));
             };
             let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt, bodies: &bodies };
