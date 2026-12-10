@@ -2,8 +2,9 @@
 //! focus and scene muting, reverb bypass switches, aero gate and audio-driver choice.
 //! Spec: audio-mixer (MX-1 to MX-16). Pure functions plus the `BusMixer` state; no audio device here.
 //!
-//! Open (stubs, not built): MX-11 temporary master zero (OPEN-1), `s_init_*` after start-up (OPEN-2),
-//! bus of rows 12 to 16 (OPEN-3, names are inferred), `s_sound_debug` (OPEN-4).
+//! MX-11 master zero (`MasterZero`, only the demo and driving-academy screens), MX-17 `s_init_*` (`SInit`, in
+//! `config.cfg`, copied on every config store). MX-10: no sound routine reads the pause counter; nothing here takes it.
+//! Open: which camera placements set the aero flag (MIX-4), `s_sound_debug` (OPEN-4).
 
 /// Volume floor written to a bus (MX-2).
 pub const FLOOR: f32 = 0.001;
@@ -22,8 +23,8 @@ pub const FADE_INSTANT: f32 = 0.02;
 pub const UNMUTE_SKIP: f32 = 0.05;
 /// Aero noise runs only at or above this speed (MX-15).
 pub const AERO_MIN_SPEED: f32 = 3.0;
-/// `aero_wnd` when the cab view is on but the truck has no cab interior model.
-pub const AERO_WND_NO_MODEL: f32 = 2.0;
+/// `aero_wnd` value when the sound-camera "no cab" byte is set (MX-15; the byte is the NOT of an interior-camera placement flag).
+pub const AERO_WND_FLAGGED: f32 = 2.0;
 /// Radio screen volume buttons, per second held (spec section 4).
 pub const RADIO_RATE: f32 = 0.45;
 
@@ -55,7 +56,7 @@ pub const RECORDS: [Record; 19] = [
     rec("s_interior_volume", "s_interior_mute", 5, "cabin/interior"),
     rec("s_radio_volume", "s_radio_mute", 26, "bus:/radio"),
     rec("s_navigation_volume", "s_navigation_mute", 22, "game/navigation"),
-    rec("s_voiceover_volume", "s_voiceover_mute", 23, "game/voiceover"),
+    rec("s_voiceover_volume", "s_voiceover_mute", 23, "game/voiceover/speaker"),
     rec("s_cbeffects_volume", "s_cbeffects_mute", 24, "game/voiceover/effects"),
     rec("s_music_volume", "s_music_mute", 19, "game/music"),
     rec("s_ui_volume", "s_ui_mute", 20, "game/ui"),
@@ -71,6 +72,162 @@ pub const BUS_RADIO: u32 = 26;
 pub const SCENE_WORLD_BUSES: [u32; 11] = [10, 11, 12, 13, 14, 15, 16, 17, 8, 5, 19];
 /// Scene 2 (menu): ui_music only.
 pub const SCENE_MENU_BUSES: [u32; 1] = [BUS_UI_MUSIC];
+
+/// MX-T (gap6-mix, `[code]`): index-to-path map, 27 entries, entry n is bus index n.
+pub const BUS_PATHS: [&str; 27] = [
+    "bus:/",
+    "cabin",
+    "cabin/window_left",
+    "cabin/window_right",
+    "cabin/window_out",
+    "cabin/interior",
+    "outside",
+    "outside/unprocessed",
+    "outside/unprocessed/ambient",
+    "outside/exterior",
+    "outside/exterior/truck_engine",
+    "outside/exterior/truck_exhaust",
+    "outside/exterior/truck_turbo",
+    "outside/exterior/truck_effects",
+    "outside/exterior/truck_noise",
+    "outside/exterior/trailer",
+    "outside/exterior/traffic",
+    "outside/exterior/world",
+    "game",
+    "game/music",
+    "game/ui",
+    "game/ui_music",
+    "game/navigation",
+    "game/voiceover/speaker",
+    "game/voiceover/effects",
+    "game/intro",
+    "bus:/radio",
+];
+
+/// MX-11 (gap6-mix): the only two screens that zero the master volume. A loading screen, a movie or any
+/// other state never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZeroScreen {
+    /// Not on either screen (includes loading screens).
+    Other,
+    /// Demo-playback screen; `media_running` = its media child exists and is in state 2. It also pauses the world.
+    DemoPlayback { media_running: bool },
+    /// Driving-academy scenario screen. All of: child in state 2, mode byte 3, 4, 5 or 7, the scenario's flag
+    /// byte set, the world-state check false, world flag word & 0x3ff == 0.
+    DrivingAcademy { child_running: bool, mode: u8, scenario_flag: bool, world_check: bool, world_flags: u32 },
+}
+
+/// MX-11: should the master volume read 0 right now?
+pub fn master_zero_wanted(s: ZeroScreen) -> bool {
+    match s {
+        ZeroScreen::Other => false,
+        ZeroScreen::DemoPlayback { media_running } => media_running,
+        ZeroScreen::DrivingAcademy { child_running, mode, scenario_flag, world_check, world_flags } => {
+            child_running && matches!(mode, 3 | 4 | 5 | 7) && scenario_flag && !world_check && (world_flags & 0x3ff) == 0
+        }
+    }
+}
+
+/// MX-11: the screen's own saved master value ("zeroed" flag). The zero is a cvar write that flows through
+/// MX-2/MX-7; the saved value lives here, never in the profile.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct MasterZero {
+    saved: Option<f32>,
+}
+
+impl MasterZero {
+    pub fn zeroed(&self) -> bool {
+        self.saved.is_some()
+    }
+    /// Run once per frame with the live `s_master_volume`; returns the value to write to the cvar, if any.
+    /// Rising edge: save the live value, write 0 (once only). Falling edge: write the saved value back.
+    pub fn update(&mut self, wanted: bool, live_master: f32) -> Option<f32> {
+        match (wanted, self.saved) {
+            (true, None) => {
+                self.saved = Some(live_master);
+                Some(0.0)
+            }
+            (false, Some(v)) => {
+                self.saved = None;
+                Some(v)
+            }
+            _ => None,
+        }
+    }
+    /// The value a config store or profile save must persist: the saved value while zeroed (MX-11: our
+    /// player must not persist the zero).
+    pub fn persistable(&self, live_master: f32) -> f32 {
+        self.saved.unwrap_or(live_master)
+    }
+}
+
+/// MX-17 (gap6-mix): the six `s_init_*` cvars, stored in `config.cfg` (not the profile).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SInit {
+    pub master_volume: f32,
+    pub master_mute: bool,
+    pub ui_music_volume: f32,
+    pub ui_music_mute: bool,
+    pub intro_music_volume: f32,
+    pub intro_music_mute: bool,
+}
+
+impl Default for SInit {
+    /// Registration defaults: volumes 0.75, 0.5, 0.5; mutes 0.
+    fn default() -> Self {
+        SInit {
+            master_volume: 0.75,
+            master_mute: false,
+            ui_music_volume: 0.5,
+            ui_music_mute: false,
+            intro_music_volume: 0.5,
+            intro_music_mute: false,
+        }
+    }
+}
+
+impl SInit {
+    /// MX-17 (1) and (2): copy the live values (records 0, 17, 18) on every config store and after profile
+    /// load. Pass `MasterZero::persistable` as `live_master` so a screen zero is not stored.
+    pub fn store_from_live(&mut self, c: &MixerCvars, live_master: f32) {
+        self.master_volume = live_master;
+        self.master_mute = c.mute[0];
+        self.ui_music_volume = c.volume[17];
+        self.ui_music_mute = c.mute[17];
+        self.intro_music_volume = c.volume[18];
+        self.intro_music_mute = c.mute[18];
+    }
+    /// MX-17 (3): at program start-up the `s_init_*` values are written into the live cvars, before the
+    /// profile loads and before the forced mixer pass.
+    pub fn apply_startup(&self, c: &mut MixerCvars) {
+        c.volume[0] = self.master_volume;
+        c.mute[0] = self.master_mute;
+        c.volume[17] = self.ui_music_volume;
+        c.mute[17] = self.ui_music_mute;
+        c.volume[18] = self.intro_music_volume;
+        c.mute[18] = self.intro_music_mute;
+    }
+    /// MX-17 (4): buses 0, 21, 25 set directly with fade 0 when the sound system reaches state 2.
+    pub fn apply_buses(&self, m: &mut BusMixer) {
+        for (bus, v) in [(0, self.master_volume), (BUS_UI_MUSIC, self.ui_music_volume), (BUS_INTRO, self.intro_music_volume)] {
+            if let Some(b) = m.bus_mut(bus) {
+                b.set_volume(v);
+            }
+        }
+    }
+    /// `config.cfg` `uset` lines (MX-17: these live in `config.cfg`, next to `s_sound_debug`).
+    pub fn config_lines(&self) -> [String; 6] {
+        let m = |b: bool| if b { "1" } else { "0" };
+        [
+            format!("uset s_init_master_volume \"{}\"", self.master_volume),
+            format!("uset s_init_master_mute \"{}\"", m(self.master_mute)),
+            format!("uset s_init_ui_music_volume \"{}\"", self.ui_music_volume),
+            format!("uset s_init_ui_music_mute \"{}\"", m(self.ui_music_mute)),
+            format!("uset s_init_intro_music_volume \"{}\"", self.intro_music_volume),
+            format!("uset s_init_intro_music_mute \"{}\"", m(self.intro_music_mute)),
+        ]
+    }
+}
 
 /// Record number of a bus index, if a cvar record drives it.
 pub fn record_of_bus(bus: u32) -> Option<usize> {
@@ -342,18 +499,25 @@ pub fn aero_runs(speed: f32, noise_aero: i32, noise_windows: i32, interior_view:
     speed >= AERO_MIN_SPEED && (noise_aero != 0 || (noise_windows != 0 && interior_view))
 }
 
-/// MX-15: `aero_wnd` for one side, tests in order, first match wins: windows noise off or exterior view -> 0;
-/// else `interior_cam_no_cab` -> 2.0; else the side's window opening.
-/// `interior_cam_no_cab` is the interior camera's "no cab" flag; that it means "no cab interior model" is
-/// [inferred] (sound-rules 2.3).
-pub fn aero_wnd(noise_windows: i32, interior_view: bool, interior_cam_no_cab: bool, opening: f32) -> f32 {
+/// MX-15 (correction 12-10, gap6-mix): `aero_wnd` for one side, tests in order, first match wins: windows
+/// noise off or exterior view -> 0; else `sound_cam_no_cab` -> 2.0; else the side's window opening.
+/// `sound_cam_no_cab` is the sound-camera byte: the NOT of a placement flag on the active interior camera
+/// (see `no_cab_from_placement`). It is NOT "truck has no cab model" (that reading is withdrawn). Which
+/// placements set the flag is open (MIX-4), so the caller supplies it.
+pub fn aero_wnd(noise_windows: i32, interior_view: bool, sound_cam_no_cab: bool, opening: f32) -> f32 {
     if noise_windows == 0 || !interior_view {
         0.0
-    } else if interior_cam_no_cab {
-        AERO_WND_NO_MODEL
+    } else if sound_cam_no_cab {
+        AERO_WND_FLAGGED
     } else {
         opening
     }
+}
+
+/// MX-15: the sound-camera "no cab" byte from the active interior camera's placement flag (NOT of it).
+/// Which placements carry the flag is open (MIX-4): the caller decides.
+pub fn no_cab_from_placement(placement_flag: bool) -> bool {
+    !placement_flag
 }
 
 /// MX-16: row 306 shown state and enabled flag.
