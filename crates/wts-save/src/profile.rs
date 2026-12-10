@@ -571,6 +571,20 @@ pub fn folder_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
 }
 
+/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
+pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
+    let d = read(p)?;
+    if crate::from_text::is_text(&d.bytes) {
+        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
+        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
+        return Ok(GameSave::from_text(doc));
+    }
+    if !d.bytes.starts_with(b"BSII") {
+        return Err(Error::NotBinary(p.to_path_buf()));
+    }
+    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,18 +734,4 @@ mod tests {
         assert_eq!(p.cvar("g_input_configured").as_deref(), Some("0"));
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
-pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
-    let d = read(p)?;
-    if crate::from_text::is_text(&d.bytes) {
-        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
-        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
-        return Ok(GameSave::from_text(doc));
-    }
-    if !d.bytes.starts_with(b"BSII") {
-        return Err(Error::NotBinary(p.to_path_buf()));
-    }
-    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
 }

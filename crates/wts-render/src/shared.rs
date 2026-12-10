@@ -865,7 +865,7 @@ impl Renderer {
         let mut items = 0u32;
         let mut over = move || {
             items += 1;
-            items % 8 == 0 && started.elapsed().as_secs_f32() * 1e3 > budget_ms
+            items.is_multiple_of(8) && started.elapsed().as_secs_f32() * 1e3 > budget_ms
         };
         loop {
             let next = match self.outgoing.front_mut() {

@@ -252,7 +252,7 @@ fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str, sta
     }
     let mut g = match key.join("game.sii").is_file() {
         true => profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?,
-        false => first_game(&profile, &key, state)?,
+        false => first_game(profile, &key, state)?,
     };
     // Stock folds old owned-truck log entries once per load (save-delivery.md 11.1); a save whose
     // clock cannot be read is left as it is.
@@ -324,11 +324,10 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     if let Some(bits) = crate::career_hook::flags() {
         game.or_player_flags(bits).map_err(err)?;
     }
-    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
-        if tank > 0.0 {
+    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner())
+        && tank > 0.0 {
             game.set_fuel(litres / tank, tank).map_err(err)?;
         }
-    }
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.

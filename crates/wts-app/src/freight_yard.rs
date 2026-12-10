@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use wts_drive::truck::SteeringMode;
 use wts_drive::truck::contact::{ContactReport, ContactTuning, Streamer};
-use wts_drive::{CollisionWorld, TICK_HZ, TrailerChoice, TrailerSpec, TrailerState, Truck, TruckChoice, TruckSpec, Tuning};
+use wts_drive::{CollisionWorld, TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, Tuning};
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 use wts_freight::defs::Defs;
@@ -149,7 +149,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     // OTS_SIM_FINE="t0,t1": print every half second between t0 and t1.
     let fine = std::env::var("OTS_SIM_FINE").ok().and_then(|s| s.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))).unwrap_or((50.0, 62.0));
         let mut last = truck.tick(Default::default(), &view0);
-    let mut last_tcur = truck.trailer_state().unwrap_or_else(TrailerState::default);
+    let mut last_tcur = truck.trailer_state().unwrap_or_default();
     let mut coupled = true;
     let prev_stage = Stage::Driving;
 
@@ -180,11 +180,10 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
         }
         let obs = obstacles.view_complete(pos);
         let cur = truck.tick_with_obstacles(c_step, &view, &obs, &ContactTuning::default(), &mut report);
-        if coupled {
-            if let Some(ts) = truck.trailer_state() {
+        if coupled
+            && let Some(ts) = truck.trailer_state() {
                 last_tcur = ts;
             }
-        }
         let _ = job.frame(&jobs, &cur, &last_tcur, coupled, t, dt);
         if (touch_at[0] - cur.position[0]).hypot(touch_at[1] - cur.position[2]) > 2.0 && report.last_contacts > 0 && cur.speed.abs() < 0.05 && t > 3.0 && std::env::var_os("OTS_SIM_TOUCH").is_some() {
             touch_at = [cur.position[0], cur.position[2]];
@@ -1100,8 +1099,8 @@ fn coll_near_env() {
             }
             if n > 0 {
                 println!("  {path} at {:.1}, {:.1}, {:.1}: {n} triangles ({up} face up), heights {lo:.2}..{hi:.2}", at.x, at.y, at.z);
-                if std::env::var_os("OTS_SIM_COLL_VIS").is_some() {
-                    if let Ok(m) = wts_formats::model::Model::load(&vfs, path) {
+                if std::env::var_os("OTS_SIM_COLL_VIS").is_some()
+                    && let Ok(m) = wts_formats::model::Model::load(&vfs, path) {
                         let drawn: std::collections::BTreeSet<u32> = pkg.draws.iter().filter(|e| e.mesh == d.mesh && e.instance == d.instance).map(|e| e.submesh).collect();
                         println!("    drawn submeshes {drawn:?}; scale/basis {:?}", inst.basis);
                         for (k, pc) in m.pieces.iter().enumerate() {
@@ -1113,7 +1112,6 @@ fn coll_near_env() {
                             println!("    visible piece {k} part {} {}: x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}", pc.part, wts_formats::token_text(m.part_names[pc.part]), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z);
                         }
                     }
-                }
             }
         }
     }

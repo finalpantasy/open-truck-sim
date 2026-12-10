@@ -772,14 +772,13 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, intern: &Mutex<In
         let (x, z, top, bot, radius) = placed(&p.origin, inst, info.min, info.max);
         inst_obj[i] = out.objs.len() as u32;
         let mut plant = u32::MAX;
-        if info.class == C_PLANT && info.min[0] < info.max[0] {
-            if let Some(inv) = invert(inst) {
+        if info.class == C_PLANT && info.min[0] < info.max[0]
+            && let Some(inv) = invert(inst) {
                 let org = [p.origin[0] + f64::from(inst.local[0]), p.origin[1] + f64::from(inst.local[1]), p.origin[2] + f64::from(inst.local[2])];
                 plant = out.plants.len() as u32;
                 out.plants.push(Plant { x: (x - hf.x0) as f32, z: (z - hf.z0) as f32, r: radius, top, bot, h_top: top - org[1] as f32 });
                 out.pxf.push(PlantXf { inv: inv.map(|r| r.map(|v| v as f32)), org, model: *gid });
             }
-        }
         out.objs.push(Obj { x, z, top, bot, radius, tris: inst_tris[i], class: info.class, plant });
     }
     // Solid boxes: one per placement, around its opaque submeshes only (as in H).
@@ -1171,7 +1170,7 @@ fn main() -> Result<()> {
     });
     let masks = masks.into_inner().unwrap();
     let textures = textures.into_inner().unwrap();
-    println!("\n{:>3} {:>8} {:>7} {:>7} {:>7} {:>8} {:>8} {:>9} {:>9}  {}", "#", "placed", "wide m", "deep m", "tall m", "top m", ">3.5 m %", "kept all", "kept trnk", "model (box of the model file; top = mean placed top; kept = side-view cells after the shrink, both views)");
+    println!("\n{:>3} {:>8} {:>7} {:>7} {:>7} {:>8} {:>8} {:>9} {:>9}  model (box of the model file; top = mean placed top; kept = side-view cells after the shrink, both views)", "#", "placed", "wide m", "deep m", "tall m", "top m", ">3.5 m %", "kept all", "kept trnk");
     for (i, &m) in ranked.iter().take(20).enumerate() {
         let (info, pm) = (&intern.models[m], per_model[m]);
         let k = masks[m].as_ref().map_or([0; 4], |k| k.kept);
@@ -1405,7 +1404,7 @@ fn main() -> Result<()> {
                                 let mut single = false;
                                 // Solid model boxes.
                                 tick += 1;
-                                for (_, sgn) in [-1.0f64, 0.0, 1.0].into_iter().enumerate() {
+                                for sgn in [-1.0f64, 0.0, 1.0].into_iter() {
                                     let (tx, tz) = (o.x + px * sgn, o.z + pz * sgn);
                                     let osteps = (len / 8.0).ceil() as usize;
                                     let mut last = usize::MAX;
