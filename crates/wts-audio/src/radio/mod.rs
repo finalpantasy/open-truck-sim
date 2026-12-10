@@ -3,6 +3,7 @@
 //! Open (not built, see the stubs in `open`): pause/menu/on-foot behavior (O1), favorites
 //! storage (O2), online list reply (O3), track picker and crossfade (O4), stream engine (O5).
 
+pub mod game_radio;
 pub mod open;
 pub mod sources;
 
