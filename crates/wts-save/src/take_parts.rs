@@ -146,9 +146,144 @@ pub fn seed(parts: &[&str]) -> u32 {
     parts.iter().flat_map(|p| p.bytes()).fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
 }
 
+// ---- Quick Job offer fields when ours generates the offer (save-job-take.md 14, RUN SAVE-QJ1) ----
+
+/// QJ-1 (save-job-take.md 14 QJ-1, job-offers.md 9): the trailer draw. Each try draws one index
+/// uniformly from the cargo's trailer list (`floor(r * len / 2^32)`, job-offers.md 8) and keeps the
+/// first pair `accept` allows. Up to 9 tries, 19 with trailer-type rules. Returns the list index
+/// (the pair's variant is `trailer_variant`, its definition `trailer_definition`); `None` = no
+/// offer in the slot. It is not "the first variant of the definition".
+pub fn draw_trailer_pair(len: usize, trailer_type_rules: bool, mut rng: impl FnMut() -> u32, mut accept: impl FnMut(usize) -> bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let tries = if trailer_type_rules { 19 } else { 9 };
+    (0..tries).find_map(|_| {
+        let i = ((u64::from(rng()) * len as u64) >> 32) as usize;
+        accept(i).then_some(i)
+    })
+}
+
+/// QJ-2 (save-job-take.md 14 QJ-2, economy-complete.md 4.11 step 5, f = 0): the fill ratio from the
+/// economy's fill-ratio entry for the definition's body type. `entry` = (min, max); `draw` is the
+/// economy fill generator's value in [0, 1). min < max: a draw in [min, max); min >= max: min;
+/// no entry: 1.0 (the stock list is empty, A-R8: stock offers carry 1.0).
+pub fn quick_fill_ratio(entry: Option<(f32, f32)>, draw: impl FnOnce() -> f32) -> f32 {
+    match entry {
+        Some((min, max)) if min < max => min + (max - min) * draw(),
+        Some((min, _)) => min,
+        None => 1.0,
+    }
+}
+
+/// QJ-2: units = trunc(units x fill_ratio) (economy-complete.md 4.11 step 5).
+pub fn quick_units(units: u32, fill_ratio: f32) -> u32 {
+    (units as f32 * fill_ratio) as u32
+}
+
+/// One entry of the economy ferry table in the navigation cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FerryEntry {
+    pub time_min: u32,
+    pub price_usd: u32,
+    pub distance_km: u32,
+}
+
+/// QJ-3 (save-job-take.md 14 QJ-3): the ferry table of a `.navcache` file (magic `NAVC`, version 3,
+/// 32-byte digest at 8, then at 40 the entry count and 6 bytes per entry, three 16-bit numbers,
+/// before the per-source lists; job-offers-answers.md 12). Field order measured on a stock 1.62
+/// file: price, time, distance (entry 1 = 5 USD / 15 min = Cameron - Holly Beach; entry 4 = 5 USD /
+/// 25 min = the Houma -> Lake Charles pair of economy-complete.md B-R6). Section 14 lists time
+/// first: reader-questions 2026-12-10 asks which is meant; the measured order is built.
+/// SAVE-QJ1b (how a route's several ferries sum into one entry) stays open: a stub, no summing here.
+pub fn ferry_table(navcache: &[u8]) -> Option<Vec<FerryEntry>> {
+    if navcache.get(0..4)? != b"NAVC" || u32::from_le_bytes(navcache.get(4..8)?.try_into().ok()?) != 3 {
+        return None;
+    }
+    let n = u32::from_le_bytes(navcache.get(40..44)?.try_into().ok()?) as usize;
+    let body = navcache.get(44..44usize.checked_add(n.checked_mul(6)?)?)?;
+    let u = |b: &[u8]| u32::from(u16::from_le_bytes([b[0], b[1]]));
+    Some(body.chunks_exact(6).map(|c| FerryEntry { price_usd: u(&c[0..2]), time_min: u(&c[2..4]), distance_km: u(&c[4..6]) }).collect())
+}
+
+/// QJ-3: (ferry_time, ferry_price) of the chosen destination's ferry index. 0xFFFF, an index past
+/// the table, or no table (no cache) gives (0, 0).
+pub fn ferry_time_price(table: Option<&[FerryEntry]>, index: u16) -> (u32, u32) {
+    match (index, table.and_then(|t| t.get(usize::from(index)))) {
+        (0xFFFF, _) | (_, None) => (0, 0),
+        (_, Some(e)) => (e.time_min, e.price_usd),
+    }
+}
+
+/// QJ-4 (save-job-take.md 14 QJ-4, 12.3): the unload spot written to `target_placement` at take
+/// time: the target company's easy unload spot; with none, the easy load spot (simple-parking
+/// fallback); with neither `None` = the empty form (0, 1e20, 0).
+pub fn unload_spot(easy_unload: Option<super::Placement>, easy_load: Option<super::Placement>) -> Option<super::Placement> {
+    easy_unload.or(easy_load)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qj1_draw_is_uniform_with_nine_or_nineteen_tries() {
+        let mut calls = 0;
+        assert_eq!(draw_trailer_pair(4, false, || { calls += 1; 0x8000_0000 }, |_| false), None);
+        assert_eq!(calls, 9);
+        calls = 0;
+        assert_eq!(draw_trailer_pair(4, true, || { calls += 1; 0 }, |_| false), None);
+        assert_eq!(calls, 19);
+        // floor(r * 4 / 2^32): r = 0xC000_0000 -> 3, not the first variant.
+        assert_eq!(draw_trailer_pair(4, false, || 0xC000_0000, |i| i == 3), Some(3));
+        let mut seq = [0u32, 0x4000_0000].into_iter();
+        assert_eq!(draw_trailer_pair(4, false, || seq.next().unwrap(), |i| i == 1), Some(1));
+        assert_eq!(draw_trailer_pair(0, false, || 0, |_| true), None);
+    }
+
+    #[test]
+    fn qj2_fill_ratio() {
+        assert_eq!(quick_fill_ratio(None, || unreachable!()), 1.0);
+        assert_eq!(quick_fill_ratio(Some((0.5, 0.5)), || unreachable!()), 0.5);
+        assert_eq!(quick_fill_ratio(Some((0.6, 0.4)), || unreachable!()), 0.6);
+        assert!((quick_fill_ratio(Some((0.5, 1.0)), || 0.5) - 0.75).abs() < 1e-6);
+        assert_eq!(quick_units(33, 1.0), 33);
+        assert_eq!(quick_units(33, 0.5), 16);
+    }
+
+    fn navcache(entries: &[[u16; 3]]) -> Vec<u8> {
+        let mut v = b"NAVC".to_vec();
+        v.extend(3u32.to_le_bytes());
+        v.extend([7u8; 32]);
+        v.extend((entries.len() as u32).to_le_bytes());
+        for e in entries {
+            e.iter().for_each(|n| v.extend(n.to_le_bytes()));
+        }
+        v.extend(0u32.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn qj3_ferry_pair_from_the_table() {
+        // Entries 1 and 4 of the stock file (measured): 5 USD / 15 min and 5 USD / 25 min.
+        let t = ferry_table(&navcache(&[[0, 10, 0], [5, 15, 0], [0, 18, 4], [0, 18, 1], [5, 25, 1]])).unwrap();
+        assert_eq!(ferry_time_price(Some(&t), 4), (25, 5));
+        assert_eq!(ferry_time_price(Some(&t), 1), (15, 5));
+        assert_eq!(ferry_time_price(Some(&t), 0xFFFF), (0, 0));
+        assert_eq!(ferry_time_price(Some(&t), 99), (0, 0));
+        assert_eq!(ferry_time_price(None, 4), (0, 0));
+        assert!(ferry_table(b"NAVD").is_none() && ferry_table(&navcache(&[])[..43]).is_none());
+    }
+
+    #[test]
+    fn qj4_unload_spot_falls_back_to_the_load_spot() {
+        let a = super::super::Placement { pos: [1.0, 2.0, 3.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let b = super::super::Placement { pos: [4.0, 5.0, 6.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        assert_eq!(unload_spot(Some(a), Some(b)).unwrap().pos, a.pos);
+        assert_eq!(unload_spot(None, Some(b)).unwrap().pos, b.pos);
+        assert!(unload_spot(None, None).is_none());
+    }
+
     use crate::game::read_units;
 
     /// p1's two quick jobs: the trucks were saved 11 km and 1 km into the job with odometers
