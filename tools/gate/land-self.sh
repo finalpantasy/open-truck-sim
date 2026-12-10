@@ -193,7 +193,12 @@ after_land() {
     echo "$now" > "$M/run/main-watch.stamp"
     echo "main watch is due (drawing changed: $(echo $drawn)): running the window drive check on $h"
     shots="$M/run/watch-shots/$h"; mkdir -p "$shots"; rc=0
-    spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/land/ots.exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+    # The watch runs a copy of ots.exe, so the gate slot is free for the next landing while it waits for the GPU
+    # (12-10: two finished landings held slots 2 and 3 for 1.5 h in the GPU queue).
+    local exe="$G/watch-$h.exe"
+    if cp "$CARGO_TARGET_DIR/land/ots.exe" "$exe"; then release_slot; else exe="$CARGO_TARGET_DIR/land/ots.exe"; fi
+    spira-tool heavy --gpu -n "wts-drive-run-$h" -t 240 -- "$exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+    [ "$exe" = "$G/watch-$h.exe" ] && rm -f "$exe"
     out=$(grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" "$shots/out.txt" "$shots/err.txt" || true); echo "$out"
     if [ $rc -eq 124 ] && ! echo "$out" | grep -q "PLAY "; then
         echo "main watch KILLED at the 240 s queue cap before the drive ended: not a failure; the next landing runs it again"; rm -f "$M/run/main-watch.stamp"
