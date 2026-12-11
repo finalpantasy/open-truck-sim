@@ -125,12 +125,10 @@ pub fn integrate_pose(p: [f32; 3], q: [f32; 4], v: [f32; 3], w: [f32; 3], h: f32
     ([px, p[1] + v[1] * h, pz], [sx, sz], q2)
 }
 
-/// STUB-pending (reader question 2026-12-11 tp-b7 (2)): the sector origin is not stated. Still wraps into `[0, 512)`
-/// only for its one caller outside this change's files (`truck/contact.rs` `contact_world`); [`integrate_pose`] no
-/// longer uses it. Returns the value and how many sectors it moved.
+/// STUB (reader question 2026-12-11 tp-b7 (2), N8.1): the sector origin of the 512 m wrap (corner or centre) is not
+/// stated, so no wrap is applied: the coordinate is returned unchanged with sector step 0.
 pub fn wrap_sector(x: f32) -> (f32, i32) {
-    let n = (x / PHYS_SECTOR_M).floor();
-    (x - n * PHYS_SECTOR_M, n as i32)
+    (x, 0)
 }
 
 /// Hamilton product `a * b`, quaternions `[x, y, z, w]`.
