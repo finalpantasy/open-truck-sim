@@ -1,6 +1,7 @@
 //! Damage, wear, repair, insurance and cargo damage as pure rules, after the behavior spec
 //! `damage-complete.md` (partial build: only rules tagged `[code]`, `[data]` or `[measured]`).
 //!
+//! damage-complete DC-01 DC-02 DC-03 DC-04 DC-06 DC-07 DC-08 DC-09 DC-10 DC-11 DC-12 DC-13 DC-14 section 3, 4, 5, 6, 7.
 //! Coverage (spec id -> item): DC-01 [`truck_contact_damage`], [`contact_skipped`]; DC-02
 //! [`trailer_contact_damage`], [`dragged_trailer_damage`]; DC-03 [`TruckDamage::spread`],
 //! [`TrailerDamage::spread`], [`integrity_factor`]; DC-06 [`cargo_damage_gain`], [`car_unit_damage_gain`];
@@ -37,10 +38,26 @@ pub struct Data {
 
 impl Default for Data {
     fn default() -> Data {
-        Data { side: 6.0, roof: 11.0, truck_coefficient: 0.0007, trailer_coefficient: 0.0007, dragged_coefficient: 2e-5, truck_to_trailer: 0.2, car_to_cargo: 0.8, cargo_ratio: 1.0,
-            truck_ratio: TRUCK_RATIOS, trailer_ratio: TRAILER_RATIOS,
-            truck_wear: [(0.0, 0.0), (0.0, 0.0), WEAR_ENGINE, WEAR_TRANSMISSION, WEAR_WHEEL],
-            trailer_wear: [(0.0, 0.0), (0.0, 0.0), WEAR_WHEEL] }
+        Data {
+            side: 6.0,
+            roof: 11.0,
+            truck_coefficient: 0.0007,
+            trailer_coefficient: 0.0007,
+            dragged_coefficient: 2e-5,
+            truck_to_trailer: 0.2,
+            car_to_cargo: 0.8,
+            cargo_ratio: 1.0,
+            truck_ratio: TRUCK_RATIOS,
+            trailer_ratio: TRAILER_RATIOS,
+            truck_wear: [
+                (0.0, 0.0),
+                (0.0, 0.0),
+                WEAR_ENGINE,
+                WEAR_TRANSMISSION,
+                WEAR_WHEEL,
+            ],
+            trailer_wear: [(0.0, 0.0), (0.0, 0.0), WEAR_WHEEL],
+        }
     }
 }
 
@@ -63,7 +80,13 @@ impl Part {
 }
 
 /// Damage and unfixable ratios `[data]` of the truck parts (section 2 table).
-pub const TRUCK_RATIOS: [(f32, f32); 5] = [(0.8, 0.04), (1.0, 0.05), (0.5, 0.02), (0.3, 0.01), (0.15, 0.01)];
+pub const TRUCK_RATIOS: [(f32, f32); 5] = [
+    (0.8, 0.04),
+    (1.0, 0.05),
+    (0.5, 0.02),
+    (0.3, 0.01),
+    (0.15, 0.01),
+];
 /// Trailer body, chassis, wheel ratios `[data]`.
 pub const TRAILER_RATIOS: [(f32, f32); 3] = [(0.8, 0.04), (1.0, 0.05), (0.15, 0.01)];
 /// Wear per game km (damage, unfixable) of engine, transmission, wheel `[data]`.
@@ -104,7 +127,11 @@ impl TruckDamage {
     }
     /// `core` = the largest part value (cabin, chassis, engine, transmission; wheels excluded).
     pub fn core(&self) -> f32 {
-        self.cabin.value().max(self.chassis.value()).max(self.engine.value()).max(self.transmission.value())
+        self.cabin
+            .value()
+            .max(self.chassis.value())
+            .max(self.engine.value())
+            .max(self.transmission.value())
     }
     /// DC-09 full reset: every value 0.
     pub fn reset_full(&mut self) {
@@ -113,7 +140,13 @@ impl TruckDamage {
     /// DC-09 partial reset (the assistance portal): damage 0, part unfixable capped at 0.5, wheel
     /// unfixable `min(mean, 0.5)`.
     pub fn reset_partial(&mut self) {
-        for p in [&mut self.cabin, &mut self.chassis, &mut self.engine, &mut self.transmission, &mut self.wheels] {
+        for p in [
+            &mut self.cabin,
+            &mut self.chassis,
+            &mut self.engine,
+            &mut self.transmission,
+            &mut self.wheels,
+        ] {
             p.damage = 0.0;
             p.unfixable = p.unfixable.min(0.5);
         }
@@ -177,15 +210,30 @@ pub fn wear_step(p: &mut Part, n: f32, rate: (f32, f32), g: f32) {
 
 // ---- DC-01, DC-02 contact ------------------------------------------------------------------
 
+// damage-complete DC-01 step 1, hit timer edge cases: a hit counts only when the timer is strictly below 0.
+// damage-complete section 3 (what causes damage), DC-04 (light object, step 4).
 /// DC-01 steps 1 and 2: skipped when flagged ignored, the hit timer is not below 0, or either body is in
 /// collision group 3 or 16 (`allow_group16`: the trailer path does not skip 16, DC-02).
-pub fn contact_skipped(ignored: bool, hit_timer: f32, groups: [u32; 2], allow_group16: bool) -> bool {
-    ignored || hit_timer > 0.0 || groups.iter().any(|&g| g == 3 || (g == 16 && !allow_group16))
+pub fn contact_skipped(
+    ignored: bool,
+    hit_timer: f32,
+    groups: [u32; 2],
+    allow_group16: bool,
+) -> bool {
+    ignored
+        || !(hit_timer < 0.0)
+        || groups
+            .iter()
+            .any(|&g| g == 3 || (g == 16 && !allow_group16))
 }
 
 /// DC-01 step 7: `s` from the vertical component `h` of the truck's own up axis.
 pub fn direction_factor(h: f32, side: f32, roof: f32) -> f32 {
-    if h <= 0.0 { side - (roof - side) * h } else { side + (1.0 - side) * h }
+    if h <= 0.0 {
+        side - (roof - side) * h
+    } else {
+        side + (1.0 - side) * h
+    }
 }
 
 /// Energy `e` after the light-object (`0.08`, DC-01 step 4) and soft-vehicle (`0.4` each, step 5, which
@@ -202,11 +250,30 @@ pub fn contact_energy(v: f32, light_object: bool, soft_vehicles: u32) -> f32 {
 }
 
 /// DC-01 step 3 and 8: `Some(d)` for a truck body contact with closing speed `v` (strict above 1.38 m/s).
-pub fn truck_contact_damage(data: &Data, v: f32, h: f32, light_object: bool, soft_vehicles: u32) -> Option<f32> {
+pub fn truck_contact_damage(
+    data: &Data,
+    v: f32,
+    h: f32,
+    light_object: bool,
+    soft_vehicles: u32,
+) -> Option<f32> {
     if v <= 1.38 {
         return None;
     }
-    Some(direction_factor(h, data.side, data.roof) * contact_energy(v, light_object, soft_vehicles) * data.truck_coefficient)
+    Some(
+        direction_factor(h, data.side, data.roof)
+            * contact_energy(v, light_object, soft_vehicles)
+            * data.truck_coefficient,
+    )
+}
+
+/// Hit timer at truck spawn: open (RUN DC-7, memwatch the timer after spawn). Stub: the spec only says it must be
+/// below 0 for a first hit to count, so the stub is just below 0 and is not a measured value.
+pub const HIT_TIMER_SPAWN_STUB: f32 = -0.1;
+
+/// DC-01 edge cases: the per-frame update subtracts real `dt` only while the timer is above 0 and never clamps.
+pub fn hit_timer_step(timer: f32, real_dt: f32) -> f32 {
+    if timer > 0.0 { timer - real_dt } else { timer }
 }
 
 /// Hit timers (real seconds): truck 0.4, trailer 0.5.
@@ -219,14 +286,24 @@ pub fn camera_shake(v: f32) -> f32 {
 }
 
 /// DC-02: trailer contact, no speed gate: `e = v^2 * 0.0007` then `d_t = s * e * 0.0007` (as the spec states).
-pub fn trailer_contact_damage(data: &Data, v: f32, h: f32, light_object: bool, soft_vehicles: u32) -> f32 {
+pub fn trailer_contact_damage(
+    data: &Data,
+    v: f32,
+    h: f32,
+    light_object: bool,
+    soft_vehicles: u32,
+) -> f32 {
     let e = contact_energy(v, light_object, soft_vehicles) * data.trailer_coefficient;
     direction_factor(h, data.side, data.roof) * e * data.trailer_coefficient
 }
 
 /// DC-02: a dragged trailer at more than 1 km/h adds `km/h * 2e-5` per update call (not frame scaled).
 pub fn dragged_trailer_damage(data: &Data, speed_kmh: f32) -> f32 {
-    if speed_kmh > 1.0 { speed_kmh * data.dragged_coefficient } else { 0.0 }
+    if speed_kmh > 1.0 {
+        speed_kmh * data.dragged_coefficient
+    } else {
+        0.0
+    }
 }
 
 /// DC-01 step 9 / DC-02: the trailer's share of a truck hit, and the truck's share of a trailer hit
@@ -269,7 +346,15 @@ pub struct RunningFailure {
 /// DC-08 running: `r` stops the engine when `r <= core - 0.5` unless a failed start is pending; `r1 < s_T - 0.5`
 /// breaks the transmission, else `r2 < s_E - 0.5` breaks the engine (one part per expiry). Timer redraw is
 /// 0..120 real seconds (the caller's draw).
-pub fn running_failure(core: f32, s_t: f32, s_e: f32, start_pending: bool, r: f32, r1: f32, r2: f32) -> RunningFailure {
+pub fn running_failure(
+    core: f32,
+    s_t: f32,
+    s_e: f32,
+    start_pending: bool,
+    r: f32,
+    r1: f32,
+    r2: f32,
+) -> RunningFailure {
     let mut f = RunningFailure::default();
     if !start_pending && r <= core - 0.5 {
         f.engine_stops = true;
@@ -301,9 +386,15 @@ pub fn gear_limits(n_fwd: u32, n_rev: u32, s_t: f32) -> (u32, u32) {
     (cut(n_fwd, 0.2), cut(n_rev, 0.1))
 }
 
+/// Tire term `q` of the wet-grip formula (section 4): 0.2714 for good tires (t 1).
+pub fn wet_q(tire_grip: f32) -> f32 {
+    0.5 - 0.4 * ((tire_grip - 0.6) * 1.428572).clamp(0.0, 1.0)
+}
+
+/// damage-complete section 4 (effects while driving), DMG-56: the fragile skill has no effect on damage.
 /// Wet grip factor; `wet` W 0..1, `speed_kmh` V, `s_w` wheel value, `tire_grip` t (1 if none).
 pub fn wet_grip(s_w: f32, wet: f32, speed_kmh: f32, tire_grip: f32) -> f32 {
-    let q = 0.5 - 0.4 * ((tire_grip - 0.6) * 1.428572).clamp(0.0, 1.0);
+    let q = wet_q(tire_grip);
     let a = q * wet;
     let b = s_w * wet * speed_kmh;
     (1.0 - 0.01 * b - (1.5 * a - 0.015 * a * b)).clamp(0.1, 1.0)
@@ -322,7 +413,11 @@ pub fn air_leak(s_c: f32, dt: f32) -> f32 {
 
 /// Compressor fill rate toward 1.05: `rpm * 4.1667e-6 * (1 - s_E)`; electric: fixed 0.0041667.
 pub fn compressor_rate(rpm: f32, s_e: f32, electric: bool) -> f32 {
-    if electric { 0.0041667 } else { rpm * 4.1667e-6 * (1.0 - s_e) }
+    if electric {
+        0.0041667
+    } else {
+        rpm * 4.1667e-6 * (1.0 - s_e)
+    }
 }
 
 /// Ambient `A` = air temperature minus `max(0, (h - 250) * 0.006)`; water target running `max(A, 0.85 oil)`.
@@ -331,7 +426,11 @@ pub fn ambient(air_c: f32, altitude: f32) -> f32 {
 }
 
 pub fn water_target(running: bool, ambient: f32, oil: f32) -> f32 {
-    if running { ambient.max(0.85 * oil) } else { ambient }
+    if running {
+        ambient.max(0.85 * oil)
+    } else {
+        ambient
+    }
 }
 
 /// Dashboard lamps: indicator 17 (yellow) core above 0.15, 18 (red) core above 0.5, strict.
@@ -356,7 +455,11 @@ pub fn quick_travel_trailers(trailers: &[TrailerDamage]) -> bool {
     }
     let n = trailers.len() as f32;
     let core = trailers.iter().map(|t| t.core()).sum::<f32>() / n;
-    let wheels = trailers.iter().map(|t| t.wheels.value().max(t.core())).sum::<f32>() / n;
+    let wheels = trailers
+        .iter()
+        .map(|t| t.wheels.value().max(t.core()))
+        .sum::<f32>()
+        / n;
     core <= 0.2 && wheels <= 0.6
 }
 
@@ -374,8 +477,13 @@ pub fn hud_bar(core: f32) -> u32 {
 // ---- DC-10 to DC-12 prices -------------------------------------------------------------------------
 
 /// DC-10: the repair price of one accessory: `trunc(P f)` when `f >= 0.01`, else 0.
+/// damage-complete section 5 (repair), DC-11.
 pub fn repair_cost(price: f64, f: f32) -> i64 {
-    if f >= 0.01 { (price as f32 * f) as i64 } else { 0 }
+    if f >= 0.01 {
+        (price as f32 * f) as i64
+    } else {
+        0
+    }
 }
 
 /// DC-10 non-wheel `f = min(damage, 1 - unfixable)`.
@@ -392,7 +500,13 @@ pub enum Diagnosis {
 }
 
 pub fn diagnosis(r_max: f32) -> Diagnosis {
-    if r_max <= 0.0 { Diagnosis::None } else if r_max < 0.15 { Diagnosis::Minor } else { Diagnosis::Warning }
+    if r_max <= 0.0 {
+        Diagnosis::None
+    } else if r_max < 0.15 {
+        Diagnosis::Minor
+    } else {
+        Diagnosis::Warning
+    }
 }
 
 /// DC-11: what the player pays for repairs of total cost `c` under the insurance record `(fixed, ratio)`.
@@ -414,7 +528,10 @@ pub fn restoration_offered(core: f32, s_w: f32, integrity_km: f32) -> bool {
 
 /// DC-12: price of one vehicle `sum(trunc(1.1 P) + 1000)` over its accessories.
 pub fn restoration_price(accessory_prices: &[f64]) -> i64 {
-    accessory_prices.iter().map(|p| (1.1 * p) as i64 + 1000).sum()
+    accessory_prices
+        .iter()
+        .map(|p| (1.1 * p) as i64 + 1000)
+        .sum()
 }
 
 /// DC-12 refusal: money strictly below the price.
@@ -432,7 +549,10 @@ pub struct Insurance {
 
 impl Insurance {
     /// Stock `bank_data.sii` start values `[data]`.
-    pub const STOCK: Insurance = Insurance { fixed: 1000, ratio: 0.1 };
+    pub const STOCK: Insurance = Insurance {
+        fixed: 1000,
+        ratio: 0.1,
+    };
     /// Midnight update for `days` days crossed: the first day raises with the severity above 0 (else
     /// decreases), each further day decreases (fixed -100, ratio -0.01; bounds 200..10000, 0.02..1).
     /// Returns the severity left (0).
@@ -460,12 +580,22 @@ pub fn hired_driver_serviceable(max_unfixable: f32) -> bool {
 /// DC-14 cost: per accessory `P` when its unfixable is above 0.2, else `trunc(P * damage)`; plus
 /// `trunc((1 - fuel) * 900)`. Accessories are `(price, damage, unfixable)`.
 pub fn hired_driver_cost(accessories: &[(f64, f32, f32)], fuel: f32) -> i64 {
-    let parts: i64 = accessories.iter().map(|&(p, d, u)| if u > 0.2 { p as i64 } else { (p as f32 * d) as i64 }).sum();
+    let parts: i64 = accessories
+        .iter()
+        .map(|&(p, d, u)| {
+            if u > 0.2 {
+                p as i64
+            } else {
+                (p as f32 * d) as i64
+            }
+        })
+        .sum();
     parts + ((1.0 - fuel) * 900.0) as i64
 }
 
 /// DC-14 resale: `o = km * 2e-7`, `u = min(unf, 1 - o)`, `r = min(dmg, 1 - (u + o))`,
 /// `P - trunc(r P) - trunc(2 u P) - trunc(4 o P)`, floor `trunc(0.1 P)`.
+/// damage-complete DMG-64, DC-14: accessory resale value with wear.
 pub fn resale_value(price: f64, damage: f32, unfixable: f32, km: f32) -> i64 {
     let o = km as f64 * 2e-7;
     let u = (unfixable as f64).min(1.0 - o);
@@ -491,14 +621,28 @@ pub struct DeliveryCargo {
 
 /// Section 6 with `pay_sum` T, `xp_sum` S, and the `economy_data.sii` numbers `[data]`: cost factor 0.04, cost 5.0,
 /// xp factor 0.04, xp 5, levels 0.5, 2, 5, 10, 20, 40, 100.
+/// damage-complete section 6 (cargo damage at delivery).
 pub fn delivery_cargo(mean_damage: f32, pay_sum: f64, xp_sum: f64) -> DeliveryCargo {
     const LEVELS: [f32; 7] = [0.5, 2.0, 5.0, 10.0, 20.0, 40.0, 100.0];
-    let c = if mean_damage <= 0.01 { 0.0 } else { mean_damage };
+    let c = if mean_damage <= 0.01 {
+        0.0
+    } else {
+        mean_damage
+    };
     let dp = 100.0 * c as f64;
     let md = (dp * 0.04 * pay_sum + dp * 5.0 + 0.5).floor() as i64;
     let xd = (dp * 0.04 * xp_sum + dp * 5.0).floor() as i64;
-    let medal = LEVELS.iter().position(|&l| (dp as f32) < l).unwrap_or(LEVELS.len() - 1);
-    DeliveryCargo { percent: dp as f32, money_deduction: if c > 0.0 { md } else { 0 }, xp_deduction: if c > 0.0 { xd } else { 0 }, medal, streak_resets: mean_damage > 0.01 }
+    let medal = LEVELS
+        .iter()
+        .position(|&l| (dp as f32) < l)
+        .unwrap_or(LEVELS.len() - 1);
+    DeliveryCargo {
+        percent: dp as f32,
+        money_deduction: if c > 0.0 { md } else { 0 },
+        xp_deduction: if c > 0.0 { xd } else { 0 },
+        medal,
+        streak_resets: mean_damage > 0.01,
+    }
 }
 
 #[cfg(test)]
@@ -529,6 +673,7 @@ mod tests {
         near(torque_factor(t.engine.value()), 0.91264, 1e-4);
     }
 
+    // damage-complete DC-01 steps 1 to 8, section 3
     #[test]
     fn dc01_gates_and_factors() {
         let data = Data::default();
@@ -542,24 +687,64 @@ mod tests {
         near(t.chassis.damage, 0.0114240, 1e-6);
         assert_eq!(t.engine.damage, 0.0);
         // slim cone at 4.0 m/s upright: 16 * 0.08 * 0.0007
-        near(truck_contact_damage(&data, 4.0, 1.0, true, 0).unwrap(), 0.000896, 1e-8);
+        near(
+            truck_contact_damage(&data, 4.0, 1.0, true, 0).unwrap(),
+            0.000896,
+            1e-8,
+        );
         // two soft vehicles 0.16; upside down s = 11; roof factor
         near(contact_energy(10.0, false, 2), 16.0, 1e-4);
         near(direction_factor(-1.0, 6.0, 11.0), 11.0, 1e-6);
         near(direction_factor(0.5, 6.0, 11.0), 3.5, 1e-6);
         near(camera_shake(40.0), 1.0, 1e-6);
-        assert!(contact_skipped(true, 0.0, [1, 1], false));
+        assert!(contact_skipped(true, -0.1, [1, 1], false));
         assert!(contact_skipped(false, 0.1, [1, 1], false));
-        assert!(!contact_skipped(false, 0.0, [1, 1], false));
-        assert!(contact_skipped(false, 0.0, [3, 1], true));
-        assert!(contact_skipped(false, 0.0, [16, 1], false));
-        assert!(!contact_skipped(false, 0.0, [16, 1], true));
+        assert!(!contact_skipped(false, -0.1, [1, 1], false));
+        assert!(contact_skipped(false, -0.1, [3, 1], true));
+        assert!(contact_skipped(false, -0.1, [16, 1], false));
+        assert!(!contact_skipped(false, -0.1, [16, 1], true));
     }
 
+    // damage-complete DC-01 step 1 and edge cases: strictly below 0 counts; exactly 0, -0.0 and above 0 skip.
+    #[test]
+    fn dc01_hit_timer_exactly_zero_skips() {
+        assert!(!contact_skipped(false, -0.0001, [1, 1], false));
+        assert!(!contact_skipped(false, -0.1, [1, 1], false));
+        assert!(contact_skipped(false, 0.0, [1, 1], false));
+        assert!(contact_skipped(false, -0.0, [1, 1], false));
+        assert!(contact_skipped(false, 0.1, [1, 1], false));
+        assert!(contact_skipped(false, 0.4, [1, 1], false));
+        assert!(!contact_skipped(false, HIT_TIMER_SPAWN_STUB, [1, 1], false));
+        // counts down in real seconds only while above 0; never clamped
+        near(hit_timer_step(0.4, 0.1), 0.3, 1e-6);
+        let after = hit_timer_step(0.05, 0.1);
+        near(after, -0.05, 1e-6);
+        assert_eq!(hit_timer_step(after, 0.1), after);
+        assert_eq!(hit_timer_step(0.0, 0.1), 0.0);
+        assert_eq!((TRUCK_HIT_TIMER, TRAILER_HIT_TIMER), (0.4, 0.5));
+    }
+
+    // damage-complete DC-04 worked: slim cone at 4.0 m/s on an upright truck, d = 16 * 0.08 * 0.0007.
+    #[test]
+    fn dc04_light_object_cone() {
+        let data = Data::default();
+        near(
+            truck_contact_damage(&data, 4.0, 1.0, true, 0).unwrap(),
+            0.000896,
+            1e-8,
+        );
+        near(contact_energy(4.0, true, 0), 1.28, 1e-6);
+    }
+
+    // damage-complete DC-02, DC-03, section 3
     #[test]
     fn dc02_trailer_and_dragged() {
         let data = Data::default();
-        near(trailer_contact_damage(&data, 10.0, 1.0, false, 0), 100.0 * 0.0007 * 0.0007, 1e-9);
+        near(
+            trailer_contact_damage(&data, 10.0, 1.0, false, 0),
+            100.0 * 0.0007 * 0.0007,
+            1e-9,
+        );
         near(dragged_trailer_damage(&data, 50.0), 0.001, 1e-9);
         assert_eq!(dragged_trailer_damage(&data, 1.0), 0.0);
         near(spillover(&data, 0.0185281), 0.00370562, 1e-7);
@@ -569,14 +754,20 @@ mod tests {
         near(tr.chassis.damage, 0.01, 1e-7);
     }
 
+    // damage-complete DC-06, section 7 (example 3)
     #[test]
     fn dc06_cargo_example_3_and_units() {
         let data = Data::default();
         near(cargo_damage_gain(&data, 0.2, 0.2954, 0.0747), 0.01358, 1e-5);
         assert_eq!(add_cargo(0.99, 0.5), 1.0);
-        near(car_unit_damage_gain(&data, 0.1, 0.5, 0.25), 0.1 * 0.8 * 0.5 * 1.5, 1e-7);
+        near(
+            car_unit_damage_gain(&data, 0.1, 0.5, 0.25),
+            0.1 * 0.8 * 0.5 * 1.5,
+            1e-7,
+        );
     }
 
+    // damage-complete DC-07, section 7 (example 12)
     #[test]
     fn dc07_wear_example_12_and_over_1000_km() {
         let mut t = TruckDamage::default();
@@ -594,6 +785,7 @@ mod tests {
         near(tr.wheels.damage, 2e-5, 1e-9);
     }
 
+    // damage-complete DC-08
     #[test]
     fn dc08_failures() {
         assert!(start_succeeds(0.1, 0.0));
@@ -605,11 +797,15 @@ mod tests {
         assert!(f.engine_stops && f.transmission_breaks && !f.engine_breaks);
         let f = running_failure(0.9, 0.9, 0.9, true, 0.3, 0.9, 0.3);
         assert!(!f.engine_stops && f.engine_breaks && !f.transmission_breaks);
-        let mut p = Part { damage: 0.9, unfixable: 0.0 };
+        let mut p = Part {
+            damage: 0.9,
+            unfixable: 0.0,
+        };
         break_part(&mut p);
         assert_eq!((p.damage, p.unfixable), (1.0, 1.0));
     }
 
+    // damage-complete DC-09
     #[test]
     fn dc09_resets() {
         let mut t = TruckDamage::default();
@@ -623,16 +819,23 @@ mod tests {
         assert_eq!(t, TruckDamage::default());
     }
 
+    // damage-complete section 4, section 7 (examples 7, 8, 9)
     #[test]
     fn section4_examples_7_8_9() {
         assert_eq!(gear_limits(18, 4, 0.5), (13, 3));
         assert_eq!(gear_limits(18, 4, 1.0), (4, 1));
         assert_eq!(gear_limits(18, 4, 0.0), (18, 4));
+        near(wet_q(1.0), 0.2714, 1e-4);
+        near(wet_q(1.0), 0.2714, 1e-4);
         near(wet_grip(0.5, 1.0, 96.6, 1.0), 0.3065, 1e-3);
         assert_eq!(wet_grip(1.0, 1.0, 96.6, 1.0), 0.1);
         near(battery_target(0.5, 0.5, 1000.0), 0.99, 1e-6);
         near(air_leak(1.0, 1.0), 0.000347, 1e-6);
-        near(compressor_rate(1000.0, 0.5, false), 1000.0 * 4.1667e-6 * 0.5, 1e-9);
+        near(
+            compressor_rate(1000.0, 0.5, false),
+            1000.0 * 4.1667e-6 * 0.5,
+            1e-9,
+        );
         near(ambient(20.0, 1250.0), 14.0, 1e-5);
         near(water_target(true, 14.0, 100.0), 85.0, 1e-4);
         assert_eq!(lamps(0.15), (false, false));
@@ -644,6 +847,7 @@ mod tests {
         assert_eq!(hud_bar(1.0), 100);
     }
 
+    // damage-complete section 4
     #[test]
     fn quick_travel_gates() {
         assert!(quick_travel_truck(0.2, 0.6));
@@ -656,12 +860,20 @@ mod tests {
         assert!(!quick_travel_trailers(&[a]));
     }
 
+    // damage-complete DC-10, DC-11, DC-12, section 5
     #[test]
     fn dc10_to_dc12_prices_example_5_and_10() {
         assert_eq!(repair_cost(37950.0, 0.10), 3795);
         assert_eq!(repair_cost(10000.0, 0.0091), 0);
         assert_eq!(repair_cost(10000.0, 0.01), 100);
-        near(repair_fraction(&Part { damage: 0.9, unfixable: 0.3 }), 0.7, 1e-6);
+        near(
+            repair_fraction(&Part {
+                damage: 0.9,
+                unfixable: 0.3,
+            }),
+            0.7,
+            1e-6,
+        );
         assert_eq!(coinsured(8240, Some((1000, 0.1))), 1000);
         assert_eq!(coinsured(11089, Some((1000, 0.1))), 1108);
         assert_eq!(coinsured(500, Some((1000, 0.1))), 500);
@@ -677,6 +889,7 @@ mod tests {
         assert!(!restoration_offered(0.0, 0.0, 9_000.0));
     }
 
+    // damage-complete DC-13, section 5
     #[test]
     fn dc13_insurance_example_6() {
         let mut i = Insurance::STOCK;
@@ -690,14 +903,21 @@ mod tests {
         let mut k = Insurance::STOCK;
         k.midnight(0.4, 3);
         assert_eq!(k.fixed, 1000);
-        let mut m = Insurance { fixed: 200, ratio: 0.02 };
+        let mut m = Insurance {
+            fixed: 200,
+            ratio: 0.02,
+        };
         m.midnight(0.0, 5);
         assert_eq!((m.fixed, m.ratio), (200, 0.02));
     }
 
+    // damage-complete DC-14, DMG-64, section 5
     #[test]
     fn dc14_example_11_and_resale() {
-        let cost = hired_driver_cost(&[(37950.0, 0.3, 0.1), (5000.0, 0.0, 0.3), (20000.0, 0.0, 0.0)], 0.4);
+        let cost = hired_driver_cost(
+            &[(37950.0, 0.3, 0.1), (5000.0, 0.0, 0.3), (20000.0, 0.0, 0.0)],
+            0.4,
+        );
         assert_eq!(cost, 16925);
         assert!(hired_driver_serviceable(0.2));
         assert!(!hired_driver_serviceable(0.21));
@@ -706,6 +926,7 @@ mod tests {
         assert_eq!(resale_value(1000.0, 0.2, 0.1, 0.0), 1000 - 200 - 200);
     }
 
+    // damage-complete section 6
     #[test]
     fn section6_example_4() {
         let r = delivery_cargo(0.015, 4166.0, 16.0);
@@ -719,6 +940,7 @@ mod tests {
         assert_eq!(delivery_cargo(1.0, 100.0, 1.0).medal, 6);
     }
 
+    // damage-complete DC-05 (open, RUN DC-2: stays a caller input)
     #[test]
     fn dc_05_stays_open() {
         assert_eq!(DC_05, "RUN DC-2");
