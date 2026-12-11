@@ -29,7 +29,7 @@ fn cog_height(r: &TableRow) -> Out {
     vec![("y_cg", truck_y_cg(r.get("H") as f32, k, r.get("t") as f32) as f64), ("x_cg", 0.0), ("z_cg", 0.0)]
 }
 
-// 11.5: effective cog_height and weight distribution after load; the meaning of the `phys` column is not stated in the spec (0 = bullet is a guess).
+// 11.5: effective cog_height and weight distribution after load; `phys` column meaning: open: reader question 12-10.
 fn cog_default(r: &TableRow) -> Out {
     let (h, wd) = load_cog_height(r.get("H") as f32, r.int("wd") as u8, r.int("powered") as usize, r.int("ptrl") == 1, r.int("phys") == 0);
     vec![("cog_height", h as f64), ("weight_distribution", wd as f64)]
