@@ -33,7 +33,7 @@ pub fn convert_attribute(key: &str, vals: &mut [f32]) {
         "heightmap_feather_size" | "heightmap_feather_size_secondary" => vals.iter_mut().for_each(|v| *v = v.max(FEATHER_MIN)),
         "heightmap_height_range" | "heightmap_height_range_secondary" => vals.iter_mut().for_each(|v| *v *= HEIGHT_RANGE_SCALE),
         "heightmap_transition_shape_type" | "heightmap_transition_shape_type_secondary" => {
-            vals.iter_mut().for_each(|v| if *v > 3.0 { *v = 0.0 })
+            vals.iter_mut().for_each(|v| if !(0.0..=3.0).contains(v) { *v = 0.0 })
         }
         _ => {}
     }
@@ -77,7 +77,8 @@ mod tests {
         assert_eq!(conv("heightmap_feather_size", &[0.0, 0.5]), [0.01, 0.5]);
         assert_eq!(conv("heightmap_height_range", &[100.0, 200.0]), [1.0, 2.0]);
         assert_eq!(conv("heightmap_transition_shape_type", &[2.0, 4.0]), [2.0, 0.0]);
-        // OPEN (reader question NG-13): the spec settles only "above 3 stores 0"; negatives are left as given.
+        // NG-13, material-constants.md section 4 [measured] RUN ng-matp-neg: negatives store 0.
+        assert_eq!(conv("heightmap_transition_shape_type_secondary", &[-1.0, -2.0, 3.0]), [0.0, 0.0, 3.0]);
     }
     #[test]
     fn unlisted_inputs_stay_raw() {
