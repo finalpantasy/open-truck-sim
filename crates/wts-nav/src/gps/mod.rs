@@ -291,15 +291,32 @@ impl GpsGraph {
 
     /// Whether a search from `starts` begins marked (route-advisor 10.3 `[code]`, read 2026-12-11): the truck class bit
     /// is tested against both node-side masks (bits 5-7 and 28-30) of the start map node, whatever the start direction;
-    /// one flag for the whole search, so every start state is marked or none. A prefab-internal start node is not read
-    /// yet (reader-questions RQ-1211-MARKEDSTART-VNODE): unmarked.
+    /// one flag for the whole search, so every start state is marked or none. A prefab-internal start (a vnode) reads one
+    /// mask of its item's first node: bits 5-7 when that node's forward item is the start item, else bits 28-30
+    /// (route-advisor 10.3, RQ-1211-MARKEDSTART-VNODE answered 2026-12-11 `[code]`).
     pub fn search_starts_marked(&self, starts: &[u32]) -> bool {
         let bit = 1u8 << vehicle::TRUCK;
         starts.iter().any(|&s| {
             let n = (s / 2) as usize;
-            n < self.map_nodes
-                && (graph::closed_mask(self.nodes[n].flags, graph::FWD) | graph::closed_mask(self.nodes[n].flags, graph::BACK)) & bit != 0
+            if n < self.map_nodes {
+                (graph::closed_mask(self.nodes[n].flags, graph::FWD) | graph::closed_mask(self.nodes[n].flags, graph::BACK)) & bit != 0
+            } else {
+                self.vnode_start_mask(n) & bit != 0
+            }
         })
+    }
+
+    /// The closed-to mask a prefab-internal start node reads: its item's first node, forward side when that node's
+    /// forward item is the start item. 0 when the item or its first node is not in the graph.
+    fn vnode_start_mask(&self, vnode: usize) -> u8 {
+        let Some(node) = self.nodes.get(vnode) else { return 0 };
+        let Some(it) = self.items.iter().find(|i| i.uid == node.uid) else { return 0 };
+        let n0 = it.node0 as usize;
+        if n0 >= self.map_nodes {
+            return 0;
+        }
+        let n = &self.nodes[n0];
+        graph::closed_mask(n.flags, if n.fwd == it.uid { graph::FWD } else { graph::BACK })
     }
 
     /// Both states of a node.
