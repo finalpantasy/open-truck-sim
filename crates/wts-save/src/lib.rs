@@ -11,6 +11,7 @@
 pub mod atomic;
 pub mod bsii;
 pub mod container;
+pub mod cvar_table;
 pub mod first;
 pub mod from_text;
 pub mod option_files;
