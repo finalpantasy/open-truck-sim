@@ -712,7 +712,7 @@ pub fn census(c: &Common, mut args: Vec<String>) -> Result<()> {
     let csv = crate::take(&mut args, "--csv").map(PathBuf::from);
     let md = crate::take(&mut args, "--md").map(PathBuf::from);
     let ets2 = c.map == "europe";
-    let cook = PathBuf::from(crate::take(&mut args, "--cook").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-cook-ets2-3002-ets2drive".to_string() } else { wts_cook::all::cache_dir().display().to_string() }));
+    let cook = PathBuf::from(crate::take(&mut args, "--cook").unwrap_or_else(|| if ets2 { wts_cook::all::cache_dir_tagged("ets2drive").display().to_string() } else { wts_cook::all::cache_dir().display().to_string() }));
     let shared_cache = PathBuf::from(crate::take(&mut args, "--sector-cache").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-world-ets2drive2" } else { "A:/dev/cache/wts-world" }.into()));
     let own_cache = PathBuf::from(crate::take(&mut args, "--own-cache").unwrap_or_else(|| format!("A:/dev/cache/census-world-{}", c.map)));
     if !args.is_empty() {

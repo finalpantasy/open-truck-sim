@@ -309,7 +309,7 @@ pub fn load_bench(c: &Common, mut args: Vec<String>) -> Result<()> {
     let radius: f64 = crate::take(&mut args, "--radius").map(|s| s.parse()).transpose().context("--radius")?.unwrap_or(5500.0);
     let runs: usize = crate::take(&mut args, "--runs").map(|s| s.parse()).transpose().context("--runs")?.unwrap_or(3);
     let ets2 = c.map == "europe";
-    let cook = PathBuf::from(crate::take(&mut args, "--cook").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-cook-ets2-3002-ets2drive".to_string() } else { wts_cook::all::cache_dir().display().to_string() }));
+    let cook = PathBuf::from(crate::take(&mut args, "--cook").unwrap_or_else(|| if ets2 { wts_cook::all::cache_dir_tagged("ets2drive").display().to_string() } else { wts_cook::all::cache_dir().display().to_string() }));
     let cache = PathBuf::from(crate::take(&mut args, "--sector-cache").unwrap_or_else(|| if ets2 { "A:/dev/cache/wts-world-ets2drive2" } else { "A:/dev/cache/wts-world" }.into()));
     if !args.is_empty() {
         bail!("unknown arguments {args:?}: ots load-bench --spot barstow [--radius M] [--runs N] [--cook DIR] [--sector-cache DIR]");

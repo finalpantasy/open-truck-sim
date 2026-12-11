@@ -47,6 +47,11 @@ pub fn cache_dir() -> PathBuf {
     wts_formats::cache_root::dir(&format!("wts-cook-{}", crate::store::CACHE_VERSION))
 }
 
+/// A side store next to the main one: `wts-cook-<cache version>-<tag>` (plants, ets2drive, ...), so a version bump moves it too.
+pub fn cache_dir_tagged(tag: &str) -> PathBuf {
+    wts_formats::cache_root::dir(&format!("wts-cook-{}-{tag}", crate::store::CACHE_VERSION))
+}
+
 /// [`cache_dir`] as a string, for examples with a `--cache` flag.
 pub fn default_cache() -> String {
     cache_dir().display().to_string()
