@@ -245,6 +245,7 @@ impl CabUnits {
     }
 }
 
+/// sound-complete SC-16 (window and cab EQ sets), SC-10 (cab path by view).
 /// The mixer's cab path for the listener (`sound-rules` 2.1 to 2.4): outside the cab the outside buses play as they
 /// are and the window returns are muted; in the cab the outside sound is heard only through `window_out` (the
 /// central EQ, level by `cabin_out`) and the two side returns (each side's window EQ, level by `cabin_out`), all
@@ -353,6 +354,7 @@ sound_three_eq_data : .effect.add.window_eq.closed
         assert_eq!(CabUnits::parse(&renamed, "effect_reverb_window_closed: .x.closed").dry_db[0], -2.0);
     }
 
+    // sound-complete SC-16, SC-10
     #[test]
     fn cab_view_hears_the_outside_through_the_central_eq_at_minus_6_db_and_the_dry_level() {
         let u = CabUnits::parse(W900, "");

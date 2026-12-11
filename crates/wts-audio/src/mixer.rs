@@ -43,6 +43,7 @@ pub fn core_priority(class: usize, own: i32) -> u16 {
     if own >= 0 { own.min(256) as u16 } else { CORE_CLASS_PRIORITY[class.min(19)] }
 }
 
+// sound-complete VL-7: no per-event stealing mode is set here (stealing comes only from the banks).
 // VL-8..VL-10 (per-event instance caps and stealing modes) are not built: the bank reader does not decode
 // the max-instances field, and the stealing mode per event is open (game check VOICE-1). Nothing is guessed.
 /// Frames between parameter updates inside one render call.
