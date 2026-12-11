@@ -4,6 +4,7 @@
 //! Spec `new-game-options-complete.md`: NGO-F1/F2 (one file per cvar), NGO-F3 (line format, header), NGO-F4
 //! (`constant c_*` lines of `controls.sii`), NGO-D4 (first write of a new profile), NGO-D5 / table 4.1b (the 69
 //! local-file cvars written at creation), NGO-D6 (`g_input_configured` stays "0" until the Input Wizard ends).
+//! NGO-A10/A11 and options-complete 0.1: [`Session`] (files read at launch and profile selection, written on save).
 
 use std::path::{Path, PathBuf};
 
@@ -78,6 +79,74 @@ pub fn get_option(home: &Path, profile: &Path, name: &str) -> Option<String> {
         (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"').to_string()))?
     });
     found.or_else(|| Some(cvar.2.to_string()))
+}
+
+/// The cvars of a running game (NGO-A10, A11; options-complete 0.1). A row never writes a file: `set` changes the
+/// value in memory only. The files are written by `save`, which the game calls on leaving Options, on exit and with
+/// every profile save. The home `config.cfg` is read at launch (`launch`); the profile `config.cfg` and
+/// `config_local.cfg` are read when a profile is selected (`select_profile`).
+pub struct Session {
+    home: PathBuf,
+    profile: Option<PathBuf>,
+    values: std::collections::BTreeMap<String, String>,
+    dirty: std::collections::BTreeSet<String>,
+}
+
+impl Session {
+    /// NGO-A10: launch reads the home `config.cfg` (a missing file leaves the code defaults).
+    pub fn launch(home: &Path) -> Session {
+        let mut s = Session { home: home.to_path_buf(), profile: None, values: Default::default(), dirty: Default::default() };
+        s.read(&home.join("config.cfg"), File::Home);
+        s
+    }
+
+    /// NGO-A10: selecting a profile reads its `config.cfg` and `config_local.cfg`.
+    pub fn select_profile(&mut self, profile: &Path) {
+        self.profile = Some(profile.to_path_buf());
+        self.read(&profile.join("config.cfg"), File::Profile);
+        self.read(&profile.join("config_local.cfg"), File::Local);
+    }
+
+    fn read(&mut self, path: &Path, file: File) {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        for l in text.lines() {
+            let mut w = l.split_whitespace();
+            if w.next() == Some("uset") {
+                if let (Some(n), Some(v)) = (w.next(), w.next()) {
+                    if options::file_of(n) == Some(file) {
+                        self.values.insert(n.to_string(), v.trim_matches('"').to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sets a cvar in memory (options-complete 0.1: no file is touched).
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), Error> {
+        match options::file_of(name) {
+            None => return Err(Error::Unknown(name.into())),
+            Some(File::Controls) => return Err(Error::Controls(name.into())),
+            Some(_) => {}
+        }
+        self.values.insert(name.to_string(), value.to_string());
+        self.dirty.insert(name.to_string());
+        Ok(())
+    }
+
+    /// The value now: the one set or read, else the code default (None for a name not in the options table).
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.values.get(name).cloned().or_else(|| options::find(name).map(|c| c.2.to_string()))
+    }
+
+    /// NGO-A11: leaving Options, exit, profile save. Writes only the changed cvars, each into its own file.
+    pub fn save(&mut self) -> Result<(), Error> {
+        let Some(profile) = self.profile.clone() else { return Ok(()) };
+        for name in std::mem::take(&mut self.dirty) {
+            let value = self.values[&name].clone();
+            set_option(&self.home, &profile, &name, &value)?;
+        }
+        Ok(())
+    }
 }
 
 /// NGO-D5: the `config_local.cfg` of a new profile: header, then all 69 local-file cvars at their creation values
@@ -221,6 +290,32 @@ mod tests {
         let t = std::fs::read_to_string(&p).unwrap();
         assert_eq!(t.matches("g_mph").count(), 1);
         assert!(t.contains("uset g_mph \"0\""));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn ngo_a10_a11_files_read_at_launch_written_on_save() {
+        let d = tmp("a10");
+        let (home, prof) = (d.join("home"), d.join("prof"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&prof).unwrap();
+        set_line(&home.join("config.cfg"), "t_limit_fps", "60").unwrap();
+        set_line(&prof.join("config.cfg"), "g_mph", "1").unwrap();
+        let mut s = Session::launch(&home);
+        assert_eq!(s.get("t_limit_fps").as_deref(), Some("60"), "A10: home read at launch");
+        assert_eq!(s.get("g_mph").as_deref(), Some("0"), "profile not read yet: code default");
+        s.select_profile(&prof);
+        assert_eq!(s.get("g_mph").as_deref(), Some("1"), "A10: profile read at selection");
+        let before = std::fs::read(prof.join("config.cfg")).unwrap();
+        s.set("g_mph", "0").unwrap();
+        s.set("s_master_volume", "0.5").unwrap();
+        assert_eq!(std::fs::read(prof.join("config.cfg")).unwrap(), before, "0.1: a row never writes a file");
+        assert!(!prof.join("config_local.cfg").exists());
+        s.save().unwrap();
+        assert_eq!(get_option(&home, &prof, "g_mph").as_deref(), Some("0"), "A11");
+        assert_eq!(get_option(&home, &prof, "s_master_volume").as_deref(), Some("0.5"));
+        assert_eq!(std::fs::read_to_string(home.join("config.cfg")).unwrap().matches("uset").count(), 1, "home untouched");
+        assert!(matches!(s.set("c_asteersens", "1"), Err(Error::Controls(_))));
         let _ = std::fs::remove_dir_all(d);
     }
 
