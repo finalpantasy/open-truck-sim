@@ -419,4 +419,20 @@ mod avoid_tests {
         assert_eq!(g.search_avoid(&[0], &[6], &[0], &mut sc).unwrap().cost, 40.0);
         assert_eq!(g.search_avoid(&[0], &[6], &[6], &mut sc).unwrap().cost, 40.0);
     }
+
+    #[test]
+    fn s10_3_start_is_marked_by_either_side_mask_of_the_start_node_whatever_the_direction() {
+        // route-advisor 10.3 [code] (read 2026-12-11): truck bit in bits 5-7 or 28-30 of the start node marks the search.
+        let mut g = diamond();
+        close(&mut g, 0, 2);
+        let mut sc = SearchScratch::new(g.states());
+        assert_eq!(g.search_avoid(&[0], &[6], &[], &mut sc).unwrap().cost, 100.0, "node 0 open: unmarked, closed edge skipped");
+        g.nodes[0].flags = 1 << 28; // backward side only; the start state leaves along the forward item
+        assert!(g.search_starts_marked(&[0]));
+        assert_eq!(g.search_avoid(&[0], &[6], &[], &mut sc).unwrap().cost, 60.0, "marked: 20 x 2, then 20");
+        g.nodes[0].flags = 1 << 5;
+        assert_eq!(g.search_avoid(&[0], &[6], &[], &mut sc).unwrap().cost, 60.0);
+        g.nodes[0].flags = 6 << 5; // closed to bus and car only
+        assert!(!g.search_starts_marked(&[0]));
+    }
 }
