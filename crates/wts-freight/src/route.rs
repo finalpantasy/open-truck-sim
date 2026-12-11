@@ -219,16 +219,17 @@ pub fn pick_under(ray: RayHit, near: Option<(gps_locate::Under, bool)>, previous
 /// LR9, LR12, LR21). `under` is the item the drive's ray found ([`pick_under`]). With an item the location is a state
 /// on it (7.8 step 3: the road end the truck's side drives to, or the prefab curve), so the one search starts on that
 /// item's own lane nearest the truck, not on a lane leaving the end node (which can be a dead end: loaded save at
-/// -108535.8, 6.2, -9329.3). With no item: the truck position snapped to the nearest map node in the 200 m box, and the
+/// -108535.8, 6.2, -9329.3). With no item (LR22): the truck position snapped by the filtered 200 m map-node query, and the
 /// lane nearest that node. No second lane is tried. Without the item graph the truck position stands in.
 pub fn search_from_under(graph: &Graph, position: [f64; 3], under: Option<gps_locate::Under>, to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
     let under_lane = under.and_then(|u| graph.nearest_by(position, 1.0, |e| e.flags & eflag::MAIN == eflag::MAIN && graph.items.get(e.item as usize).is_some_and(|it| it.uid == u.uid)));
+    if let Some(lane) = under_lane {
+        return search(graph, lane, to, scratch);
+    }
+    // LR22: no item under the truck: the 200 m map-node query of the company end (3.3 step 3, with all its filters:
+    // hidden items and isolated prefabs skipped), smallest 3D distance.
     let at = match GPS.get().and_then(Option::as_ref) {
-        Some(gps) => match gps_locate::locate(gps, &TruckIn { pos: position, under, ..TruckIn::default() }) {
-            gps_locate::Loc::Node { dir: Some(_), .. } if under_lane.is_some() => return search(graph, under_lane?, to, scratch),
-            gps_locate::Loc::Node { node, .. } => gps.node_pos(node),
-            gps_locate::Loc::None => position,
-        },
+        Some(gps) => gps.snap(position, SNAP_ITEM_M, vehicle::TRUCK).map_or(position, |(node, _)| gps.node_pos(node)),
         None => position,
     };
     search(graph, graph.nearest_with(at, 1.0, eflag::MAIN)?, to, scratch)
