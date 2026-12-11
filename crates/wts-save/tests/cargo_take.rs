@@ -13,6 +13,7 @@ fn units(g: &GameSave, id: &str) -> Vec<wts_save::game::TextUnit> {
     unit_tree(&read_units(&wts_save::text::to_text(&g.doc)).unwrap(), id).unwrap()
 }
 
+// save-format-complete 8.1, S18: the cargo-market take variant (stock-save gated).
 #[test]
 fn cargo_market_take_matches_stock() {
     let Ok(dir) = std::env::var("OTS_CARGO_TAKE") else { return };

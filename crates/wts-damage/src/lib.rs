@@ -9,13 +9,30 @@
 //! effects ([`torque_factor`], [`gear_limits`], [`wet_grip`], [`battery_target`], [`air_leak`],
 //! [`compressor_rate`], [`lamps`], gates, HUD); DC-10 to DC-12 prices; DC-13 [`Insurance`]; DC-14
 //! [`hired_driver_cost`], [`resale_value`]; section 6 [`delivery_cargo`].
-//! Open and not built: DC-05 which vehicle bodies count as light (RUN DC-2; the caller passes the
+//! DC-05 built from the def vehicle_mass (is_soft_vehicle); the caller passes the
 //! count of bodies the 0.4 factor applies to), DC-3 which service item enables the screen, DC-4 the
 //! payer of a quick-job repair, DC-5 the dragged-rate confirm, DC-1 confirm only.
 //! A tuning from the player's `damage_data.sii` replaces [`Data::default`] (compiled defaults equal it).
 
-/// Open check that blocks COMPLETE: the 0.4 factor's body-value test (DC-05).
-pub const DC_05: &str = "RUN DC-2";
+/// What the other body of a contact is (DC-05, DC-8b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OtherBody {
+    /// Traffic AI vehicle (kind 1) with its def `vehicle_mass` in kg; `None` = unit omits it (class default 0, mods only).
+    AiVehicle(Option<f32>),
+    /// AI trailer, train car or tram car (reports as a trailer), traffic light or anything else: never takes the factor.
+    Other,
+}
+
+/// damage-complete DC-05, DC-8b: the 0.4 factor applies once per body that is an AI vehicle with `vehicle_mass` under 3000 kg
+/// (physics mass = `vehicle_mass` x 0.0001; a missing value is the class default 0, also under 3000).
+pub fn is_soft_vehicle(b: OtherBody) -> bool {
+    matches!(b, OtherBody::AiVehicle(m) if m.unwrap_or(0.0) < 3000.0)
+}
+
+/// damage-complete DC-05: number of bodies that take the 0.4 factor, for [`contact_energy`].
+pub fn soft_vehicle_count(bodies: &[OtherBody]) -> u32 {
+    bodies.iter().filter(|b| is_soft_vehicle(**b)).count() as u32
+}
 
 /// `damage_data.sii` values `[data]` (DC compiled defaults equal them).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -940,9 +957,23 @@ mod tests {
         assert_eq!(delivery_cargo(1.0, 100.0, 1.0).medal, 6);
     }
 
-    // damage-complete DC-05 (open, RUN DC-2: stays a caller input)
+    // damage-complete DC-05, DC-8b
     #[test]
-    fn dc_05_stays_open() {
-        assert_eq!(DC_05, "RUN DC-2");
+    fn dc_05_vehicle_mass_gate() {
+        assert!(is_soft_vehicle(OtherBody::AiVehicle(Some(1700.0))));
+        assert!(is_soft_vehicle(OtherBody::AiVehicle(Some(2999.0))));
+        assert!(!is_soft_vehicle(OtherBody::AiVehicle(Some(3000.0))));
+        assert!(!is_soft_vehicle(OtherBody::AiVehicle(Some(196000.0))));
+        assert!(is_soft_vehicle(OtherBody::AiVehicle(None)));
+        assert!(!is_soft_vehicle(OtherBody::Other));
+        assert_eq!(
+            soft_vehicle_count(&[
+                OtherBody::AiVehicle(Some(1700.0)),
+                OtherBody::AiVehicle(Some(1500.0))
+            ]),
+            2
+        );
+        near(contact_energy(10.0, false, 2), 16.0, 1e-4);
+        near(contact_energy(10.0, false, 1), 40.0, 1e-4);
     }
 }
