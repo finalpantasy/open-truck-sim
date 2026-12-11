@@ -337,6 +337,35 @@ impl GpsStrip {
         self.want = Some(start);
     }
 
+    /// The route as stock's save keeps it (LR7): the search start (entry 0 of the route) and the target (its last entry),
+    /// as saved points. None while no route is in.
+    pub fn saved_route(&self) -> Option<crate::save::GpsSave> {
+        use wts_freight::route::{waypoint_of, SavedLists};
+        let r = self.route.as_ref()?;
+        let (first, last) = (r.entries.first()?, r.entries.last()?);
+        let at = |s: u32| waypoint_of(&self.gps, wts_nav::gps::GpsGraph::node_of(s));
+        Some(crate::save::GpsSave { kind: 1, lists: SavedLists { behind: vec![at(first.state)], ahead: vec![at(last.state)], ..SavedLists::default() } })
+    }
+
+    /// A save load (LR1-LR4, LR11): the saved lists become the route state's lists, and the first search starts from
+    /// behind[0] as restored, not from the truck. Behind empty after the restore: the search starts from the truck's
+    /// graph location (`GpsStart::Truck`, LR12). Route kind 0 clears the route.
+    pub fn restore_lists(&mut self, saved: &crate::save::GpsSave, truck: [f64; 3]) {
+        use wts_freight::route::LoadStart;
+        let r = wts_freight::route::restore(&self.gps, saved.kind, &saved.lists);
+        match r.start {
+            LoadStart::None => {
+                self.route = None;
+                self.want = None;
+            }
+            LoadStart::Stored(s) => self.search(s),
+            LoadStart::Truck => self.search(GpsStart::Truck(truck)),
+        }
+        if r.applied {
+            println!("job: route restored from the save: {} behind, {} ahead, {} avoid, {} history (LR1-LR4); first search from {:?}", r.lists.behind.len(), r.lists.ahead.len(), r.lists.avoid.len(), r.lists.history.len(), r.start);
+        }
+    }
+
     /// Replaces the avoid pins (gps-complete 6) and asks for a new search (3.2: the avoid editor).
     #[allow(dead_code)] // the pin editor calls this once it exists
     pub fn set_avoid(&mut self, states: Vec<u32>, from: GpsStart) {
@@ -1308,6 +1337,7 @@ impl Job {
                 stage: stage.into(),
                 driven_m: self.driven_m,
                 stock: Some(self.stock.clone()),
+                gps: self.gps.as_ref().and_then(|g| g.saved_route()),
             },
             crate::save::DestinationSave {
                 name: self.dest_name.clone(),
@@ -1327,6 +1357,9 @@ impl Job {
             _ => Stage::Driving,
         };
         self.driven_m = saved.driven_m;
+        if let (Some(g), Some(s)) = (self.gps.as_mut(), saved.gps.as_ref()) {
+            g.restore_lists(s, truck_pos); // LR1-LR4, LR11: the first GPS search starts at the restored behind[0]
+        }
         self.last_at = Some(truck_pos);
         if self.stage == Stage::Driving {
             if self.script {

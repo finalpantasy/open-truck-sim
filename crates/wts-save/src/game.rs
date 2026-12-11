@@ -28,6 +28,9 @@ pub use select::JobPick;
 #[path = "buy.rs"]
 mod buy;
 pub use buy::{Purchase, TrailerPurchase};
+#[path = "gps_lists.rs"]
+mod gps_lists;
+pub use gps_lists::{GpsLists, GpsPoint, NONE_POS};
 #[path = "cheat.rs"]
 mod cheat;
 pub use cheat::{facing, SKILLS};
@@ -1629,7 +1632,7 @@ impl GameSave {
     }
 
     /// Rebuilds the id and structure indices after blocks were added or removed.
-    fn reindex(&mut self) {
+    pub(super) fn reindex(&mut self) {
         let text = self.text;
         let doc = std::mem::replace(&mut self.doc, Document { version: 0, blocks: vec![], trailer: vec![] });
         *self = GameSave::new(doc);
@@ -1637,7 +1640,7 @@ impl GameSave {
     }
 
     /// Empties an array field, keeping its type.
-    fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
+    pub(super) fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
         let empty = match self.get(block, field)? {
             Value::PlaceArr(_) => Value::PlaceArr(vec![]),
             Value::V3Arr(_) => Value::V3Arr(vec![]),
