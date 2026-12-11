@@ -33,6 +33,8 @@ pub enum SlotType {
 
 impl SlotType {
     /// Folder base name; `None` for manual saves (numbered).
+    /// firstjob-complete E R40 `[code]`: kinds 0 and 1 write `autosave`, 2 `autosave_job`, 3 `autosave_drive` (rotating, `_1`, `_2`
+    /// variants), 4 `multiplayer_backup`; this is the E 2.13 game-save writer's slot table.
     pub fn base(self) -> Option<&'static str> {
         match self {
             SlotType::Autosave | SlotType::Quit => Some("autosave"),
@@ -117,6 +119,9 @@ pub enum Trigger {
 }
 
 impl Trigger {
+    /// Slot kind of each trigger. firstjob-complete C 5.4 `[code]` leads: delivery results write the plain `autosave`, the drive
+    /// timer `autosave_drive`, the take `autosave_job` (its fourth lead, a second `autosave_job` at the pickup, is replaced by
+    /// save-format-complete S06b: see `load_rules::pickup_autosave_job`).
     pub fn slot_type(self) -> SlotType {
         match self {
             Trigger::DriveTimer | Trigger::SpecialCheckpoint => SlotType::AutosaveDrive,
@@ -127,6 +132,21 @@ impl Trigger {
             Trigger::SaveScreen => SlotType::Manual,
             Trigger::Convoy => SlotType::MultiplayerBackup,
         }
+    }
+}
+
+/// A trigger's write in the order a first career meets them (firstjob-complete C 5.1 `[measured]`, rows 6, 8, 9, 10; the timeline of the
+/// whole segment is firstjob-complete C 5): the load-time autosave of a new career, the HQ Confirm autosave, the Truck Preference Yes
+/// autosave, then the take's `autosave_job`, which is requested before the job exists.
+pub const FIRST_CAREER_SAVES: [Trigger; 4] = [Trigger::NewCareer, Trigger::NewCareer, Trigger::NewCareer, Trigger::TakeJob];
+
+/// The request Continue makes on the results screen (firstjob-complete E R46 `[code]`): one kind-0 save (`autosave`), the last
+/// step of whichever exit Continue takes, on every delivery; `autosave_job` and `autosave_drive` are not written. Refused by
+/// [`refusal`] (E R41): then no file and the error says why.
+pub fn continue_save(c: SaveContext) -> Result<SlotType, Refusal> {
+    match refusal(c) {
+        Some(r) => Err(r),
+        None => Ok(Trigger::DeliveryContinue.slot_type()),
     }
 }
 
@@ -151,6 +171,9 @@ pub struct SaveContext {
     pub bus_stop_transition: bool,
 }
 
+/// firstjob-complete E R41 `[code]`: a save request is refused (nothing written, log line "Game save refused (cinematic cutscene is
+/// playing)") with no profile, no economy, a cinematic cutscene playing, or a bus-stop transition running; so no save holds the middle
+/// of the garage intro.
 pub fn refusal(c: SaveContext) -> Option<Refusal> {
     if !c.profile_selected {
         Some(Refusal::NoProfile)
@@ -418,5 +441,33 @@ mod tests {
         assert_eq!(explored_text(0.000005), "0.000005");
         assert_eq!(info_experience(1, 0), 1);
         assert_eq!(play_time_field(155_437_234), "155437234");
+    }
+
+    /// firstjob-complete E R46 and E R41: Continue asks for the plain autosave and nothing else; the writer refuses it in a cutscene.
+    #[test]
+    fn continue_requests_the_plain_autosave_unless_refused() {
+        let ok = SaveContext { profile_selected: true, economy_exists: true, ..Default::default() };
+        let s = continue_save(ok).unwrap();
+        assert_eq!(s, SlotType::Autosave);
+        assert_eq!(s.base(), Some("autosave"));
+        assert_eq!(continue_save(SaveContext { cutscene_playing: true, ..ok }), Err(Refusal::Cutscene));
+        assert_eq!(continue_save(SaveContext { bus_stop_transition: true, ..ok }), Err(Refusal::BusStopTransition));
+        assert_eq!(continue_save(SaveContext { economy_exists: false, ..ok }), Err(Refusal::NoEconomy));
+        assert_eq!(continue_save(SaveContext { profile_selected: false, ..ok }), Err(Refusal::NoProfile));
+    }
+
+    /// firstjob-complete E R40: slot folder names by kind 0 to 4.
+    #[test]
+    fn slot_folders_by_kind() {
+        let names: Vec<_> = [SlotType::Autosave, SlotType::Quit, SlotType::AutosaveJob, SlotType::AutosaveDrive, SlotType::MultiplayerBackup].iter().map(|t| t.base().unwrap()).collect();
+        assert_eq!(names, ["autosave", "autosave", "autosave_job", "autosave_drive", "multiplayer_backup"]);
+        assert_eq!(SlotType::AutosaveDrive.folder(2, 0), "autosave_drive_2");
+    }
+
+    /// firstjob-complete C 5.1: the first career writes `autosave` three times (load, HQ Confirm, Truck Preference Yes), then `autosave_job`.
+    #[test]
+    fn first_career_save_order() {
+        let slots: Vec<_> = FIRST_CAREER_SAVES.iter().map(|t| t.slot_type().base().unwrap()).collect();
+        assert_eq!(slots, ["autosave", "autosave", "autosave", "autosave_job"]);
     }
 }

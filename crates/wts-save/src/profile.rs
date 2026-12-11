@@ -207,6 +207,7 @@ impl Profile {
     /// experience, distance, `customization` (the largest game time any save had), `cached_stats`, and
     /// `user_data` slots 5 to 12 and 16. `save_time` is the info's `file_time`. Slots 4, 20 and the rest keep
     /// their values; no field is added.
+    /// firstjob-complete E 2.12 `[code]` (R39): saving the profile sets `save_time` to now, and `creation_time` too when it is -1.
     /// save-format-complete 2, S12: profile.sii mirrors; keys a stock profile lacks are not added (P1: other slots copied unchanged).
     fn refresh_profile(&self, m: &crate::game::ProfileMirror, now_unix: u64) -> Result<(), Error> {
         let path = self.dir.join("profile.sii");
@@ -393,6 +394,7 @@ impl Profile {
     /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
     /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
     /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
+    /// firstjob-complete C 5.2 `[measured]`: `info.sii` first, then `game.sii`, then `profile.sii`, each through `.atomic` and a rename.
     /// save-format-complete 6, S9, S11: file list of one save (game.sii, profile.sii, info.sii); info mirrors set from the game.
     pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
