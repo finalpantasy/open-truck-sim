@@ -55,15 +55,6 @@ pub(crate) struct Items {
     pub coll: crate::curve_coll::CurveColl,
 }
 
-/// Curve item flag: the item runs straight from node to node, whatever the nodes' directions.
-///
-/// Read from the map data (`curve_survey` example, ATS 2026-12-06): of the 35,284 curve items with
-/// this bit whose chord and Hermite arc differ by over 2%, the length stored in the item is the chord
-/// for 34,516 and the arc for none; of the 180,455 without it, the arc for 165,726 and the chord for 5.
-/// A fence laid as a chain of such items turns sharply at each node, and the end node of one item
-/// carries the direction of the next: bent as a Hermite curve it swings metres off its line (the
-/// Barstow rail yard gate, -96487, 11858).
-const STRAIGHT: u32 = 1 << 21;
 /// Sign item header flag "no collision" (spec world-content-2 22.4 item 6).
 #[cfg(test)]
 const SIGN_NO_COLLISION: u32 = 1 << 30;
@@ -649,8 +640,6 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         c: &'a wts_formats::map::items::CurveMulti,
         a: &'a Node,
         d: &'a Node,
-        /// Item flag bit 21: the item is a straight line between its nodes.
-        straight: bool,
         /// Item header flags (the collision gate, `curve_coll::solid`).
         flags: u32,
     }
@@ -673,7 +662,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         eprintln!("curve nodes {:?} mask {:#x} subs {}", m.node_uids, m.subcurve_mask, m.subcurves.len());
                     }
                     if area.holds_curve(node_position(a), node_position(d)) {
-                        curves.push(Crv { c: m, a, d, straight: item.header.flags & STRAIGHT != 0, flags: item.header.flags });
+                        curves.push(Crv { c: m, a, d, flags: item.header.flags });
                     }
                 }
                 wts_formats::map::items::Curve::Single(s) => single_curves.push(s),
@@ -927,9 +916,14 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         let before = neighbours.get(&c.a.backward_item_uid).copied();
         let after = neighbours.get(&c.d.forward_item_uid).copied();
         // Node roll (spec item-collision-and-curves 6): the cross-section follows the nodes' up vectors.
-        let curve = if c.straight { CurveRec::line(node_position(c.a), node_position(c.d)) } else { CurveRec::from_nodes(c.a, c.d) }.with_node_roll(c.a, c.d);
-        let len = if c.straight { dpos(c.a).distance(dpos(c.d)) } else { arc_length(c.a, c.d) };
-        if len < 0.5 {
+        // roads-complete R7.2 (O9 settled): the layout length is the stored item length, never recomputed; a straight-flag
+        // item takes the whole-unit node distance (item-collision-and-curves 13.5). R2.2/R7.6: the control offsets use
+        // tangent factor 1/3, or 1.0 with item flag bit 21 [code].
+        let pos = |n: &Node| [n.position[0].0, n.position[1].0, n.position[2].0];
+        let len_f32 = crate::item_curve::item_length(c.flags, c.c.length, pos(c.a), pos(c.d));
+        let len = f64::from(len_f32);
+        let curve = CurveRec::from_nodes_len(c.a, c.d, len_f32, crate::item_curve::tangent_factor(c.flags)).with_node_roll(c.a, c.d);
+        if !crate::item_curve::draws(len_f32) {
             continue;
         }
         let mut any = false;
@@ -940,7 +934,6 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         for (k, s) in slots.zip(&c.c.subcurves) {
             let token = s.model.to_string();
             let (joined_back, joined_fwd) = (joined(before, Some(c.c), k), joined(Some(c.c), after, k));
-            let stored = f64::from(c.c.length);
             let Some(def) = defs_by_token.get(&token) else {
                 if defs.curve_models.get(&token).is_some_and(|u| u.get("model_desc").is_none()) {
                     continue; // vegetation-only curve
@@ -954,7 +947,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             if debug {
                 eprintln!("CURVE {token} {} at {:.0} {:.0} len {:.1} look {} fixed {} scale {} flags {:#x} stretch {} first {} last {} centre {} start_off {:?} end_off {:?} h0 {} heights {:?} end {:.1} {:.1} {:.1}", def.model.path, dpos(c.a).x, dpos(c.a).z, len, s.look, s.fixed_step, s.scale, s.flags, s.stretch_coef, s.first_part, s.last_part, s.center_part_variation, s.start_offset, s.end_offset, s.initial_height_offset, s.height_offsets, dpos(c.d).x, dpos(c.d).y, dpos(c.d).z);
             }
-            bend_curve(c.a, c.d, curve, len, def, s.look.0, s, if stored > 0.5 { stored } else { len }, Ends { joined_back, joined_fwd, wants: &mut out.wants, coll: coll.as_mut().filter(|_| first) }, memo, &mut cells);
+            bend_curve(c.a, c.d, curve, len, def, s.look.0, s, len, Ends { joined_back, joined_fwd, wants: &mut out.wants, coll: coll.as_mut().filter(|_| first) }, memo, &mut cells);
             first = false;
             any = true;
         }
