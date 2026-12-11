@@ -159,7 +159,6 @@ pub struct Dynamics {
 }
 
 impl Dynamics {
-    pub const HELP: &'static str = "--weather-dynamics on|off   run the weather timers, wetness and wind state (default on)\n";
 
     /// W5: start in the forced state with a fresh period and the R1 wetness.
     pub fn forced(mode: WeatherMode) -> Self {
