@@ -83,6 +83,9 @@ use truck_shape::{TruckDraw, WheelDraw, truck_shape};
 #[path = "autopilot.rs"]
 mod autopilot; // the lane-following autopilot (autopilot.rs)
 use autopilot::{Autopilot, SIGHT};
+#[path = "sim_thread.rs"]
+mod sim_thread; // the simulation thread and its shared box (sim_thread.rs)
+use sim_thread::{Sim, SimBox, sim_settled, sim_thread, standing};
 #[path = "mirrors.rs"]
 mod mirrors; // mirrors hook (mirrors.rs, docs/mirrors.md): the truck's mirrors show the world behind
 #[path = "truck_paint.rs"]
@@ -206,151 +209,6 @@ The truck starts in Drive with an automatic gearbox. The window title shows spee
            company's trailer place with the cargo loaded, shows the route, ends when the trailer is parked in
            the destination's unloading place and uncoupled (T). With --script it drives itself. docs/jobs.md
 ";
-
-// ---- the simulation thread ------------------------------------------------
-
-struct SimBox {
-    // Frame thread to simulation.
-    steps: u32,
-    controls: Controls,
-    view: Option<CollisionView>,
-    /// A new start: position and heading (x, z).
-    reset: Option<([f64; 3], [f64; 2])>,
-    quit: bool,
-    // Simulation to frame thread.
-    prev: TruckState,
-    cur: TruckState,
-    /// Steps run since the last start.
-    done: u64,
-    ticks: u64,
-    tick_us_sum: u64,
-    tick_us_max: u64,
-    // Trailer hook: a couple / uncouple request in; the two latest trailer states and whether it is coupled out.
-    hitch: bool,
-    /// Job menu hook 4 of 9: another trailer, to stand uncoupled where it was saved to.
-    new_hitch: Option<trailer_model::Hitch>,
-    tprev: TrailerState,
-    tcur: TrailerState,
-    coupled: bool,
-    resume: wts_drive::ResumeState,
-}
-
-struct Sim {
-    state: Mutex<SimBox>,
-    wake: Condvar,
-}
-
-fn standing(position: [f64; 3], heading: [f64; 2]) -> TruckState {
-    let yaw = (-heading[0] as f32).atan2(-heading[1] as f32);
-    TruckState { position, orientation: Quat::from_rotation_y(yaw).to_array(), ..TruckState::default() }
-}
-
-fn sim_thread(sim: &Sim, mut spec: TruckSpec, mode: SteeringMode, mut hitch: Option<trailer_model::Hitch>, mut resume_init: Option<wts_drive::ResumeState>) {
-    wts_trace::thread_name("play sim");
-    let mut truck: Option<Truck> = None;
-    loop {
-        let (n, controls, view, toggle) = {
-            let mut b = sim.state.lock().unwrap();
-            loop {
-                if b.quit {
-                    return;
-                }
-                if let Some((position, heading)) = b.reset.take() {
-                    if let Some(s) = job_menu::company_truck::take_sim_spec() { spec = s; } // company truck hook (company_truck.rs): a desktop take drives the offer's truck
-                    b.prev = standing(position, heading);
-                    b.cur = b.prev;
-                    b.done = 0;
-                    b.steps = 0;
-                    drop(b);
-                    // Built outside the lock: the frame thread never waits for it.
-                    let mut t = Truck::new(spec.clone(), Tuning::default(), position, heading);
-                    t.set_steering_mode(mode);
-                    let restored = resume_init.take().inspect(|r| { t.restore(r); if r.stalled { t.set_engine(false) } }).is_some(); // save hook: saved with the engine off, it stays off until E
-                    let trailer = hitch.as_mut().map(|h| h.start(&mut t));
-                    let rs = t.resume_state();
-                    truck = Some(t);
-                    b = sim.state.lock().unwrap();
-                    if restored {
-                        let q = Quat::from_array(rs.orientation);
-                        let spd = Vec3::from(rs.velocity).dot(q * Vec3::NEG_Z);
-                        (b.cur.orientation, b.cur.velocity, b.cur.angular_velocity, b.cur.gear, b.cur.rpm, b.cur.speed) =
-                            (rs.orientation, rs.velocity, rs.angular_velocity, rs.gear, rs.rpm, spd);
-                        b.prev = b.cur;
-                    }
-                    b.resume = rs;
-                    if let Some((s, coupled)) = trailer {
-                        (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
-                    }
-                    continue;
-                }
-                if let Some(mut h) = b.new_hitch.take() {
-                    if let Some(t) = truck.as_mut() {
-                        t.detach_trailer();
-                        let (s, coupled) = h.start(t);
-                        (b.tprev, b.tcur, b.coupled) = (s, s, coupled);
-                    }
-                    hitch = Some(h);
-                }
-                if b.steps > 0 && truck.is_some() {
-                    if let Some(view) = b.view.clone() {
-                        let out = (b.steps, b.controls, view, std::mem::take(&mut b.hitch));
-                        b.steps = 0;
-                        b.controls.gear_up = false;
-                        b.controls.gear_down = false;
-                        break out;
-                    }
-                }
-                b = sim.wake.wait(b).unwrap();
-            }
-        };
-        let Some(truck) = truck.as_mut() else { continue };
-        for i in 0..n {
-            let _alloc_guard = crate::perf_guard::Guard::new("simulation tick");
-            let mut c = controls;
-            if i > 0 {
-                (c.gear_up, c.gear_down) = (false, false);
-            }
-            if let Some(h) = hitch.as_mut() {
-                h.hold(&mut c); // trailer hook: the truck stands after an uncouple
-            }
-            let t = Instant::now();
-            crate::brakes::apply(truck); // engine brake and retarder keys (brakes.rs)
-            lift_axle::apply(truck); // trailer lift axles (lift_axle.rs)
-            let state = collide_view::tick(truck, c, &view); // collision hook
-            rules_hook::sim_tick(truck); // rules hook
-            let us = t.elapsed().as_micros() as u64;
-            let rs = truck.resume_state();
-            let trailer = hitch.as_mut().map(|h| h.tick(truck, &state, toggle && i == 0));
-            let mut b = sim.state.lock().unwrap();
-            if b.reset.is_some() {
-                break;
-            }
-            b.prev = b.cur;
-            b.cur = state;
-            b.resume = rs;
-            if let Some((s, coupled)) = trailer {
-                (b.tprev, b.tcur, b.coupled) = (b.tcur, s, coupled);
-            }
-            b.done += 1;
-            b.ticks += 1;
-            b.tick_us_sum += us;
-            b.tick_us_max = b.tick_us_max.max(us);
-        }
-    }
-}
-
-/// For `--fixed-step`: returns once the simulation has run every step issued so far, so the next frame's controls
-/// come from the same state in every run.
-fn sim_settled(sim: &Sim, issued: u64) {
-    loop {
-        let b = sim.state.lock().unwrap();
-        if b.done >= issued || b.reset.is_some() || b.quit {
-            return;
-        }
-        drop(b);
-        std::thread::yield_now();
-    }
-}
 
 // ---- collision from the streamed sectors -----------------------------------
 
