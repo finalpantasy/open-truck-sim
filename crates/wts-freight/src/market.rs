@@ -293,21 +293,11 @@ pub fn clamp_expiry(exp: u32, now: u32, earliest: i64) -> u32 {
 }
 
 impl World<'_> {
-    /// 3.4: the skill gates of the cargo draw.
+    /// economy-complete.md A20, A21: the skill gates of the cargo draw.
     pub fn skill_ok(&self, c: &CargoIn) -> bool {
-        if c.valuable && self.skills.valuable < 1 {
-            return false;
-        }
-        if c.fragility > 0.7 && self.skills.fragile < 1 {
-            return false;
-        }
-        if c.adr_class != 0 {
-            let bit = self.rules.adr_rank_classes.iter().position(|&k| k == c.adr_class);
-            if bit.is_none_or(|b| self.skills.adr & (1 << b) == 0) {
-                return false;
-            }
-        }
-        true
+        let cargo = wts_economy::gates::CargoTraits { valuable: c.valuable, fragility: c.fragility, adr_class: c.adr_class };
+        let ranks = wts_economy::gates::Ranks { heavy: u32::from(self.skills.valuable), fragile: u32::from(self.skills.fragile), adr_bits: u32::from(self.skills.adr) };
+        wts_economy::gates::cargo_allowed(&cargo, &ranks, &self.rules.adr_rank_classes, self.rules.adr_rank_classes.len() as u32)
     }
 
     fn skill_cap(&self) -> Option<f32> {
@@ -878,6 +868,7 @@ mod tests {
         assert!(far.slots.iter().flatten().filter_map(|s| s.offer.as_ref()).any(|o| o.km > 403));
     }
 
+    /// Rules: economy-complete.md A20, A21.
     #[test]
     fn skill_gates() {
         let mut cargoes: Vec<CargoIn> = (0..4).map(|i| cargo(&format!("k{i}"))).collect();
