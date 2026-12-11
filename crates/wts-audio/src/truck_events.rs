@@ -28,6 +28,12 @@ const KMH: f32 = 3.6;
 /// few km/h", not measured).
 pub const ROLLING_KMH: f32 = 0.5;
 
+/// audio-mixer MX-15 [code]: the aero events run at `aero_speed` (km/h) >= 3.0 with `s_noise_aero` nonzero. Both noise cvars are at their
+/// registration default 1 (the cvars are not read here yet), so the gate is the speed.
+pub fn wind_runs(kmh: f32, interior_view: bool) -> bool {
+    crate::mixer_bus::aero_runs(kmh, 1, 1, interior_view)
+}
+
 /// Selectable layers for offline measurement (`level_compare`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventLayer {
@@ -404,7 +410,8 @@ impl TruckSound for EventTruck {
             ev.set_parameter("aero_speed", kmh);
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
-            let active = f32::from(u8::from(wi_on && kmh > ROLLING_KMH));
+            // audio-mixer MX-15 [code]: the aero events run at aero_speed >= 3.0 with s_noise_aero nonzero (registration default 1; the cvar is not read here yet).
+            let active = f32::from(u8::from(wi_on && wind_runs(kmh, s.in_cab)));
             let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }
@@ -520,6 +527,11 @@ fn load_steps(carry: &mut f32, dt: f32) -> usize {
 mod tests {
     use super::*;
     use crate::fev::{Bus, BusKind, Guid, Routing};
+
+    #[test]
+    fn mx15_wind_runs_from_3_kmh() {
+        assert!(!wind_runs(2.9, true) && wind_runs(3.0, false));
+    }
 
     // sound-complete SC-23
 // sound-complete 9, SC-23: play 1 on start, 0 on stop (measured trace of the FMOD parameter writes).
