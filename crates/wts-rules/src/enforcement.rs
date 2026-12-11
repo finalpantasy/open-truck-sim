@@ -23,6 +23,7 @@ pub fn speed_under(n_kmh: f32, speed_mps: f32) -> bool {
 
 /// The numeric forms of a `speed` check, in km/h: one number matches exactly (to 0.01), two an interval
 /// that includes both ends with the same slack.
+/// tolls-enforcement-complete.md O10 trigger speed camera (3).
 pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
     let v = trigger_speed_kmh(speed_mps);
     match values {
@@ -35,6 +36,7 @@ pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
 /// A `pole_sc` hookup camera (spec 1.2): fires from 1.1 x the lane limit `limit_mps` for the vehicle's
 /// class, up to `max_speed_mps` if the camera has one, when the heading matches. Returns the overspeed
 /// `| |v| - L |` the offence report carries; `limit_mps <= 0` means no limit was found, so never.
+/// tolls-enforcement-complete.md O19 hookup speed cameras (3).
 pub fn pole_camera(limit_mps: f32, truck_limit_mps: f32, speed_mps: f32, max_speed_mps: Option<f32>, heading_matches: bool) -> Option<f32> {
     let v = speed_mps.abs();
     if limit_mps <= 0.0 || !heading_matches || v < 1.1 * limit_mps || max_speed_mps.is_some_and(|m| v > m) {
@@ -51,6 +53,7 @@ pub fn in_trigger_circle(was_inside: bool, distance_m: f32, trigger_distance_m: 
 /// One police car's view of the player (spec 2.2): within 55 m (leaves above 57 m), under 5 m apart in
 /// height, closing slower than 140 km/h, and inside the car's forward cone of +/- fov/2 (fov 60).
 /// `forward_dot` is the player's offset from the car, normalized, dotted with the car's forward vector.
+/// tolls-enforcement-complete.md O20 police cars: the list a police car joins and leaves.
 pub fn police_near(was_near: bool, distance_m: f32, height_diff_m: f32, rel_speed_mps: f32, forward_dot: f32) -> bool {
     let range = if was_near { 57.0 } else { 55.0 };
     (if was_near { distance_m <= range } else { distance_m < range })
@@ -124,12 +127,14 @@ pub fn speeding_threshold(limit_mps: f32) -> f32 {
 
 /// Offence 6 (enforcement.md 3.1, 9.30.8 speedlim-4): reported only when L > 0 and the signed forward speed is at
 /// least T. Returns the overspeed argument `v - L` (not `v - T`).
+/// tolls-enforcement-complete.md O9 speeding (6) and the truck limit.
 pub fn speeding_report(limit_mps: f32, speed_mps: f32) -> Option<f32> {
     (limit_mps > 0.0 && speed_mps >= speeding_threshold(limit_mps)).then(|| speed_mps - limit_mps)
 }
 
 /// Offence 2 (enforcement.md 9.30.8 speedlim-5): lane flag bit 21 and signed forward speed >= 20 km/h. L plays no part.
 /// Not covered by the oracle: with lane-count nibble 0x10 the game first scans the lane list for two element kinds and may skip the report.
+/// tolls-enforcement-complete.md O12 wrong way (2).
 pub fn wrong_way_report(lane_flags: u32, speed_mps: f32) -> bool {
     lane_flags & LANE_FLAG_WRONG_WAY != 0 && speed_mps >= 5.555_556
 }
@@ -159,6 +164,7 @@ impl RedLights {
     /// [`Self::frame`] with the stop line `line_offset` metres past each gate's `d`. The spec's plain pass
     /// (enforcement.md 9.30.8, speedlim-6) is offset 0: entry `d` against `1.0 - lz` as given. The 1.4 m of
     /// `frame` is the measured fire point (open question 9.26 Q1).
+    /// tolls-enforcement-complete.md O8 red light (5).
     pub fn frame_at(&mut self, gates: &[Gate], speed_mps: f32, lz: f32, line_offset: f32) -> bool {
         let line = |g: &Gate| g.d + line_offset;
         self.pending.retain_mut(|(light, d)| match gates.iter().find(|g| g.light == *light) {
@@ -223,6 +229,7 @@ impl AgriCheck {
     }
 
     /// An inspection trigger: offence 9 when the booth was not used.
+    /// tolls-enforcement-complete.md O16 agri inspection (9).
     pub fn inspect(&self) -> Option<OffenceKind> {
         (self.count == 0).then_some(OffenceKind::SkippedInspection)
     }
@@ -300,6 +307,7 @@ pub fn damage_values(truck: &VehicleDamage, trailers: &[VehicleDamage]) -> (f32,
 impl WeighStation {
     /// `weigh_req` on the approach: `roll` is uniform in 0..1, `weigh_chance` the trigger's 0.6. Returns whether
     /// the player must stop to weigh. `qualifies` is the vehicle test: a trailer is coupled, so a bobtail is never asked (enforcement.md 9.12).
+    /// tolls-enforcement-complete.md O14 weigh stations (7).
     pub fn approach(&mut self, roll: f32, weigh_chance: f32, qualifies: bool) -> bool {
         self.at_station = true;
         self.required = qualifies && roll < weigh_chance;
@@ -307,6 +315,8 @@ impl WeighStation {
     }
 
     /// The scale's result step. `trailer_result`: 0 legal, 1 illegal, 2 illegal in California's rule.
+    /// rules-complete.md FINE-30 weigh scale result step and FINE-31 its second copy (same texts, thresholds, ids).
+    /// tolls-enforcement-complete.md O17 damaged vehicle (12) at the scale.
     pub fn scale(&mut self, trailer_result: u8, truck: &VehicleDamage, trailers: &[VehicleDamage], t: &DamageThresholds) -> WeighResult {
         self.required = false;
         match trailer_result {
@@ -476,6 +486,7 @@ mod tests {
     #[test]
     // tolls-enforcement-complete O14, O15, O17
     fn weigh_station_flow() {
+        // rules-complete.md FINE-30 weigh scale result step, FINE-31 same step, second copy
         let (t, mut s) = (DamageThresholds::default(), WeighStation::default());
         assert!(s.approach(0.59, 0.6, true));
         assert!(!s.approach(0.61, 0.6, true));

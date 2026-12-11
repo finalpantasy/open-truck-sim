@@ -51,6 +51,8 @@ pub mod profile_rules;
 pub mod menu_load;
 pub mod menu_options;
 pub mod settings_store;
+pub mod options_gfx; // options-complete graphics value maps, presets, apply order
+pub mod options_values; // options-complete gameplay, audio, online, controller conversions
 pub mod status;
 
 use std::collections::HashMap;
