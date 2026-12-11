@@ -13428,6 +13428,7 @@ dependencies = [
  "wts-input",
  "wts-jobs",
  "wts-nav",
+ "wts-oracle",
  "wts-render",
  "wts-rules",
  "wts-save",
@@ -13635,6 +13636,7 @@ dependencies = [
  "wts-economy",
  "wts-formats",
  "wts-freight",
+ "wts-nav",
  "wts-rules",
  "wts-traffic",
 ]
