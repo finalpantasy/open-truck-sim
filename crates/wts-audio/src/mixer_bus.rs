@@ -14,6 +14,7 @@ pub const BIT_SCENE: u32 = 0x10;
 pub const BIT_WINDOW: u32 = 0x20;
 pub const BIT_FOCUS: u32 = 0x100;
 /// Fade times in seconds (MX-4).
+// sound-complete SC-15: the category buses fade at 0.5 s on a user mute or world entry.
 pub const FADE_USER: f32 = 0.5;
 pub const FADE_SCENE: f32 = 1.0;
 pub const FADE_FOCUS: f32 = 1.5;
