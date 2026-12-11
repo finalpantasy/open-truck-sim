@@ -33,7 +33,7 @@ pub enum SlotType {
 
 impl SlotType {
     /// Folder base name; `None` for manual saves (numbered).
-    /// firstjob-complete E R40 `[code]`: kinds 0 and 1 write `autosave`, 2 `autosave_job`, 3 `autosave_drive` (rotating, `_1`, `_2`
+    /// firstjob-complete E R40 `[code]` (row E-69, save slot names): kinds 0 and 1 write `autosave`, 2 `autosave_job`, 3 `autosave_drive` (rotating, `_1`, `_2`
     /// variants), 4 `multiplayer_backup`; this is the E 2.13 game-save writer's slot table.
     pub fn base(self) -> Option<&'static str> {
         match self {
@@ -135,12 +135,13 @@ impl Trigger {
     }
 }
 
+/// firstjob-complete D 5 (first job saves: the take writes `autosave_job` before the job exists; no second one at the pickup) and E 5.
 /// A trigger's write in the order a first career meets them (firstjob-complete C 5.1 `[measured]`, rows 6, 8, 9, 10; the timeline of the
 /// whole segment is firstjob-complete C 5): the load-time autosave of a new career, the HQ Confirm autosave, the Truck Preference Yes
 /// autosave, then the take's `autosave_job`, which is requested before the job exists.
 pub const FIRST_CAREER_SAVES: [Trigger; 4] = [Trigger::NewCareer, Trigger::NewCareer, Trigger::NewCareer, Trigger::TakeJob];
 
-/// The request Continue makes on the results screen (firstjob-complete E R46 `[code]`): one kind-0 save (`autosave`), the last
+/// The request Continue makes on the results screen (firstjob-complete E R46 `[code]`, row E-64): one kind-0 save (`autosave`), the last
 /// step of whichever exit Continue takes, on every delivery; `autosave_job` and `autosave_drive` are not written. Refused by
 /// [`refusal`] (E R41): then no file and the error says why.
 pub fn continue_save(c: SaveContext) -> Result<SlotType, Refusal> {
@@ -171,7 +172,7 @@ pub struct SaveContext {
     pub bus_stop_transition: bool,
 }
 
-/// firstjob-complete E R41 `[code]`: a save request is refused (nothing written, log line "Game save refused (cinematic cutscene is
+/// firstjob-complete E R41 `[code]` (row E-68, the game-save writer): a save request is refused (nothing written, log line "Game save refused (cinematic cutscene is
 /// playing)") with no profile, no economy, a cinematic cutscene playing, or a bus-stop transition running; so no save holds the middle
 /// of the garage intro.
 pub fn refusal(c: SaveContext) -> Option<Refusal> {
