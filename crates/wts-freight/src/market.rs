@@ -1093,7 +1093,7 @@ mod tests {
         let mut m = Market::new(&w, 5, 600);
         m.start(&w);
         let (c, s) = first_job(&w, &m, "hq").unwrap();
-        // D R10: the "no trailer" mark takes it out of the pool.
+        // firstjob-complete D-20 D-21 D 2.2 D 2.3 D R10: the "no trailer" mark takes it out of the pool.
         m.slots[c][s].offer.as_mut().unwrap().no_trailer = true;
         assert_ne!(first_job(&w, &m, "hq"), Some((c, s)));
         m.slots[c][s].offer.as_mut().unwrap().no_trailer = false;

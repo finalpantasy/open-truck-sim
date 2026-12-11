@@ -281,6 +281,7 @@ mod tests {
     // gps-complete 8.2.
     #[test]
     fn s8_2_arm_a_at_the_start_is_the_sum_of_entries() {
+        // gps-complete 16.8 (arm A: suffix(current) + tc x d, no own entry values)
         // 8.4 row 1: truck on the start node, 333,627.0 m / 15,837.7 s.
         let p = shown(&barstow(), Arm::A { next: 0, d: 0.0 }, false);
         assert!((p[0] - 333_627.3).abs() < 0.5 && (p[1] - 15_837.7).abs() < 0.05, "{p:?}");
@@ -322,6 +323,7 @@ mod tests {
     // gps-complete 8.2.
     #[test]
     fn s8_2_arm_a_rises_by_tc_per_metre_driving_away() {
+        // gps-complete 16.8, 13 (G1: arm A when driving away)
         // gps-complete 8.4: distance rises about 20 x the distance driven away from the first entry, time by that / 17.2.
         let v = barstow();
         let (a, b) = (shown(&v, Arm::A { next: 0, d: 0.0 }, false), shown(&v, Arm::A { next: 0, d: 10.0 }, false));
@@ -331,6 +333,7 @@ mod tests {
     // gps-complete 8.2.
     #[test]
     fn s8_2_arm_b_interpolates_both_with_one_fraction() {
+        // gps-complete 13 (G1: arm B along edge 1), 16.9
         // gps-complete 8.4: along edge 1 (D 3,383.44, time 152.90) distance fell 185.75 and time 8.40 at f = 0.0549 travelled.
         let v = barstow();
         let start = shown(&v, Arm::B { prev: 0, f: 1.0 }, false);
@@ -379,6 +382,7 @@ mod tests {
     // gps-complete 8.3.
     #[test]
     fn s8_3_strip_rounding() {
+        // gps-complete 0, 8, 16.2, 16.6 (strip: km half-up then unit scale; corrections table row hud-driving 2.4)
         // gps-complete 8.4: 333,627 m -> 334 km -> 207.54 -> 207 mi; 15,837.7 s -> 264 min.
         assert_eq!(strip_distance(333_627.0, true), 207);
         assert_eq!(strip_distance(333_627.0, false), 334);
@@ -409,6 +413,7 @@ mod tests {
     // gps-complete 8.5.
     #[test]
     fn s8_5_telemetry_clamps_at_zero() {
+        // gps-complete 13 (G2 telemetry), 16.2
         assert_eq!(telemetry([333_627.0, 15_837.7]), [333_627.0, 15_837.7]);
         assert_eq!(telemetry([-1.0, -1.0]), [0.0, 0.0]);
     }

@@ -162,6 +162,7 @@ mod tests {
     // truck-physics-complete N6, 3.6
     #[test]
     fn n1_target_and_update() {
+        // truck-physics-complete N1, TP14
         assert_eq!(antislip_target(true, false, false, 100.0, 1000.0), 1.0);
         assert_eq!(antislip_target(true, true, true, 100.0, 1000.0), 1.0);
         assert_eq!(antislip_target(false, false, true, 100.0, 1000.0), 1.0);
@@ -174,6 +175,7 @@ mod tests {
 
     #[test]
     fn n2_auto_lock_timer_and_release() {
+        // truck-physics-complete N2, 4.5, TP8
         let mut a = AutoDiffLock::default();
         let mut locked = false;
         for _ in 0..60 {
@@ -195,6 +197,7 @@ mod tests {
 
     #[test]
     fn n6_1_spin_test() {
+        // truck-physics-complete 4.5
         assert!(diff_lock_spin(0.2, 5.0, 2.5));
         assert!(!diff_lock_spin(0.2, 5.0, 3.0));
         assert!(!diff_lock_spin(0.5, 9.0, 1.0));
@@ -202,6 +205,7 @@ mod tests {
 
     #[test]
     fn n3_sources() {
+        // truck-physics-complete N3, 4.9.2, TP6, TP10
         assert_eq!(engine_brake_sources([1.0 / 3.0, 2.0 / 3.0], true, 0.0, false, 0.0, 3, 0.0), 2.0 / 3.0);
         assert_eq!(engine_brake_sources([1.0, 1.0], true, 0.2, false, 0.0, 3, 0.0), 0.0);
         assert_eq!(engine_brake_sources([1.0, 1.0], false, 0.0, false, 0.0, 3, 0.0), 0.0);
@@ -212,6 +216,7 @@ mod tests {
 
     #[test]
     fn n6_2_levels_and_tables() {
+        // truck-physics-complete TP6, N3
         let l = [1, 2, 3].map(|n| engine_brake_position_level(n, 3));
         assert_eq!(l, [1.0 / 3.0, 2.0 / 3.0, 1.0]);
         assert_eq!(engine_brake_position_level(9, 3), 1.0);
@@ -227,6 +232,7 @@ mod tests {
 
     #[test]
     fn n6_3_engine_temperature() {
+        // truck-physics-complete 3.4, N4, TP3
         // running, no damage, 0 throttle: target 90; one half-life of 360 s halves the gap
         let x = engine_temp_step(20.0, true, 0.0, 0.0, 800.0, 20.0, 360.0);
         assert!((x - 55.0).abs() < 1e-3, "{x}");
@@ -242,6 +248,7 @@ mod tests {
 
     #[test]
     fn n6_4_and_n6_6() {
+        // truck-physics-complete 3.6, TP5
         assert!((wear_term(0.4, 0.3) - 0.7).abs() < 1e-6);
         assert_eq!(wear_term(0.8, 0.9), 1.0);
         assert_eq!(driveshaft_torque_scale(0.0, 1234.0), 0.0);

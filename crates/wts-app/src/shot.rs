@@ -38,6 +38,7 @@ fn parse(args: &mut Vec<String>) -> Result<ShotArgs> {
             pitch: look[1],
             fov_y: take(args, "--fov").and_then(|f| f.parse().ok()).unwrap_or(55.0),
             near: 0.1,
+            roll: 0.0,
         },
         opts: Options {
             width: w.parse()?,
