@@ -821,7 +821,7 @@ pub fn world_camera(at: [f64; 3], rot: [f32; 4], p: menu_garage_intro::Pose) -> 
     let d = (aim - eye).normalize_or(DVec3::NEG_Z);
     let yaw = d.x.atan2(-d.z).to_degrees();
     let pitch = (-d.y).clamp(-1.0, 1.0).asin().to_degrees();
-    wts_render::Camera { position: eye.to_array(), yaw, pitch, fov_y: p.fov, near: 0.2 }
+    wts_render::Camera { position: eye.to_array(), yaw, pitch, fov_y: p.fov, near: 0.2, roll: 0.0 }
 }
 
 /// A key while a flow screen is up (the caller then keeps it from the truck).
