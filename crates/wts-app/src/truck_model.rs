@@ -469,7 +469,10 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                     }
                     for l in &c.locators {
                         let (lp, lr) = frame(l);
-                        if l.name == "cam_cabin" {
+                        // cameras-complete ICAM-1, ICAM-2 (12-10 late correction of N1): a prefix match, so cam_cabin_a to _c count, and only in a part visible in the instance variant.
+                        let shown_variant = c.variants.iter().position(|&t| t == wts_formats::token(&part.variant)).unwrap_or(0);
+                        let visible_here = c.visible.get(shown_variant).and_then(|r| r.get(l.part)).copied().unwrap_or(true); // CAM-C2: the W900 day cab variant is unread, so no start height is chosen here
+                        if visible_here && super::interior_eye::matches(&l.name, "cam_cabin") {
                             cam_cabin.push((parts.iter().position(|q| std::ptr::eq(q, part)).unwrap_or(usize::MAX), pos + rot * lp)); // chase camera hook: N1, accessory order
                         }
                         let shown = c.variants.iter().position(|&t| t == wts_formats::token(&part.variant)).unwrap_or(0);
