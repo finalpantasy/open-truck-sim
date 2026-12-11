@@ -7,7 +7,7 @@
 pub const SNAP_HALF: f64 = 200.0;
 /// Box half-size after the marker case (17.1 step 4).
 pub const SNAP_HALF_MARKER: f64 = 50.0;
-/// Radius of the marker search (17.1 step 4, 15.4).
+/// Radius of the marker search (gps-complete 15.4, 17.1 step 4).
 pub const MARKER_RADIUS: f64 = 250.0;
 
 /// What the vehicle's map item and its surroundings say (17.1 steps 1-4).
@@ -52,7 +52,7 @@ pub fn fallback_position(truck: [f64; 3], flagged: &[[f64; 3]], both_sides: &[[f
     nearest(flagged, truck).or_else(|| nearest(both_sides, truck)).unwrap_or(truck)
 }
 
-/// The start states of a node (17.1 step 3c, 17.4, 3.2): state = node * 2 + direction. A map node (index below
+/// The start states of a node (gps-complete 3.2 fresh search, 17.1 step 3c, 17.4): state = node * 2 + direction. A map node (index below
 /// `map_nodes`) starts in both directions, in this push order; a prefab-internal node only in direction 0.
 pub fn start_states(node: u32, map_nodes: usize) -> ([u32; 2], usize) {
     if (node as usize) < map_nodes {

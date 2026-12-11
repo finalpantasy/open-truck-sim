@@ -243,7 +243,7 @@ impl Index {
     }
 }
 
-/// The company point P of 3.5 steps 1-2 in double, before the grid: the exit (f32-placed, [`GpsGraph::exits`])
+/// The company point P (gps-complete 3.3; 3.5 steps 1-2) in double, before the grid: the exit (f32-placed, [`GpsGraph::exits`])
 /// nearest the company item, else the nearest of `gates` (prefab map nodes with an item on both sides), else
 /// the item position. Ties go to the first in file order.
 pub fn company_point(g: &GpsGraph, item_pos: [f64; 3], prefab: u64, gates: &[[f64; 3]]) -> [f64; 3] {
