@@ -226,6 +226,7 @@ pub const ONE_SHOT_SLOTS: &[&str] = &[
     "stick_hazard_warning",
     "stick_wipers",
     "stick_retarder",
+    "retarder",
     "stick_lights",
     "stick_high_beam",
     "stick_light_horn",
