@@ -48,6 +48,7 @@ mod tests {
     use super::*;
 
     /// A 2.1 step 3.3: 1088 at the top, 1032 below it with a gap of 10, a hidden widget takes no room.
+    /// firstjob-complete A 2.1.
     #[test]
     fn side_widgets_stack_with_a_gap_of_ten() {
         let t = stack_tops(880.0, &[(WIDGET_H, true), (60.0, true), (40.0, true)]);
