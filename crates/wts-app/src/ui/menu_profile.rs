@@ -839,7 +839,14 @@ impl Wizard {
     /// Escape: HQ selection and Truck Preference ignore it; boxes close; the first page backs out.
     pub fn escape(&mut self) -> Event {
         match self.step {
-            Step::Hq | Step::Truck => Event::None,
+            Step::Hq => Event::None,
+            // R44 (firstjob-complete B): back closes the brand list when it is open, else it is not handled.
+            Step::Truck => {
+                if prefs::back_closes_list(self.brand_open) {
+                    self.brand_list(false);
+                }
+                Event::None
+            }
             Step::Settings => {
                 self.go(Step::Driver);
                 Event::None
@@ -953,6 +960,11 @@ pub mod prefs {
             }
         }
         out
+    }
+
+    /// R44: back closes the brand list when it is open (true), else it is not handled (false).
+    pub fn back_closes_list(brand_open: bool) -> bool {
+        brand_open
     }
 
     /// R44: previous and next, wrapping.
@@ -1069,6 +1081,12 @@ pub mod prefs {
         }
 
         /// firstjob-complete B62.
+        #[test]
+        fn back_closes_only_an_open_brand_list() {
+            assert!(back_closes_list(true));
+            assert!(!back_closes_list(false));
+        }
+
         #[test]
         fn step_wraps_worked_example_8() {
             assert_eq!(step(0, -1, 12), 11);
