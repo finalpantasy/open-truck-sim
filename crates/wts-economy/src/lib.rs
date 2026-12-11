@@ -98,3 +98,4 @@ mod tests {
         assert_eq!(e.level(&d), 1);
     }
 }
+// Gate timing probe (gate-speed3): no code.
