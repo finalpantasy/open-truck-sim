@@ -40,7 +40,7 @@ mod tests {
 
 // ---- look presets (IC-L7 correction 12-10, preset table [measured]) and auto-center (AC-1 to AC-3) ----
 
-use crate::cam_look::AutoCenter;
+use crate::cam_look::{clamp_default, reset_look, AutoCenter, Blend, Limits};
 use std::sync::Mutex;
 use winit::keyboard::KeyCode;
 
@@ -61,6 +61,16 @@ pub fn preset_target(i: usize) -> Option<(f64, f64)> {
     PRESET_YAW_DEG.get(i).map(|y| (-y, 0.0))
 }
 
+/// Look (yaw right, pitch up, degrees) a switch or teleport resets to: the blended range default, clamped (IC-R4). At the rest yaw
+/// no range matches, so the default is the unit's own (0, 0 from the rest pose); `lim` is `interior_cam::limits` (yaw right positive).
+pub fn reset_target(lim: (f64, f64, f64, f64)) -> (f64, f64) {
+    let mut b = Blend { up: lim.3, down: lim.2, default_pitch: 0.0, default_yaw: 0.0, shift: [0.0; 3] };
+    let l = Limits { left: -lim.0, right: -lim.1, up: lim.3, down: lim.2, h: 0.0, v: 0.0 };
+    clamp_default(&mut b, &l, false);
+    let (spec_yaw, pitch) = reset_look(&b);
+    (-spec_yaw, pitch)
+}
+
 struct State {
     on: bool,
     /// Added to the mouse look so that the sum is the wanted offset (yaw right, pitch up).
@@ -72,9 +82,11 @@ struct State {
     /// Scripted check presets (OTS_CAM_PRESETS = `seconds:index,...`), time, index.
     script: Vec<(f64, usize)>,
     clock: f64,
+    /// Previous frame was in the cab (a switch into it resets the look, R23).
+    was_in: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { on: false, base: (0.0, 0.0), pending: None, ac: AutoCenter { timer: 0.0 }, delay: AUTO_CENTER_DELAY, last: (0.0, 0.0), script: Vec::new(), clock: 0.0 });
+static STATE: Mutex<State> = Mutex::new(State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter { timer: 0.0 }, delay: AUTO_CENTER_DELAY, last: (0.0, 0.0), script: Vec::new(), clock: 0.0, was_in: false });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -119,13 +131,17 @@ pub fn look(interior: bool, cur: (f64, f64), lim: (f64, f64, f64, f64), stick: b
         s.script.remove(0);
         s.pending = Some(i);
     }
+    let entered = interior && !s.was_in;
+    s.was_in = interior;
     if !interior {
         s.base = (0.0, 0.0);
         return (0.0, 0.0);
     }
     let moved = cur != s.last;
     s.last = cur;
-    let wanted = if let Some(i) = s.pending.take() {
+    let wanted = if entered {
+        Some(reset_target(lim)) // cameras-mirrors-complete R23, K5: a switch into cam1 puts the look back at the range default
+    } else if let Some(i) = s.pending.take() {
         preset_target(i).map(|t| clamp_to(t, lim)) // IC-L7: clamped to the same view-edge ranges
     } else {
         let delay = s.delay;
@@ -158,13 +174,23 @@ mod look_tests {
     fn preset_sets_total_and_cab_exit_drops_it() {
         let _t = T.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = state();
-        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (0.0, 0.0), script: Vec::new(), clock: 0.0 };
+        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (0.0, 0.0), script: Vec::new(), clock: 0.0, was_in: true };
         drop(s);
         key(KeyCode::Numpad9, true);
         let b = look(true, (10.0, 5.0), LIM, false, false, 0.0, 0.016);
         assert_eq!((10.0 + b.0, 5.0 + b.1), (40.0, 0.0));
         assert_eq!(look(true, (10.0, 5.0), LIM, false, false, 0.0, 0.016), b); // stands until the next one
         assert_eq!(look(false, (0.0, 0.0), LIM, false, false, 0.0, 0.016), (0.0, 0.0));
+    }
+
+    #[test]
+    // R23, K5: entering the cab resets the look to the default whatever the mouse had done
+    fn entering_the_cab_resets_the_look() {
+        let _t = T.lock().unwrap_or_else(|e| e.into_inner());
+        *state() = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (0.0, 0.0), script: Vec::new(), clock: 0.0, was_in: false };
+        let b = look(true, (40.0, 10.0), LIM, false, false, 0.0, 0.016);
+        assert_eq!((40.0 + b.0, 10.0 + b.1), (0.0, 0.0));
+        assert_eq!(reset_target((-120.0, 120.0, 5.0, 30.0)), (0.0, 5.0)); // IC-R4: default pitch pulled inside the limits
     }
 
     #[test]
@@ -185,7 +211,7 @@ mod look_tests {
     fn auto_center() {
         let _t = T.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = state();
-        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (-30.0, 0.0), script: Vec::new(), clock: 0.0 };
+        *s = State { on: true, base: (0.0, 0.0), pending: None, ac: AutoCenter::default(), delay: 0.0, last: (-30.0, 0.0), script: Vec::new(), clock: 0.0, was_in: true };
         drop(s);
         assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 5.0), (0.0, 0.0));
         state().delay = 2.0;
