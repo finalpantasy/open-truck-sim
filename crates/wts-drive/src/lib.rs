@@ -32,6 +32,8 @@ pub mod phys_rules;
 pub mod steering;
 pub mod phys_partial;
 pub mod phys_n7;
+pub mod rest_anchor;
+pub mod road_bump;
 pub mod lift_axle_rules;
 pub mod truck_heat;
 mod trailer;
