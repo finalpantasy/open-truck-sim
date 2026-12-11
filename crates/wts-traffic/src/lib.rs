@@ -15,6 +15,7 @@ pub mod calm;
 pub mod character;
 pub mod density;
 pub mod follow;
+pub mod gather;
 pub mod lane_change;
 pub mod lane_rules;
 pub mod life;

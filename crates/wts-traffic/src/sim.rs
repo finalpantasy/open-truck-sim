@@ -341,6 +341,8 @@ pub struct Sim {
     rule_types: Vec<u16>,
     /// Rule mask per vehicle type (bit r for rule r), for the area-over-lane replacement.
     type_masks: Vec<u32>,
+    /// Per rule: the rule-string flags the gather needs (3.2, 3.4, 3.6.1).
+    rule_flags: Vec<crate::gather::RuleFlags>,
     rule_mix: Vec<Option<u16>>,
     /// Stock vehicle choice (mix.rs); without it the pool slot's model is the vehicle.
     mix: Option<Arc<crate::mix::Mix>>,
@@ -479,7 +481,7 @@ impl Sim {
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
-        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -497,6 +499,18 @@ impl Sim {
             self.area_masks.push(m);
         }
         self.candidates_at = [f64::NAN; 2];
+    }
+
+    /// The rules a lane spot keeps (traffic-complete 3.3 to 3.6.1): the areas found by the octagon query become records in
+    /// signal-set order (ours for the spatial index order, C-P1-6), then [`crate::gather::gather`].
+    fn gather_at(&self, p: [f64; 2], lane: u32) -> u32 {
+        let ranged = self.ranged_mask();
+        let hits: Vec<crate::gather::AreaHit> = self.signals.areas.iter().zip(&self.area_masks).filter(|(a, m)| m.0 != 0 && crate::gather::octagon_meets(p, a.bounds, crate::gather::AREA_QUERY) && (a.covers(p) || ranged & m.0 != 0)).map(|(a, m)| crate::gather::AreaHit { rules: m.0, inside: a.covers(p), bbox: [a.bounds[0] as f32, a.bounds[1] as f32, a.bounds[2] as f32, a.bounds[3] as f32] }).collect();
+        crate::gather::gather(lane, &self.type_masks, &self.rule_flags, &hits)
+    }
+
+    fn ranged_mask(&self) -> u32 {
+        self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
     }
 
     /// The area density rules and the urban flag at a ground point.
@@ -557,6 +571,7 @@ impl Sim {
         }).collect();
         self.type_masks = (0..names.len()).map(|t| self.rule_types.iter().enumerate().filter(|&(_, &v)| usize::from(v) == t).fold(0u32, |m, (r, _)| m | 1 << r)).collect();
         self.type_spawns = names;
+        self.rule_flags = density.rules.iter().map(|r| crate::gather::RuleFlags { exclusive: r.exclusive, ranged: r.ranged }).collect();
         self.rule_mix = density.rules.iter().map(|r| self.mix.as_ref().and_then(|m| m.type_index(&r.vtype))).collect();
         self.density = (!density.is_empty()).then_some(density);
         self.refresh_areas();
@@ -636,8 +651,9 @@ impl Sim {
                 if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < reach && self.candidates.len() < CANDIDATES {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
-                    let area = if self.density.is_some() { self.area_cover([x0 + f64::from(first[0]), z0 + f64::from(first[2])]).0 } else { 0 };
-                    self.cand_rules.push(crate::density::merge_rules(lane, area, &self.type_masks));
+                    // 3.3 to 3.6: lane rules, area records (query order), overlap pass and merge per vehicle type.
+                    let rules = if self.density.is_some() { self.gather_at([x0 + f64::from(first[0]), z0 + f64::from(first[2])], lane) } else { 0 };
+                    self.cand_rules.push(rules);
                 }
             }
         }
@@ -654,7 +670,7 @@ impl Sim {
             return;
         }
         for _ in 0..8 {
-            let alive = self.cars.iter().filter(|c| c.alive).count();
+            let alive = crate::life::global_count(self.cars.iter().filter(|c| c.alive).count());
             if alive >= self.target {
                 return;
             }
@@ -691,7 +707,7 @@ impl Sim {
                 let mut rng = || (xorshift(&mut rs) >> 8 & 0x7FFF) as u16;
                 if timer.tick(gate, || crate::timers::spawn_rate(f, m, 1.0, 1.0), &mut rng) {
                     let _ = timer.expire(&mut rng, |group, point, index| {
-                        let alive = self.cars.iter().filter(|c| c.alive).count();
+                        let alive = crate::life::global_count(self.cars.iter().filter(|c| c.alive).count());
                         if alive >= global {
                             return crate::timers::Attempt::Fail;
                         }
@@ -822,7 +838,7 @@ impl Sim {
             if let (Some((r, tags)), Some(mix)) = (rule, self.mix.clone()) {
                 let Some(t) = self.rule_mix[r] else { return Spawn::Fail };
                 let country = self.graph.edges[edge as usize].country;
-                let ctx = crate::mix::Ctx { country, country_name: mix.countries.get(&country).map_or("", |s| s.as_str()), city: None, minute: (self.hour * 60.0) as u16, area_tags: &[] };
+                let ctx = crate::mix::Ctx { country, country_name: mix.countries.get(&country).map_or("", |s| s.as_str()), city: None, minute: (self.hour * 60.0) as u16, area_tags: &[], ..Default::default() };
                 let (a, b, c) = (unit(self.random()), unit(self.random()), unit(self.random()));
                 let Some(p) = mix.pick(t, tags, &ctx, a, b, c) else { return Spawn::Fail };
                 pick = p.vehicle;
@@ -1428,13 +1444,13 @@ mod tests {
 
     #[test]
     fn density_rule_spawns_through_the_timer_and_its_points() {
-        // traffic-complete 5.1 to 5.3: one road side (one point, group 1) carries the rule; its timer ticks every 0.1 s
+        // traffic-complete 6.5 (the spawn check runs inside every attempt); traffic-complete 6 (the attempt); traffic-complete 5 (timers); traffic-complete 5.1 to 5.3: one road side (one point, group 1) carries the rule; its timer ticks every 0.1 s
         // and each expiry spawns at most one vehicle of the rule's type.
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
         let car = Kind::sized(2.3, 2.3, 1.0, false);
         let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; 16], 16, None);
-        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0] };
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
         let mut density = Density::default();
         density.rules.push(rule);
         density.by_lane.insert("lane.a".into(), vec![0]);
@@ -1446,6 +1462,52 @@ mod tests {
         }
         assert_eq!(sim.timers[0].group_points(1), 1);
         assert!(sim.type_spawns[0].1 > 0, "the rule never spawned");
+    }
+
+    /// One lane carrying rule 0 (`car`), one Traffic Area `city_area` carrying rule 1 (`car`) over `poly`; the candidate's
+    /// merged rule mask after one step.
+    fn gathered_mask(poly: Vec<[f64; 2]>, ranged: bool) -> u32 {
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
+        let mut signals = SignalSet::default();
+        signals.areas.push(crate::areas::Area::new("city_area".into(), poly, 0.0));
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(signals), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let rule = |name: &str, ranged: bool| crate::density::Rule { name: name.into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged };
+        let mut density = Density::default();
+        density.rules.push(rule("s_lane", false));
+        density.rules.push(rule("s_area", ranged));
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        density.by_area.insert("city_area".into(), (vec![1], false));
+        sim.set_density(density);
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        sim.step(1.0 / 30.0, &player, &mut out);
+        assert_eq!(sim.cand_rules.len(), 1);
+        sim.cand_rules[0]
+    }
+
+    #[test]
+    fn gather_is_wired_an_inside_area_rule_replaces_the_lane_rule_of_its_type() {
+        // traffic-complete 3.6 step 2 through the sim's candidate refresh: inside the area only the area rule stays.
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        assert_eq!(gathered_mask(around, false), 0b10);
+    }
+
+    #[test]
+    fn gather_is_wired_an_area_that_misses_the_spot_leaves_the_lane_rule() {
+        // 3.4: not inside and not `ranged: true`: no record, the lane rule stays.
+        let beside = vec![[600.0, 1900.0], [700.0, 1900.0], [700.0, 2100.0], [600.0, 2100.0]];
+        assert_eq!(gathered_mask(beside, false), 0b01);
+    }
+
+    #[test]
+    fn gather_is_wired_a_ranged_area_rule_beside_the_spot_is_added() {
+        // 3.4 and 3.6 step 2: a ranged-only record (area within 250.25 m, spot outside) adds its rule and keeps the lane rule.
+        let beside = vec![[600.0, 1900.0], [700.0, 1900.0], [700.0, 2100.0], [600.0, 2100.0]];
+        assert_eq!(gathered_mask(beside, true), 0b11);
+        // an area 300 m away is outside the octagon query
+        let far = vec![[800.0, 1900.0], [900.0, 1900.0], [900.0, 2100.0], [800.0, 2100.0]];
+        assert_eq!(gathered_mask(far, true), 0b01);
     }
     #[test]
     fn encroaching_curve_stops_before_corner_clip() {
