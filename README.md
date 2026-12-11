@@ -24,6 +24,7 @@ Every screenshot and map on this page is unedited output of the engine. Each cap
 
 ## News
 
+- [2026-12-11](docs/news/2026-12-11.md): the stock Linux build of ATS now runs its own startup on Windows through our recompiler, [recomp-forge](https://github.com/finalpantasy/recomp-forge), which is now public. No window yet. Also landed: traffic right of way, hill start, the vegetation fade and mirror poses.
 - [2026-12-10](docs/news/2026-12-10.md): the function oracle reached 2,652,108 rows with 0 failures; economy tables landed as tests; 25 oracle-checked branches are in the landing queue; a plan for an optional AI traffic upgrade.
 
 ## Both games, one world
@@ -138,7 +139,7 @@ About 187,400 lines of Rust in 34 crates, plus about 2,500 lines of GLSL.
 - **GPU-driven.** Vulkan through `ash`, GPU culling and indirect draws.
 - **Made for big maps.** 64-bit world positions with camera-relative rendering, sector streaming, and a cooked asset cache that re-converts only what changed after a game update.
 - **Open to mods.** One data bus is the planned source for exact telemetry, a local API, an MCP server and mods that can replace whole systems.
-- **A reimplementation.** No SCS code is copied or translated. Only the file parsers depend on the game.
+- **A reimplementation, with a recompiler beside it.** This repository holds no SCS code, and only the file parsers depend on the game. A separate tool, [recomp-forge](https://github.com/finalpantasy/recomp-forge), translates your own copy of the game's Linux program into code that runs on Windows. The translated code stays on your machine. The plan is to plug this engine's renderer, loaders and tools into the recompiled game one part at a time.
 
 ## Roadmap
 
