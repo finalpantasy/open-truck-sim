@@ -1433,10 +1433,15 @@ impl Truck {
         self.clutch_c = crate::controls::hshifter_clutch_input(a, range);
         self.clutch_u = crate::controls::hshifter_clutch_brake_input(a, self.tuning.clutch_brake);
         self.engine_brake_eff = if crate::controls::engine_brake_candidate(input.throttle, a, range, self.gear) { self.engine_brake_level } else { 0.0 };
-        // Hill latch is a stub (RUN DRV-06 pitch; reader-questions "12-10 DRV-06 pitch": which pitch angle and Euler order stock
-        // uses, and the unrun 0.5 trailer value). No pitch source is chosen, so the latch stays 0 and the brake passes through.
-        // The assist-off hold-brake values of 2.2 had no spec line and can never apply while the latch is off; they are not read.
-        let _ = (speed, fwd_y);
+        // Hill-brake latch (driving-controls-complete 2.2, DRV-06 [measured]: nose up is positive pitch, uphill stops only).
+        // Pitch is asin(forward.y) in degrees; the stock Euler order is still an open reader question ("12-10 DRV-06 pitch"),
+        // as is the unrun 0.5 trailer value ([code] only). The W/S exchange is not applied here (see above); the second brake
+        // value of the assist-off hold flag has no source, so the one brake input stands in for both.
+        let assist = self.tuning.hill_brake_assist;
+        let hold = crate::controls::standstill_hold(speed, assist, input.throttle, input.brake, input.brake);
+        let pitch_deg = fwd_y.clamp(-1.0, 1.0).asin().to_degrees();
+        self.hill_latch = crate::controls::hill_latch_step(self.hill_latch, assist, hold, input.brake, pitch_deg, DT);
+        input.brake = crate::controls::latched_service_level(input.brake, self.hill_latch, assist, self.trailer.is_some());
     }
 
     /// Hill-brake latch `H` (driving-controls-complete 2.2), for logs and tests.
@@ -2094,6 +2099,36 @@ mod tests {
         assert_eq!(truck.tick(Controls::default(), &view).ground_item, 0, "plain test ground has no item");
     }
 
+
+    fn slope_view(rise_per_m_toward_neg_z: f32) -> CollisionView {
+        // Ground height 0 at z = 4000 falling to ... rising toward -z: y = k * (4000 - z).
+        let k = rise_per_m_toward_neg_z;
+        let v = [[0.0, k * 4000.0, 0.0], [4000.0, k * 4000.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+        let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
+        CollisionView::of(&[col])
+    }
+
+    /// driving-controls-complete 2.2 / DRV-06 [measured]: the latch fires on a stop facing uphill only (6.4 % grade).
+    fn hill_latch_after_brake_press(heading: [f64; 2], y0: f64) -> (f32, f32) {
+        let view = slope_view(0.064);
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, y0, 2500.0], heading);
+        for _ in 0..240 {
+            truck.tick(Controls { brake: 1.0, parking_brake: true, ..Controls::default() }, &view);
+        }
+        truck.tick(Controls { brake: 0.7, ..Controls::default() }, &view);
+        let held = truck.hill_latch();
+        truck.tick(Controls::default(), &view);
+        (held, truck.hill_latch())
+    }
+
+    #[test]
+    fn drv06_truck_latches_facing_uphill_only() {
+        let (up, up_after) = hill_latch_after_brake_press([0.0, -1.0], 0.02 + 0.064 * 1500.0);
+        assert_eq!(up, 1.0, "uphill stop with brake 0.7 sets the latch");
+        assert!(up_after > 0.9 && up_after < 1.0, "decays 1 per s once the brake is off: {up_after}");
+        let (down, _) = hill_latch_after_brake_press([0.0, 1.0], 0.02 + 0.064 * 1500.0);
+        assert_eq!(down, 0.0, "downhill stop: no latch");
+    }
     pub(super) fn flat_view() -> CollisionView {
         let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
         let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
