@@ -1,4 +1,4 @@
-//! Career Selection (`/ui/profile_select.sii`, firstjob spec A 3): item 0 is the "+" tile, items 1..n the profiles
+//! Career Selection (`/ui/profile_select.sii`, firstjob-complete.md A 3): item 0 is the "+" tile, items 1..n the profiles
 //! (current first, then newest `save_time`), five items to a page, one row of 230 x 300 tiles centered on the portal.
 //! Group 100 (New Career) or 200 (Edit, Select, Delete) follows the selection; the selected card draws its `s` state.
 //! Arrows 380 / 390 step the page with wrap; previous / next keys move the selection. Delete asks first (A 3.6), then

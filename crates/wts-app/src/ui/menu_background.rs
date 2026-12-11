@@ -1,4 +1,4 @@
-//! The picture slideshow behind the menus before a career is loaded (firstjob spec A 2.5): stock draws no 3D scene
+//! The picture slideshow behind the menus before a career is loaded (firstjob-complete.md A 2.5): stock draws no 3D scene
 //! there, only the stills of `/material/ui/launcher/backgrounds`, each fading in, growing slowly and fading out.
 //! The pictures are read from the player's install.
 
