@@ -164,8 +164,8 @@ pub fn set_map_open(open: bool) {
     pending().map_open = open;
 }
 
-/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts; `None` when the model has no
-/// locator of exactly that name: stock then starts the sweep at the vehicle origin (chase-camera.md, answers 2026-12-08).
+/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts; `None` when no visible
+/// `cam_cabin*` locator is found: the start height is then a stub (RUN CAM-C2) and the camera is not pulled in.
 pub fn set_cab_point(at: Option<Vec3>) {
     pending().cab = at;
 }
@@ -182,7 +182,7 @@ pub struct Chase {
     fraction: f64,
     last: Option<DVec3>,
     /// The sweep's start in the truck's frame.
-    cab: Vec3,
+    cab: Option<Vec3>,
     /// Speed fov multiplier (N2): chases the speed target at 2.5 a second.
     fov_mult: f64,
     /// The 0.3 m sphere is swept (stock's query); `OTS_CAM_RAY=1` goes back to the ray stopped 0.3 m short.
@@ -199,7 +199,7 @@ pub struct Chase {
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(Vec3::ZERO), fov_mult: 1.0, swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab, fov_mult: 1.0, swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
     }
 }
 
@@ -358,10 +358,14 @@ impl Chase {
         self.fov_mult = fov_step(self.fov_mult, t.speed, t.dt);
         let fov = crate::cameras::vertical_fov(FILE_FOV * self.fov_mult as f32);
         // Pull-in along the line from the cab point to the camera (section 6.5).
-        let start = t.pos + (t.rot * self.cab).as_dvec3();
+        let start = t.pos + (t.rot * self.cab.unwrap_or(Vec3::ZERO)).as_dvec3();
         let to = DVec3::from(want) - start;
         let len = to.length();
-        let free = if len > 1e-6 {
+        // STUB RUN CAM-C2: with no visible `cam_cabin*` point the sweep start height is unread (cabin variant of the truck's own
+        // model, cameras-complete 3.9), so no height is chosen: no pull-in. Measured on a stock W900 day cab: full distance at rest.
+        let free = if self.cab.is_none() {
+            1.0
+        } else if len > 1e-6 {
             let dir = to / len;
             let reach = if self.swept { sweep_length(start, dir, len) } else { clear_length(start, dir, len).map(|d| d - RADIUS) };
             reach.map_or(1.0, |d| (d / len).clamp(LEAST, 1.0))
