@@ -54,6 +54,12 @@ impl Heap {
         self.sift_up(i, key, pos);
     }
 
+    /// After `key[s]` changed to a higher value (a marked path replaced by an unmarked one, route-advisor 10.3).
+    pub fn increase(&mut self, s: u32, key: &[f32], pos: &mut [u32]) {
+        let i = pos[s as usize] as usize;
+        self.sift_down(i, key, pos);
+    }
+
     /// After `key[s]` decreased.
     pub fn decrease(&mut self, s: u32, key: &[f32], pos: &mut [u32]) {
         self.sift_up(pos[s as usize] as usize, key, pos);
@@ -91,6 +97,8 @@ pub struct SearchScratch {
     parent: Vec<u32>,
     pos: Vec<u32>,
     state: Vec<u8>,
+    /// "Prohibited" mark per state (route-advisor 10.3).
+    marked: Vec<bool>,
     dist: Vec<f64>,
     touched: Vec<u32>,
     heap: Heap,
@@ -110,6 +118,7 @@ impl SearchScratch {
             self.parent = vec![NONE; states];
             self.pos = vec![NONE; states];
             self.state = vec![NEW; states];
+            self.marked = vec![false; states];
             self.dist = vec![0.0; states];
             self.touched.clear();
         }
@@ -123,6 +132,7 @@ impl SearchScratch {
             self.parent[s] = NONE;
             self.pos[s] = NONE;
             self.state[s] = NEW;
+            self.marked[s] = false;
             self.dist[s] = 0.0;
         }
         self.touched.clear();
@@ -156,10 +166,16 @@ impl GPath {
     }
 }
 
-/// Cost of taking `e` in a live search (truck): × the prohibited-vehicle factor on an edge closed to
-/// trucks (route-advisor 10.3, spec 4).
-fn live_cost(g: &GpsGraph, e: &GEdge) -> f32 {
-    if e.closed & (1 << vehicle::TRUCK) != 0 { e.cost * g.params.prohibited } else { e.cost }
+/// Cost of taking `e` in a live search for a truck (route-advisor 10.3, gps-complete 4 and 5). From an unmarked state a
+/// truck-closed edge is not taken (`None`; stock trace, route-advisor 10.3 round 11: "proh 1" edges log "reached
+/// prohibited node" and are never opened). From a marked state (the search began inside a closed area) a closed edge costs
+/// x max(`navigation_prohibited_vehicle_type_penalty`, 1) and keeps the mark; an open edge costs x1 and clears it.
+/// Returns (cost, mark of the state reached). The marked half is `[code]` only, not run in stock (RUN check 21b).
+fn live_cost(g: &GpsGraph, e: &GEdge, marked: bool) -> Option<(f32, bool)> {
+    if e.closed & (1 << vehicle::TRUCK) == 0 {
+        return Some((e.cost, false));
+    }
+    if marked { Some((e.cost * g.params.prohibited.max(1.0), true)) } else { None }
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -176,6 +192,13 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
 /// so no route enters or expands it, whatever the detour cost; a pin equal to a start state or a target is dropped
 /// (an avoid pin never blocks a start state). A pin on the only way gives `None`.
 pub fn astar_avoid(g: &GpsGraph, starts: &[u32], targets: &[u32], avoid: &[u32], sc: &mut SearchScratch) -> Option<GPath> {
+    astar_marked(g, starts, &[], targets, avoid, sc)
+}
+
+/// [`astar_avoid`] with `marked_starts`: start states inside a truck-closed area (route-advisor 10.3: the start node's
+/// mask for the start direction includes the truck class). Which node mask bits a start direction reads is not settled,
+/// so callers pass none today.
+pub fn astar_marked(g: &GpsGraph, starts: &[u32], marked_starts: &[u32], targets: &[u32], avoid: &[u32], sc: &mut SearchScratch) -> Option<GPath> {
     sc.fit(g.states());
     sc.reset();
     let goal_pos: Vec<[f64; 3]> = targets.iter().map(|&t| g.node_pos(GpsGraph::node_of(t))).collect();
@@ -190,6 +213,7 @@ pub fn astar_avoid(g: &GpsGraph, starts: &[u32], targets: &[u32], avoid: &[u32],
         }
         sc.touch(s);
         sc.g[s as usize] = 0.0;
+        sc.marked[s as usize] = marked_starts.contains(&s);
         sc.f[s as usize] = h(s);
         sc.state[s as usize] = OPEN;
         let SearchScratch { heap, f, pos, .. } = sc;
@@ -221,15 +245,20 @@ pub fn astar_avoid(g: &GpsGraph, starts: &[u32], targets: &[u32], avoid: &[u32],
             if sc.state[t] == CLOSED || (!avoid.is_empty() && avoid.contains(&e.to) && !starts.contains(&e.to) && !is_target(e.to)) {
                 continue;
             }
-            let ng = gs + live_cost(g, e);
-            if ng < sc.g[t] {
+            let Some((c, nm)) = live_cost(g, e, sc.marked[s as usize]) else { continue };
+            let ng = gs + c;
+            // An unmarked path replaces a marked one whatever the cost; a marked path never replaces an unmarked one.
+            let better = if sc.g[t] == f32::INFINITY { true } else if sc.marked[t] != nm { sc.marked[t] } else { ng < sc.g[t] };
+            if better {
+                let higher = sc.g[t] != f32::INFINITY && ng > sc.g[t];
                 sc.touch(e.to);
                 sc.g[t] = ng;
+                sc.marked[t] = nm;
                 sc.f[t] = ng + h(e.to);
                 sc.parent[t] = base + k as u32;
                 let SearchScratch { heap, f, pos, state, .. } = sc;
                 if state[t] == OPEN {
-                    heap.decrease(e.to, f, pos);
+                    if higher { heap.increase(e.to, f, pos) } else { heap.decrease(e.to, f, pos) }
                 } else {
                     state[t] = OPEN;
                     heap.push(e.to, f, pos);
@@ -344,6 +373,41 @@ mod avoid_tests {
         let g = diamond();
         let mut sc = SearchScratch::new(g.states());
         assert!(g.search_avoid(&[0], &[6], &[2, 4], &mut sc).is_none());
+    }
+
+    fn close(g: &mut GpsGraph, from: u32, to: u32) {
+        for e in &mut g.edges {
+            if e.from == from && e.to == to {
+                e.closed = 1 << vehicle::TRUCK;
+            }
+        }
+    }
+
+    #[test]
+    fn s5_truck_closed_edge_is_not_taken_from_an_unmarked_state() {
+        // route-advisor 10.3, measured 2026-12-11 round 11 (reno-truckee trace: "proh 1" edges log "reached prohibited
+        // node" and are never opened); gps-complete 5. The cheap way 0 -> 2 is closed: the 100 detour is taken, not x2 (60).
+        let mut g = diamond();
+        close(&mut g, 0, 2);
+        let mut sc = SearchScratch::new(g.states());
+        assert_eq!(g.search_avoid(&[0], &[6], &[], &mut sc).unwrap().cost, 100.0);
+        close(&mut g, 0, 4);
+        assert!(g.search_avoid(&[0], &[6], &[], &mut sc).is_none(), "no way but through closed edges");
+    }
+
+    #[test]
+    fn s5_marked_start_pays_the_penalty_on_closed_edges_and_an_open_edge_leaves_the_area() {
+        // route-advisor 10.3 marked half (`[code]` only, not run in stock: RUN check 21b).
+        let mut g = diamond();
+        close(&mut g, 0, 2);
+        let mut sc = SearchScratch::new(g.states());
+        assert_eq!(astar_marked(&g, &[0], &[0], &[6], &[], &mut sc).unwrap().cost, 60.0, "20 x 2, then 20");
+        close(&mut g, 2, 6);
+        assert_eq!(astar_marked(&g, &[0], &[0], &[6], &[], &mut sc).unwrap().cost, 80.0, "both closed, both x2");
+        let mut h = diamond();
+        close(&mut h, 2, 6);
+        // 0 -> 2 is open: it ends the mark, so the closed 2 -> 6 is skipped and the detour is taken.
+        assert_eq!(astar_marked(&h, &[0], &[0], &[6], &[], &mut sc).unwrap().cost, 100.0);
     }
 
     #[test]

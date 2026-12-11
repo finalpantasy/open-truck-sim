@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Cost rules: `route-advisor.md` 2.2 (cost = max(L, (D x m + A) / 3), roundabout m x2, GPS-avoid A = 20000,
-//! truck-closed edge x `navigation_prohibited_vehicle_type_penalty`), the graph and edge costs of
+//! truck-closed edge not taken from an unmarked state, route-advisor 10.3), the graph and edge costs of
 //! `wts-nav::gps`. Every sum below is in cost units (the stored edge `cost`, about map metres on a freeway at
 //! r = 1; the GPS-avoid penalty is 20000 / 3 = 6666.7 of them).
 //!
@@ -41,15 +41,17 @@ pub struct Ctx {
     pub av: f32,
     /// Factor on an edge closed to trucks (stock 2.0).
     pub pr: f32,
+    /// A truck-closed edge is not taken from an unmarked state (route-advisor 10.3, measured round 11; stock true).
+    pub skip: bool,
 }
 
 impl Ctx {
     pub fn stock(g: &GpsGraph) -> Ctx {
-        Ctx { ra: g.params.roundabout, av: g.params.gps_avoid, pr: g.params.prohibited }
+        Ctx { ra: g.params.roundabout, av: g.params.gps_avoid, pr: g.params.prohibited, skip: true }
     }
     /// Every flagged penalty removed.
     pub fn plain() -> Ctx {
-        Ctx { ra: 1.0, av: 0.0, pr: 1.0 }
+        Ctx { ra: 1.0, av: 0.0, pr: 1.0, skip: false }
     }
 }
 
@@ -65,6 +67,9 @@ pub fn ec(g: &GpsGraph, e: &GEdge, c: &Ctx) -> f32 {
         x = e.l.max(x / p.roundabout.max(1.0) * c.ra.max(1.0));
     }
     if e.closed & 1 != 0 {
+        if c.skip {
+            return f32::INFINITY;
+        }
         x *= c.pr;
     }
     x
@@ -519,7 +524,7 @@ fn run() -> Result<()> {
     pool.shutdown();
     let w = World::new(&g);
     let stock = Ctx::stock(&g);
-    let modded = (ra.is_some() || av.is_some()).then(|| Ctx { ra: ra.unwrap_or(stock.ra), av: av.unwrap_or(stock.av), pr: stock.pr });
+    let modded = (ra.is_some() || av.is_some()).then(|| Ctx { ra: ra.unwrap_or(stock.ra), av: av.unwrap_or(stock.av), pr: stock.pr, skip: stock.skip });
     let o = Opts { bands, max_items, max_pins, modded };
     let mut text = format!("# gps graph: {} nodes, {} edges; costs in graph cost units; GPS-avoid penalty {:.1}, roundabout x{}, prohibited x{}\n", g.nodes.len(), g.edges.len(), g.params.gps_avoid / 3.0, g.params.roundabout, g.params.prohibited);
     for (name, kind) in [("avoid", Kind::Avoid), ("roundabout", Kind::Roundabout), ("closed", Kind::Closed)] {
@@ -625,7 +630,8 @@ mod tests {
     fn closed_edges_cost_the_prohibited_factor_and_alt_skips_them() {
         let g = diamond(0, 1, 30.0);
         let st = sums(&g, &Ctx::stock(&g));
-        assert_eq!(st.via, 40.0, "x2 on 20");
+        // route-advisor 10.3 (measured 2026-12-11, round 11): an unmarked search never opens a truck-closed edge.
+        assert_eq!(st.via, f32::INFINITY, "closed edges are skipped");
         assert_eq!(st.alt, 60.0);
         assert_eq!(sums(&g, &Ctx::plain()).via, 20.0);
     }
