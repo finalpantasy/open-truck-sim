@@ -37,8 +37,7 @@
 //!   are not used;
 //! - detail vegetation (grass tufts) skips cells whose word has bit 28 set; this module
 //!   places no grass;
-//! - the lattice point table is our own generated set ([`crate::veg_pool`]), so plant counts
-//!   match stock but plant positions do not. One function swaps it;
+//! - the lattice point table is the stock 616-point table (vegetation-complete R13), so plant counts and positions follow the rule;
 //! - the start and end distances are measured from the road edge on a road item (where the
 //!   road look's template models end on that side, [`road_half`]; a look without templates
 //!   takes [`ROAD_HALF_WIDTH`]); a terrain item is measured from its own curve;

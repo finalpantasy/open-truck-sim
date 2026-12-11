@@ -29,6 +29,7 @@ pub mod sector;
 pub mod tollgate;
 pub mod sidewalk;
 mod standin;
+mod veg_lattice_table;
 mod veg_pool;
 pub mod signs;
 pub mod terrain;

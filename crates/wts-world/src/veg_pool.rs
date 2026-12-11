@@ -2,48 +2,17 @@
 //! The two pieces of terrain-vegetation placement that stock draws from fixed data:
 //! the Mersenne Twister stream and the 616-point lattice cell.
 //!
-//! The stock lattice cell is a fixed table of 616 points in the unit square. That table is
-//! numeric data from the game executable and is not in this repository. [`point`] is a
-//! PLACEHOLDER with the same shape (616 points, one cell, values in [0, 1), spread evenly):
-//! a 22 by 28 grid, each point moved by a fixed seeded jitter. It gives stock's plant
-//! density and a plausible spread, not stock's plants. Replace the body of [`point`] (one
-//! function, one table) when the owner allows the real table.
+//! The lattice cell is the fixed table of 616 points in the unit square from vegetation-complete R13
+//! (`veg_lattice_table.rs`, owner approved committing it 2026-12-10).
 
-use std::sync::OnceLock;
+use crate::veg_lattice_table::TABLE;
 
 /// Points in one lattice cell.
 pub const POINTS: usize = 616;
 
-const COLS: usize = 22;
-const ROWS: usize = 28;
-
-fn table() -> &'static [(f64, f64); POINTS] {
-    static T: OnceLock<[(f64, f64); POINTS]> = OnceLock::new();
-    T.get_or_init(|| {
-        debug_assert_eq!(COLS * ROWS, POINTS);
-        // SplitMix64, fixed seed: the table is the same on every machine.
-        let mut s = 0x5EED_0616_u64;
-        let mut unit = move || {
-            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = s;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let mut t = [(0.0, 0.0); POINTS];
-        for (j, p) in t.iter_mut().enumerate() {
-            let (c, r) = ((j % COLS) as f64, (j / COLS) as f64);
-            let x = (c + 0.5 + (unit() - 0.5) * 0.7) / COLS as f64;
-            let z = (r + 0.5 + (unit() - 0.5) * 0.7) / ROWS as f64;
-            *p = (x.clamp(0.0, 0.999_999), z.clamp(0.0, 0.999_999));
-        }
-        t
-    })
-}
-
-/// Point `j` (0..616) of a lattice cell as fractions of the cell side along x and z.
+/// Point `j` (0..616) of a lattice cell as fractions of the cell side along x and z (vegetation-complete R13).
 pub fn point(j: usize) -> (f64, f64) {
-    table()[j]
+    TABLE[j]
 }
 
 /// The game's 32-bit generator (vegetation-complete R25 R26 R27): textbook init and one in-place twist (R25), then a double buffer
@@ -165,7 +134,7 @@ pub fn prefab_cell(density: f64) -> f64 {
 }
 
 /// vegetation-complete R13: lattice point `j` of cell (cx, cz) with side `cell`, at `((cx + X[j]) cell, (cz + Z[j]) cell)`.
-/// The table behind [`point`] is a placeholder until the owner allows `veg-pool-616.csv` into the public repo.
+/// The table behind [`point`] is `veg-pool-616.csv` (R13).
 pub fn lattice_point(cx: i64, cz: i64, j: usize, cell: f64) -> (f64, f64) {
     let (x, z) = point(j);
     ((cx as f64 + x) * cell, (cz as f64 + z) * cell)
@@ -280,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_placeholder_cell_has_616_points_inside_the_square() {
+    fn r13_the_cell_has_616_points_inside_the_square() {
         for j in 0..POINTS {
             let (x, z) = point(j);
             assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&z));
@@ -408,5 +377,26 @@ mod tests {
                 assert!((cz as f64 * 4.0..(cz + 1) as f64 * 4.0).contains(&z));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod r13_table_tests {
+    use super::*;
+
+    /// vegetation-complete R13: the table has 616 rows in file order; first, second and last rows are the file's.
+    #[test]
+    fn r13_table_rows_are_the_data_file_rows() {
+        assert_eq!(crate::veg_lattice_table::TABLE.len(), POINTS);
+        assert_eq!(point(0), (0.035161, 0.017327));
+        assert_eq!(point(1), (0.037455, 0.052194));
+        assert_eq!(point(615), (0.962288, 0.979534));
+    }
+
+    /// vegetation-complete R17: 616 points per cell, so a cell of side 100 over 37500 m2 expects about 2310 points.
+    #[test]
+    fn r17_expected_count_is_616_per_cell_area() {
+        let cell = 100.0;
+        assert_eq!((616.0 * 37_500.0 / (cell * cell)) as u32, 2310);
     }
 }
