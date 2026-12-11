@@ -30,6 +30,8 @@ pub mod shown;
 pub mod snap;
 #[cfg(test)]
 mod toy;
+#[cfg(test)]
+mod parity_sweep;
 pub mod yardstart;
 
 use std::collections::HashMap;
