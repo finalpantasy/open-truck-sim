@@ -213,6 +213,7 @@ mod tests {
         let clim = Climate {
             profiles: vec![Profile { name: "test".into(), elevation: 70.0, direction: 0, values, strings: HashMap::new() }],
             variant: 0,
+            weights: Vec::new(),
         };
         assert_eq!(pick_rain_variant(&clim), 2);
         let bw = BadWeather { climate: clim, rain: RainConfig::default(), variant: 2, lamps_on: 5.0 };
