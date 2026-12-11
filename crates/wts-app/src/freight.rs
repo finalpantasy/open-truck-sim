@@ -416,6 +416,11 @@ pub(super) struct Job {
     /// The destination's unloading places, and the one the route leads to.
     unload: Vec<Spot>,
     aim: Option<Spot>,
+    /// trailer-parking.md 0.3, 0.4 (skip parking): the pose the rig is put at, asked for once by the scripted run.
+    autopark_req: Option<([f64; 3], [f64; 2])>,
+    autoparked: bool,
+    /// Truck origin to the trailer's rear end along a straight rig (set while driving straight).
+    straight_tail_d: f64,
     dest_at: [f64; 3],
     to: Hit,
     /// Z of the trailer's rear end in the trailer's own frame (the tail goes on a place's node).
@@ -1182,6 +1187,9 @@ impl Job {
             metric,
             avg_kph: l.defs.economy.avg_speed_kph.max(1.0),
             script,
+            autopark_req: None,
+            autoparked: false,
+            straight_tail_d: 0.0,
             scratch: Arc::new(Mutex::new(RouteScratch::default())),
             pending: None,
             line: None,
@@ -1328,6 +1336,11 @@ impl Job {
     }
 
     /// The scripted run's controls for this frame.
+    /// The pose (truck origin, heading) the scripted run asks the sim to put the rig at (autopark, trailer-parking.md 0.4).
+    pub fn take_autopark(&mut self) -> Option<([f64; 3], [f64; 2])> {
+        self.autopark_req.take()
+    }
+
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
         // A job taken from the desktop leaves the engine off (desktop-jobs-complete.md R26): the scripted run turns the
         // key as a player does, and stands (no throttle, not pushing) until the engine runs. (`drive` is only called by a script.)
@@ -1745,7 +1758,15 @@ impl Job {
                 line.at(self.tracker.along + 8.0).map(|t| pursue(t, 2.5))
             }
             Leg::Back => {
+                if self.autoparked {
+                    return Some(stand);
+                }
                 let spot = self.aim?;
+                // The skip row shows within 35 m of the placement (trailer-parking.md 0.3 rule 4): the lane follower hands
+                // over farther out, so the scripted run first drives on towards the spot until the window opens.
+                if self.script && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 {
+                    return Some(pursue([spot.position[0], spot.position[2]], 2.5));
+                }
                 let (n, ax) = ([spot.position[0], spot.position[2]], spot.axis());
                 let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
                 let params = BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) };
@@ -1915,7 +1936,26 @@ impl Job {
             let z = f64::from(self.tail_z);
             let tail = [trailer.position[0] - f[0] * z, trailer.position[2] - f[1] * z];
             (self.tail, self.nose) = (tail, f);
+            let tf = forward_xz(truck.orientation);
+            if tf[0] * f[0] + tf[1] * f[1] > 0.998 {
+                self.straight_tail_d = (tail[0] - truck.position[0]).hypot(tail[1] - truck.position[2]);
+            }
             self.fit = self.unload.iter().map(|s| Fit::of(s, tail, f)).min_by(|a, b| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
+        }
+        // trailer-parking.md 0.3 rule 4 (skip row only within 35 m of the placement, strictly less, 3D) and 0.4
+        // (the autopark executor puts the rig straight onto the spot, the job is paid as normal): the scripted
+        // run skips the parking after arriving instead of backing in.
+        if self.script && self.stage == Stage::Arrived && !self.autoparked && coupled && self.straight_tail_d > 1.0
+            && let Some(spot) = self.aim
+        {
+            let d2 = (truck.position[0] - spot.position[0]).powi(2) + (truck.position[2] - spot.position[2]).powi(2);
+            if d2 < 1225.0 {
+                let ax = spot.axis();
+                let d = self.straight_tail_d;
+                self.autopark_req = Some(([spot.position[0] + ax[0] * d, spot.position[1], spot.position[2] + ax[1] * d], ax));
+                self.autoparked = true;
+                println!("job: autopark (trailer-parking.md 0.3 skip window, 0.4 skip effect): the rig goes onto the spot, parking XP 0");
+            }
         }
         let was = self.stage;
         self.stage = step(was, to_place, self.fit, coupled, truck.speed, &TOLERANCE);
