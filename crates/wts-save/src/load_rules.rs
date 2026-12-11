@@ -306,6 +306,40 @@ pub fn write_list(g_save_format: i64, manual: bool, hint_changed: bool) -> Vec<&
     v
 }
 
+/// One slot as the Continue scan sees it (R7): folder name and the `file_time` of its `info.sii`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContinueSlot {
+    pub folder: String,
+    pub file_time: i64,
+}
+
+/// save-format-complete.md L02 (R7) `[code]`: the slots Continue may pick, newest first. Folders that do not parse as a
+/// slot are skipped (the caller drops folders with no `info.sii`); with `g_autoload_ignore_autosave` non-zero the
+/// slot types 0 to 4 are left out, so only manual slots and `quicksave` remain. Sort: `file_time` descending (signed
+/// 64-bit). Stock's sort is not stable; ties go by folder name here, which matches stock whenever `file_time` differs.
+pub fn continue_list(slots: &[ContinueSlot], ignore_autosave_cvar: i64) -> Vec<ContinueSlot> {
+    let mut v: Vec<ContinueSlot> = slots
+        .iter()
+        .filter(|s| match crate::rules::parse_folder(&s.folder) {
+            None => false,
+            Some((t, _)) => ignore_autosave_cvar == 0 || !matches!(t, SlotType::Autosave | SlotType::Quit | SlotType::AutosaveJob | SlotType::AutosaveDrive | SlotType::MultiplayerBackup),
+        })
+        .cloned()
+        .collect();
+    v.sort_by(|a, b| b.file_time.cmp(&a.file_time).then_with(|| a.folder.cmp(&b.folder)));
+    v
+}
+
+/// L02: Continue takes element 0 of the list; `None` (no saves found) starts from the initial save.
+pub fn continue_pick(slots: &[ContinueSlot], ignore_autosave_cvar: i64) -> Option<ContinueSlot> {
+    continue_list(slots, ignore_autosave_cvar).into_iter().next()
+}
+
+/// D01 (R8) `[code]`: `info.sii` is always written as text, whatever `g_save_format` is (0 to 3 or any other value).
+pub fn info_sii_is_text(_g_save_format: i64) -> bool {
+    true
+}
+
 /// Profiles backup at the first start of a build (1.3, S16): `profiles(<build>).bak`, skipped when the build
 /// is already listed in `backups.txt`.
 pub fn profiles_backup(build: &str, listed: &[&str]) -> Option<String> {
@@ -316,6 +350,33 @@ pub fn profiles_backup(build: &str, listed: &[&str]) -> Option<String> {
 mod tests {
     use super::*;
 
+
+    fn cs(f: &str, t: i64) -> ContinueSlot {
+        ContinueSlot { folder: f.into(), file_time: t }
+    }
+
+    // save-format-complete L02 (R7): newest file_time first; the autosave cvar drops types 0 to 4.
+    #[test]
+    fn continue_takes_the_newest_slot_and_the_cvar_hides_autosaves() {
+        let s = [cs("autosave", 900), cs("8", 100), cs("quicksave", 500), cs("autosave_job_3", 700), cs("junk", 999), cs("autosave_job_01", 999)];
+        assert_eq!(continue_pick(&s, 0).unwrap().folder, "autosave");
+        assert_eq!(continue_pick(&s, 1).unwrap().folder, "quicksave");
+        let names: Vec<_> = continue_list(&s, 5).into_iter().map(|x| x.folder).collect();
+        assert_eq!(names, ["quicksave", "8"]);
+        assert_eq!(continue_list(&s, 0).len(), 4, "unparsed folder names are skipped");
+        assert_eq!(continue_pick(&[], 0), None);
+        assert_eq!(continue_pick(&[cs("autosave", 1)], 1), None);
+        // signed compare, ties by folder name
+        let t = [cs("2", -5), cs("1", -5), cs("3", 0)];
+        let names: Vec<_> = continue_list(&t, 0).into_iter().map(|x| x.folder).collect();
+        assert_eq!(names, ["3", "1", "2"]);
+    }
+
+    // save-format-complete D01 (R8): info.sii is text under every g_save_format.
+    #[test]
+    fn info_sii_is_always_text() {
+        assert!((0..=3).chain([-1, 9]).all(info_sii_is_text));
+    }
     // save-format-complete 7.1, L5, L6, L7, L8: load order; the object check precedes the economy start, whose
     // cleanup and driver fix precede the hash test; the navigation cache follows even after a reset.
     #[test]
