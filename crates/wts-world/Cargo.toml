@@ -18,4 +18,5 @@ wts-trace = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
+wts-oracle = { path = "../wts-oracle" }
 wts-bench = { path = "../wts-bench" }
