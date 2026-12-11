@@ -55,7 +55,7 @@ impl EventQueue {
         self.events.is_empty()
     }
 
-    /// Schedule an event (A7): at the current dispatch minute it runs at once (3b), else it goes before the first event
+    /// Schedule an event (economy-complete.md A7): at the current dispatch minute it runs at once (3b), else it goes before the first event
     /// with a strictly greater time, so equal times keep queue order (item 2).
     pub fn schedule(&mut self, e: Event) -> Scheduled {
         if self.dispatch_minute == Some(e.time) {
@@ -76,7 +76,7 @@ impl EventQueue {
         self.events.retain(|e| e.company != company);
     }
 
-    /// Item 3: while the head is due, run it, then remove whatever is first at that moment (3a).
+    /// Event dispatcher (economy-complete.md A6, item 3): while the head is due, run it, then remove whatever is first at that moment (3a).
     pub fn dispatch(&mut self, game_time: i64, mut handler: impl FnMut(&mut Self, Event)) {
         while let Some(head) = self.events.front().copied() {
             if head.time > game_time {
@@ -98,7 +98,7 @@ mod tests {
         Event { time, company, param }
     }
 
-    /// economy-complete.md A 4.2 item 2: a new event goes before the first strictly later one; equal times are FIFO.
+    /// economy-complete.md A7, A 4.2 item 2: a new event goes before the first strictly later one; equal times are FIFO.
     #[test]
     fn a4_2_sorted_insert_is_fifo() {
         let mut q = EventQueue::new();
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(order, [(5, 2), (5, 5), (7, 4), (10, 1), (10, 3)]);
     }
 
-    /// economy-complete.md A 4.2 item 3: due events run head first; a handler's event due now runs in the same dispatch.
+    /// economy-complete.md A6, A 4.2 item 3: due events run head first; a handler's event due now runs in the same dispatch.
     #[test]
     fn a4_2_dispatch_runs_due_events_in_order() {
         let mut q = EventQueue::new();

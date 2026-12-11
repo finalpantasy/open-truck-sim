@@ -27,18 +27,21 @@ fn lossscale(r: &TableRow) -> Out {
     vec![("s_for_1.0", s as f64), ("s_for_0.5", s as f64 * 0.5)]
 }
 
-// 3.1: the secondary map is active for 0 < g <= secondary ratio. The table has gear numbers; the spec gives no ratio set for them.
+// 3.1: the secondary map is active for 0 < g <= secondary ratio. The table gear is the signed gear: g > 0 reads forward ratio g
+// (element g-1), g < 0 reads reverse element |g+1|, g = 0 is inactive. The ratio set is the W900 18-speed table the case wrote
+// (truck-drivetrain.md Reader pass 2026-12-10, DT-Q1, RUN RQ-1210-DT1).
 fn sectorque(r: &TableRow) -> Out {
-    const RATIOS: [f32; 18] = [14.0, 12.0, 10.0, 8.0, 6.5, 5.0, 4.2, 3.5, 3.0, 2.6, 2.2, 1.9, 1.6, 1.4, 1.1, 0.95, 0.8, 0.7];
+    const FWD: [f32; 18] = [14.40, 12.29, 8.51, 7.26, 6.05, 5.16, 4.38, 3.74, 3.2, 2.73, 2.28, 1.94, 1.62, 1.38, 1.17, 1.0, 0.86, 0.73];
+    const REV: [f32; 4] = [-15.06, -12.85, -4.03, -3.43];
     let g = match r.int("gear") {
         0 => 0.0,
-        n if n < 0 => -1.0,
-        n => RATIOS[n as usize - 1],
+        n if n < 0 => REV[(-(n + 1)) as usize],
+        n => FWD[n as usize - 1],
     };
     vec![("active", secondary_active(g, r.get("sgr") as f32) as u32 as f64)]
 }
 
-// 3.2: load-time corrections. Input columns carry the raw data-file numbers. The output columns `hyst` and `loss`
+// 3.2: load-time corrections. `cc` feeds the unnamed field, `f_c32` is the output (truck-drivetrain.md DT-Q2, RUN RQ-1210-DT2). Input columns carry the raw data-file numbers. The output columns `hyst` and `loss`
 // repeat the input names (the harness reads the first), so those two outputs are not compared.
 fn engvalidate(r: &TableRow) -> Out {
     let raw = RawEngine {
@@ -74,6 +77,7 @@ fn engvalidate(r: &TableRow) -> Out {
         ("power_up", e.power_up as f64),
         ("positions", e.engine_brake_positions as f64),
         ("volume", e.volume as f64),
+        ("f_c32", e.unnamed as f64),
         ("cold_start", e.cold_start_rpm as f64),
         ("flywheel", e.flywheel_inertia as f64),
     ]
@@ -93,13 +97,11 @@ fn engine_rules() {
 }
 
 #[test]
-#[ignore = "reader question 12-10: gear number to ratio set of drivetrain-sectorque (the set in the test was invented)"]
 fn secondary_map_gear_ratios() {
     check_table("truck-drivetrain", "drivetrain-sectorque", sectorque, 0.0);
 }
 
 #[test]
-#[ignore = "reader question 12-10: which table column feeds the unnamed engine value (cc was chosen to match)"]
 fn engine_validate_unnamed() {
     check_table("truck-drivetrain", "drivetrain-engvalidate", engvalidate, 1e-3);
     check_table("parts-powertrain", "eng-engvalidate", engvalidate, 1e-3);
