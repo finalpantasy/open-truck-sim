@@ -419,6 +419,8 @@ pub(super) struct Job {
     /// trailer-parking.md 0.3, 0.4 (skip parking): the pose the rig is put at, asked for once by the scripted run.
     autopark_req: Option<([f64; 3], [f64; 2])>,
     autoparked: bool,
+    /// Set by the window run (play.rs), which can put the rig on the spot; the job simulations back in as before.
+    autopark_on: bool,
     /// Seconds the scripted run has driven on towards the spot to open the skip window.
     skip_drive_s: f64,
     /// Truck origin to the trailer's rear end along a straight rig (set while driving straight).
@@ -1191,6 +1193,7 @@ impl Job {
             script,
             autopark_req: None,
             autoparked: false,
+            autopark_on: false,
             skip_drive_s: 0.0,
             straight_tail_d: 0.0,
             scratch: Arc::new(Mutex::new(RouteScratch::default())),
@@ -1340,6 +1343,10 @@ impl Job {
 
     /// The scripted run's controls for this frame.
     /// The pose (truck origin, heading) the scripted run asks the sim to put the rig at (autopark, trailer-parking.md 0.4).
+    pub fn enable_autopark(&mut self) {
+        self.autopark_on = true;
+    }
+
     pub fn take_autopark(&mut self) -> Option<([f64; 3], [f64; 2])> {
         self.autopark_req.take()
     }
@@ -1768,7 +1775,7 @@ impl Job {
                 // The skip row shows within 35 m of the placement (trailer-parking.md 0.3 rule 4): the lane follower hands
                 // over farther out, so the scripted run first drives on towards the spot until the window opens.
                 // Only a short stretch, and not against something (the yard driver takes over from wherever it ends).
-                if self.script && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 && self.skip_drive_s < 8.0 && !(self.skip_drive_s > 2.0 && s.speed.abs() < 0.3) {
+                if self.script && self.autopark_on && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 && self.skip_drive_s < 8.0 && !(self.skip_drive_s > 2.0 && s.speed.abs() < 0.3) {
                     self.skip_drive_s += self.dt;
                     return Some(pursue([spot.position[0], spot.position[2]], 2.5));
                 }
@@ -1950,7 +1957,7 @@ impl Job {
         // trailer-parking.md 0.3 rule 4 (skip row only within 35 m of the placement, strictly less, 3D) and 0.4
         // (the autopark executor puts the rig straight onto the spot, the job is paid as normal): the scripted
         // run skips the parking after arriving instead of backing in.
-        if self.script && self.stage == Stage::Arrived && !self.autoparked && coupled && self.straight_tail_d > 1.0
+        if self.script && self.autopark_on && self.stage == Stage::Arrived && !self.autoparked && coupled && self.straight_tail_d > 1.0
             && let Some(spot) = self.aim
         {
             let d2 = (truck.position[0] - spot.position[0]).powi(2) + (truck.position[2] - spot.position[2]).powi(2);

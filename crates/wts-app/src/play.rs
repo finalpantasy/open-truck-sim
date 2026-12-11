@@ -1819,6 +1819,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
+        if let Some(j) = job.as_mut() { j.enable_autopark(); }
         if let Some((p, h)) = job.as_mut().and_then(|j| j.take_autopark()) { reset = Some(([p[0], p[1] + 0.5, p[2]], h)); } // freight hook: autopark (trailer-parking.md 0.4)
         if let Some((p, h, sent, asked)) = settle {
             if !sent {
