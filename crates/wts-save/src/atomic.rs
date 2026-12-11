@@ -42,8 +42,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8], backup: Backup) -> std::io::Resul
 
 /// Like [`write_atomic`] with the content produced by `fill` (also the failure-injection point of the tests).
 /// On any error the temp file is removed and `path` is untouched.
-// save-format-complete 6, S14, S15: write to <target>.atomic, then rename over the target; a failed write keeps the old file.
-// save-format-complete S14b: no time budget aborts a write.
+/// save-format-complete 6, S14, S15: write to <target>.atomic, then rename over the target; a failed write keeps the old file.
+/// save-format-complete S14b: no time budget aborts a write.
 pub fn write_atomic_with(path: &Path, backup: Backup, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let tmp = sibling(path, ".atomic");
     let r = (|| {
