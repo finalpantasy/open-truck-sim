@@ -74,6 +74,8 @@ fn apply(tuning: &mut Tuning, key: &str, value: f32) -> bool {
         "g_adaptive_shift" => tuning.adaptive_shift = value,
         "g_pedal_clutch_range" => tuning.clutch_range = value,
         "g_steer_autocenter" => tuning.autocenter = value != 0.0,
+        "g_hill_brake_assist" => tuning.hill_brake_assist = value != 0.0,
+        "g_clutch_brake" => tuning.clutch_brake = value,
         _ => return false,
     }
     true
