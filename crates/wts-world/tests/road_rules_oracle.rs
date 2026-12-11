@@ -213,3 +213,19 @@ fn r4_8d_edge_variant_follows_flag_bit_24() {
     assert_eq!(edge_variant_key(!(1u32 << 24)), "variant_15");
     assert_eq!(edge_variant_key(u32::MAX), "variant_5");
 }
+
+#[test]
+fn r1_6_handover_test_per_side() {
+    use wts_world::road_rules::{side_takes_handover as h, FLAG_PER_5M};
+    // Example of R1.6: item A look x, item B look y with 5 copies takes a hand-over; with 1 copy (S = 1) it does not.
+    assert!(h(true, true, true, 1, 2, 0, 5));
+    assert!(!h(true, true, true, 1, 2, 0, 1));
+    // Per-5 m mode: n = 3, so S must exceed 3.
+    assert!(!h(true, true, true, 1, 2, FLAG_PER_5M, 3));
+    assert!(h(true, true, true, 1, 2, FLAG_PER_5M, 6));
+    // Every other condition off: same look, no template, neighbour not a road, neighbour builds no geometry.
+    assert!(!h(true, true, true, 2, 2, 0, 5));
+    assert!(!h(true, false, true, 1, 2, 0, 5));
+    assert!(!h(false, true, true, 1, 2, 0, 5));
+    assert!(!h(true, true, false, 1, 2, 0, 5));
+}
