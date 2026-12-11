@@ -1311,7 +1311,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
         match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
             Ok(Some(mut j)) => {
-                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0, stock: None });
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0, stock: None, gps: save_hook.loaded.as_ref().and_then(|s| s.stock_job.as_ref()).and_then(|s| s.gps.clone()) });
                 job = Some(j);
             }
             Ok(None) => {}

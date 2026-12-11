@@ -228,7 +228,7 @@ impl GameSave {
 
     /// Adds `units` (text units naming each other by `name`) as new blocks starting at block `at`, with
     /// fresh nameless ids; `known` maps names to units already in the save. Returns every name's id.
-    fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
+    pub(super) fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
         let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
         for u in units {
             known.insert(u.name.clone(), Id::Nameless(next));
