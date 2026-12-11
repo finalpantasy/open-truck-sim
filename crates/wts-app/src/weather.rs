@@ -23,6 +23,26 @@ pub enum WeatherMode {
     Rain,
 }
 
+/// sky-weather-complete C3: the weather file of a climate in the bad state.
+fn bad_file(climate: &str) -> String {
+    wts_world::weather::weather_file_path(climate, wts_world::weather::Weather::Bad)
+}
+
+/// sky-weather-complete S1: a weather file holds 34 keyframes.
+fn keyframes_match_layout(n: usize) -> bool {
+    n == wts_world::weather::SKY_KEYFRAMES_PER_FILE
+}
+
+/// sky-weather-complete T8: lamps-on elevation in degrees, read from `env_data.sii`; a value that
+/// differs from the stock constant is reported.
+fn lamps_on(vfs: &Vfs) -> f32 {
+    let v = lamps_on_elevation(vfs);
+    if (v - wts_world::sun::LAMPS_ON_ELEVATION_DEG).abs() > 1e-6 {
+        eprintln!("ots: env_data lamps_on_elevation {v} differs from stock {}", wts_world::sun::LAMPS_ON_ELEVATION_DEG);
+    }
+    v
+}
+
 pub struct Weather {
     mode: WeatherMode,
     bad: Option<BadWeather>,
@@ -69,7 +89,13 @@ impl Weather {
         if mode == WeatherMode::Clear {
             return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, dynamics, intensity: 0.0 });
         }
-        let bad = BadWeather::load(vfs, "default", lamps_on_elevation(vfs));
+        let bad = BadWeather::load(vfs, "default", lamps_on(vfs));
+        let file = bad_file("default");
+        if !vfs.contains(file.trim_start_matches('/')) {
+            eprintln!("ots: weather file {file} missing (sky-weather-complete C3)");
+        } else if !keyframes_match_layout(bad.climate.profiles.len()) {
+            eprintln!("ots: {file} has {} keyframes, stock has {} (sky-weather-complete S1)", bad.climate.profiles.len(), wts_world::weather::SKY_KEYFRAMES_PER_FILE);
+        }
         if bad.is_empty() {
             eprintln!("ots: def/climate/default/bad.sii not found or empty: --weather rain uses clear light");
         } else {
@@ -155,6 +181,10 @@ pub struct Dynamics {
     /// Fade in progress: target state and the game-ms stamp it started at (W4, W6).
     pub fade: Option<(wts_world::weather::Weather, u32)>,
     pub climate_ticks: u32,
+    /// S4: the sky target index is cleared (at start and after each commit).
+    pub target_cleared: bool,
+    /// S4: sky entry redraws so far.
+    pub sky_redraws: u32,
     rng: u32,
 }
 
@@ -172,6 +202,8 @@ impl Dynamics {
             thunderstorm: false,
             fade: None,
             climate_ticks: 0,
+            target_cleared: true,
+            sky_redraws: 0,
             rng: 0x9E37_79B9,
         };
         let raw = d.raw();
@@ -204,11 +236,18 @@ impl Dynamics {
         if self.climate.tick(real_dt) {
             self.climate_ticks += 1;
         }
-        let now_ms = (hours.rem_euclid(24.0) * 3_600_000.0) as u32;
+        let minutes = hours.rem_euclid(24.0) * 60.0;
+        let whole = minutes.floor();
+        let now_ms = w::transition_stamp_ms(whole as u32, minutes - whole);
         match self.fade {
             None => {
                 if let Some(target) = self.timer.tick(real_dt, g) {
                     self.fade = Some((target, now_ms));
+                    // S4: a transition starting with the target index cleared redraws the sky entry.
+                    if w::sky_redraw_needed(false, true, self.target_cleared) {
+                        self.sky_redraws += 1;
+                        self.target_cleared = false;
+                    }
                 }
             }
             Some((target, start)) => {
@@ -219,6 +258,7 @@ impl Dynamics {
                         self.thunderstorm = w::thunderstorm(self.raw());
                     }
                     self.fade = None;
+                    self.target_cleared = true;
                 }
             }
         }
@@ -266,6 +306,47 @@ mod dynamics_tests {
         assert!(d.fade.is_none());
         assert_eq!(d.timer.state, w::Weather::Bad);
         assert!(d.timer.remaining > 0.0);
+    }
+
+    // sky-weather-complete S4: a transition start redraws once when the target index is cleared, not again while set.
+    #[test]
+    fn s4_redraw_gate_counts_once_per_start() {
+        let mut d = Dynamics::forced(WeatherMode::Clear);
+        d.timer.remaining = 0.1;
+        d.update(0.5, 13.0, 0.0, 0.0);
+        assert_eq!(d.sky_redraws, 1);
+        assert!(!d.target_cleared);
+        d.update(0.5, 13.0 + 21.0 / 60.0, 0.0, 0.0);
+        assert!(d.target_cleared, "commit clears the target index");
+        assert_eq!(d.sky_redraws, 1);
+    }
+
+    // sky-weather-complete C3: path of a climate's weather file.
+    #[test]
+    fn c3_bad_file_path() {
+        assert_eq!(bad_file("default"), "/def/climate/default/bad.sii");
+    }
+
+    // sky-weather-complete S1: 34 keyframes per file.
+    #[test]
+    fn s1_layout_is_34() {
+        assert!(keyframes_match_layout(34));
+        assert!(!keyframes_match_layout(33));
+    }
+
+    // sky-weather-complete T8: the stock lamp constant is 5 degrees.
+    #[test]
+    fn t8_lamp_constant() {
+        assert_eq!(wts_world::sun::LAMPS_ON_ELEVATION_DEG, 5.0);
+    }
+
+    // sky-weather-complete W4: the stamp is milliseconds of the game day, 13:30 -> 48,600,000.
+    #[test]
+    fn w4_stamp_from_hours() {
+        let mut d = Dynamics::forced(WeatherMode::Clear);
+        d.timer.remaining = 0.1;
+        d.update(0.5, 13.5, 0.0, 0.0);
+        assert_eq!(d.fade.unwrap().1, 48_600_000);
     }
 
     // sky-weather-complete 5 R2 and 4 W7: wetness stays within [0, max]; wind rate is limited.

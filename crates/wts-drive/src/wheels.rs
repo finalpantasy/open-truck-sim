@@ -211,6 +211,11 @@ pub(crate) fn abs_gates(wheels: &mut [Wheel], p: &Pose, enabled: bool) {
     }
 }
 
+/// SP-3: vertical velocity of the boost point (body up axis, see the OPEN note in `suspension`).
+fn boost_vertical_velocity(p: &Pose, mount: Vec3) -> f32 {
+    p.vel_at(mount).dot(p.up)
+}
+
 /// Ground probes and suspension (5.8, section 6). Returns the ground normal
 /// under each wheel.
 pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c: &WheelConsts, acc: &mut Forces) -> [Vec3; MAX_WHEELS] {
@@ -257,14 +262,13 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     for i in 0..n {
         let w = &mut wheels[i];
         if w.contact {
-            // SP-3 (truck-physics-complete SP-3, RUN SP-3-pt `[code]`): the boost point is the wheel mount (chassis wheel
-            // position) relative to the centre of mass, read through the body's velocity-at-point; its y component < 0 gates
-            // the boost. STUB (RUN SP-3-pt, open): whether that method returns the body-frame or the world-frame velocity was
-            // not verified, so the vertical read stays 0 and the boost does not fire. The per-wheel offsets of the
-            // wheel-position helper are not in the spec's numbers; the mount is used as given. The force still acts at the mount.
+            // SP-3 (truck-physics-complete SP-3 [code]): the boost point is the wheel mount relative to the centre of mass;
+            // the vertical part of its velocity gates the boost (phys_rules::bump_stop_boost). OPEN (RUN SP-3-pt): the frame
+            // of stock's velocity-at-point method was not verified; the spec keeps "body-frame", so the part along the
+            // body's up axis is read (equal to world y on level ground). The per-wheel offsets of the wheel-position helper
+            // are not in the spec's numbers; the mount is used as given.
             let mount = pos + rot * w.mount;
-            let _point_velocity = p.vel_at(mount);
-            let vertical = 0.0f32;
+            let vertical = boost_vertical_velocity(p, mount);
             // A lifted axle has its spring and damper zeroed by its owner, so the lift cut (fraction above 0.9) is 0 here.
             let f = phys_rules::wheel_force(spring_f[i], damper_f[i], hit_d[i], vertical, 0.0, p.tilt_deg);
             acc.add(normal[i] * f.body_force, mount);
@@ -565,5 +569,15 @@ mod tests {
         w[0] = wheel(0.0, true);
         abs_gates(&mut w, &pose, false);
         assert!(w[0].abs_open, "ABS off never closes");
+    }
+
+    #[test]
+    fn sp3_boost_fires_only_when_the_mount_moves_down() {
+        let pose = |vy: f32| Pose::new([0.0; 3], Vec3::ZERO, Quat::IDENTITY, Vec3::new(0.0, vy, 0.0), Vec3::ZERO, Vec3::ZERO);
+        let (down, up) = (boost_vertical_velocity(&pose(-1.0), Vec3::X), boost_vertical_velocity(&pose(1.0), Vec3::X));
+        let f_down = phys_rules::wheel_force(1000.0, 0.0, 0.1, down, 0.0, 0.0);
+        let f_up = phys_rules::wheel_force(1000.0, 0.0, 0.1, up, 0.0, 0.0);
+        assert!((f_down.stored_load - 1000.0 * 1.25f32.powi(2)).abs() < 1e-2);
+        assert_eq!(f_up.stored_load, 1000.0);
     }
 }
