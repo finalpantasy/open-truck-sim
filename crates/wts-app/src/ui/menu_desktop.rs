@@ -63,6 +63,9 @@ pub const BAR: [Category; 13] = [
     Category { key: "quit", label: "System", kind: Kind::Menu, columns: 2, links: &[l("options.selector", "Options", LOCKED), l("options.bcg_theme", "Desktop Backgrounds", LOCKED), l("screen.save", "Save Game", LOCKED), l("screen.load", "Load Game", LOCKED), l("mbox.profile_chng", "Title Screen", LOCKED), l("mbox.quit", "Quit", LOCKED)] },
 ];
 
+/// The measured text of the `desktop_tut_job` bubble (first-job.md 11-2).
+const BUBBLE_JOB_TEXT: &str = "Feature unlocked: Pick your next job / Visit Quick Job";
+
 /// A tile is locked when its screen is in the profile's `screen_access_list` (desktop-jobs-complete.md R8, R8a, DJ9).
 pub fn is_locked(access: &[String], screen: &str) -> bool {
     access.iter().any(|s| s == screen)
@@ -254,6 +257,8 @@ pub struct Desktop {
     /// Stock's top bar (ui/desktop_topbar.rs), made by the caller (it needs the renderer); the values it shows.
     pub topbar: Option<super::desktop_topbar::TopBar>,
     pub top_values: super::desktop_topbar::Values,
+    /// Quick Job was opened on this desktop (it leaves `jobs.quick` out of the visit list, E R37).
+    quick_visited: bool,
 }
 
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
@@ -311,7 +316,7 @@ impl Desktop {
         // desktop-jobs-complete.md R1, R3, DJ-07, DJ-08: the career desktop is the full screen; stock logs the config switch.
         let kind = super::desktop_rules::desktop_screen(true).unwrap_or(super::desktop_rules::DesktopScreen::Full);
         eprintln!("{}", super::desktop_rules::DesktopConfig::switched_log_line());
-        Desktop { kind, screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top, topbar: None, top_values: Default::default() }
+        Desktop { kind, screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top, topbar: None, top_values: Default::default(), quick_visited: false }
     }
     pub fn on_quick_job(&self) -> bool {
         self.screen == Screen::QuickJob
@@ -325,7 +330,28 @@ impl Desktop {
     }
     pub fn open_quick_job(&mut self) {
         (self.screen, self.open, self.boxed) = (Screen::QuickJob, None, None);
+        self.quick_visited = true;
         qj::want_list();
+    }
+    /// firstjob-complete.md E R37: the "Feature unlocked" bubble `desktop_tut_job` (a box with the measured text, first-job.md 11-2).
+    /// `Some(flags)` is the new profile flags (bit 24 set when it shows, `[code]`). `target_state_ok` is the target screen's runtime
+    /// state check (reader question FJ12-2): the caller answers.
+    pub fn job_bubble(&mut self, flags: u32, deliveries: u32, job_active: bool, target_state_ok: bool) -> Option<u32> {
+        if self.boxed.is_some() || self.screen != Screen::Index {
+            return None;
+        }
+        // `jobs.quick` stays in the visit list until Quick Job has been opened (the desktop keeps that as this flag).
+        let facts = super::desktop_rules::JobBubbleFacts {
+            job_active,
+            deliveries,
+            flags,
+            quick_jobs_locked: is_locked(&self.access, "jobs.quick"),
+            quick_jobs_visited: !self.quick_visited,
+            target_state_ok,
+        };
+        let new = super::desktop_rules::job_bubble(&facts)?;
+        self.boxed = Some(Box_::Text(BUBBLE_JOB_TEXT.to_string()));
+        Some(new)
     }
     pub fn dismiss_box(&mut self) {
         self.boxed = None;
@@ -663,5 +689,24 @@ mod tests {
         // desktop-jobs-complete.md R6, DJ13: the top bar clock.
         assert_eq!(clock_text(607), "Mon 10:07 am");
         assert_eq!(clock_text(1440 + 15 * 60 + 5), "Tue 3:05 pm");
+    }
+
+    /// firstjob-complete.md E R37: the bubble shows once (bit 24), with Quick Jobs open, one delivery, no job, Quick Job not yet visited.
+    #[test]
+    fn e_r37_job_bubble_shows_once_and_sets_bit_24() {
+        let mut d = Desktop::new(Vec::new(), false, false, 0, true, String::new());
+        assert_eq!(d.job_bubble(12, 2, false, true), None);
+        assert_eq!(d.job_bubble(12, 1, true, true), None);
+        assert_eq!(d.job_bubble(12, 1, false, false), None);
+        assert_eq!(d.job_bubble(12, 1, false, true), Some(12 | (1 << 24)));
+        assert!(matches!(d.boxed, Some(Box_::Text(ref t)) if t.contains("Visit Quick Job")));
+        d.dismiss_box();
+        assert_eq!(d.job_bubble(12 | (1 << 24), 1, false, true), None);
+        let mut v = Desktop::new(Vec::new(), false, false, 0, true, String::new());
+        v.open_quick_job();
+        v.screen = Screen::Index;
+        assert_eq!(v.job_bubble(12, 1, false, true), None, "Quick Job already visited");
+        let mut l = Desktop::new(vec!["jobs.quick".into()], false, false, 0, true, String::new());
+        assert_eq!(l.job_bubble(12, 1, false, true), None, "jobs.quick still locked");
     }
 }
