@@ -5,23 +5,26 @@
 
 use std::f32::consts::PI;
 
-/// `env_data.sii` `day_in_year` (T2, data). The day never advances with the calendar.
+/// `env_data.sii` `day_in_year` (sky-weather-complete T2, data). The day never advances with the calendar.
 pub const DAY_IN_YEAR: f32 = 172.0;
-/// `env_data.sii` `summer_time` (T3, data).
+/// `env_data.sii` `summer_time` (sky-weather-complete T3, data).
 pub const SUMMER_TIME: f32 = 1.0;
 /// Light and shadow direction floor, 25 deg (T7; dusk behavior still RUN SW-5).
 pub const LIGHT_ELEVATION_FLOOR: f32 = 0.43633;
 /// Cached sun direction updates only when elevation + azimuth moved this much (T7).
 pub const SUN_CACHE_STEP: f32 = 0.00043633;
 
-/// T1: clock hours from the game minute counter and its sub-minute fraction (0..1).
+/// sky-weather-complete T8 [data]: `env_data.sii` `lamps_on_elevation` in degrees (read by the lamp system).
+pub const LAMPS_ON_ELEVATION_DEG: f32 = 5.0;
+
+/// sky-weather-complete T1: clock hours from the game minute counter and its sub-minute fraction (0..1).
 pub fn clock_hours(minute_counter: u32, fraction: f32) -> f32 {
     let minute_of_day = minute_counter % 1440;
     let ms = minute_of_day as i64 * 60000 + (fraction * 60000.0) as i64;
     ms as f32 / 3_600_000.0
 }
 
-/// T3 zone term in minutes. `zones: None` is time zones off (the default).
+/// sky-weather-complete T3: zone term in minutes. `zones: None` is time zones off (the default).
 pub fn zone_term(zones: Option<(f32, f32)>) -> f32 {
     match zones {
         None => -60.0 * SUMMER_TIME,
@@ -30,7 +33,7 @@ pub fn zone_term(zones: Option<(f32, f32)>) -> f32 {
     }
 }
 
-/// Result of T4/T5.
+/// Result of sky-weather-complete T4, T5.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sun {
     /// Solar hour wrapped into [0, 24).
@@ -45,7 +48,7 @@ pub struct Sun {
     pub setting: bool,
 }
 
-/// T4 solar position. `clock_h` from [`clock_hours`], `day` from T2, `zone_min` from [`zone_term`],
+/// sky-weather-complete T4, T5: solar position and the rising/setting flag. `clock_h` from [`clock_hours`], `day` from T2, `zone_min` from [`zone_term`],
 /// `lat` in radians.
 pub fn sun_position(clock_h: f32, day: f32, zone_min: f32, lat: f32) -> Sun {
     let b = (day - 81.0) * 2.0 * PI / 365.0;
@@ -74,22 +77,22 @@ pub fn sun_position(clock_h: f32, day: f32, zone_min: f32, lat: f32) -> Sun {
     Sun { solar_hour: s, hour_angle: h, declination: d, elevation: el, azimuth_a: a, setting: s >= 12.0 }
 }
 
-/// T7 (sky-weather-complete 1) sun disc visibility, 0 at -7.2 deg, 1 at -3.3 deg.
+/// sky-weather-complete T7: sun disc visibility, 0 at -7.2 deg, 1 at -3.3 deg.
 pub fn disc_visibility(el: f32) -> f32 {
     ((el + 7.2f32.to_radians()) * 14.691227).clamp(0.0, 1.0)
 }
 
-/// T7 (sky-weather-complete 1) horizon factor, 0 at -4 deg, 1 at 0 deg.
+/// sky-weather-complete T7: horizon factor, 0 at -4 deg, 1 at 0 deg.
 pub fn horizon_factor(el: f32) -> f32 {
     (el * 14.323945 + 1.0).clamp(0.0, 1.0)
 }
 
-/// T7 (sky-weather-complete 1) elevation used for the light and shadow direction.
+/// sky-weather-complete T7: elevation used for the light and shadow direction.
 pub fn light_elevation(el: f32) -> f32 {
     el.max(LIGHT_ELEVATION_FLOOR)
 }
 
-/// T7 (sky-weather-complete 1) cache gate: true when the cached sun direction must be refreshed.
+/// sky-weather-complete T7: cache gate: true when the cached sun direction must be refreshed.
 pub fn sun_cache_stale(cached_el_plus_az: f32, el: f32, az: f32) -> bool {
     ((el + az) - cached_el_plus_az).abs() >= SUN_CACHE_STEP
 }
@@ -170,6 +173,7 @@ mod tests {
     // hour angle -0.36 deg, declination 23.45 deg, elevation = 90 - (lat - 23.45).
     #[test]
     fn t4_barstow_noon() {
+        // sky-weather-complete T4
         let lat = 34.70f32.to_radians();
         let s = sun_position(13.0, DAY_IN_YEAR, zone_term(None), lat);
         assert!((s.solar_hour - 11.976).abs() < 0.002, "{}", s.solar_hour);
@@ -182,6 +186,7 @@ mod tests {
 
     #[test]
     fn t5_direction_flips_at_solar_noon() {
+        // sky-weather-complete T5
         let lat = 34.7f32.to_radians();
         assert!(!sun_position(12.9, DAY_IN_YEAR, -60.0, lat).setting);
         assert!(sun_position(13.1, DAY_IN_YEAR, -60.0, lat).setting);
@@ -189,6 +194,8 @@ mod tests {
 
     #[test]
     fn t3_zones_on() {
+        // sky-weather-complete T3
+        assert_eq!(zone_term(None), -60.0);
         assert_eq!(zone_term(Some((-117.0, -360.0))), 4.0 * -117.0 + 360.0);
         assert_eq!(zone_term(Some((500.0, 0.0))), 720.0);
     }
@@ -218,7 +225,16 @@ mod tests {
     }
 
     #[test]
+    fn t1_t2_t8_clock_day_lamps() {
+        // sky-weather-complete T1, T2, T8
+        assert_eq!(clock_hours(1440 + 90, 0.5), 1.5 + 30.0 / 3600.0);
+        assert_eq!(DAY_IN_YEAR, 172.0);
+        assert_eq!(LAMPS_ON_ELEVATION_DEG, 5.0);
+    }
+
+    #[test]
     fn t7_helpers() {
+        // sky-weather-complete T7
         assert_eq!(disc_visibility(-8f32.to_radians()), 0.0);
         assert_eq!(disc_visibility(-3.3f32.to_radians()), 1.0);
         assert_eq!(horizon_factor(-4f32.to_radians()), 0.0);
