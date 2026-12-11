@@ -150,7 +150,8 @@ impl DamageState {
     /// are the caller's (`step`).
     /// rules-complete.md DMG-5 truck contact damage.
     pub fn contact_size(d: &RulesDefs, _coef: f32, c: &Contact) -> f32 {
-        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], false) {
+        // The hit timer is the caller's (`step`): here it stands open (below 0), DC-01 step 1.
+        if wts_damage::contact_skipped(false, wts_damage::HIT_TIMER_SPAWN, [c.a.group.into(), c.b.group.into()], false) {
             return 0.0;
         }
         let Some((light, soft)) = Self::factors(c) else { return 0.0 };
@@ -160,7 +161,7 @@ impl DamageState {
     /// The trailer's `d_t` for one contact (DC-02): no speed gate, group 16 not skipped, `e` carries the coefficient.
     /// rules-complete.md DMG-6 trailer contact damage.
     pub fn trailer_contact_size(d: &RulesDefs, c: &Contact) -> f32 {
-        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], true) {
+        if wts_damage::contact_skipped(false, wts_damage::HIT_TIMER_SPAWN, [c.a.group.into(), c.b.group.into()], true) {
             return 0.0;
         }
         let Some((light, soft)) = Self::factors(c) else { return 0.0 };
