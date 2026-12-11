@@ -7,6 +7,7 @@ use std::path::Path;
 
 use wts_formats::vfs::Vfs;
 use wts_freight::defs::Defs;
+use crate::ui::desktop_rules::{company_listed, CompanyFacts, MapPick};
 use wts_freight::market::{self, CargoIn, CompanyIn};
 use wts_freight::{market_input, market_km, offers, sites};
 use wts_jobs::Jobs;
@@ -120,7 +121,12 @@ impl<'d> StockMarket<'d> {
         // The first job is looked for in the city the career starts in.
         let first = visited.first().and_then(|city| market::first_job(&world, m, city));
         let mut rows: Vec<(i64, String, u32, SlotRow)> = Vec::new();
-        for (c, comp) in companies.iter().enumerate().filter(|&(c, co)| visited.contains(&co.city) && m.state[c] != 2) {
+        // desktop-jobs R20 / economy A-R5: a company in a visited city is discovered; state 2 (closed) is out; no map pick.
+        let listed = |c: usize, co: &CompanyIn| {
+            let facts = CompanyFacts { index: c as u32, discovered: visited.contains(&co.city), state: m.state[c], city: 0, city_group: 0 };
+            company_listed(&facts, MapPick::None, 0)
+        };
+        for (c, comp) in companies.iter().enumerate().filter(|&(c, co)| listed(c, co)) {
             for (s, slot) in m.slots[c].iter().enumerate() {
                 let Some(o) = &slot.offer else { continue };
                 let target = &companies[o.target];
