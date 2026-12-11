@@ -22,6 +22,7 @@ pub mod utilization;
 pub mod drivers;
 pub mod level;
 pub mod newgame;
+pub mod offernode;
 pub mod used_stock;
 pub mod pay;
 pub mod results;
