@@ -3,6 +3,9 @@
 //! update and clamp (IC-L1 to IC-L6), range blend (IC-R1, IC-R3, IC-R4), auto-center timer (AC-1 to AC-3), horizon
 //! lock (HL-1 to HL-4), driver-body limits (IC-H3, IC-H4) and stock data constants (IC-D3, IC-P1).
 //! Behind a hook later; nothing here changes the picture until `play.rs` calls it.
+//! Section ids: cameras-complete 7.1 (look update), 7.5 (range blend, head physics, driver body), 7.6 (horizon lock), 7.7 (auto-center),
+//! IC-D1, IC-D2, IC-R2, IC-H1, IC-P1a, IC-P1b.
+//! cameras-mirrors-complete 1, 2, 4, R4, R6, R15, R21, R22, R23 (slots and cycling, per-camera data, cam1 fov and look).
 //! Open and left out: IC-L7 preset table values (RUN CAM-K5), IC-H2 inputs (IC-H4 open), IC-M1.
 
 // ---- Section 1: switching ----------------------------------------------------------------------------------
@@ -143,9 +146,9 @@ pub struct Blend {
 pub fn range_blend(ranges: &[Range], yaw_rad: f64, mirrored: bool) -> Option<Blend> {
     let y = if mirrored { -yaw_rad } else { yaw_rad };
     let deg = y * 57.295_78;
-    let r = ranges.iter().find(|r| deg >= r.start && deg < r.end)?;
+    let r = ranges.iter().find(|r| deg >= r.start.min(r.end) && deg < r.start.max(r.end))?;
     let span = r.end - r.start;
-    let t = if span < 0.01 { 0.0 } else { ((deg - r.start) / span).clamp(0.0, 1.0) };
+    let t = if span.abs() < 0.01 { 0.0 } else { ((deg - r.start) / span).clamp(0.0, 1.0) };
     let l = |a: (f64, f64)| a.0 + (a.1 - a.0) * t;
     let mut shift = [0.0; 3];
     for (i, s) in shift.iter_mut().enumerate() {
@@ -166,6 +169,70 @@ pub fn clamp_default(b: &mut Blend, l: &Limits, mirrored: bool) {
     let (lo, hi) = if mirrored { (-hi, -lo) } else { (lo, hi) };
     b.default_yaw = b.default_yaw.clamp(lo, hi);
     b.default_pitch = b.default_pitch.clamp(l.down + l.v / 2.0, l.up - l.v / 2.0);
+}
+
+// ---- ICD2: the 579 interior unit ranges -----------------------------------------------------------------------------
+
+/// Per-truck camera selection of the 579 (cameras-complete IC-D1): the 11 slot fields of `accessory_truck_data`, in file order.
+pub const TRUCK_CAM_FIELDS: [&str; 11] = ["behind", "interior", "interior_oculus", "bumper", "window", "cabin", "wheel", "top", "tv", "wander", "debug"];
+
+/// Units a stock 579 names for the first ten fields (cameras-complete IC-D1; `interior_oculus` is the VR twin, left out).
+pub const R579_CAM_UNITS: [(&str, &str); 9] = [
+    ("behind", "behind.basic"),
+    ("interior", "interior.peterbilt.579"),
+    ("bumper", "bumper.basic"),
+    ("window", "window.basic"),
+    ("cabin", "cabin.basic"),
+    ("wheel", "wheel.basic"),
+    ("top", "top.basic"),
+    ("tv", "tv.basic"),
+    ("wander", "wander"),
+];
+
+/// Top-level limits of the 579 interior unit (cameras-complete IC-D2): R -180, L 210, U 73, D -50, h fov 65.
+pub const R579_LIMITS: (f64, f64, f64, f64, f64) = (-180.0, 210.0, 73.0, -50.0, 65.0);
+
+/// The seven ranges of the 579 interior unit (cameras-complete IC-D2): left1 to left5, right1, right2. Right ranges run
+/// from the larger yaw to the smaller one, as the unit lists them.
+pub fn r579_ranges() -> [Range; 7] {
+    let r = |start, end, up, down, pitch, yaw, shift| Range { start, end, up, down, pitch, yaw, shift };
+    [
+        r(30.0, 60.0, (73.0, 73.0), (-50.0, -49.0), (-9.5, -9.5), (0.0, 0.0), ([0.0; 3], [0.0, 0.0, -0.2])),
+        r(60.0, 90.0, (73.0, 73.0), (-49.0, -49.0), (-9.5, -7.0), (0.0, 0.0), ([0.0, 0.0, -0.2], [0.0, 0.0, -0.3])),
+        r(90.0, 105.0, (73.0, 73.0), (-49.0, -49.0), (-7.0, -7.0), (0.0, 155.0), ([0.0, 0.0, -0.3], [-0.5, -0.1, -0.3])),
+        r(105.0, 120.0, (73.0, 73.0), (-49.0, -70.0), (-7.0, -20.0), (155.0, 180.0), ([-0.5, -0.1, -0.3], [-0.75, -0.1, -0.3])),
+        r(120.0, 210.0, (73.0, 90.0), (-70.0, -70.0), (-20.0, -20.0), (180.0, 180.0), ([-0.75, -0.1, -0.3], [-0.85, -0.18, -0.3])),
+        r(-30.0, -90.0, (73.0, 73.0), (-50.0, -49.0), (-9.5, -9.5), (0.0, 0.0), ([0.0; 3], [0.1, 0.0, -0.4])),
+        r(-90.0, -180.0, (73.0, 73.0), (-49.0, -49.0), (-9.5, -7.0), (0.0, 0.0), ([0.1, 0.0, -0.4], [0.2, 0.0, -0.2])),
+    ]
+}
+
+/// Head shift endpoint plus the stored seat triple (cameras-complete IC-R2): an endpoint that is exactly (0, 0, 0) is added
+/// to the unit head offset PLUS the player's saved seat offset; a nonzero endpoint to the unit head offset only.
+pub fn shift_endpoint(endpoint: [f64; 3], unit_head: [f64; 3], saved_seat: [f64; 3]) -> [f64; 3] {
+    let zero = endpoint == [0.0; 3];
+    let mut o = [0.0; 3];
+    for i in 0..3 {
+        o[i] = endpoint[i] + unit_head[i] + if zero { saved_seat[i] } else { 0.0 };
+    }
+    o
+}
+
+// ---- IC-H1: physical head movement -------------------------------------------------------------------------------
+
+/// Head displacement (vehicle space) and the camera quaternion [w, x, y, z] of the physical head movement
+/// (cameras-complete IC-H1). `physics` is `g_cam_physics` nonzero, `value` `g_cam_physics_value`, `k` the per-vehicle ramp,
+/// `a_len` the pendulum length A, `roll` the cab roll scalar, `pitch` and `height` the driver states, `(b, c)` the two stored
+/// offsets. Off (or value <= 0.01): zero displacement, identity.
+pub fn head_physics(physics: bool, value: f64, k: f64, a_len: f64, roll: f64, pitch: f64, height: f64, b: f64, c: f64) -> ([f64; 3], Quat) {
+    if !physics || value <= 0.01 {
+        return ([0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+    }
+    let s = value * k;
+    let (theta, phi) = (s * roll, (b + pitch) * s);
+    let d = [a_len * theta.sin(), a_len * phi.cos() * theta.cos() + (height + c) * s - a_len, a_len * phi.sin()];
+    let q = if s <= 0.01 { [1.0, 0.0, 0.0, 0.0] } else { [(theta / 2.0).cos(), 0.0, 0.0, (theta / 2.0).sin()] };
+    (d, q)
 }
 
 // ---- AC: auto-center ------------------------------------------------------------------------------------------
@@ -281,6 +348,62 @@ pub fn clamp_body(s: &mut [f64; 4]) {
     }
 }
 
+/// Base set choice (cameras-complete IC-P1b, IC-P1a.2): the interior accessory's `seat_type` token equal to `air` picks set B
+/// (`first_class` of `body_constants`); another token or an absent key picks set A.
+pub fn seat_is_air(seat_type: Option<&str>) -> bool {
+    seat_type == Some("air")
+}
+
+/// Fade-in gain (cameras-complete IC-P1a.4): starts at 0, rises by 0.2 x frame time while below 1.
+pub fn fade_gain(g: f64, dt: f64) -> f64 {
+    if g < 1.0 { g + 0.2 * dt } else { g }
+}
+
+/// Height forcing of one step (cameras-complete IC-P1a.5): the filter moves 0.005 of the way to the vertical acceleration
+/// first, then d = a - filtered gives forcing = filtered + sign(d) x max(|d| - 6, 0). Returns (new filtered, forcing).
+pub fn height_forcing(filtered: f64, a_vertical: f64) -> (f64, f64) {
+    let f = filtered + 0.005 * (a_vertical - filtered);
+    let d = a_vertical - f;
+    let dead = if d == 0.0 { 0.0 } else { d.signum() * (d.abs() - 6.0).max(0.0) };
+    (f, f + dead)
+}
+
+// ---- cam1 fov, view reset, defaults (cameras-mirrors-complete R6, R15, R21, R22, R23) -----------------------------
+
+/// Vertical fov from the horizontal one at the 4:3 reference (cameras-mirrors-complete R6): 2 atan(tan(h/2) * 3/4), degrees.
+pub fn vertical_fov(h_deg: f64) -> f64 {
+    2.0 * ((h_deg.to_radians() / 2.0).tan() * 0.75).atan().to_degrees()
+}
+
+/// Stock constants of the interior fov routine (cameras-mirrors-complete R15; `interior-camera.md` section 3).
+pub const SPEED_FOV_FACTOR: f64 = 1.2;
+pub const ZOOM_FOV_FACTOR: f64 = 0.5;
+pub const ZOOM_SPEED: f64 = 2.5;
+pub const MAX_FOV_DEG: f64 = 120.0;
+
+/// One frame of the cam1 fov (cameras-mirrors-complete R15). `base` = camera_fov + saved user_fov, `speed_ms` the vehicle
+/// speed (absolute value used), `fov_speed` = `g_cam_fov_speed` (clamped 0..1), `zoom_held` swaps the target for 0.5.
+/// The multiplier moves toward its target by at most `ZOOM_SPEED` per second. Returns (new multiplier, fov degrees).
+pub fn interior_fov(mult: f64, base: f64, speed_ms: f64, fov_speed: f64, zoom_held: bool, dt: f64) -> (f64, f64) {
+    let s = (speed_ms.abs() * 3.6 * 0.005).min(1.0);
+    let g = fov_speed.clamp(0.0, 1.0);
+    let target = if zoom_held { ZOOM_FOV_FACTOR } else { 1.0 + (SPEED_FOV_FACTOR - 1.0) * g * s * (60.0 / base) };
+    let step = ZOOM_SPEED * dt;
+    let m = mult + (target - mult).clamp(-step, step);
+    (m, (m * base).min(MAX_FOV_DEG))
+}
+
+/// Reset on a camera switch or teleport (cameras-mirrors-complete R23): yaw and pitch go to the blended range defaults;
+/// the zoom state is not touched by it.
+pub fn reset_look(b: &Blend) -> (f64, f64) {
+    (b.default_yaw, b.default_pitch)
+}
+
+/// Stock cvar defaults of the head-movement rows (cameras-mirrors-complete R21, R22): physics on at 1.0; steering and
+/// blinker turn off, value 1.0, reverse 1.
+pub const CAM_PHYSICS_DEFAULT: (bool, f64) = (true, 1.0);
+pub const CAM_STEERING_DEFAULT: (bool, bool, f64, i32) = (false, false, 1.0, 1);
+
 /// Top camera stock data (IC-D3): minimum and maximum height, speed, height factor, near, far, h fov.
 pub const TOP_CAM: (f32, f32, f32, f32, f32, f32, f32) = (10.0, 35.0, 2.5, 1.3, 3.0, 200.0, 70.0);
 
@@ -332,7 +455,7 @@ mod tests {
 
     #[test]
     fn a_look_frame_runs_mouse_then_stick_then_window_block_then_clamp() {
-        // cameras-complete IC-L1, IC-L2, IC-L3, IC-L5
+        // cameras-complete IC-L1, IC-L2, IC-L3, IC-L5, 7.1
         let f = LookFrame { pitch_axis: 20.0, dt: 1.0 / 60.0, stick_scale: 1.0, ..Default::default() };
         let o = look_frame(0.0, -0.05235988, &f, &W900);
         assert!(near(o.pitch, 0.28097346, 1e-6) && o.zero_accumulators);
@@ -352,7 +475,7 @@ mod tests {
     #[test]
     // cameras-mirrors-complete R17
     fn the_range_blend_is_linear_and_a_mirrored_view_reads_the_opposite_side() {
-        // cameras-complete IC-R1, IC-R3, IC-R4
+        // cameras-complete IC-R1, IC-R3, IC-R4, 7.5
         let r = [r579()];
         let mid = range_blend(&r, 60.0_f64.to_radians(), false).unwrap();
         assert!(near(mid.up, 65.0, 1e-3) && near(mid.default_pitch, -11.5, 1e-3) && near(mid.shift[0], -0.35, 1e-3));
@@ -373,7 +496,7 @@ mod tests {
     #[test]
     // cameras-mirrors-complete R18
     fn auto_center_counts_idle_time_at_speed() {
-        // cameras-complete AC-1, AC-2, AC-3
+        // cameras-complete AC-1, AC-2, AC-3, 7.7
         let mut a = AutoCenter::default();
         assert!(!a.frame(true, 0.0, false, false, 10.0, 1.0) && a.timer == 0.0, "delay 0 leaves the timer");
         assert!(!a.frame(true, 0.5, false, false, 1.999, 1.0) && a.timer == 0.0);
@@ -393,7 +516,7 @@ mod tests {
     #[test]
     // cameras-mirrors-complete R20
     fn the_horizon_lock_matches_the_spec_anchors() {
-        // cameras-complete HL-1, HL-2, HL-3, HL-4
+        // cameras-complete HL-1, HL-2, HL-3, HL-4, 7.6
         assert!(near(horizon_curve(0.5, 40.0), 16.05, 0.01), "pitch +40, L 0.5: 16.05 deg");
         assert!(near(horizon_curve(0.5, 80.0), 8.40, 0.01));
         assert_eq!(horizon_curve(0.5, 90.0), 0.0);
@@ -426,5 +549,71 @@ mod tests {
         clamp_body(&mut s);
         assert!(near(s[0], -8.0_f64.to_radians(), 1e-12) && s[2] == 0.0 && near(s[1], -0.16, 1e-12));
         assert_eq!(TOP_CAM.0, 10.0);
+    }
+
+    #[test]
+    fn cam1_fov_reset_and_defaults() {
+        // cameras-mirrors-complete 2, 4, R6, R15, R21, R22, R23
+        assert!(near(vertical_fov(70.0), 55.413, 1e-3) && near(vertical_fov(68.0), 53.668, 1e-3) && near(vertical_fov(62.0), 48.517, 1e-3));
+        // 200 km/h = 55.556 m/s: target 1 + 0.2 * 60 / 70, reached after enough steps; at rest the fov is B
+        let (mut m, mut f) = (1.0, 70.0);
+        for _ in 0..600 {
+            (m, f) = interior_fov(m, 70.0, 55.556, 1.0, false, 0.01);
+        }
+        assert!(near(f, 82.0, 1e-2), "+12 deg at 200 km/h: {f}");
+        assert_eq!(interior_fov(1.0, 70.0, 0.0, 1.0, false, 0.01).1, 70.0);
+        let (m1, _) = interior_fov(1.0, 70.0, 55.556, 1.0, false, 0.01);
+        assert!(m1 - 1.0 <= 2.5 * 0.01 + 1e-12, "at most 2.5 per second");
+        assert!(near(interior_fov(1.0, 70.0, 0.0, 1.0, true, 10.0).1, 35.0, 1e-9), "zoom held: 0.5 B");
+        assert_eq!(interior_fov(5.0, 100.0, 0.0, 1.0, false, 10.0).0, 1.0);
+        assert_eq!(interior_fov(2.0, 100.0, 80.0, 1.0, false, 0.0).1, 120.0, "capped at 120");
+        let r = r579_ranges();
+        let b = range_blend(&r, 112.5_f64.to_radians(), false).unwrap();
+        assert_eq!(reset_look(&b), (b.default_yaw, b.default_pitch));
+        assert_eq!(CAM_PHYSICS_DEFAULT, (true, 1.0));
+        assert_eq!(CAM_STEERING_DEFAULT, (false, false, 1.0, 1));
+    }
+
+    #[test]
+    fn driver_body_setup_fade_and_jolt_follow_the_pass() {
+        // cameras-complete IC-P1a, IC-P1b, 7.5
+        assert!(seat_is_air(Some("air")) && !seat_is_air(Some("standard")) && !seat_is_air(None));
+        assert!(near(fade_gain(0.0, 1.0), 0.2, 1e-12) && fade_gain(1.0, 1.0) == 1.0);
+        let (f, force) = height_forcing(0.0, 10.0);
+        assert!(near(f, 0.05, 1e-12) && near(force, 0.05 + (9.95 - 6.0), 1e-9), "jolt past the 6 m/s^2 dead zone");
+        let (_, small) = height_forcing(0.0, 4.0);
+        assert!(near(small, 0.02, 1e-12), "inside the dead zone only the filtered value");
+        let (_, neg) = height_forcing(0.0, -10.0);
+        assert!(near(neg, -0.05 - 3.95, 1e-9));
+        assert!(near(HEIGHT_LIMIT_M, 0.16, 1e-12) && near(SEAT_RESTITUTION, 0.8, 1e-12));
+    }
+
+    #[test]
+    fn the_579_unit_tables_and_the_seat_and_head_rules() {
+        // cameras-complete IC-D1, IC-D2, IC-R2, IC-H1
+        assert_eq!(TRUCK_CAM_FIELDS.len(), 11);
+        assert_eq!(R579_CAM_UNITS[1], ("interior", "interior.peterbilt.579"));
+        let r = r579_ranges();
+        assert_eq!(R579_LIMITS, (-180.0, 210.0, 73.0, -50.0, 65.0));
+        let b = range_blend(&r, 75.0_f64.to_radians(), false).unwrap();
+        assert!(near(b.down, -49.0, 1e-3) && near(b.default_pitch, -8.25, 1e-3) && near(b.shift[2], -0.25, 1e-3));
+        let b = range_blend(&r, 112.5_f64.to_radians(), false).unwrap();
+        assert!(near(b.down, -59.5, 1e-3) && near(b.default_pitch, -13.5, 1e-3) && near(b.default_yaw, 167.5, 1e-3));
+        assert!(near(b.shift[0], -0.625, 1e-3) && near(b.shift[1], -0.1, 1e-3) && near(b.shift[2], -0.3, 1e-3));
+        let b = range_blend(&r, (-60.0_f64).to_radians(), false).unwrap();
+        assert!(near(b.shift[0], 0.1 * 30.0 / 60.0, 1e-3), "right1 blends from -30 toward -90");
+        // the oracle row left5 at 2.5 rad: head shift x -0.7758 and up limit 77.39
+        let b = range_blend(&r, 2.5, false).unwrap();
+        assert!(near(b.shift[0], -0.7758, 1e-3) && near(b.up, 77.39, 1e-2), "{b:?}");
+        let unit = [0.5, 0.0, 0.0];
+        let seat = [0.3, 0.0, 0.0];
+        assert_eq!(shift_endpoint([-0.75, -0.1, -0.3], unit, seat), [-0.25, -0.1, -0.3], "nonzero endpoint: unit offset only");
+        assert_eq!(shift_endpoint([0.0; 3], unit, seat), [0.8, 0.0, 0.0], "zero endpoint: unit offset plus saved seat");
+        let (d, q) = head_physics(true, 1.0, 1.0, 1.0, 1.0, 0.02, 0.01, 0.0, 0.0);
+        assert!(near(d[0], 0.84147, 1e-4) && near(d[1], -0.44981, 1e-4) && near(d[2], 0.019999, 1e-5));
+        assert!(near(q[0], 0.87758, 1e-4) && near(q[3], 0.47943, 1e-4));
+        let (d, q) = head_physics(true, 0.5, 1.0, 1.0, 1.0, 0.02, 0.01, 0.0, 0.0);
+        assert!(near(d[0], 0.47943, 1e-4) && near(d[1], -0.11746, 1e-4) && near(d[2], 0.01, 1e-5) && near(q[0], 0.96891, 1e-4));
+        assert_eq!(head_physics(false, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0).1, [1.0, 0.0, 0.0, 0.0]);
     }
 }

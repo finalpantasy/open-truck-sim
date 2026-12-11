@@ -250,7 +250,7 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
     let w = QuadWord(q);
     // Each material key carries its own def colour as a `#rrggbb` suffix (build.rs `terrain_mats`, linear, no def: white).
     // terrain-complete.md 6.3, 6.3d TC-R3d.1: a corner's rgb is grey x slot tint x palette tint; the slot tint is material A's
-    // colour at a flag-clear corner and B's at a flag-set corner. A == B uses tint A (6.3d TC-R3d.4, stub: RUN TC-R3e).
+    // colour at a flag-clear corner and B's at a flag-set corner. A == B reuses the single slot (6.3e).
     let def_dec = |c: u8| (f32::from(c) / 255.0).powf(2.2);
     let def_of = |i: usize| mats.get(i).or(mats.first()).and_then(|m| split_tint(m).1).map_or([1.0f32; 3], |c| [def_dec(c[0]), def_dec(c[1]), def_dec(c[2])]);
     let mat = |i: usize| mats.get(i).or(mats.first()).map(|m| split_tint(m).0.to_string()).unwrap_or_default();
@@ -267,7 +267,10 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
         (if x < 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) as f32
     };
     let cols = w.colors();
-    let (def_a, def_b) = (def_of(w.a()), if w.a() == w.b() { def_of(w.a()) } else { def_of(w.b()) });
+    // 6.3e TC-R3e.2: a non-white palette entry 0 replaces slot 0's tint (the single slot of material 0, A == B == 0), not multiplied
+    // with its def colour; pair slots keep their def colours (TC-R3e.3). The per-corner palette factor below still applies (TC-R3e.4).
+    let slot0 = colors.first().filter(|&&c| c & 0x00ff_ffff != 0x00ff_ffff).map(|&c| [lin(c), lin(c >> 8), lin(c >> 16)]);
+    let (def_a, def_b) = if w.a() == w.b() { let s = if w.a() == 0 { slot0.unwrap_or_else(|| def_of(0)) } else { def_of(w.a()) }; (s, s) } else { (def_of(w.a()), def_of(w.b())) };
     let col = std::array::from_fn(|k| {
         // Each corner reads its own palette nibble (terrain-complete.md 6.3, which overrules terrain-vertex-colour.md 7.1); a missing entry is white.
         let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
@@ -744,8 +747,24 @@ mod tests {
         assert_eq!(k, "/m/a.mat+/m/b.mat");
         assert_eq!(col[0][..3], [107, 76, 76]); // B (no def colour) x palette (6.3 example)
         assert_eq!(col[1][..3], [66, 63, 52]); // A's def colour at half scale
-        // A == B: tint A (RUN TC-R3e stub).
+        // A == B == 0, white entry 0: its def colour (6.3e).
         let (_, col) = cell_paint(0x0, true, &mats, &pal);
+        assert_eq!(col[1][..3], [66, 63, 52]);
+    }
+
+    #[test]
+    fn palette_entry_zero_replaces_slot_zero_tint() {
+        // terrain-complete.md 6.3e TC-R3e.2/.3: entry 0 non-white replaces the def colour of slot 0 only (single slot).
+        let mats = vec![tint_key("/m/a.mat", [0.5149, 0.4910, 0.4072]), tint_key("/m/b.mat", [0.5149, 0.4910, 0.4072])];
+        let pal = [0x00ca_caec, 0x00ff_ffff];
+        // A == B == 0, corner palette nibble 1 (white): rgb = entry-0 linear (0.8388, 0.5906, 0.5906) -> 107, 76, 76.
+        let (_, col) = cell_paint(0x1000, true, &mats, &pal);
+        assert_eq!(col[0][..3], [107, 76, 76]);
+        // A == B == 1: def colour of material 1, entry 0 does not touch it.
+        let (_, col) = cell_paint(0x11 | 0x1000, true, &mats, &pal);
+        assert_eq!(col[0][..3], [66, 63, 52]);
+        // Pair slot: A's def colour at a flag-clear corner.
+        let (_, col) = cell_paint(0x10 | 0x10_0000 | 0x200, true, &mats, &pal);
         assert_eq!(col[1][..3], [66, 63, 52]);
     }
 
