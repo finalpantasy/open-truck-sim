@@ -39,6 +39,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// The gear blend `k` of step 2.
+/// truck-physics-complete 4.6.
 pub fn gear_blend(n: i32, n_max: i32) -> f32 {
     if n_max > 1 { ((n - 1) as f32 / (n_max - 1) as f32).clamp(0.0, 1.0) } else { 0.0 }
 }
@@ -46,6 +47,7 @@ pub fn gear_blend(n: i32, n_max: i32) -> f32 {
 /// Predicted acceleration of step 4 (`[code]`):
 /// `A = D |g_n| 0.5 (T_a + k (T_b - T_a)) / (m r) - 0.04905 - v^2 / m`.
 /// `None` when `T_a` or `T_b` is below 0 (the push is skipped).
+/// truck-physics-complete 4.6.
 pub fn load_accel(d_g: f32, k: f32, t_a: f32, t_b: f32, m: f32, r: f32, v: f32) -> Option<f32> {
     if t_a < 0.0 || t_b < 0.0 {
         return None;
@@ -55,6 +57,7 @@ pub fn load_accel(d_g: f32, k: f32, t_a: f32, t_b: f32, m: f32, r: f32, v: f32) 
 
 /// The window `(down, up)` in rev/min for forward gear `n` (4.6 steps 2 to 7).
 /// Step 1 (engine brake window) is the caller's.
+/// truck-physics-complete 4.6.
 pub fn window(s: &WindowSpec, i: &WindowIn) -> (f32, f32) {
     let k = gear_blend(i.n, i.n_max);
     let mut down = lerp(s.rpm_range_low_gear.0, s.rpm_range_high_gear.0, k);

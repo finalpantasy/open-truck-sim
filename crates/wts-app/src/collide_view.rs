@@ -64,7 +64,11 @@ pub fn tick(truck: &mut Truck, c: Controls, view: &CollisionView) -> TruckState 
     let Some(obstacles) = OBSTACLES.get() else { return truck.tick(c, view) };
     let near = obstacles.view(truck.position());
     let mut report = REPORT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    truck.tick_with_obstacles(c, view, &near, &ContactTuning::default(), &mut report)
+    let before = std::mem::take(&mut report.hardest); // this tick's own hardest contact, for the damage hook
+    let state = truck.tick_with_obstacles(c, view, &near, &ContactTuning::default(), &mut report);
+    crate::damage_hook::note(report.hardest);
+    report.hardest = report.hardest.max(before);
+    state
 }
 
 /// The frame thread's part.
