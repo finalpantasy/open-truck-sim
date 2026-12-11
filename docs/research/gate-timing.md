@@ -120,3 +120,37 @@ Changes in `tools/gate/land-self.sh` and `lib.sh`:
   `GATE LINT SLOW` with the split between the cargo build and the tools, so the next occurrence names the part.
 
 After (real landings): see the table below, filled from `run/gate-log.jsonl` and the land log.
+
+## Quick land gate and hourly batch-check (2026-12-11, owner direction, gate-speed3)
+
+Owner 12-11: "make the build step smaller, batch it together once an hour; minimal test; faster gate."
+
+`just land-self` now: lint and bvcheck, then one queue job running `cargo check --all-targets` (dev profile, no
+release build, no ots.exe) of the touched crates, their dependents and wts-app, then only the tests the branch adds
+(`added_tests`: names of added `#[test]` fns per touched crate; all tests of that crate when no name is found), the
+identity scan and the merge. No job simulations, no desktop copy, no main watch (`built=0`). A compile break still
+fails here. Catch-up after main moves: lint only when main's change is outside the build or independent of the
+branch's crates (`crates_disjoint`), else `cargo check` only (scope from both sides' files).
+
+`just batch-check` (`land-self.sh --batch-check`, run once an hour by the coordinator): release build of main, full
+tests of the crates changed since `run/batch-check.ok` (and dependents), both job simulations, the window drive
+check only when `DRAW_PATHS` changed, desktop build refresh, then stamps the hash. On a real failure it bisects the
+first-parent landings since the last good hash (one release gate run per step), reverts the first bad one on main
+(`git revert -m 1`, under the land lock, main must be clean) and appends a line to `run/done/BATCH-FAILED.md`.
+Not run end to end yet (it needs a full release build and job simulations); `bash -n` and the helper tests only.
+
+Measured on real landings, 2026-12-11 (queue loaded by about 20 lanes; `waited` is queue time, not work):
+
+| Landing | Old gate (70 logs) | Quick gate |
+|---|---|---|
+| docs and tools/gate only (gate-speed3) | build step median 128 s when it had code | 58 s total, 51 s of it `tools/gate/test.sh` |
+| wts-lint comment, warm slot | build median 128 s, p90 336 s, then simulations ~300 to 500 s | check 96 s, tests 10 s, waited 324 s in queue; 442 s total |
+| wts-economy comment (22 dependents in scope) | same | check 28 s, tests 27 s, waited 360 s; 709 s total incl. 2 catch-ups |
+| catch-up after main moved (both probes) | a rebuild each round, up to 5 per land | lint only, 4 s and 8 s |
+| first `cargo check` in a cold slot (dev profile) | | 491 s once per slot |
+
+The two probes were landed together so that each saw main move: probe x finished its catch-up in 4 s with "main
+changed only crates the branch's crates neither use nor are used by: no rebuild", probe y in 8 s on two rounds.
+The remaining time in these landings is queue wait behind other lanes' builds, not gate work. Lint's cargo build was
+39 s in the cold slot and 3 s warm. `tools/gate/test.sh` takes about 50 s (its lock-wait cases sleep), paid only by
+landings that touch `tools/gate/`.
