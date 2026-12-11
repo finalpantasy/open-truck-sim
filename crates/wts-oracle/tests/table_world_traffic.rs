@@ -51,7 +51,7 @@ fn yield_room() {
 /// parts-traffic-b-speed 2.2: lane word (bits 4 to 7 = k, 8 to 11 = N, the urban bit: see URBAN_BIT;
 /// traffic-complete 24: "lane flag bits 4 to 7" and "count nibble bits 8 to 11"), Pdef/Xdef/Pown/Xown limits, R rule limit
 /// (0 = none), Vmax, p -> ls.
-// open: reader question 12-10 urban bit
+// RUN ng-urban [code]: bit 20 = urban (bit 21 = no speed class), parts/traffic-b-speed.md 2.2.
 const URBAN_BIT: u32 = 0x10_0000;
 
 fn lane_speed_row(r: &wts_oracle::TableRow) -> Vec<(&'static str, f64)> {
@@ -72,14 +72,12 @@ fn lane_speed_row(r: &wts_oracle::TableRow) -> Vec<(&'static str, f64)> {
 }
 
 #[test]
-#[ignore = "reader question 12-10 urban bit"]
 fn lane_speed_band() {
     wts_oracle::check_table("parts-traffic-b-speed", "junc-ls", lane_speed_row, 1e-4);
     wts_oracle::check_table("train-spawning", "junc-ls", lane_speed_row, 1e-4);
 }
 
 #[test]
-#[ignore = "reader question 12-10 urban bit"]
 fn lane_speed_band_with_rule() {
     wts_oracle::check_table("parts-traffic-b-speed", "junc-ls-r", lane_speed_row, 1e-4);
 }
