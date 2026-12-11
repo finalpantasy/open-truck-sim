@@ -533,7 +533,8 @@ pub struct TrailerLoadIn<'a> {
     pub mass: f32,
     /// Front support (kingpin) z.
     pub z_k: f32,
-    /// Rear coupling point z, used for a perimeter trailer's rear support (step 3).
+    /// Rear coupling point z, used for a perimeter trailer's rear support (step 3). A def with no rear coupling locator
+    /// leaves the lookup's zero default: the caller passes 0.0 (paint-and-lift-axle 8.7 step 3 note, RUN TP-b6-3 `[code]`).
     pub z_r: f32,
     /// z of the rear coupling point when a trailer is coupled behind (step 5), else `None` (the load then acts at z 0).
     pub rear_coupling: Option<f32>,
@@ -548,10 +549,6 @@ pub struct TrailerLoadOut {
     pub n_per_wheel: Vec<f32>,
     pub out1: f32,
     pub out2: f32,
-    /// STUB flag, reader question TP-b6-2: a trailer behind with no front group; its load was not distributed.
-    pub no_front_group: bool,
-    /// STUB flag, reader question TP-b6-1: the two clamp placements of output 1 differ here.
-    pub clamp_placement_open: bool,
 }
 
 /// The trailer's static axle loads, steps 1 to 7 of paint-and-lift-axle 8.7 (`[code]`, oracle `paintlift-trailerload`).
@@ -596,34 +593,50 @@ pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
         swapped = true;
     }
     let p = if p2 > 0.0 { p2 } else if p3 > 0.0 { p3 } else { 0.0 };
-    let mut no_front_group = false;
-    let mut added_front = 0.0f32;
     if p > 0.0 {
-        if c * b - a * d == 0.0 {
-            // STUB (reader question TP-b6-2): spec 8.7 step 5 divides by zero with no front group; the branch is not
-            // chosen, the load of the trailer behind is left out and the result is flagged `no_front_group`.
-            no_front_group = true;
+        // Step 5 with `D = 0` (paint-and-lift-axle 8.7 step 7 note, RUN TP-b6-2 `[code, measured]`): the rear-load term is
+        // `P / A` on `L_R` and 0 on `L_F`. The test is `D = 0` only, not `C = 0`. (Here `D` is the value after the swap
+        // adjustment; the swapped case has no oracle row.)
+        if d == 0.0 {
+            if a != 0.0 {
+                l_r += p / a;
+            }
         } else {
-            added_front = (b - z_c * a) * p / (c * b - a * d);
-            l_f += added_front;
+            l_f += (b - z_c * a) * p / (c * b - a * d);
             l_r += (d - z_c * c) * p / (a * d - c * b);
         }
     }
-    // Output 1 clamp: spec 8.7 step 7 clamps after step 5 (built so). The oracle row clamps before the P term
-    // (reader question TP-b6-1, open); `clamp_placement_open` flags every case where the two placements differ.
-    let front_out = l_f.max(0.0);
-    let clamp_placement_open = (front_out - ((l_f - added_front).max(0.0) + added_front)).abs() > 1e-6;
     let n_per_wheel = (0..n).map(|k| w(k) * (if rear(k) { l_r } else { l_f }) * 4.905).collect();
-    let (mut out1, mut out2) = if matches!(wd, 1 | 3 | 4) { (front_out, l_r) } else { (0.0, 0.0) };
+    // Step 7 (RUN TP-b6-1 `[code, measured]`): output 1 = `L_F` unclamped, output 2 = `L_R` clamped to >= 0, both applied after
+    // step 5 to the stored outputs only (the wheel loads above use the unclamped `L_R`); swapped: output 1 = clamped `L_R`.
+    let (mut out1, mut out2) = if matches!(wd, 1 | 3 | 4) { (l_f, l_r.max(0.0)) } else { (0.0, 0.0) };
     if swapped {
         std::mem::swap(&mut out1, &mut out2);
     }
-    TrailerLoadOut { n_per_wheel, out1, out2, no_front_group, clamp_placement_open }
+    TrailerLoadOut { n_per_wheel, out1, out2 }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lever_loads;
+    use super::{lever_loads, trailer_axle_loads, TrailerLoadIn};
+
+    fn load_in<'a>(z: &'a [f32], lifted: &'a [bool], wd: u8, behind: bool) -> TrailerLoadIn<'a> {
+        TrailerLoadIn { z_axles: z, lifted, weight_distribution: wd, z_com: -1.0, mass: 0.0, z_k: -6.2266, z_r: 0.0, rear_coupling: if behind { Some(7.0) } else { None }, p2: 8000.0, p3: 0.0 }
+    }
+
+    // paint-and-lift-axle 8.7 step 7 / TP-b6-1: output 1 is L_F unclamped (can be negative), output 2 is clamped L_R.
+    #[test]
+    fn kingpin_output_one_is_unclamped() {
+        let o = trailer_axle_loads(&load_in(&[5.5, 4.1, 2.8], &[false; 3], 1, true));
+        assert!(o.out1 < 0.0 && o.out2 >= 0.0, "{o:?}");
+    }
+
+    // paint-and-lift-axle 8.7 step 7 / TP-b6-2: wd 2 with a rear load: P / A per axle, outputs 0.
+    #[test]
+    fn full_trailer_rear_load_is_p_over_a() {
+        let o = trailer_axle_loads(&load_in(&[5.5, 4.1, 2.8], &[false; 3], 2, true));
+        assert!((o.n_per_wheel[0] - 8000.0 / 3.0 * 4.905).abs() < 1.0 && o.out1 == 0.0 && o.out2 == 0.0, "{o:?}");
+    }
 
     // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
     const Z: [f32; 3] = [11.0, 12.4, 13.8];

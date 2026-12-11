@@ -36,17 +36,14 @@ fn trailerload(r: &TableRow) -> Out {
         p2: r.get("P2") as f32,
         p3: r.get("P3") as f32,
     });
-    // Quarantined rows (stubs, no value chosen): TP-b6-2 (no front group, trailer behind) skips the whole row;
-    // TP-b6-1 (clamp of output 1 before or after the P term) skips the two kingpin outputs where the placements differ.
-    if o.no_front_group {
-        return vec![];
-    }
-    let mut v = vec![("N_ax0", o.n_per_wheel[0] as f64), ("N_ax1", o.n_per_wheel[1] as f64), ("N_ax2", o.n_per_wheel[2] as f64)];
-    if !o.clamp_placement_open {
-        v.push(("out1", o.out1 as f64));
-        v.push(("out2", o.out2 as f64));
-    }
-    v
+    // RUN TP-b6-1 (outputs) and TP-b6-2 (D = 0 rear load): every row is checked, none skipped.
+    vec![
+        ("N_ax0", o.n_per_wheel[0] as f64),
+        ("N_ax1", o.n_per_wheel[1] as f64),
+        ("N_ax2", o.n_per_wheel[2] as f64),
+        ("out1", o.out1 as f64),
+        ("out2", o.out2 as f64),
+    ]
 }
 
 #[test]
