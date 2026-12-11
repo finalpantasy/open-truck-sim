@@ -277,12 +277,6 @@ const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 /// Electric engine-brake helper `X` of 3.8: open, stubbed (no invented value).
 const ELECTRIC_BRAKE_X: f32 = 0.0;
 
-/// Brake fade `P` (brake-torque.md BT-4, `ocv-brk-fade.tsv`): `1 - 0.5 T / T_max`, no clamp, so above 1 below 0 C.
-/// TODO(q-brakes): this is `brake_torque::fade_factor` (branch claude/q-brakes, not merged here).
-fn fade_bt4(temperature: f32, max_temperature: f32) -> f32 {
-    1.0 - 0.5 * temperature / max_temperature
-}
-
 /// `K_b` of brake-torque.md section 2: `max(0, g_brake_intensity)`.
 fn brake_k_b(intensity: f32) -> f32 {
     intensity.max(0.0)
@@ -488,36 +482,10 @@ pub struct Truck {
     torque_sent: f32,
 }
 
-/// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear.
+/// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear: `drivetrain_engine::engine_torque`
+/// (`resistance` already carries `k_tv`).
 fn engine_torque(table: &[f32], t_max: f32, resistance: f32, u: f32, w: f32) -> f32 {
-    let rpm = (w * RPM).max(0.0);
-    let at = rpm / 100.0;
-    let i = (at as usize).min(table.len() - 1);
-    let j = (i + 1).min(table.len() - 1);
-    let t_full = t_max * (table[i] + (table[j] - table[i]) * (at - i as f32).min(1.0));
-    let t_f = -(0.0015 * w.max(0.0) + 0.66) * resistance;
-    let t_low = if t_full < t_f { t_f } else { (176.0 * t_max / (rpm + 0.1) + t_f).clamp(t_f, t_full) };
-    let mut t = if u <= 0.1 {
-        t_f + (t_low - t_f) * 10.0 * u
-    } else {
-        let x = (u - 0.1) / 0.9;
-        let s = 0.5 * (x + (std::f32::consts::FRAC_PI_2 * x).sin());
-        t_low + s * (t_full - t_low)
-    };
-    if w < 0.0 {
-        t += -0.01 * w * t_max;
-    }
-    t
-}
-
-/// The throttle in `[0.0001, 0.8]` at which the engine gives `load` at `w`, to 0.01 (3.5).
-fn holding_throttle(table: &[f32], t_max: f32, resistance: f32, w: f32, load: f32) -> f32 {
-    let (mut lo, mut hi) = (0.0001f32, 0.8f32);
-    while hi - lo > 0.01 {
-        let mid = 0.5 * (lo + hi);
-        if engine_torque(table, t_max, resistance, mid, w) < load { lo = mid } else { hi = mid }
-    }
-    0.5 * (lo + hi)
+    drivetrain_engine::engine_torque(table, t_max, resistance, 1.0, u, w, 0.0, false, 0.0)
 }
 
 /// The Tracy zone of a tick. Tracy builds a zone's source location on the heap
@@ -585,7 +553,7 @@ impl Truck {
         let load = drivetrain_engine::in_gear_load(idle, spec.gearbox.final_drive, g1, ph.wheel_viscosity_factor, wheels_all, 5.5, spec.mass_kg, rolling);
         let k_gear = drivetrain_engine::holding_throttle_gear(&torque_table, e.torque_nm, e.resistance_torque, ktv, e.rpm_idle, load, g1);
         let range_mean = 0.25 * (e.rpm_range_low_gear.0 + e.rpm_range_low_gear.1 + e.rpm_range_high_gear.0 + e.rpm_range_high_gear.1);
-        let hold_throttle = holding_throttle(&torque_table, e.torque_nm, resistance, range_mean / RPM, 0.0);
+        let hold_throttle = drivetrain_engine::holding_throttle_neutral(&torque_table, e.torque_nm, resistance, 1.0, range_mean);
 
         // Weather factor, 5.2 (tire state value X = 0).
         let kappa = 0.5 - 0.4 * ((spec.tires.wet_grip - 0.6) / 0.7).clamp(0.0, 1.0);
@@ -1074,7 +1042,7 @@ impl Truck {
     /// degrees per 1000 m above 250 m of real height. The map's height unit is 1/19 of that.
     fn ambient(&self) -> f32 {
         let y = (self.frame_origin[1] + f64::from(self.pos.y)) as f32;
-        self.tuning.ambient_c - ((19.0 * y - 250.0) * 0.006).max(0.0)
+        crate::brake_torque::ambient_temperature(self.tuning.ambient_c, y)
     }
 
     /// The hash of every state produced so far.
@@ -1583,8 +1551,7 @@ impl Truck {
         // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
         let ph = &self.spec.physics;
         let ambient = self.ambient();
-        let warming = self.linvel.length() * self.brake_now.clamp(0.0, 1.0) * ph.brake_friction_warming_rate;
-        self.brake_temp = (self.brake_temp + DT * (warming - (self.brake_temp - ambient) * ph.brake_cooling_rate)).clamp(ambient, ph.max_brake_temperature.max(ambient));
+        self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
         let t = self.pos;
@@ -1796,7 +1763,7 @@ impl Truck {
             (
                 g * fd * engage * t_drive / c.driven,
                 (engage * c.i_engine * g * g + c.i_trans) * fd * fd / c.driven,
-                fd * fd / c.driven * (c.c_trans + c.c_retarder * self.retarder_level.powf(1.3)),
+                fd * fd / c.driven * (c.c_trans + air_brake::retarder_coefficient(self.spec.physics.transmission_viscosity_retarder_factor, self.retarder_level)),
             )
         } else {
             (0.0, 0.0, 0.0)
@@ -1807,7 +1774,7 @@ impl Truck {
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
         // TODO(q-brakes): replace with `brake_torque::fade_factor` once crates/wts-drive/src/brake_torque.rs is merged.
-        let fade = fade_bt4(self.brake_temp, self.spec.physics.max_brake_temperature);
+        let fade = crate::brake_torque::fade_factor(self.brake_temp, self.spec.physics.max_brake_temperature);
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         let t_drive_free = if self.w_c < self.engine_omega - 10.0 { (t_free - t_brake).max(0.0) } else { t_free - t_brake };
@@ -2308,7 +2275,7 @@ mod tests {
     fn bt4_fade_rows_unclamped() {
         // ocv-brk-fade rows with T_max 200: 37 -> 0.9075, 152 -> 0.62, 200 -> 0.5, -10 -> 1.025 (above 1 below 0 C).
         for (t, p) in [(37.0, 0.9075), (152.0, 0.62), (200.0, 0.5), (-10.0, 1.025)] {
-            assert!((fade_bt4(t, 200.0) - p).abs() < 1e-5, "T {t}");
+            assert!((crate::brake_torque::fade_factor(t, 200.0) - p).abs() < 1e-5, "T {t}");
         }
     }
 
