@@ -173,6 +173,8 @@ pub struct Wizard {
     last_tick: Option<std::time::Instant>,
     /// R7: the Steam Cloud box (2201), checked at the start.
     cloud: bool,
+    /// B R10: the gender when the face was clicked; a tile is checked only while it equals the current gender (R8).
+    face_male: bool,
     /// R12: the maps of the install (`/map/*.mbd`), `usa.mbd` selected.
     maps: Vec<String>,
     /// R6: the prefilled name is replaced by the first typing, like a selected box.
@@ -319,6 +321,7 @@ impl Wizard {
             rows_for: String::new(),
             last_tick: None,
             cloud: true,
+            face_male: false,
             maps,
             prefilled: false,
             city: 0,
@@ -337,11 +340,9 @@ impl Wizard {
     /// Lists the faces of the chosen gender (`faces.female` is the driver-name table of the language).
     fn refresh_strip(&mut self) {
         let male = self.choices.male;
-        self.strip = (0..self.faces.ids.len()).filter(|&p| self.faces.female[p] != male).collect();
+        self.strip = (0..self.faces.ids.len()).filter(|&p| super::menu_faces::shown_for(self.faces.female[p], male)).collect();
         self.scroll = 0;
-        if self.choices.face.is_some_and(|f| !self.strip.iter().any(|&p| self.faces.ids[p] == f)) {
-            self.choices.face = None;
-        }
+        // B R9: the selected face is kept; it is just not drawn checked under the other gender (R8).
     }
 
     /// New Career, from page 1.
@@ -366,6 +367,7 @@ impl Wizard {
         self.choices.name = free_name(&user, &have);
         self.prefilled = !self.choices.name.is_empty();
         self.cloud = true;
+        self.face_male = false;
         self.created = None;
         self.scroll = 0;
         self.refresh_strip();
@@ -490,6 +492,7 @@ impl Wizard {
     /// Scripted pictures: picks the face at `index` of the strip.
     pub fn pick_face(&mut self, index: usize) {
         self.choices.face = self.strip.get(index).map(|&p| self.faces.ids[p]);
+        self.face_male = self.choices.male;
     }
 
     /// A click on a design point: a face of the strip.
@@ -512,6 +515,7 @@ impl Wizard {
                 let index = (self.scroll + row) * self.columns + col;
                 if at[0] >= x && at[0] < x + FACE_SIZE && at[1] <= y && at[1] > y - FACE_SIZE && index < self.strip.len() {
                     self.choices.face = Some(self.faces.ids[self.strip[index]]);
+                    self.face_male = self.choices.male; // B R10: the gender at the time of the click
                     return true;
                 }
             }
@@ -544,7 +548,7 @@ impl Wizard {
                         let rect = fit.rect([x, x + FACE_SIZE, y, y - FACE_SIZE]);
                         o.rect(rect[0], rect[1], rect[2], rect[3], [58, 58, 58, 255]);
                         self.faces.draw(o, pos, rect);
-                        if self.choices.face == Some(id) {
+                        if self.choices.face == Some(id) && self.face_male == self.choices.male {
                             frame(o, rect, (3.0 * fit.u).max(2.0), [255, 168, 0, 255]);
                         }
                     }
