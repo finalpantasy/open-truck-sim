@@ -167,12 +167,18 @@ pub fn station_price(price: f32, item_kind: u8, garage_discount: f32) -> f32 {
     if item_kind == 35 { price * (1.0 - garage_discount) } else { price }
 }
 
-/// rules-complete.md FUEL-28: one refuel step: 0.618034 L, 16.18034 L once `step > 9`, 1.618034 L when `C < 100`, capped to the
-/// room left in the tank. Returns `(liters added, cost)`.
-pub fn refuel_step(step: u32, capacity: f32, room_liters: f32, price: f32) -> (f32, f32) {
-    let l: f32 = if step > 9 { 16.18034 } else if capacity < 100.0 { 1.618034 } else { 0.618034 };
+/// rules-complete.md FUEL-28 (RUN RQ-1211-RT1): the controller adds 1 to the step counter when its 0.3 s timer runs out, then
+/// calls this with the counter AFTER the increment. Counter 1 to 9 (9 slow steps): 0.618034 L; 10 and up: 16.18034 L when
+/// `C >= 100`, else 1.618034 L; capped to the room left in the tank. Returns `(liters added, cost)`.
+pub fn refuel_step(counter: u32, capacity: f32, room_liters: f32, price: f32) -> (f32, f32) {
+    let l: f32 = if counter < 10 { 0.618034 } else if capacity >= 100.0 { 16.18034 } else { 1.618034 };
     let l = l.min(room_liters.max(0.0));
     (l, l * price)
+}
+
+/// rules-complete.md FUEL-28: the counter starts at 0 and resets to 0 when the key is not held; otherwise it grows by 1 per step.
+pub fn refuel_counter_next(counter: u32, key_held: bool) -> u32 {
+    if key_held { counter + 1 } else { 0 }
 }
 
 /// rules-complete.md FUEL-28: the timer is real frame time, one step per 0.3 s.
@@ -323,9 +329,9 @@ mod tests {
         assert_eq!(price_per_liter(Kind::Diesel, Some((1.0, 2.0))), 1.0);
         assert!((station_price(2.0, 35, 0.15) - 1.7).abs() < 1e-6);
         assert_eq!(station_price(2.0, 1, 0.15), 2.0);
-        assert_eq!(refuel_step(0, 400.0, 100.0, 2.0), (0.618034, 0.618034 * 2.0));
+        assert_eq!(refuel_step(1, 400.0, 100.0, 2.0), (0.618034, 0.618034 * 2.0));
         assert_eq!(refuel_step(10, 400.0, 100.0, 2.0).0, 16.18034);
-        assert_eq!(refuel_step(0, 50.0, 100.0, 2.0).0, 1.618034);
+        assert_eq!(refuel_step(10, 50.0, 100.0, 2.0).0, 1.618034);
         assert_eq!(refuel_step(10, 400.0, 3.0, 2.0).0, 3.0);
         assert!(refuel_done(0.99) && !refuel_done(0.98));
         assert_eq!(REFUEL_STEP_S, 0.3);

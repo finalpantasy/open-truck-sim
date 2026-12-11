@@ -176,3 +176,28 @@ fn fine_32_trailer_legality() {
         "only in california"
     );
 }
+
+#[test]
+fn fine_26_camera_default_tolerance() {
+    // rules-complete.md FINE-26 (RUN RQ-1211-RT2): tolerance 0.1, so threshold = 1.1 x the lane limit, no floor.
+    use wts_rules::fines_rules::{camera_threshold, CAMERA_TOLERANCE};
+    assert_eq!(CAMERA_TOLERANCE, 0.1);
+    assert_eq!(camera_threshold(CAMERA_TOLERANCE, Some(20.0)), Some(1.1f32 * 20.0));
+    assert_eq!(camera_threshold(CAMERA_TOLERANCE, Some(0.0)), Some(0.0));
+}
+
+#[test]
+fn tbf_27_park_handlers_predicate_true_returns() {
+    // rules-complete.md TBF-27 (RUN RQ-1211-RT3), park_toll and park_check lines: in truck mode a TRUE predicate returns at once.
+    // The predicate's meaning stays a stub.
+    use wts_rules::enforcement::*;
+    use wts_rules::fines::OffenceKind;
+    assert_eq!(park_toll(true, true, 20), ParkToll::Nothing);
+    assert_eq!(park_toll(true, false, 20), ParkToll::Prohibited);
+    assert_eq!(park_toll(false, true, 20), ParkToll::Pay(20));
+    assert_eq!(park_toll(false, false, 20), ParkToll::Pay(20));
+    assert_eq!(park_check(true, true, true), None);
+    assert_eq!(park_check(true, false, true), Some(OffenceKind::IllegalTrailerAtScale));
+    assert_eq!(park_check(true, false, false), None);
+    assert_eq!(park_check(false, false, true), None);
+}

@@ -53,3 +53,14 @@ fn f8_service_row_prices() {
     assert_eq!(row_prices(&[(1000.0, 0.01)]), (10, 1000));
     assert_eq!(row_prices(&[]), (0, 0));
 }
+
+#[test]
+fn r5_3_kind_one_is_bus() {
+    // rules-complete.md R5-3 (RUN RQ-1211-RT3): kinds 0 truck, 1 bus, 2 car, 3 none; modes 2 and 14 refuse a bus, sleep (3) is
+    // refused only for a bus with a pending job, modes 16 and 31 need a bus.
+    use wts_rules::service::mode_allowed;
+    assert!(!mode_allowed(0, 1, 2, false) && !mode_allowed(0, 1, 14, false));
+    assert!(mode_allowed(0, 2, 2, false) && mode_allowed(0, 3, 14, false));
+    assert!(!mode_allowed(0, 1, 3, true) && mode_allowed(0, 2, 3, true) && mode_allowed(0, 3, 3, true) && mode_allowed(0, 0, 3, true));
+    assert!(mode_allowed(0, 1, 16, false) && mode_allowed(0, 1, 31, false) && !mode_allowed(0, 2, 16, false));
+}
