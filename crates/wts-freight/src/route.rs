@@ -449,6 +449,11 @@ pub fn curve_t(c: &[[f64; 3]; 4], p: [f64; 3]) -> f64 {
 
 /// Runs a GPS search (3.2, 5) and makes its entries; `start_item` is the snapped item of a start with no edges.
 pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mut SearchScratch) -> Option<GpsRoute> {
+    gps_search_avoid(gps, sites, req, &[], scratch)
+}
+
+/// [`gps_search`] with the player's avoid pins (states closed except as start or target; gps-complete 3.2, 5).
+pub fn gps_search_avoid(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, avoid: &[u32], scratch: &mut SearchScratch) -> Option<GpsRoute> {
     let t = std::time::Instant::now();
     let (starts, start_item): (Vec<u32>, u32) = match req.start {
         GpsStart::Truck(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
@@ -464,7 +469,7 @@ pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mu
     let (path, cost, pops) = if starts.iter().any(|s| targets.contains(s)) {
         (Vec::new(), 0.0, 0)
     } else {
-        let p = gps.search(&starts, &targets, scratch)?;
+        let p = gps.search_avoid(&starts, &targets, avoid, scratch)?;
         (p.edges, p.cost, p.pops)
     };
     Some(route_of(gps, &path, starts[0], start_item, cost, pops, t.elapsed().as_secs_f64() * 1e3))
