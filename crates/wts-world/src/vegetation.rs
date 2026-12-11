@@ -472,6 +472,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                 continue;
             }
             let corners = [v0, v1, v2, v3];
+            let mut in_polygon = 0usize;
             let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
             let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
             for cx in (min_x / cell).floor() as i64..(max_x / cell).ceil() as i64 {
@@ -490,6 +491,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         } else {
                             continue;
                         };
+                        in_polygon += 1;
+                        if in_polygon > POLYGON_POINT_CAP {
+                            break;
+                        }
                         let pos = DVec3::new(p.0, y, p.1);
                         // R18: draw order per kept point is model, scale, rotation.
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
@@ -1484,6 +1489,14 @@ mod tests {
     fn the_seed_follows_the_formula() {
         assert_eq!(stream_seed(1, 0, 0), (1 + 666) * 333);
         assert_eq!(stream_seed(0, 1, 7), (666 + 1 + 7) * 333);
+    }
+
+    // vegetation-complete R16: one quad keeps at most 12288 lattice points.
+    #[test]
+    fn a_polygon_keeps_at_most_12288_points() {
+        let mut words = vec![NO_VEGETATION; 25];
+        words[0] = 0;
+        assert_eq!(run(&veg(0.5, 0.0, 100.0, 5), words, 1, &[], 1).len(), POLYGON_POINT_CAP);
     }
 
     // vegetation-complete R5, R14: density is the cell side and the count follows the area.
