@@ -28,7 +28,7 @@ nslots=${OTS_GATE_SLOTS:-6}
 export GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe}
 . "$(dirname "$0")/lib.sh"
 export LOCK_LOG="$M/run/land-lock.log"
-infra=0; fclass=""
+built=1; gclass=full; infra=0; fclass=""
 fail_exit() { [ $infra -eq 1 ] && exit 3; exit 1; }
 # What runs now (named in the FAILED line), the commits that must end on main, and what to clean up on exit.
 step=start; tips=(); held_land=0; W=""
@@ -37,6 +37,12 @@ IDENT='^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpanta
 # Paths the window drive check watches (drawing, streaming, the frame loop, content lookup). A landing that
 # touches none of them never starts a GPU run.
 DRAW_PATHS='^crates/(wts-render|wts-stream|wts-cook|wts-world|wts-formats|wts-traffic|rw-[a-z]+)/|^crates/wts-app/src/(main|play|frame_trace|detail_ring|head_start|shot|cameras|chase_cam|reflection|mirrors|flares|daynight|weather|maplights|truck_model|trailer_model|truck_paint|truck_lights|paint_job|plates|nmap_uv|trains|wipers|dash|logo|hud[a-z_]*)\.rs$|^crates/wts-app/src/ui/|\.(glsl|vert|frag|comp|wgsl|hlsl)$|^Cargo\.(toml|lock)$|^\.cargo/'
+
+# The identity and name scan of what the branch adds (every class runs it before the merge).
+identity_scan() {
+    if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev "$IDENT"; then echo "identity scan failed"; return 1; fi
+    if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; return 1; fi
+}
 
 # Paths no build or job simulation reads (the lint still checks them).
 no_build_path() { case "$1" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE|tools/gate/*) return 0 ;; esac; return 1; }
@@ -115,7 +121,9 @@ gate_job() {
         echo "date +%s > $L/t0; cd $S"
         echo "B=\$(( \$(cat $L/t0) + $GATE_BUILD_S ))"
         echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
+        if [ "$sims" = 2 ]; then echo "{ lim cargo test --profile land $scope --color never; } > $L/build.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 90; }"; else
         echo "{ lim cargo test --profile land $scope --all-targets --no-run --color never && lim cargo test --profile land -p wts-app --no-run --color never --message-format=json-render-diagnostics > $L/tests.json && lim cargo build --profile land -p wts-app --color never; } > $L/build.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 90; }"
+        fi
         echo "echo BUILD OK >> $L/build.log; date +%s > $L/t1"
         if [ "$sims" = 1 ]; then
             echo "exe=\$(jq -r 'select(.reason==\"compiler-artifact\" and .target.name==\"ots\" and .profile.test==true) | .executable // empty' $L/tests.json | tail -n 1)"
@@ -170,12 +178,34 @@ gate_jobs="${OTS_SIM_JOBS:-chm_che_str@barstow/soda_ash/sb_whs@mojave:34,aml_rai
 
 # The whole gate on the commit checked out in the current directory, against main.
 run_gate() {
+    gclass=full; tcrates=""
+    step=class; local cl; cl=$(git diff --name-only "$(git merge-base main HEAD)" HEAD | gate_classify) || cl=full
+    gclass=${cl%% *}; tcrates=${cl#$gclass}; tcrates=${tcrates# }
+    echo "gate class: $gclass $tcrates"
+    if [ "$gclass" != full ]; then run_gate_fast; return; fi
     step=scope; scope=$(land_scope) || return 1; echo "gate scope: $scope"
     step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
     gate_mark slot-checkout
     step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
     gate_mark lint-bvcheck
     step=build-and-simulations; gate_job land-gate 1 || return 1
+}
+
+# docs-only and tests-only landings (gate_classify): no build, no job simulation. Lint always; tests-only also
+# runs cargo test of the touched crates alone. Nothing here made a new ots.exe, so after_land skips the
+# desktop copy and the window check (built=0); the next full landing watches everything drawn since the last one.
+run_gate_fast() {
+    built=0
+    step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
+    gate_mark slot-checkout
+    step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
+    gate_mark lint-bvcheck
+    if [ "$gclass" = tests ]; then
+        scope=""; for p in $tcrates; do scope="$scope-p $p "; done
+        step=crate-tests; gate_job land-gate-tests 2 || return 1
+    fi
+    [ "$mode" = dry ] && { step=identity-scan; identity_scan || return 1; }
+    return 0
 }
 
 # Merge main into the branch and re-run the build check (no job simulations) on the result, as job $1. When
@@ -189,7 +219,7 @@ catch_up() {
     for f in $(git diff --name-only "$base" main); do no_build_path "$f" || { code=1; break; }; done
     slot_checkout "$(git rev-parse HEAD)"
     if [ $code -eq 1 ]; then
-        scope=$(land_scope); gate_job "$1" 0 || fail_exit
+        scope=$(land_scope); gate_job "$1" 0 || fail_exit; built=1
     else
         echo "main changed only files outside the build since this branch last had it: lint only"
     fi
@@ -202,6 +232,7 @@ catch_up() {
 # reported and left for the next landing; it is not recorded as a failure.
 after_land() {
     local h=$1 last now lasth drawn shots rc out
+    if [ $built -eq 0 ]; then echo "fast gate class ($gclass): no new ots.exe, desktop copy and main watch skipped; the next full landing covers them"; return 0; fi
     step=desktop-copy
     cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
     gate_mark desktop-copy
@@ -301,8 +332,7 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
         catch_up land-recheck; gate_mark recheck
     fi
     step=identity-scan
-    if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev "$IDENT"; then echo "identity scan failed"; exit 1; fi
-    if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
+    identity_scan || exit 1
     step=spec
     spec_gate "$(spec_exe)" . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1
     step=merge
