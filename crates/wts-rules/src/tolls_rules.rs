@@ -140,9 +140,10 @@ pub fn counts_for_statistics(kind: u32) -> bool {
     kind == 0 || kind == 5
 }
 
-/// rules-complete.md TBF-27: the player-vehicle predicate: truck mode (0) or bus (1) yes, car mode (2) no.
-pub fn is_truck_mode(mode: u32) -> bool {
-    mode == 0 || mode == 1
+/// rules-complete.md TBF-27 (RUN RQ-1211-RT3): truck mode is vehicle kind 0, or no vehicle object (`None`). Kinds: 0 truck,
+/// 1 bus, 2 car, 3 none.
+pub fn is_truck_mode(kind: Option<u32>) -> bool {
+    matches!(kind, None | Some(0))
 }
 
 /// rules-complete.md TBF-35: the ferry prompt starts when inside the box, the latch is clear, `|speed| < 1.5 m/s`, the HUD allows
@@ -254,7 +255,7 @@ mod tests {
         assert_eq!(prompt_key(1, true, false), "toll_start_automatic");
         assert!(toll_action_known("check_and") && !toll_action_known("pay"));
         assert!(counts_for_statistics(0) && counts_for_statistics(5) && !counts_for_statistics(3));
-        assert!(is_truck_mode(0) && !is_truck_mode(2));
+        assert!(is_truck_mode(Some(0)) && is_truck_mode(None) && !is_truck_mode(Some(1)) && !is_truck_mode(Some(2)));
     }
 
     #[test]

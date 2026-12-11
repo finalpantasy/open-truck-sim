@@ -165,3 +165,27 @@ fn fat_55_effects_refresh() {
     assert!(!effects_refresh(1, false, false, 0));
     assert!(!effects_refresh(1, false, true, 3));
 }
+
+#[test]
+fn fat_23_mp_connected_test() {
+    // rules-complete.md FAT-23 (RUN RQ-1211-RT4): session exists, type byte 8 or 9, sub-object exists with state byte 5.
+    assert!(mp_connected_test(Some((8, Some(5)))) && mp_connected_test(Some((9, Some(5)))));
+    assert!(!mp_connected_test(None) && !mp_connected_test(Some((7, Some(5)))));
+    assert!(!mp_connected_test(Some((8, None))) && !mp_connected_test(Some((8, Some(4)))));
+}
+
+#[test]
+fn fat_24_hud_class_mask() {
+    // rules-complete.md FAT-24 (RUN RQ-1211-RT4): truck bit 0, bus bit 1, car bit 2; empty list bit 0; no recognised token not
+    // registered; player mask 1 << kind (0 to 2), 7 for kind 3; parameter 0 off, else on only if the HUD accepts it.
+    assert_eq!(hud_action_mask(&["truck", "bus"]), Some(0b011));
+    assert_eq!(hud_action_mask(&["car"]), Some(0b100));
+    assert_eq!(hud_action_mask(&[]), Some(1));
+    assert_eq!(hud_action_mask(&["boat"]), None);
+    assert_eq!((hud_player_mask(0), hud_player_mask(1), hud_player_mask(2), hud_player_mask(3)), (1, 2, 4, 7));
+    assert_eq!(hud_activate(0, 0b100, 2, false), Some(false));
+    assert_eq!(hud_activate(3, 0b100, 2, true), Some(true));
+    assert_eq!(hud_activate(3, 0b100, 2, false), None);
+    assert_eq!(hud_activate(3, 0b100, 0, true), None);
+    assert_eq!(hud_activate(3, 0b001, 3, true), Some(true));
+}
