@@ -115,6 +115,17 @@ pub fn level_bar() -> Option<(u32, f32)> {
     account().as_ref().map(|a| crate::ui::desktop_topbar::level_bar(&a.defs.level_xp, a.money.xp))
 }
 
+/// The XP of a delivery whose results screen is up, credited by [`credit_xp`] on Continue.
+static PENDING_XP: Mutex<Option<i64>> = Mutex::new(None);
+
+/// Results Continue (firstjob-complete E R20): XP = max(old XP + the screen's XP total, first XP of the current level).
+pub fn credit_xp() {
+    let Some(gained) = PENDING_XP.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    if let Some(a) = account().as_mut() {
+        a.money.xp = wts_economy::results::continue_xp(&a.defs.level_xp, a.money.xp, gained);
+    }
+}
+
 fn account() -> std::sync::MutexGuard<'static, Option<Account>> {
     ACCOUNT.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -308,7 +319,11 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
     let level_before = a.money.level(&a.defs);
     let Some(r) = a.book(t, minute) else { return };
-    crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute); // career hook: the results screen
+    // Career hook: the results screen. Its XP is credited on Continue, not at the build (firstjob-complete E R16 last line, E R20).
+    if crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute) {
+        a.money.xp = xp_before;
+        *PENDING_XP.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.xp.gained());
+    }
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
     crate::ui::status::set_week_profit(a.week_profit());
