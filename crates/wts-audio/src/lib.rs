@@ -32,7 +32,9 @@ pub mod bindings;
 pub mod cab_eq;
 pub mod cab_triggers;
 pub mod decode;
+pub mod engine_brake;
 pub mod engine_feed;
+pub mod event_cap;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod fev;
