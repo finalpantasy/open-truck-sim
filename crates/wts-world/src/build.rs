@@ -31,7 +31,8 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::legacy_road::build_order::{Slot, copy_t, lateral, mirror_dir};
+use crate::road_look_parts::{is_collision_part, is_overlay_part};
+use crate::road_parts::{copy_t, lateral, mirror_dir, part_width_factor, Slot};
 use crate::bent::{BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo};
 use crate::map::Loaded;
 use crate::terrain::{self, Profile};
@@ -665,7 +666,7 @@ impl Pass {
 /// item's variant) then one pass per accepted variant override, in list order, each with its own variant.
 /// `list` is the item's `(position, count, variant)` entries. With a hand-over (`handover`, R1.6) a position-0 entry is dropped
 pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant: u64, handover: bool) -> Vec<(Pass, u64)> {
-    use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
+    use crate::road_parts::{accept_overrides_indexed, Over};
     let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
     let accepted = accept_overrides_indexed(&over, copies, true, handover);
     let mut skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
@@ -685,13 +686,36 @@ pub(crate) fn handover_pass() -> Pass {
 /// Roads-complete R4.4, R5.6: the passes of one edge part: the base pass (copies no accepted edge override covers) then one
 /// pass per accepted override, in list order, tagged with the list entry it came from. `list` is `(position, count)`.
 pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option<usize>)> {
-    use crate::legacy_road::build_order::{Over, accept_overrides_indexed};
+    use crate::road_parts::{accept_overrides_indexed, Over};
     let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
     let accepted = accept_overrides_indexed(&over, copies, false, false);
     let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
     let mut passes = vec![(Pass { only: None, skip }, None)];
     passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, Some(i))));
     passes
+}
+
+/// Roads-complete R5.1-R5.3 (`road_look_parts::drawn_parts`): the model's part indices drawn for one side and variant: the
+/// variant's visible parts plus the item's own add list, never a collision part, no add-list overlay part.
+/// R5.4 (RQ-1211-RD1 open: does the overlay exclusion also cover parts the variant table shows?): current behavior kept, so a
+/// part the variant table shows is drawn even when it is an overlay part; only the add list is held back (O4 stub, none drawn).
+pub(crate) fn drawn_part_set(template: &Model, variant: usize, add: &[u64]) -> Vec<bool> {
+    use crate::road_look_parts::drawn_parts;
+    let names: Vec<String> = template.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let add_names: Vec<String> = add.iter().map(|t| wts_formats::token_text(*t)).collect();
+    let add_refs: Vec<&str> = add_names.iter().map(String::as_str).collect();
+    let visible: Vec<bool> = (0..names.len()).map(|p| template.shows(variant, p)).collect();
+    let mut set = vec![false; names.len()];
+    for p in drawn_parts(&visible, &name_refs, &add_refs) {
+        set[p] = true;
+    }
+    for (p, n) in names.iter().enumerate() {
+        if visible[p] && is_overlay_part(n) && !is_collision_part(n) {
+            set[p] = true;
+        }
+    }
+    set
 }
 
 /// Bends a road template along a road (see the module doc).
@@ -713,7 +737,7 @@ impl CopySel<'_> {
     pub(crate) const ALL: CopySel<'static> = CopySel { only: None, skip: &[] };
 
     pub(crate) fn has(&self, k: u32) -> bool {
-        self.only.is_none_or(|(a, b)| k >= a && k < b) && crate::legacy_road::build_order::base_places(k, self.skip, false)
+        self.only.is_none_or(|(a, b)| k >= a && k < b) && crate::road_parts::base_places(k, self.skip, false)
     }
 }
 
@@ -723,7 +747,8 @@ pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Mode
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
+    let drawn = drawn_part_set(template, variant, add);
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| drawn[p.part]).collect();
     if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
@@ -743,7 +768,7 @@ pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Mode
                 let n = piece.normals[i];
                 // R3.2 (clamped along, O3 interim) and R4.7 (a mirrored part runs backward); R4.3 lateral and normal flip.
                 let t = copy_t(k as u32, copies as u32, f64::from(v[2]), f64::from(unit), slot.mirror() < 0.0);
-                let x = lateral(f64::from(v[0]), slot, 1.0, f64::from(offset), 0.0);
+                let x = lateral(f64::from(v[0]), slot, part_width_factor(slot, false, 0.0, 0.0, t), f64::from(offset), 0.0);
                 let [nx, _, nz] = mirror_dir([f64::from(n[0]), 0.0, f64::from(n[2])], slot);
                 let (p, right, up, fwd) = frame(a, b, t);
                 let world = p + right * x + up * f64::from(v[1]);
@@ -770,7 +795,8 @@ pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
+    let drawn = drawn_part_set(template, variant, add);
+    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| drawn[template.pieces[*i].part]).collect();
     if shown.iter().all(|i| template.pieces[*i].positions.is_empty()) {
         return;
     }
@@ -860,20 +886,11 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
     (hi, -lo)
 }
 
-/// Whether a template part name is an overlay part (`_a`..`_z`, `_a0`.., `_aa0`.., `_bb*`, `_cc*`, `_d0`..`_d9`, `_f*`,
-/// `_n*`: one or two lowercase letters after an underscore, then digits; road-template-parts.md section 3). The look's
-/// overlay scheme that would switch them on is open (roads-complete.md O4), so none is drawn.
-pub(crate) fn is_overlay_part(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('_') else { return false };
-    let letters = rest.trim_end_matches(|c: char| c.is_ascii_digit());
-    (1..=2).contains(&letters.len()) && letters.bytes().all(|b| b.is_ascii_lowercase())
-}
-
 /// The extra parts a road item switches on for one side: collision parts and overlay parts (O4, interim: none) left out.
 pub(crate) fn shown_additional_parts(tokens: impl Iterator<Item = u64>, name: &dyn Fn(u64) -> String) -> Vec<u64> {
     tokens.filter(|t| {
         let n = name(*t);
-        !n.starts_with("coll") && !is_overlay_part(&n)
+        !is_collision_part(&n) && !is_overlay_part(&n)
     }).collect()
 }
 
@@ -1339,14 +1356,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut stage_ms = Vec::new();
     // Side profiles (right, left: token, coefficient) of the road that ends at each node.
     let mut road_ends = HashMap::new();
-    let mut end_looks: HashMap<u64, [u64; 2]> = HashMap::new();
+    let mut end_looks: HashMap<u64, (u64, [u64; 2])> = HashMap::new();
     {
         wts_trace::zone!("world collect");
         for item in &map.items {
             if let ItemData::Road(r) = &item.data {
                 road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
                 // The look of the road that ends at each node: its template looks (hand-over, roads-complete R1.6).
-                end_looks.insert(r.node1_uid, [r.right_template_look.0, r.left_template_look.0]);
+                end_looks.insert(r.node1_uid, (r.road_look.0, [r.right_template_look.0, r.left_template_look.0]));
             }
         }
         for item in &map.items {
@@ -1669,11 +1686,22 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let side_ground = data.as_ref().map_or([None, None], |d| [inner_ground(defs, &d.right.terrain), inner_ground(defs, &d.left.terrain)]);
             let is = |m: &str| is_stand_in(vfs, m);
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
+            // Hand-over (roads-complete R1.6, `road_rules::side_takes_handover`): the neighbour is the road ending at the start
+            // node, its look builds geometry (here: the look is defined; the no-geometry look byte is not read), the template
+            // model looks differ and the stored sample count S (R1.5, = the count of R1.3) exceeds n.
+            let handover_look = |side: usize, own: u64| -> Option<u64> {
+                let (prev_road_look, prev) = end_looks.get(&r.node0_uid)?;
+                let flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
+                let repeat = (unit / COPY_LENGTH).round().max(1.0) as u32;
+                let samples = crate::road_rules::sample_count(r.length, flags, false, true, repeat);
+                let builds = defs.road_looks.contains_key(&prev_road_look.to_string());
+                crate::road_rules::side_takes_handover(true, true, builds, prev[side], own, flags, samples).then_some(prev[side])
+            };
             if let Some(t) = right {
                 let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
                 // Hand-over (R1.6): the road ending at the start node has another model look on this side.
                 let copies = copy_count(length, unit) as u32;
-                let handover = end_looks.get(&r.node0_uid).map(|l| l[0]).filter(|&nl| nl != r.right_template_look.0 && copies > 1);
+                let handover = handover_look(0, r.right_template_look.0);
                 let passes = variant_passes(&list, copies, r.right_template_variant.0, handover.is_some());
                 for (sel, variant) in passes {
                     bend_template_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
@@ -1694,7 +1722,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
                 // Hand-over (R1.6): the road ending at the start node has another model look on this side.
                 let copies = copy_count(length, unit) as u32;
-                let handover = end_looks.get(&r.node0_uid).map(|l| l[1]).filter(|&nl| nl != r.left_template_look.0 && copies > 1);
+                let handover = handover_look(1, r.left_template_look.0);
                 let passes = variant_passes(&list, copies, r.left_template_variant.0, handover.is_some());
                 for (sel, variant) in passes {
                     bend_template_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
