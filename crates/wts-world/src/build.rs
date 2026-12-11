@@ -620,7 +620,7 @@ pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
 /// The ground material along the inner edge of a painted side: the key most
 /// cells of the grid's first column carry (`None` without materials).
 pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadInfo) -> Option<String> {
-    let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+    let mats: Vec<String> = terrain_mats(defs, &q.materials);
     let mats = terrain::keyed(&mats, &q.colors);
     let (qx, qy) = (usize::from(q.size_x), usize::from(q.size_y));
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1225,6 +1225,19 @@ pub(crate) fn terrain_mat(defs: &WorldDefs, token: &str) -> String {
     defs.terrain_materials.get(token).and_then(|u| u.get("path")).map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
 }
 
+/// [`terrain_mat`] with the def `color` folded in as a tint (terrain-complete.md 6.3a, 6.3c: the first-material colour
+/// vec, linear; no `color` is (1, 1, 1)). Per-slot tint: RUN TC-R3d, stays open.
+pub(crate) fn terrain_mat_tinted(defs: &WorldDefs, token: &str) -> String {
+    let c = terrain::def_color_linear(defs.terrain_materials.get(token).and_then(|u| u.get("color")));
+    terrain::tint_key(&terrain_mat(defs, token), [c[0], c[1], c[2]])
+}
+
+/// Keys of an item's materials: the first material's def colour applies to the whole item (6.3a).
+pub(crate) fn terrain_mats(defs: &WorldDefs, materials: &[wts_formats::map::common::QuadMaterial]) -> Vec<String> {
+    let c = materials.first().map_or([1.0, 1.0, 1.0, 0.0], |m| terrain::def_color_linear(defs.terrain_materials.get(&m.material.to_string()).and_then(|u| u.get("color"))));
+    materials.iter().map(|m| terrain::tint_key(&terrain_mat(defs, &m.material.to_string()), [c[0], c[1], c[2]])).collect()
+}
+
 /// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn
 /// (railing building models, laid part by part; see `items.rs`).
 pub(crate) const ONLY_PARTS: u64 = u64::MAX;
@@ -1355,7 +1368,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
                     let mut hide = Vec::new();
                     if m.terrain_material.0 != 0 {
-                        let mat = crate::terrain::keyed(&[terrain_mat(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
+                        let mat = crate::terrain::keyed(&[terrain_mat_tinted(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
                         if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
                             hide = mats;
                             if !built.is_empty() {
@@ -1699,7 +1712,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 solid = [solid[0].max(across), solid[1].max(own)];
             }
             if let (Some(d), true) = (data.as_ref(), offset > 0.0 && inner.iter().all(|x| *x < f32::MAX)) {
-                let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
+                let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat_tinted(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
                 if let Some(mat) = centre.or_else(|| side_ground[0].clone().or(side_ground[1].clone())) {
                     crate::standin::median_ground(a, b, length, inner, &mat, &mut side_terrain);
                 }
@@ -1741,7 +1754,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
                     let from = before.map(|(_, c)| (before_profile.as_ref(), c));
-                    let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                    let mats: Vec<String> = terrain_mats(defs, &rs.terrain.materials);
                     // Roads: per-corner quad mode is road_flags bit 17 (format-unknowns A.1); the noise levels stay on the item flags.
                     let flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
                     let noise = terrain::SideNoise::road(flags, side == Side::Left);
@@ -1807,7 +1820,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let length = f64::from(t.length).max(dpos(a).distance(dpos(b)));
             for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
-                let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                let mats: Vec<String> = terrain_mats(defs, &q.materials);
                 let flags = item_flags.get(&(t.node0_uid, t.node1_uid)).copied().unwrap_or(0);
                 let per_corner = flags & terrain::PER_CORNER_MODE != 0;
                 let noise = terrain::SideNoise::terrain(flags, side == Side::Left);
@@ -1819,7 +1832,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         });
         v.extend(jobs.map(&patches, 8, &|(p, n)| {
             let mut out = Built::new(MeshClass::Patch, dpos(n));
-            let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats: Vec<String> = terrain_mats(defs, &p.terrain.materials);
             let mats = terrain::keyed(&mats, &p.terrain.colors);
             patch(p, n, &mats, &mut out);
             out

@@ -1,5 +1,5 @@
-//! Oracle rows for the steering input shaping (spec `truck-physics-complete.md`
-//! "Input shaping" IS-1..IS-5, 7.1). Tables are copied from the oracle proof
+//! Oracle rows for the steering input shaping (spec truck-physics-complete IS-1, IS-2, IS-3, IS-4, IS-5, 7.1)
+//! "Input shaping". Tables are copied from the oracle proof
 //! folder into `tests/data/`; every row is run.
 
 use wts_input::steer_cmd::*;

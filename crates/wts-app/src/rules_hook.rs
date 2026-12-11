@@ -48,6 +48,7 @@ pub struct Hook {
     told: usize,
     /// Fines booked through the settled fine-paid step (tolls-enforcement-complete M1, M4); money into the bank is the economy lane's.
     fines: wts_rules::tolls::FineLedger,
+    log: wts_rules::fines_rules::OffenceLog,
     under: Under,
     scale: wts_rules::fatigue::TimeScaleSetter,
 }
@@ -107,7 +108,7 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
+        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -163,7 +164,9 @@ impl Hook {
         USED_L.store((self.start_liters - self.rules.view().fuel_liters).max(0.0).to_bits(), Relaxed);
         for e in &self.events {
             println!("rules: {e:?}");
-            if let RulesEvent::Offence { kind, amount, .. } = e {
+            if let RulesEvent::Offence { kind, amount, overspeed_mps, .. } = e {
+                self.log.add(u64::from(crate::fly::play::econ_hook::minute()), kind.index(), *amount); // rules-complete.md FINE-13
+                crate::hud_toll::show_fine(kind.index(), *overspeed_mps, *amount); // tolls-enforcement-complete.md 3.3a
                 let p = self.fines.pay(u64::from(crate::fly::play::econ_hook::minute()), *kind, *amount); // tolls-enforcement-complete M1, M4
                 println!("rules: fine booked: balance {} job fines {} (transaction record {}, bus penalty {})", self.fines.balance, self.fines.job_fines, p.transaction_record, p.bus_penalty);
             }
