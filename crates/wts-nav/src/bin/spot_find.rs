@@ -291,12 +291,38 @@ impl Row {
     }
 }
 
-/// Map node whose cost in `sc` is nearest `target`, among map nodes (not prefab vnodes), not in `not`.
-fn pick_near(g: &GpsGraph, sc: &Sc, target: f32, not: &[u32]) -> Option<u32> {
+/// Least straight-line distance (m) between a start or destination node and the flagged item.
+pub const MIN_ITEM_DIST: f64 = 150.0;
+
+/// Node positions that stand for a flagged item: both ends of each flagged edge.
+pub fn item_points(g: &GpsGraph, edges: &[u32]) -> Vec<[f64; 3]> {
+    edges
+        .iter()
+        .flat_map(|&e| {
+            let ed = &g.edges[e as usize];
+            [g.node_pos(ed.from >> 1), g.node_pos(ed.to >> 1)]
+        })
+        .collect()
+}
+
+/// `p` is at least `min` m (ground plane) from every point.
+pub fn far_from(p: [f64; 3], pts: &[[f64; 3]], min: f64) -> bool {
+    pts.iter().all(|q| (p[0] - q[0]).hypot(p[2] - q[2]) >= min)
+}
+
+/// A usable start or destination: a drawn road on one side of the node and far enough from the item.
+pub fn usable_spot(g: &GpsGraph, n: u32, pts: &[[f64; 3]], min: f64) -> bool {
+    let nd = &g.nodes[n as usize];
+    let road = |uid: u64| uid != 0 && g.item_by_uid(uid).is_some_and(|i| g.items[i as usize].kind == ikind::ROAD);
+    (road(nd.fwd) || road(nd.back)) && far_from(g.node_pos(n), pts, min)
+}
+
+/// Map node whose cost in `sc` is nearest `target`, among usable map nodes (not prefab vnodes), not in `not`.
+fn pick_near(g: &GpsGraph, sc: &Sc, target: f32, not: &[u32], pts: &[[f64; 3]]) -> Option<u32> {
     let mut best: Option<(f32, u32)> = None;
     for &t in &sc.touched {
         let n = t >> 1;
-        if (n as usize) >= g.map_nodes || g.nodes[n as usize].vnode != u16::MAX || not.contains(&n) {
+        if (n as usize) >= g.map_nodes || g.nodes[n as usize].vnode != u16::MAX || not.contains(&n) || !usable_spot(g, n, pts, MIN_ITEM_DIST) {
             continue;
         }
         let diff = (sc.at(t) - target).abs();
@@ -326,6 +352,7 @@ pub fn find_rows(w: &World, kind: Kind, o: &Opts) -> Vec<Row> {
     let (mut back, mut fwd) = (Sc::new(g.states()), Sc::new(g.states()));
     let mut rows = Vec::new();
     for f in items.iter().step_by(step) {
+        let pts = item_points(g, &f.edges);
         // Up to three flagged edges stand for the item (first, middle, last: a roundabout prefab has one per arm pair).
         let mut picks = vec![0, f.edges.len() / 2, f.edges.len() - 1];
         picks.dedup();
@@ -334,8 +361,8 @@ pub fn find_rows(w: &World, kind: Kind, o: &Opts) -> Vec<Row> {
         back.run(w, &[e0.from], true, top * 1.5, &stock, &[], &[]);
         fwd.run(w, &[e0.to], false, top * 1.5, &stock, &[], &[]);
         for &band in &o.bands {
-            let Some(s) = pick_near(g, &back, band, &[]) else { continue };
-            let Some(d) = pick_near(g, &fwd, band, &[s]) else { continue };
+            let Some(s) = pick_near(g, &back, band, &[], &pts) else { continue };
+            let Some(d) = pick_near(g, &fwd, band, &[s], &pts) else { continue };
             let lim = band * 6.0 + g.params.gps_avoid + 20000.0;
             let st = pair_sums(w, &mut sc, s, d, &f.edges, &stock, lim);
             if !st.via.is_finite() {
@@ -379,11 +406,12 @@ pub fn find_pins(w: &World, o: &Opts) -> Vec<PinRow> {
     let mut rows = Vec::new();
     for n in cands {
         let ns = GpsGraph::states_of(n);
+        let pin = [g.node_pos(n)];
         back.run(w, &ns, true, top * 1.5, &stock, &[], &[]);
         fwd.run(w, &ns, false, top * 1.5, &stock, &[], &[]);
         for &band in &o.bands {
-            let Some(s) = pick_near(g, &back, band, &[n]) else { continue };
-            let Some(d) = pick_near(g, &fwd, band, &[n, s]) else { continue };
+            let Some(s) = pick_near(g, &back, band, &[n], &pin) else { continue };
+            let Some(d) = pick_near(g, &fwd, band, &[n, s], &pin) else { continue };
             let lim = band * 8.0 + 20000.0;
             let [fw, bw, al] = &mut sc;
             fw.run(w, &GpsGraph::states_of(s), false, lim, &stock, &[], &[]);
@@ -655,5 +683,15 @@ mod tests {
         sc.run(&w, &[0], false, 15.0, &Ctx::stock(&g), &[], &[]);
         assert_eq!(sc.at(6), INF);
         assert_eq!(sc.at(0), 0.0);
+    }
+
+    #[test]
+    fn spots_keep_150_m_from_the_item() {
+        let g = diamond(0, 0, 10.0);
+        let pts = item_points(&g, &[0, 1]);
+        assert!(!far_from(g.node_pos(1), &pts, MIN_ITEM_DIST));
+        assert!(far_from([1000.0, 0.0, 0.0], &pts, MIN_ITEM_DIST));
+        assert!(far_from([0.0, 0.0, 150.0], &[[0.0, 0.0, 0.0]], MIN_ITEM_DIST));
+        assert!(!far_from([0.0, 0.0, 149.9], &[[0.0, 0.0, 0.0]], MIN_ITEM_DIST));
     }
 }
