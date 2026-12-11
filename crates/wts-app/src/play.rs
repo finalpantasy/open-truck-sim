@@ -1899,6 +1899,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if crate::first_gate::open() && job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered) {
             crate::first_gate::set_open(false); // the first delivery sets player.flags bit 3: the guard lifts
         }
+        if crate::save::take_continue_save() { // firstjob E R46: Results Continue writes the plain autosave, requested before the garage intro starts
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_continue_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+        }
         if crate::career_hook::cinematic() { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
             app.quick_save = false;
         } else if std::mem::take(&mut app.quick_save) {
@@ -1910,7 +1914,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_drive_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
-        } else if save_hook.delivery_due(job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered)) { // save hook: stock's autosave at delivery
+        } else if save_hook.delivery_due(job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered)) && !crate::career_hook::wants() { // a career writes it at Continue (E R46) // save hook: stock's autosave at delivery
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())), crate::save::StockSlot::Delivery);
         }
