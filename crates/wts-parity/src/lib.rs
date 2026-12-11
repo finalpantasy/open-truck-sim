@@ -832,7 +832,7 @@ mod tests {
         let src = "/// gps-complete 3.5 STUB until the reader pass\nfn a() {}\n\
                    /// Open and not built: gps-complete 4\nfn b() {}\n\
                    /// OPEN: RUN SW-1 decides gps-complete 5\nfn c() {}\n\
-                   /// Stays a guess for now:\n/// TODO wire it\n/// gps-complete 6\nfn d() {}\n\
+                   /// Stays open for now:\n/// TODO wire it\n/// gps-complete 6\nfn d() {}\n\
                    /// gps-complete 7 (left out of this round)\nfn e() {}\n\
                    /// gps-complete 8\nfn f() {}\n";
         assert!(scan::is_negated("RUN TE-R5 decides") && !scan::is_negated("run the step"));

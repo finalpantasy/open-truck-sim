@@ -417,7 +417,7 @@ fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
 
 /// Lanes behind (traffic-complete 6.7 [code]): only when the lane has previous lanes and `s` < 3 v0, walk back; among a lane's
 /// previous lanes keep the first that allows the vehicle (a later one replaces it only with a preference mark the kept one
-/// lacks: ours has no preference data, C-P2-12), a second allowed one sets "merge seen". A lane whose previous lanes allow
+/// lacks, the "open" test below), a later allowed one that does not replace it sets "merge seen" (RQ-T3). A lane whose previous lanes allow
 /// none: failure unless merge was seen (then the walk stops and passes). False = "disallowed previous item".
 fn lanes_behind_ok(g: &Graph, prev_at: &[u32], prev: &[u32], edge: u32, s: f32, v0: f32) -> bool {
     let of = |e: u32| &prev[prev_at[e as usize] as usize..prev_at[e as usize + 1] as usize];
@@ -432,7 +432,10 @@ fn lanes_behind_ok(g: &Graph, prev_at: &[u32], prev: &[u32], edge: u32, s: f32, 
         }
         let mut flags = [(false, false); 16];
         for (f, &p) in flags.iter_mut().zip(list) {
-            *f = (drivable(g, p), false);
+            // Preference mark = the lane's "open" test (RQ-T3): a road lane is open unless bit 4 of its own lane flag word is set;
+            // a prefab lane also needs its curves outside the prefab's blocked-curve mask. Ours carries neither the flag word nor
+            // the blocked mask, so every lane is open (stock roads with no lane flagged; which set bit 4: RUN RQ-T3D).
+            *f = (drivable(g, p), true);
         }
         let (kept, m) = crate::attempt::pick_previous(&flags[..list.len().min(16)]);
         merge |= m;
@@ -441,6 +444,52 @@ fn lanes_behind_ok(g: &Graph, prev_at: &[u32], prev: &[u32], edge: u32, s: f32, 
         covered += g.edges[lane as usize].length;
     }
     true
+}
+
+/// Danger kind of a lane's traffic rule token (traffic-complete 6.9, RQ-T4): A = `road_block`, D = `single_track`. The curve
+/// item (B), the gate item (C) and the junction conflict object (by mode) are not in our lane graph yet; not tested.
+fn danger_kind(name: &str) -> Option<crate::attempt::Danger> {
+    match name {
+        "road_block" => Some(crate::attempt::Danger::A),
+        "single_track" => Some(crate::attempt::Danger::D),
+        _ => None,
+    }
+}
+
+/// Danger rules on the path (traffic-complete 6.9): a rule inside the body window [rear - b, front + a] refuses the spawn.
+/// Our rules sit at the start of the lane that carries them (the stop rule's reading). Ours has no planned path before
+/// creation, so every continuing branch within the largest reach ahead (30 m past the front) is tested. True = refused.
+fn danger_on_path(g: &Graph, edge: u32, rear: f32, front: f32) -> bool {
+    let hit = |e: u32, at: f32| {
+        let r = g.edges[e as usize].traffic_rule;
+        r != u16::MAX && danger_kind(g.name(u32::from(r))).and_then(crate::attempt::danger_window).is_some_and(|w| crate::attempt::in_window(at, rear, front, w))
+    };
+    if hit(edge, 0.0) {
+        return true;
+    }
+    // (lane, path offset of its start); fixed-size stack, no heap in the frame.
+    let mut stack = [(0u32, 0f32); 32];
+    let mut n = 0;
+    let push = |stack: &mut [(u32, f32); 32], n: &mut usize, from: u32, off: f32| {
+        for &l in g.successors(from) {
+            if link::kind(l) == link::CONTINUE && *n < 32 && off <= front + 30.0 {
+                stack[*n] = (link::edge(l), off);
+                *n += 1;
+            }
+        }
+    };
+    push(&mut stack, &mut n, edge, g.edges[edge as usize].length);
+    let mut visits = 0;
+    while n > 0 && visits < 64 {
+        visits += 1;
+        n -= 1;
+        let (e, off) = stack[n];
+        if hit(e, off) {
+            return true;
+        }
+        push(&mut stack, &mut n, e, off + g.edges[e as usize].length);
+    }
+    false
 }
 
 fn drivable(g: &Graph, edge: u32) -> bool {
@@ -973,6 +1022,10 @@ impl Sim {
             // max_speed on a lane without a speed class.
             let v0 = if class_lane.is_some() { lane_speed(&lanes, None, kind.max_speed, ch.p) } else { kind.max_speed };
             if !lanes_behind_ok(&self.graph, &self.prev_at, &self.prev, edge, s, v0) {
+                return Spawn::Fail;
+            }
+            // 6.5 step 9, path ahead (6.8): not built; the border test waits on C-P2-8. Step 10, danger rules (6.9).
+            if danger_on_path(&self.graph, edge, s - kind.back, s + kind.front) {
                 return Spawn::Fail;
             }
             // 6.5 step 11, too far: the retry class (the clamped origin).
@@ -1768,5 +1821,21 @@ mod tests {
         assert_eq!(run("W2"), 0);
         // W1 is never tested.
         assert!(run("W1") > 0);
+    }
+
+    #[test]
+    fn a_road_block_within_the_body_window_refuses_the_spawn() {
+        // traffic-complete 6.9 (RQ-T4): kind A (`road_block`) window 20 m behind, 5 m ahead; kind D (`single_track`) 30 and 30.
+        // Lane 0 (100 m) continues into lane 1 (carrying the rule at its start, path offset 100).
+        let mk = |succ_count: u8, rule: u16| wts_nav::Edge { first_point: 0, succ_start: 0, length: 100.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: rule, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let g = |rule: &str| Graph { points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]].into(), edges: vec![mk(1, u16::MAX), mk(0, 0)].into(), succ: vec![1u32].into(), names: vec![rule.to_string()].into(), ..Graph::default() };
+        let rb = g("road_block");
+        assert!(danger_on_path(&rb, 0, 90.0, 96.0), "rule 4 m past the front");
+        assert!(!danger_on_path(&rb, 0, 85.0, 94.0), "rule 6 m past the front");
+        let st = g("single_track");
+        assert!(danger_on_path(&st, 0, 65.0, 71.0), "single track 29 m ahead");
+        assert!(!danger_on_path(&g("speed_limit"), 0, 90.0, 96.0), "other kinds are not tested");
+        // The vehicle's own lane: a rule at its start lies behind the rear.
+        assert!(danger_on_path(&rb, 1, 15.0, 20.0) && !danger_on_path(&rb, 1, 25.0, 30.0));
     }
 }

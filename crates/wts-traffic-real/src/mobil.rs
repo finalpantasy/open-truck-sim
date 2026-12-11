@@ -19,7 +19,7 @@ pub struct MobilParams {
     pub min_gap_front_m: f32,
     /// Minimum bumper gap to the new follower (m). CHOSEN: about the IDM jam distance s0.
     pub min_gap_rear_m: f32,
-    /// Assumed length of a truck follower (m): 70 ft tractor-trailer combination (53 ft trailer plus
+    /// Length of a truck follower (m): 70 ft tractor-trailer combination (53 ft trailer plus
     /// tractor, FHWA size and weight guidance).
     pub truck_len_m: f32,
     /// Extra margin ahead of a truck (m) on top of its length: the AI never cuts in closer than
