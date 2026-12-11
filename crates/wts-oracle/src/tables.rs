@@ -31,8 +31,10 @@ pub enum Cell {
 }
 
 impl Cell {
-    fn parse(s: &str) -> Cell {
-        let s = s.trim();
+    fn parse(raw: &str) -> Cell {
+        // Text keeps its spaces (a search needle may end in one); only the line end is cut.
+        let raw = raw.trim_end_matches(['\r', '\n']);
+        let s = raw.trim();
         if s == "-" {
             return Cell::Dash;
         }
@@ -41,9 +43,15 @@ impl Cell {
                 return Cell::Hex(v);
             }
         }
+        // A whole number a double cannot hold exactly (packed text words of the desktop tables) is kept exact as `Hex`.
+        if let Ok(v) = s.parse::<u64>() {
+            if v as f64 as u64 != v {
+                return Cell::Hex(v);
+            }
+        }
         match s.parse::<f64>() {
             Ok(v) => Cell::Num(v),
-            Err(_) => Cell::Text(s.to_string()),
+            Err(_) => Cell::Text(raw.to_string()),
         }
     }
     /// Numeric value; `-` is NaN, text is None.
