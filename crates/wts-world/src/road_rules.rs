@@ -205,3 +205,10 @@ pub fn lane_check(road_offset: f32, offsets: &[f32]) -> LaneCheck {
 pub fn sample_t(i: u32, n: u32) -> f64 {
     if n == 0 || i >= n { 1.0 } else { f64::from(i) / f64::from(n) }
 }
+
+/// Def key of the edge part's variant (roads-complete R4.8d item 1): road item flag bit 24 (per-5 m piece mode, R1.2)
+/// selects `variant_5`, every other road `variant_15`. No `road_edge` key or look value changes the choice.
+/// Stubs, open until RUN ROAD-R48e: the per-piece flag p and the slot value E of R4.8b item 4 (R4.8d items 2 and 3).
+pub fn edge_variant_key(item_flags: u32) -> &'static str {
+    if item_flags & FLAG_PER_5M != 0 { "variant_5" } else { "variant_15" }
+}

@@ -167,10 +167,10 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         };
         // R4.8a: per slot w0 = this item's edge def width, w1 = the same slot of the next road item (node 1 forward link).
         let widths = edge_widths(edge_defs, &roads_by_uid, b.forward_item_uid, item.header.uid, tokens);
-        roads.push((r, a, b, look, tokens, ground, item.header.uid, over, widths));
+        roads.push((r, a, b, look, tokens, ground, item.header.uid, over, widths, item.header.flags));
     }
     let mut paths = HashSet::new();
-    for (_, _, _, look, tokens, _, _, over, _) in &roads {
+    for (_, _, _, look, tokens, _, _, over, _, _) in &roads {
         paths.extend(look.get("template_right").into_iter().chain(look.get("template_left")).map(str::to_string));
         for t in tokens.iter().copied().chain(over.iter().flatten().map(|o| o.2)) {
             if let Some(m) = edge_defs.get(&t.to_string()).and_then(|u| u.get("model")) {
@@ -180,7 +180,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     }
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
-    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over, widths)| {
+    let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over, widths, iflags)| {
         let is = |m: &str| crate::build::is_stand_in(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         built.item = *uid; // 15.1: a road edge is the road item's ground
@@ -231,7 +231,9 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
                 missing.push(format!("road edge model {}", u.get("model").unwrap_or("?")));
                 continue;
             };
-            let variant = if length >= 10.0 { u.get("variant_15").or(u.get("variant_5")) } else { u.get("variant_5").or(u.get("variant_15")) };
+            // roads-complete R4.8d item 1: road flag bit 24 (per-5 m mode) picks `variant_5`, every other road `variant_15`.
+            let variant = u.get(crate::road_rules::edge_variant_key(*iflags));
+            // R4.8d items 2, 3 (open, RUN ROAD-R48e): the per-piece flag p and the slot value E have no known writer; no slide rule is built.
             // An edge with no look of its own takes the look named like the road side's surface:
             // edge models such as the shoulder carry one look per road template look (`asphalt`,
             // `asp_gr_drk`, ...), and the game shows the shoulder in the road's own asphalt.
