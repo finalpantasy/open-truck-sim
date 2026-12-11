@@ -202,13 +202,26 @@ pub(super) fn locator_for<T: Copy>(slot: usize, phys_mirrors: bool, screen_switc
     SLOT_LOCATORS.get(slot).and_then(|n| find(n))
 }
 
-/// The slot's pose: the locator's position and rotation (R27). A non-identity user rotation (`user_mirror_rot`) and slot 8's
-/// fixed turn are open: the multiplication order and the axis are not in the spec (reader-questions.md, mirrors R27), so only
-/// the identity is applied and anything else is refused.
-pub(super) fn slot_pose((at, rot): (Vec3, Quat), user: Quat) -> Option<(Vec3, Quat)> {
-    user.abs_diff_eq(Quat::IDENTITY, 1e-6).then_some((at, rot))
+/// Slot 8's fixed turn: -90 degrees about the x axis, w = 0.70710678, x = -0.70710678 (cameras-mirrors-complete R27 step 1 [code]).
+pub(super) const SLOT_8_TURN: Quat = Quat::from_xyzw(-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2);
+
+/// The slot's pose (cameras-mirrors-complete R27 [code], RUN MR27): position = the locator position; rotation Q0 = the locator
+/// rotation (slot 8: [`SLOT_8_TURN`] instead, assigned), then for a plain `cam_X` locator the R26 arc step A * Q0
+/// ([`plain_locator_rotation`], skipped for `cam_m_X`), then times the slot's user rotation on the right (camera * user: the user
+/// rotation acts in the camera's own axes). `eye` is the driver's eye in the chassis frame.
+pub(super) fn slot_pose(slot: usize, (at, rot): (Vec3, Quat), plain: bool, eye: Vec3, user: Quat) -> (Vec3, Quat) {
+    let q0 = if slot == 8 { SLOT_8_TURN } else { rot };
+    let q1 = if plain { plain_locator_rotation(at, q0, eye) } else { q0 };
+    (at, (q1 * user).normalize())
 }
 
+/// Decodes the four floats of a save's `user_mirror_rot` entry. STUB (RUN MR27: the field order is not settled; reader-questions.md
+/// 2026-12-11 mirror-r27b): only the stock identity (1; 0, 0, 0) is accepted, anything else gives `None` and the caller keeps
+/// the identity rather than guess a layout.
+#[allow(dead_code)]
+pub(super) fn user_rotation_from_save(raw: [f32; 4]) -> Option<Quat> {
+    (raw == [1.0, 0.0, 0.0, 0.0]).then_some(Quat::IDENTITY)
+}
 
 /// The rendered fov angles (horizontal, vertical, degrees) for a base fov `b` and the target's aspect `a` = width / height
 /// (cameras-mirrors-complete R28 [code], table ocv-mirror2-fov: t = tan(b/2), ty = 0.75 t, tx = t; the wide flag makes tx
@@ -307,7 +320,7 @@ pub(super) fn glass_rgb(rt: [f32; 3], vertex: [f32; 3]) -> [f32; 3] {
 }
 
 /// The Adjust Mirrors screen (R35 [code][data]): `/ui/set_mirrors.sii`, handler window 1440 x 900 centered, controls "Rotate"
-/// and "Zoom". Stub: the step, limits, zoom effect and reset target are RUN CM-4, so [`slot_pose`] refuses a user rotation.
+/// and "Zoom". Stub: the step, limits, zoom effect and reset target are RUN CM-4, so only the identity user rotation is used.
 #[allow(dead_code)]
 pub(super) const ADJUST_WINDOW: (u32, u32) = (1440, 900);
 
@@ -543,7 +556,7 @@ impl Mirrors {
                 let rect = if g.small { [x, MAIN_H, 0.5, 1.0 - MAIN_H] } else { [x, 0.0, 0.5, MAIN_H] };
                 if out.len() < MAX_MIRRORS && !out.iter().any(|f| f.rect == rect) {
                     let slot = 2 * usize::from(!g.driver_side) + usize::from(g.small); // R24: 0 close, 1 close small, 2 far, 3 far small
-                    let cam = found.cams[cam_index(pair_slot(slot, LEFT_HAND_TRAFFIC))].filter(|_| !fitted).map(|(at, rot)| (at, plain_locator_rotation(at, rot, eye))); // cameras-mirrors-complete R26 pose rule
+                    let cam = found.cams[cam_index(pair_slot(slot, LEFT_HAND_TRAFFIC))].filter(|_| !fitted).map(|loc| slot_pose(slot, loc, true, eye, Quat::IDENTITY)); // cameras-mirrors-complete R26 pose rule, R27 (user rotation: identity until the save field order is read, MR27)
                     // Measured on the stock game: main glass 30 x 56.37 degrees (2 atan(2 tan 15)), lower glass 90 x 90 (R28 slot data).
                     let fov = if g.small { slot_picture(slot) } else { env_fov.unwrap_or_else(|| slot_picture(slot)) };
                     out.extend(cam.and_then(|c| from_locator(g, c, fov, rect)).or_else(|| fit(g, eye, rect)));
@@ -710,10 +723,28 @@ mod tests {
 
     #[test]
     // cameras-mirrors-complete R27
-    fn user_rotation_identity_keeps_the_locator_pose() {
+    fn pose_is_locator_then_arc_then_user() {
         let loc = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
-        assert_eq!(slot_pose(loc, Quat::IDENTITY), Some(loc));
-        assert_eq!(slot_pose(loc, Quat::from_rotation_x(0.2)), None);
+        let eye = Vec3::new(-0.4, 2.0, 1.0);
+        // Identity user rotation: the arc step alone; non-plain: the locator rotation unchanged.
+        assert_eq!(slot_pose(0, loc, true, eye, Quat::IDENTITY), (loc.0, plain_locator_rotation(loc.0, loc.1, eye).normalize()));
+        assert_eq!(slot_pose(0, loc, false, eye, Quat::IDENTITY), (loc.0, loc.1));
+        // The user rotation multiplies on the right: it turns about the camera's own x axis.
+        let u = Quat::from_rotation_x(0.3);
+        let (_, q) = slot_pose(0, loc, false, eye, u);
+        assert!((q - loc.1 * u).length() < 1e-6 && (q - u * loc.1).length() > 1e-3);
+        // Slot 8: -90 degrees about x replaces the locator rotation.
+        let (_, q8) = slot_pose(8, loc, false, eye, Quat::IDENTITY);
+        assert!((q8 - Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).length() < 1e-6);
+        assert!(((q8 * -Vec3::Z) + Vec3::Y).length() < 1e-6); // looks straight down
+    }
+
+    #[test]
+    // cameras-mirrors-complete R27 (stub: field order, MR27)
+    fn save_user_rotation_accepts_only_identity() {
+        assert_eq!(user_rotation_from_save([1.0, 0.0, 0.0, 0.0]), Some(Quat::IDENTITY));
+        assert_eq!(user_rotation_from_save([0.0, 0.0, 0.0, 1.0]), None);
+        assert_eq!(user_rotation_from_save([0.9, 0.1, 0.0, 0.0]), None);
     }
 
     #[test]
@@ -840,8 +871,6 @@ mod tests {
     fn glass_doubles_the_target_by_vertex_colour() {
         assert_eq!(glass_rgb([0.25, 0.5, 1.0], [1.0, 0.5, 0.25]), [0.5, 0.5, 0.5]);
         assert_eq!(ADJUST_WINDOW, (1440, 900));
-        // RUN CM-4: a user rotation is refused until the order is known.
-        assert_eq!(slot_pose((Vec3::ZERO, Quat::IDENTITY), Quat::from_rotation_y(0.1)), None);
     }
 
     #[test]
