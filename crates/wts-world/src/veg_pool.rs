@@ -164,6 +164,15 @@ pub fn prefab_cell(density: f64) -> f64 {
     density * 0.1
 }
 
+/// vegetation-complete R13: lattice point `j` of cell (cx, cz) with side `cell`, at `((cx + X[j]) cell, (cz + Z[j]) cell)`.
+/// The table behind [`point`] is a placeholder until the owner allows `veg-pool-616.csv` into the public repo.
+pub fn lattice_point(cx: i64, cz: i64, j: usize, cell: f64) -> (f64, f64) {
+    let (x, z) = point(j);
+    ((cx as f64 + x) * cell, (cz as f64 + z) * cell)
+}
+
+/// vegetation-complete R40 [data]: stock 1.62 `usa` places no prefab plant (the 7 items with entries use `d_wd_hrv`, which has no
+/// `veg_` part), so the prefab path above never runs on stock data.
 /// vegetation-complete R39: the hi distance of a prefab plant is the largest float (no band; `start` and `end` do not exist).
 pub const PREFAB_HI_DISTANCE: f32 = f32::MAX;
 
@@ -387,5 +396,17 @@ mod tests {
         assert_eq!(curve_plant_words(360.0, 0x112233, 1.0, 2.0), (255 << 24 | 0x112233, 255 << 8 | 255));
         assert_eq!(curve_plant_words(-5.0, 0, 0.5, 1.0), (0, 127 << 8 | 127));
         assert_eq!(curve_plant_words(180.0, 0xff000000, 0.0, 9.0), (127 << 24, 255));
+    }
+
+    /// vegetation-complete R13: cell (cx, cz) spans [cx cell, (cx+1) cell) in x and z.
+    #[test]
+    fn r13_lattice_points_stay_inside_their_world_aligned_cell() {
+        for (cx, cz) in [(0i64, 0i64), (-3, 7), (12, -1)] {
+            for j in 0..POINTS {
+                let (x, z) = lattice_point(cx, cz, j, 4.0);
+                assert!((cx as f64 * 4.0..(cx + 1) as f64 * 4.0).contains(&x));
+                assert!((cz as f64 * 4.0..(cz + 1) as f64 * 4.0).contains(&z));
+            }
+        }
     }
 }
