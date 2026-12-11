@@ -15,6 +15,7 @@ use crate::events::{MoneyReason, RulesEvent};
 use crate::fuel::{EngineKind, Fuel};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// tolls-enforcement-complete.md B2 per-country looked-up values (fuel price, petrol price, driving_tired_offence).
 pub struct Country {
     pub fuel_price: f32,
     pub petrol_price: f32,
@@ -27,6 +28,7 @@ impl Country {
         Country { fuel_price: num("fuel_price"), petrol_price: num("petrol_price"), driving_tired_offence: u.get("driving_tired_offence") == Some("true") }
     }
 
+    /// rules-complete.md F6 price per liter by country.
     pub fn price(&self, kind: EngineKind) -> f32 {
         if kind == EngineKind::Petrol { self.petrol_price } else { self.fuel_price }
     }
@@ -66,6 +68,7 @@ impl StationRefuel {
 
     /// One frame at the pump (R5-4): fills only while the interaction key is held and the engine is off; otherwise the step counter
     /// and the timer reset to 0. No speed test. Returns false once the tank is full.
+    /// rules-complete.md F4 interaction key handler for refuel (R5-4).
     pub fn hold(&mut self, fuel: &mut Fuel, dt: f32, key_held: bool, engine_running: bool) -> bool {
         if !key_held || engine_running {
             self.steps = 0;
@@ -76,6 +79,7 @@ impl StationRefuel {
     }
 
     /// One frame of holding the pump. Returns false once the tank is full.
+    /// rules-complete.md F5 refuel step controller (R5-5).
     pub fn pump(&mut self, fuel: &mut Fuel, dt: f32) -> bool {
         self.timer_s += dt;
         while self.timer_s >= STEP_S && fuel.fraction < 1.0 {
@@ -99,6 +103,7 @@ impl StationRefuel {
     }
 
     /// Pushes the payment (whole dollars, half up) and returns the liters paid for.
+    /// rules-complete.md FUEL-48 refuel mode exit: payment on exit.
     pub fn finish(self, employer_pays: bool, events: &mut Vec<RulesEvent>) -> i64 {
         if employer_pays {
             events.push(RulesEvent::Message("@@fuel_paid_by_employer@@"));
@@ -141,6 +146,7 @@ mod tests {
 
     #[test]
     fn a_country_reads_its_prices() {
+        // tolls-enforcement-complete.md B2 a state line changes only looked-up values: fuel price and driving_tired_offence come from the country def
         let u = parse("SiiNunit\n{\ncountry_data : country.data.test {\n fuel_price: 2.16938\n petrol_price: 1.5\n driving_tired_offence: true\n}\n}\n");
         let c = Country::from_unit(&u[0]);
         assert_eq!((c.price(EngineKind::Diesel), c.price(EngineKind::Petrol), c.driving_tired_offence), (2.16938, 1.5, true));
@@ -233,6 +239,7 @@ mod autosave_tests {
 /// Whether a mode (the prompt the item area asks for) is allowed for the vehicle (R5-3). `mask` is the vehicle-mode mask of the
 /// vehicle kind (bit `1 << mode` set forbids), `kind` 0 truck / 1 car, `job_object` a pending job object on the player.
 /// Refuel (24) and the service prompt (1) have no further test: no speed or engine test on entering the area.
+/// rules-complete.md F3 mode allowed for the vehicle (R5-3).
 pub fn mode_allowed(mask: u32, kind: u32, mode: u32, job_object: bool) -> bool {
     if mode < 32 && mask & (1 << mode) != 0 {
         return false;
@@ -255,6 +262,7 @@ mod r5_tests {
 
     #[test]
     fn r5_3_mode_allowed_per_kind() {
+        // rules-complete.md R5-3 mode allowed (section 9.1 row F3)
         for kind in [0, 1] {
             assert!(mode_allowed(0, kind, 24, false) && mode_allowed(0, kind, 1, false));
         }
@@ -302,6 +310,7 @@ mod r5_tests {
 }
 
 /// The sleep key (R5-4): the player's driving state is not 1 or 2 and |speed| <= 0.1 m/s, either sign (0.1 passes, 0.11 refuses).
+/// rules-complete.md F9 time-skip offer and sleep key (R5-7).
 pub fn sleep_key_ok(driving_state: i32, speed_mps: f32) -> bool {
     driving_state != 1 && driving_state != 2 && speed_mps.abs() <= 0.1
 }

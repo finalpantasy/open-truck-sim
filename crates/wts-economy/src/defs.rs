@@ -206,6 +206,7 @@ pub(crate) mod fixture {
 mod tests {
     use super::fixture::*;
 
+    /// economy-complete.md D19: the bank_data offers, overdraft and insurance numbers load with the other def files.
     #[test]
     fn reads_every_file() {
         let d = defs();

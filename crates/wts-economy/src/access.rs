@@ -177,7 +177,7 @@ pub fn first_job_past(flags: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// economy-complete.md C39: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
+    /// economy-complete.md C39, C44: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
     #[test]
     fn locks_count_30_then_36_then_38() {
         let mut a = Access::initial();
