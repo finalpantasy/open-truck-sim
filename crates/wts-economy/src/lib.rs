@@ -13,6 +13,7 @@ pub mod dealer;
 pub mod dealer_values;
 pub mod events;
 pub mod deadline;
+pub mod destinations;
 pub mod defs;
 pub mod delivery;
 pub mod garage;
