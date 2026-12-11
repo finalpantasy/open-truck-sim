@@ -189,7 +189,7 @@ impl RedLights {
 
 /// A `park_check` trigger (rules-complete.md TBF-27, RUN RQ-1211-RT3): in truck mode (vehicle kind 0 or none) a TRUE player-vehicle
 /// predicate returns at once; FALSE and a qualifying vehicle (the qualify test) reports offence 13, hold 0. The predicate
-/// is a 63-bit id read from the player job record being non-zero; its meaning (probably "special job present") is NOT
+/// is a 63-bit id read from the player job record being non-zero; its meaning is NOT
 /// confirmed, so callers pass it through unnamed (stub, RQ-1211-RT3).
 pub fn park_check(truck_mode: bool, predicate: bool, qualifies: bool) -> Option<OffenceKind> {
     (truck_mode && !predicate && qualifies).then_some(OffenceKind::IllegalTrailerAtScale)
