@@ -360,6 +360,11 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
         let trailer = state.trailer.as_ref().map(|t| Placement { pos: t.position, rot: q(t.orientation) });
         crate::save_quick::apply(&mut game, |g| tear_down_delivered(g, false), trailer, coupled).unwrap_or_else(|e| eprintln!("save: the desktop take is not in this save (the save keeps its earlier job): {e:#}"));
     }
+    // The pre-take `autosave_job`: the job does not exist yet, `current_job` is null (save-job-take.md 6 step 2). The save
+    // as loaded may still hold the job just delivered: tear it down as stock's Continue did.
+    if kind == StockSlot::Job && state.job.is_none() && game.id(game.first("player").map_err(err)?, "current_job").map_err(err)?.is_some() {
+        tear_down_delivered(&mut game, coupled)?;
+    }
     game.move_truck(Placement { pos: state.truck.position, rot: q(state.truck.orientation) }).map_err(err)?;
     if let Some(t) = &state.trailer {
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
@@ -925,6 +930,10 @@ mod tests {
         assert!(p.ends_with(&expect), "{} vs {expect}", p.display());
         let g = profile.load_game(&expect).unwrap();
         assert_eq!(g.camera_mode(), Some(14));
+        // save-job-take.md 6 step 2: the job does not exist yet, so `autosave_job` has `current_job: null`,
+        // also when the save as loaded still holds the job that was just delivered.
+        let player = g.first("player").unwrap();
+        assert!(g.id(player, "current_job").unwrap().is_none(), "the pre-take autosave_job still holds the earlier job");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
