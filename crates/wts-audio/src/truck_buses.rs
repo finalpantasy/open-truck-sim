@@ -88,6 +88,7 @@ pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
     }
 }
 
+/// sound-complete SC-32 (one listener from the camera, sources at the 6.2 offsets).
 /// Where an event's emitter sits, meters from the cab eye point in truck axes (x right, y up, z back), from
 /// `sound-rules` 6.2 `[measured]` on a left-hand-drive Volvo VNL (applied to every truck: `[inferred]`). Engine,
 /// exhaust and turbo share one emitter; tires sit at the trailer axles. An event the spec did not place (interior
@@ -165,6 +166,7 @@ pub fn bus_gain(bus: Bus, cab: f32, interior_volume: f32, window: f32) -> f32 {
 mod tests {
     use super::*;
 
+    // sound-complete SC-32
     #[test]
     fn emitters_roll_off_from_the_spec_offsets() {
         // `sound-rules` 6.1 and 6.2: engine 1.46 ahead, 1.43 below, 0.56 inward of the eye, 7.5..300 m; tires 13.0 behind,

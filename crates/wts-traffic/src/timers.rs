@@ -1,4 +1,4 @@
-//! Spawn timers per density rule (spec `traffic-complete.md` sections 5.1 to 5.3 [code]).
+//! Spawn timers per density rule (spec `traffic-complete.md` sections 5.1 to 5.3 [code]). traffic-complete 5 (all of 5.1 to 5.3).
 //!
 //! One [`RuleTimer`] per rule: its points held in groups by lane count, tokens per group, lane-draw thresholds, the
 //! 0.1 s tick with its re-arm, and one expiry (a walk over the groups, highest first). The spawn attempt itself

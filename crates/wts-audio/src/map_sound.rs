@@ -315,6 +315,7 @@ impl OneShotLayer {
     }
 }
 
+/// sound-complete SC-29 (`daytime` = game hours; the ambient pair is MS-7).
 /// MS-11: the `daytime` global, hours, from the minute of day; `Some` only when it changed.
 pub fn daytime_hours(minute_of_day: u32, last: Option<u32>) -> Option<f32> {
     (last != Some(minute_of_day)).then(|| minute_of_day as f32 / 60.0)
