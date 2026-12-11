@@ -10,6 +10,7 @@ pub mod bank;
 pub mod coinsurance;
 pub mod bankevents;
 pub mod dealer;
+pub mod dealer_values;
 pub mod deadline;
 pub mod defs;
 pub mod delivery;
