@@ -103,7 +103,7 @@ pub fn start_state(mut v: f32, mut a: f32, max_speed: f32, leader_gap: Option<f3
     (v, a.min(0.0))
 }
 
-/// 10.2 step 6: a vehicle with a trailer has its far end tested too when it is more than 30 m from the tractor's origin.
+/// traffic-complete 10.2 step 6: a vehicle with a trailer has its far end tested too when it is more than 30 m from the tractor's origin.
 pub fn far_end_tested(trailer_far_end_distance: f32) -> bool {
     trailer_far_end_distance * trailer_far_end_distance > 900.0
 }
@@ -126,7 +126,7 @@ pub struct PendingList {
 impl PendingList {
     /// 6.1 step 7: the first record in list order with the same lane, |pos difference| <= 1.0 and the same rule.
     pub fn find(&self, lane: u32, pos: f32, rule: usize) -> Option<usize> {
-        self.records.iter().position(|r| r.lane == lane && (r.pos - pos).abs() <= PENDING_MATCH && r.rule == rule)
+        self.records.iter().position(|r| crate::attempt::pending_matches((r.lane, r.pos, r.rule as u32), lane, pos, Some(rule as u32)))
     }
 
     /// A retry-class result from a spawn point: open a record, or add 1 to the matching one's counter.
@@ -234,35 +234,35 @@ mod tests {
 
     #[test]
     fn free_space_empty_lane_keeps_the_request() {
-        // 6.6 step 5
+        // traffic-complete 6.6 step 5
         assert_eq!(free_space(200.0, 50.0, 2.0, 2.0, 0.5, 0.6, true, &[]), Some(50.0));
     }
 
     #[test]
     fn free_space_follower_pushes_origin_forward() {
-        // 6.6 step 2: follower at 40 (front 42) at 10 m/s: lower = 42 + 30 = 72; origin clamped up to lower + B = 74
+        // traffic-complete 6.6 step 2: follower at 40 (front 42) at 10 m/s: lower = 42 + 30 = 72; origin clamped up to lower + B = 74
         let o = free_space(200.0, 50.0, 2.0, 2.0, 0.5, 0.6, true, &[occ(40.0, 10.0)]);
         assert_eq!(o, Some(74.0));
     }
 
     #[test]
     fn free_space_leader_pulls_origin_back_and_refuses_when_full() {
-        // 6.6 step 3: leader at 60 (rear 58) at 10 m/s, k = 0: gap 0.6 x 10 = 6 -> upper = 52; origin <= 52 - A = 50
+        // traffic-complete 6.6 step 3: leader at 60 (rear 58) at 10 m/s, k = 0: gap 0.6 x 10 = 6 -> upper = 52; origin <= 52 - A = 50
         assert_eq!(free_space(200.0, 55.0, 2.0, 2.0, 0.0, 0.6, true, &[occ(60.0, 10.0)]), Some(50.0));
-        // 6.6 step 4: follower and leader 20 m apart at speed leave no room
+        // traffic-complete 6.6 step 4: follower and leader 20 m apart at speed leave no room
         assert_eq!(free_space(200.0, 50.0, 2.0, 2.0, 1.0, 0.6, true, &[occ(40.0, 10.0), occ(60.0, 10.0)]), None);
     }
 
     #[test]
     fn free_space_no_previous_lane_lowers_the_bound() {
-        // 6.6 step 1: lower = -B without previous lanes; a lane just long enough for the body accepts
+        // traffic-complete 6.6 step 1: lower = -B without previous lanes; a lane just long enough for the body accepts
         assert_eq!(free_space(4.0, 0.0, 2.0, 2.0, 0.5, 0.6, false, &[]), Some(0.0));
         assert_eq!(free_space(3.0, 0.0, 2.0, 2.0, 0.5, 0.6, true, &[]), None);
     }
 
     #[test]
     fn queries_respect_range_and_nearest() {
-        // 6.6 queries: 0 < d <= R, nearest wins, standing on the point is not ahead
+        // traffic-complete 6.6 queries: 0 < d <= R, nearest wins, standing on the point is not ahead
         let o = [occ(10.0, 0.0), occ(30.0, 0.0), occ(500.0, 0.0)];
         assert_eq!(nearest_ahead(&o, 5.0, 154.0).unwrap().pos, 10.0);
         assert_eq!(nearest_ahead(&o, 10.0, 154.0).unwrap().pos, 30.0);
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn path_distance_adds_rural_extra() {
-        // 6.8: 100 + 3 v0, plus 500 when not urban
+        // traffic-complete 6.8: 100 + 3 v0, plus 500 when not urban
         assert_eq!(path_distance(10.0, true), 130.0);
         assert_eq!(path_distance(10.0, false), 630.0);
         assert!(path_too_short(30.0, 10.0, 130.0));
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn start_state_clamps() {
-        // 8 step 3
+        // traffic-complete 8 step 3
         assert_eq!(start_state(20.0, -2.7, 30.0, Some(0.4), &[]), (0.0, -2.7));
         assert_eq!(start_state(20.0, -2.7, 30.0, Some(0.5), &[]), (20.0, -2.7));
         assert_eq!(start_state(20.0, -2.7, 30.0, None, &[10.0, -5.0]), (0.0, -2.7));
@@ -290,14 +290,14 @@ mod tests {
 
     #[test]
     fn far_end_threshold_is_900_m2() {
-        // 10.2 step 6
+        // traffic-complete 10.2 step 6
         assert!(!far_end_tested(30.0));
         assert!(far_end_tested(30.1));
     }
 
     #[test]
     fn pending_records_match_count_and_settle() {
-        // 6.1 step 7, 6.4
+        // traffic-complete 6.1 step 7, traffic-complete 6.4
         let mut p = PendingList::default();
         p.retry(7, 100.0, 2);
         p.retry(7, 101.0, 2); // inclusive 1.0
@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn cache_ages_only_when_ready_and_drops_failed_polls() {
-        // 6.3
+        // traffic-complete 6.3
         let mut c = PreparedCache::default();
         c.prepare(1);
         c.prepare(1);
