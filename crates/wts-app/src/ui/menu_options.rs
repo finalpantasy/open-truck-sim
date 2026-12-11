@@ -237,7 +237,7 @@ impl Brightness {
         out
     }
 }
-/// Percent mapping on screen open (14.2): v clamped to 1e-20, log (identity not confirmed, RUN OC-4c: natural log is NOT assumed here, the caller
+/// Percent mapping on screen open (14.2): v clamped to 1e-20, log (identity open: RUN OC-4c, so the caller
 /// passes the log value), clamped to [lo, hi], percent = (x - lo) / (hi - lo) x 100 clamped 0..100. White lo 7 hi 13; black lo -14 hi 1.
 pub const HDR_WHITE_RANGE: (f64, f64) = (7.0, 13.0);
 pub const HDR_BLACK_RANGE: (f64, f64) = (-14.0, 1.0);
