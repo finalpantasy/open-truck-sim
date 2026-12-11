@@ -87,6 +87,8 @@ pub struct Climate {
     pub profiles: Vec<Profile>,
     /// Which entry of each array is in use (see [`clear_variant`]).
     pub variant: usize,
+    /// The climate's `weights[]` (sky-weather-complete S2); empty counts as 1 for every entry.
+    pub weights: Vec<f32>,
 }
 
 /// The array entry clear weather shows. `def/climate.sii` gives each climate a
@@ -118,7 +120,43 @@ impl Climate {
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
         let mut c = Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"));
         c.variant = clear_variant(vfs, climate);
+        let name = format!("climate.{climate}");
+        c.weights = units(vfs, "def/climate.sii")
+            .iter()
+            .find(|u| u.kind == "climate_profile" && u.name == name)
+            .map(|u| {
+                // An array is written as its length, then its entries.
+                let mut v: Vec<f32> = u.attributes.iter().filter(|(k, _)| k.starts_with("weights")).filter_map(|(_, v)| number(v)).collect();
+                if !v.is_empty() {
+                    v.remove(0);
+                }
+                v
+            })
+            .unwrap_or_default();
         c
+    }
+
+    /// sky-weather-complete S2, S3, S4: draws the sky entry again from the keyframe weights at `hours`
+    /// times the climate weights, over all entries (the clear-only flag is open, RUN SW-4). `raw` is a
+    /// 32-bit random draw. Returns true when the entry changed; a zero sum keeps the old one.
+    pub fn redraw(&mut self, hours: f32, raw: u32) -> bool {
+        let hours = hours.rem_euclid(24.0);
+        let (_, el) = sun_angles(hours);
+        let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
+        let Some((a, _, _)) = self.around(el, rising) else { return false };
+        let Some(rows) = a.values.get("weight") else { return false };
+        let w: Vec<u32> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| wts_world::weather::sky_weight(r.first().copied().unwrap_or(0.0), self.weights.get(i).copied().unwrap_or(1.0)))
+            .collect();
+        match wts_world::weather::pick_sky_entry(&w, w.len(), raw) {
+            Some(i) if i != self.variant => {
+                self.variant = i;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Reads any climate `.sii` file (`nice.sii` or `bad.sii`). Empty when the file is not there.
@@ -146,7 +184,7 @@ impl Climate {
             let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
             profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values, strings });
         }
-        Climate { profiles, variant: VARIANT }
+        Climate { profiles, variant: VARIANT, weights: Vec::new() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -780,6 +818,21 @@ mod tests {
         Some((a.name.as_str(), b.name.as_str(), (elevation - a.elevation) / (b.elevation - a.elevation).max(1e-6)))
     }
 
+    // sky-weather-complete S2-S4: a redraw takes keyframe weight x climate weight; a zero sum keeps the entry.
+    #[test]
+    fn redraw_draws_by_weight() {
+        let mut values = HashMap::new();
+        values.insert("weight".to_string(), vec![vec![3.0], vec![3.0], vec![1.0]]);
+        let p = Profile { name: "k".into(), elevation: 89.0, direction: 0, values, strings: HashMap::new() };
+        let mut c = Climate { profiles: vec![p], variant: 0, weights: vec![1.0, 0.0, 1.0] };
+        assert!(!c.redraw(13.0, 0)); // first entry again
+        assert!(c.redraw(13.0, u32::MAX)); // last entry
+        assert_eq!(c.variant, 2);
+        c.weights = vec![0.0; 3];
+        assert!(!c.redraw(13.0, 0));
+        assert_eq!(c.variant, 2);
+    }
+
     #[test]
     fn around_picks_as_the_sorted_list_did() {
         let p = |name: &str, elevation: f32, direction: i32| Profile { name: name.into(), elevation, direction, values: HashMap::new(), strings: HashMap::new() };
@@ -797,6 +850,7 @@ mod tests {
                 p("bottom2", -40.0, 0),
             ],
             variant: 0,
+            weights: Vec::new(),
         };
         for rising in [true, false] {
             for el in [-90.0, -40.0, -39.0, -1.0, 0.0, 3.0, 6.0, 6.5, 20.0, 33.0, 40.0, 88.0, 89.0, 95.0] {
