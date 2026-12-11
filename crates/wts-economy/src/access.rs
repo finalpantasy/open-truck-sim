@@ -16,6 +16,9 @@ pub const NEW_PROFILE: [&str; 38] = [
     "car.garage", "trailer.config", "screen.bus_mode", "screen.car_mode",
 ];
 
+/// The screens the trailer lock and unlock events move (E R42, R43).
+pub const TRAILER_SCREENS: [&str; 2] = ["trailer.dealer", "trailer.eshop"];
+
 /// How many of [`NEW_PROFILE`] the install's initial save lists (C 2.7); the load-time refresh adds 6, the first desktop 2.
 pub const INITIAL_COUNT: usize = 30;
 
@@ -151,6 +154,26 @@ impl Access {
         self.set(&["screen.garageman", "screen.driverman"], false);
     }
 
+    /// Trailer lock event run (firstjob-complete E R42): `trailer.dealer` and `trailer.eshop` are added, each only if absent.
+    pub fn trailer_lock(&mut self) {
+        self.set(&TRAILER_SCREENS, true);
+    }
+
+    /// Trailer unlock event run (E R43): both screens leave the list.
+    pub fn trailer_unlock(&mut self) {
+        self.set(&TRAILER_SCREENS, false);
+    }
+
+    /// Real-estate countdown ended (E R44): `screen.real_estate` opens (the caller sends `mail.real_estate`).
+    pub fn real_estate_open(&mut self) {
+        self.unlock("screen.real_estate");
+    }
+
+    /// The two trailer screens' locked state, for the special-event tests (R42, R43).
+    pub fn trailer_screens_locked(&self) -> [bool; 2] {
+        [self.is_locked(TRAILER_SCREENS[0]), self.is_locked(TRAILER_SCREENS[1])]
+    }
+
     /// The bank opens after exactly this many deliveries (spec `truck-dealer.md` 7, `economy.md` 7.4a).
     pub fn deliveries_done(&mut self, count: u32) {
         if count >= BANK_AFTER_DELIVERIES {
@@ -284,6 +307,21 @@ mod tests {
         assert!(!a.is_locked("jobs.quick"));
         assert_eq!(flags, FLAG_INTRO_DONE | FLAG_FIRST_JOB_PAST);
         assert!(!first_job_due(flags, false));
+    }
+
+    /// firstjob-complete.md E R42, R43, R44: the trailer events move both screens, a second lock adds nothing.
+    #[test]
+    fn e_trailer_events_and_real_estate() {
+        let mut a = Access::new_profile();
+        a.trailer_unlock();
+        assert_eq!(a.trailer_screens_locked(), [false, false]);
+        a.trailer_lock();
+        a.trailer_lock();
+        assert_eq!(a.trailer_screens_locked(), [true, true]);
+        assert_eq!(a.saved().iter().filter(|s| *s == "trailer.dealer" || *s == "trailer.eshop").count(), 2);
+        assert!(a.is_locked("screen.real_estate"));
+        a.real_estate_open();
+        assert!(!a.is_locked("screen.real_estate"));
     }
 
     #[test]

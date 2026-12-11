@@ -64,6 +64,12 @@ pub fn clamp_expiry(exp: u32, lower: u32, now: u32) -> u32 {
     if lower < exp { (now + 5).max(lower) } else { exp }
 }
 
+/// Car and Coach Mode gate (firstjob-complete.md E R38): the feature mask from the mounted DLC feature tokens;
+/// token `bus` allows Coach Mode, `car` allows Car Mode. Returns (bus allowed, car allowed). Feed it to `Access::desktop_built`.
+pub fn mode_features<S: AsRef<str>>(tokens: &[S]) -> (bool, bool) {
+    (tokens.iter().any(|t| t.as_ref() == "bus"), tokens.iter().any(|t| t.as_ref() == "car"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +112,21 @@ mod tests {
         assert_eq!(urgency_from_u(6, 6, 0.7), 2);
         assert_eq!(urgency_from_u(6, 6, 0.5), 1);
         assert_eq!(urgency_from_u(6, 6, 0.3), 0);
+    }
+
+    /// firstjob-complete.md E R38: stock install, only the Ford DLC declares `car`; bit 3 set unlocks Car Mode, Coach Mode stays locked.
+    #[test]
+    fn e_r38_mode_gate_from_dlc_tokens() {
+        use crate::access::Access;
+        assert_eq!(mode_features(&["car"]), (false, true));
+        assert_eq!(mode_features::<&str>(&[]), (false, false));
+        let (bus, car) = mode_features(&["car"]);
+        let mut a = Access::new_profile();
+        a.desktop_built(true, bus, car);
+        assert!(a.is_locked("screen.bus_mode") && !a.is_locked("screen.car_mode"));
+        a.desktop_built(false, bus, car);
+        assert!(a.is_locked("screen.bus_mode") && a.is_locked("screen.car_mode"));
+        assert!(!a.is_locked("screen.truck_mode"));
     }
 
     // economy-complete.md A 4.6 step 3: the clamp applies only when lower < exp.
