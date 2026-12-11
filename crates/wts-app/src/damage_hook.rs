@@ -1,11 +1,11 @@
 //! Collision damage on the live truck: the obstacle contact step's closing speed goes through the landed
 //! `wts-damage` rules and the HUD truck damage value follows (damage-complete DC-01 steps 1, 3, 7, 8 and DC-03).
-//! Wear (DC-07) runs on driven distance times the game time scale. Not wired yet: trailer and cargo (DC-02, DC-06). Stubs: the light-object
+//! Wear (DC-07) runs on driven distance times the game time scale. Truck hits spill into an attached trailer and its active cargo (DC-01, DC-03, DC-06). Separate trailer contacts remain unwired because the live contact callback reports truck obstacles only. Stubs: the light-object
 //! flag and the soft-vehicle count (DC-04, DC-05: the contact report carries no body class), the integrity odometer
 //! (`g` = 1, no odometer in play). Runs only without `--rules`, whose own damage state feeds the HUD instead.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use wts_damage::{Data, TruckDamage};
+use wts_damage::{Data, TrailerDamage, TruckDamage};
 
 /// Largest speed taken out of the truck in one obstacle tick since the last frame, m/s (f32 bits, never negative).
 static PENDING: AtomicU32 = AtomicU32::new(0);
@@ -19,6 +19,9 @@ pub fn note(v: f32) {
 
 pub struct Hook {
     damage: TruckDamage,
+    trailer: TrailerDamage,
+    cargo_damage: f32,
+    job_active: bool,
     data: Data,
     timer: f32,
     /// Game km driven since the last whole km was applied as wear.
@@ -27,18 +30,28 @@ pub struct Hook {
 
 impl Default for Hook {
     fn default() -> Hook {
-        Hook { damage: TruckDamage::default(), data: Data::default(), timer: wts_damage::HIT_TIMER_SPAWN, game_km: 0.0 }
+        Hook { damage: TruckDamage::default(), trailer: TrailerDamage::default(), cargo_damage: 0.0, job_active: false, data: Data::default(), timer: wts_damage::HIT_TIMER_SPAWN, game_km: 0.0 }
     }
 }
 
 impl Hook {
     /// Hit damage `d` for a contact of closing speed `v` and truck up-axis vertical part `h`; spreads it and starts the timer.
-    fn hit(&mut self, v: f32, h: f32) -> Option<f32> {
+    fn hit(&mut self, v: f32, h: f32, trailer_attached: bool, cargo_fragility: Option<f32>, trailer_g: f32) -> Option<f32> {
         if wts_damage::contact_skipped(false, self.timer, [0, 0], false) {
             return None;
         }
         let d = wts_damage::truck_contact_damage(&self.data, v, h, false, 0)?;
         self.damage.spread_with(d, 1.0, &self.data);
+        if trailer_attached {
+            let trailer_d = wts_damage::spillover(&self.data, d);
+            self.trailer.spread_with(trailer_d, trailer_g, &self.data);
+            if let Some(fragility) = cargo_fragility {
+                self.cargo_damage = wts_damage::add_cargo(
+                    self.cargo_damage,
+                    wts_damage::cargo_damage_gain(&self.data, fragility, d, self.trailer.body.value()),
+                );
+            }
+        }
         self.timer = wts_damage::TRUCK_HIT_TIMER;
         Some(d)
     }
@@ -55,16 +68,29 @@ impl Hook {
         }
     }
 
+    fn set_job_cargo(&mut self, cargo_fragility: Option<f32>) {
+        let job_active = cargo_fragility.is_some();
+        if job_active != self.job_active || !job_active {
+            self.cargo_damage = 0.0;
+        }
+        self.job_active = job_active;
+    }
+
     /// Per frame:`orientation` is the truck's quaternion (x, y, z, w), `real_dt` real seconds.
-    pub fn frame(&mut self, orientation: [f32; 4], real_dt: f32, step_m: f32, speed: f32) {
+    pub fn frame(&mut self, orientation: [f32; 4], real_dt: f32, step_m: f32, speed: f32, trailer_attached: bool, cargo_fragility: Option<f32>, trailer_g: f32) {
         self.drive(step_m, speed);
+        self.set_job_cargo(cargo_fragility);
         self.timer = wts_damage::hit_timer_step(self.timer, real_dt);
         let v = f32::from_bits(PENDING.swap(0, Relaxed));
         let [x, _, z, _] = orientation;
-        if let Some(d) = self.hit(v, 1.0 - 2.0 * (x * x + z * z)) {
+        if let Some(d) = self.hit(v, 1.0 - 2.0 * (x * x + z * z), trailer_attached, cargo_fragility, trailer_g) {
             println!("damage: hit at {v:.2} m/s, d {d:.4}, truck core {:.4}", self.damage.core());
-            crate::hud_stock::feed::damage(self.damage.core(), 0.0, 0.0);
         }
+        crate::hud_stock::feed::damage(self.damage.core(), self.trailer.core(), self.cargo_damage);
+    }
+
+    pub fn cargo_damage(&self) -> f32 {
+        self.cargo_damage
     }
 }
 
@@ -76,12 +102,45 @@ mod tests {
     #[test]
     fn side_hit_at_ten_gives_the_spec_numbers_and_the_timer_gates_the_next() {
         let mut h = Hook::default();
-        let d = h.hit(10.0, 0.0).unwrap();
+        let d = h.hit(10.0, 0.0, false, None, 1.0).unwrap();
         assert!((d - 0.42).abs() < 1e-5, "{d}");
         assert!((h.damage.chassis.damage - 0.42).abs() < 1e-5 && (h.damage.chassis.unfixable - 0.021).abs() < 1e-5);
-        assert!(h.hit(10.0, 0.0).is_none(), "inside the 0.4 s timer");
+        assert!(h.hit(10.0, 0.0, false, None, 1.0).is_none(), "inside the 0.4 s timer");
         h.timer = -1.0;
-        assert!(h.hit(1.0, 0.0).is_none(), "under 1.38 m/s");
+        assert!(h.hit(1.0, 0.0, false, None, 1.0).is_none(), "under 1.38 m/s");
+    }
+
+    #[test]
+    fn truck_hit_spills_to_attached_trailer_and_damageable_cargo() {
+        let mut h = Hook::default();
+        let d = h.hit(10.0, 1.0, true, Some(0.5), 1.0).unwrap();
+        assert!((h.damage.chassis.damage - d).abs() < 1e-6);
+        assert!((h.trailer.chassis.damage - d * 0.2).abs() < 1e-6);
+        let expected = wts_damage::cargo_damage_gain(&h.data, 0.5, d, h.trailer.body.value());
+        assert!((h.cargo_damage - expected).abs() < 1e-7);
+        assert!(h.hit(10.0, 1.0, true, Some(0.5), 1.0).is_none(), "inside the 0.4 s timer");
+    }
+
+    #[test]
+    fn truck_hit_without_coupled_trailer_does_not_damage_trailer_or_job_cargo() {
+        let mut h = Hook::default();
+        h.hit(10.0, 1.0, false, Some(0.5), 1.0).unwrap();
+        assert_eq!(h.trailer.core(), 0.0);
+        assert_eq!(h.cargo_damage(), 0.0);
+    }
+
+    #[test]
+    fn explicit_zero_fragility_and_new_job_reset() {
+        let mut h = Hook::default();
+        h.set_job_cargo(Some(0.0));
+        h.hit(10.0, 1.0, true, Some(0.0), 1.0).unwrap();
+        assert_eq!(h.cargo_damage(), 0.0, "explicit zero fragility contributes no cargo damage");
+        h.cargo_damage = 0.25;
+        h.set_job_cargo(None);
+        assert_eq!(h.cargo_damage(), 0.0, "cargo damage clears when the job ends");
+        h.cargo_damage = 0.25;
+        h.set_job_cargo(Some(0.5));
+        assert_eq!(h.cargo_damage(), 0.0, "cargo damage starts at zero for the next job");
     }
 
     /// DC-07: wear applies whole game km at g 1; 1,200 game km give 1200 x 2e-6 on engine and wheel.

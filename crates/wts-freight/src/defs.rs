@@ -21,6 +21,9 @@ use wts_formats::vfs::Vfs;
 
 use crate::assets::TrailerAssets;
 
+/// Stock default when a cargo definition has no `fragility` value (damage-complete DC-06).
+pub const DEFAULT_CARGO_FRAGILITY: f32 = 0.001;
+
 /// One `cargo_data` unit.
 #[derive(Clone, Debug)]
 pub struct Cargo {
@@ -127,6 +130,10 @@ fn number(u: &Unit, key: &str) -> f32 {
     u.get(key).and_then(|v| v.trim().trim_matches('"').parse().ok()).unwrap_or(0.0)
 }
 
+fn cargo_fragility(u: &Unit) -> f32 {
+    u.get("fragility").map_or(DEFAULT_CARGO_FRAGILITY, |_| number(u, "fragility"))
+}
+
 fn word(v: &str) -> String {
     v.trim().trim_matches('"').to_string()
 }
@@ -160,7 +167,7 @@ impl Defs {
         let cargoes: BTreeMap<String, Cargo> = definitions(vfs, "/def", "cargo")
             .into_iter()
             .filter(|(_, u)| u.kind == "cargo_data")
-            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect(), prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")), min_km: number(&u, "minimum_distance") as u32, max_km: number(&u, "maximum_distance") as u32, overweight: u.get("overweight").is_some_and(|v| word(v) == "true"), oversize: u.get("oversize").is_some_and(|v| word(v) == "true") }))
+            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: cargo_fragility(&u), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect(), prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")), min_km: number(&u, "minimum_distance") as u32, max_km: number(&u, "maximum_distance") as u32, overweight: u.get("overweight").is_some_and(|v| word(v) == "true"), oversize: u.get("oversize").is_some_and(|v| word(v) == "true") }))
             .collect();
 
         let mut trailers = Vec::new();
@@ -302,6 +309,16 @@ pub(crate) mod tests {
 
     fn cargo(unit_reward_per_km: f32) -> Cargo {
         Cargo { token: String::new(), volume: 1.0, mass: 1.0, unit_reward_per_km, fragility: 0.0, body_types: Vec::new(), valuable: false, adr_class: 0, prob_coef: 1.0, min_km: 0, max_km: 0, overweight: false, oversize: false }
+    }
+
+    #[test]
+    fn cargo_fragility_defaults_only_when_absent() {
+        let missing = Unit::default();
+        let explicit_zero = Unit { attributes: vec![("fragility".into(), "0".into())], ..Unit::default() };
+        let explicit_value = Unit { attributes: vec![("fragility".into(), "0.5".into())], ..Unit::default() };
+        assert_eq!(cargo_fragility(&missing), DEFAULT_CARGO_FRAGILITY);
+        assert_eq!(cargo_fragility(&explicit_zero), 0.0);
+        assert_eq!(cargo_fragility(&explicit_value), 0.5);
     }
 
     #[test]

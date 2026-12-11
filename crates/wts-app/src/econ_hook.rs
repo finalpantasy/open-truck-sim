@@ -96,6 +96,11 @@ impl Ticket {
     pub fn set_driven_km(&mut self, km: f32) {
         self.driven_km = km;
     }
+
+    /// Set the delivery's cargo damage from the damage hook's fraction (DC-06).
+    pub fn set_cargo_damage(&mut self, fraction: f32) {
+        self.job.cargo_damage_pct = fraction.clamp(0.0, 1.0) * 100.0;
+    }
 }
 
 /// `time_upper_limit` less the take minute (economy-complete B 3.2), after `driving` minutes.
@@ -397,7 +402,8 @@ mod tests {
         let mut t = a.ticket(CargoPay { unit_reward_per_km: 0.88, fragility: 0.5, ..Default::default() }, &offer(21, 24.0));
         assert_eq!(t.pay, 647);
         t.set_driven_km(1.0);
-        t.job.cargo_damage_pct = 2.7;
+        t.set_cargo_damage(0.027);
+        assert!((t.job.cargo_damage_pct - 2.7).abs() < 1e-5);
         let r = a.book(&mut t, 665).unwrap();
         assert_eq!((r.payout, r.damage_deduction, r.xp.gained(), a.money.xp), (564, 83, 0, 0));
     }
