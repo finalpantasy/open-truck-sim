@@ -21,6 +21,7 @@ use crate::truck_slots::{SlotEvents, SlotProto};
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
 use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
 
+/// sound-complete SC-30: `speed` is the road speed in km/h.
 /// Speed conversion: `speed` in `tires.bank` and `noise.bank` is km/h (`0..200`).
 const KMH: f32 = 3.6;
 /// Speed (km/h) above which the truck counts as rolling for the aero and cab noise (ours: `sound-rules` 3.3 says "a
@@ -325,6 +326,7 @@ impl TruckSound for EventTruck {
         let torque = if s.torque_x >= 0.0 { s.torque_x } else { s.engine_load };
         self.spool = crate::engine_feed::turbo_step(self.spool, torque, s.rpm, s.rpm_limit, s.engine_on, dt);
 
+        // sound-complete SC-10 (buses by view), SC-14 (no interior pitch or volume applied below).
         // Cab view (`sound-rules` 2.3, 2.4): the outside buses reach the listener only through the mixer's cab path (the
         // window returns with the truck's own EQ), so their voices go there at bus level; outside the cab the path
         // passes them unchanged. The camera change is immediate. Each event rolls off with its own bank distances from its emitter (`sound-rules` 6).
@@ -519,6 +521,7 @@ mod tests {
     use super::*;
     use crate::fev::{Bus, BusKind, Guid, Routing};
 
+    // sound-complete SC-23
     #[test]
     fn play_is_on_while_starting_and_running() {
         // `sound-rules` section 7 `[code]`: on in the states starting and running.

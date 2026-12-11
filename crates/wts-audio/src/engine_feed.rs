@@ -69,6 +69,8 @@ pub fn wobble_phase(phase: f32, dt: f32, draw: f32) -> f32 {
     p
 }
 
+/// sound-complete SC-20 (rpm = angular speed x 9.5493 plus wobble), SC-21 (load), SC-23 (`play` while starting and running),
+/// SC-25 (engine `brake` and `retarder`).
 pub fn feed_step(i: &FeedIn) -> FeedOut {
     let off = i.state == 0 || i.inhibit;
     let running = i.state == 1 || i.state == 2;
@@ -106,6 +108,7 @@ pub const CABIN_RAMP: f32 = 0.349;
 /// Window direction of the Volvo VNL 2014 cab (left-side driver); the per-cab field is open (`sound-rules` 10).
 pub const WINDOW_DIR_VNL: f32 = -1.8275;
 
+/// sound-complete SC-10 (interior and exterior), SC-11 (`cabin_rot` is the head yaw `r`), SC-12 (`cabin_out`).
 /// `cabin_out` (`sound-rules` 2.3): `interior` view, `cab` camera, head yaw `r`, window direction `w`, openings of
 /// the left and right windows. Only the driver's side ramps; the other side is 0.
 pub fn cabin_out(interior: bool, cab: bool, r: f32, w: f32, o_left: f32, o_right: f32) -> f32 {
@@ -168,6 +171,7 @@ mod tests {
         }
     }
 
+    // sound-complete SC-21
     #[test]
     fn s1_3_load_oracle_rows() {
         check("sound-feed-load", 17);
@@ -176,10 +180,12 @@ mod tests {
     fn s1_3_phase_freeze_oracle_rows() {
         check("ocv-snd5-phase", 17);
     }
+    // sound-complete SC-20
     #[test]
     fn s1_3_rpm_and_wobble_oracle_rows() {
         check("sound-feed-rpm", 17);
     }
+    // sound-complete SC-25
     #[test]
     fn s1_3_brake_and_passthrough_oracle_rows() {
         check("sound-feed-brake", 17);
@@ -215,6 +221,7 @@ mod tests {
         assert!(feed_step(&FeedIn { state: 2, omega: 0.0, a: 0.1, x: 0.1, s_prev: 0.1, temp: 20.0, starter: 0.0, rpm_limit: 100.0,
             phase: 3.2, dt: 0.0, accel: 0.0, eb_level: 0.0, turbo: 0.0, retarder: 0.0, inhibit: false, draw: 0.0 }).rpm < 0.0);
     }
+    // sound-complete SC-12, SC-11, SC-10
     #[test]
     fn s2_3_cabin_out_oracle_rows() {
         for (n, r) in rows("sound-cabin-out").iter().enumerate() {
@@ -230,6 +237,7 @@ mod tests {
     }
 }
 
+/// sound-complete SC-22 (turbo rule, the old fit is not built).
 /// Turbo field (`sound-rules` 1.3, generic turbo type): target t = 0.6 x torque fraction + 0.2 x rpm / `rpm_limit`
 /// (0 when the engine is not running, else at most 1); the field approaches t with a 0.2 s half-life and jumps to t
 /// when within 0.01. The feed copies it unchanged.
@@ -242,6 +250,7 @@ pub fn turbo_step(cur: f32, torque_fraction: f32, rpm: f32, rpm_limit: f32, runn
 mod turbo_tests {
     use super::*;
 
+    // sound-complete SC-22
     #[test]
     fn s1_3_turbo_idle_target_and_half_life() {
         // Idle: 600 rpm, rpm_limit 2000, torque fraction 0.025 gives 0.075.
