@@ -2099,6 +2099,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let early = if overlap { None } else { Some(f.renderer.render_finish()?) };
         lap(3, &mut part_sum, &mut part_max);
         crate::spikes::section("play: hud");
+        crate::first_hints::init(&vfs); // hints hook: the install's tutorial hint data (first_hints.rs), read once
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
         if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9

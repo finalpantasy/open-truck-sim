@@ -4,12 +4,14 @@
 pub const SLOT_INTERIOR: u32 = 2;
 /// Slot of the chase camera (cam2).
 pub const SLOT_CHASE: u32 = 1;
-/// C2 (section 1 Camera ids): cam1..cam8 -> slots 2, 1, 7, 5, 4, 3, 6, 9.
-pub const CAM_SLOTS: [u32; 8] = [2, 1, 7, 5, 4, 3, 6, 9];
 
 /// C1 (section 1 Default camera): stored slot 0, 11, 13, 14 or an unavailable camera loads as 2; any other loads as is.
 pub fn normalize_slot(stored: u32, available: bool) -> u32 {
-    if !available || matches!(stored, 0 | 11 | 13 | 14) { SLOT_INTERIOR } else { stored }
+    // cam_look::load_slot holds the rule over u8 slots; a stored number above 255 is no slot and loads as is, as before.
+    match u8::try_from(stored) {
+        Ok(s) => u32::from(crate::cam_look::load_slot(s, |_| available)),
+        Err(_) => if available { stored } else { SLOT_INTERIOR },
+    }
 }
 
 /// C2: our save keeps a view string; the slot it stands for. Unknown strings give None (treated like no save, C5).
@@ -18,7 +20,7 @@ pub fn slot_of_view(view: &str) -> Option<u32> {
     match view {
         "interior" => Some(SLOT_INTERIOR),
         "chase" => Some(SLOT_CHASE),
-        v => v.strip_prefix("cam").and_then(|n| n.parse::<usize>().ok()).and_then(|n| CAM_SLOTS.get(n.wrapping_sub(1)).copied()),
+        v => v.strip_prefix("cam").and_then(|n| n.parse::<u8>().ok()).and_then(crate::cam_look::slot_of_cam).map(u32::from),
     }
 }
 

@@ -1,5 +1,5 @@
 //! Brake torque rules as pure functions (behavior spec `brake-torque` sections 2, 3, 4 and 9).
-//! Parity: truck-physics-complete 5.6, 5.7.
+//! Parity: truck-physics-complete 5.6, 5.7, SP-5.
 //!
 //! Settled rules only (`[code]`/`[data]` rows of the oracle tables BT-1 to BT-8 and the yaw-side
 //! table). Open items stay with their callers: the pedal path (section 1, 8 item 5), the trailer
@@ -114,6 +114,39 @@ pub fn abs_gate(gate: f32, rho: f32, threshold: f32, enabled: bool) -> f32 {
 /// Boolean form of [`abs_gate`] for a gate that is only ever 0 or 1.
 pub fn abs_open_next(open: bool, rho: f32, threshold: f32, enabled: bool) -> bool {
     abs_gate(if open { 1.0 } else { 0.0 }, rho, threshold, enabled) > 0.5
+}
+
+/// Parking-brake wheel set of a truck (truck-physics-complete 5.6 `[code]`): the wheels of non-steered axles; when there
+/// are none, the wheels of the powered axles. One entry per wheel, `steerable[i]` / `powered[i]` the flags of wheel `i`'s axle.
+pub fn parking_set(steerable: &[bool], powered: &[bool]) -> Vec<bool> {
+    let n = steerable.len().min(powered.len());
+    if (0..n).any(|i| !steerable[i]) {
+        (0..n).map(|i| !steerable[i]).collect()
+    } else {
+        (0..n).map(|i| powered[i]).collect()
+    }
+}
+
+/// Cap of one anti-slip brake request (5.7 `[code]`) and the speed ratio above which a driven wheel asks for it.
+pub const ANTI_SLIP_CAP: f32 = 0.3;
+pub const ANTI_SLIP_RHO: f32 = 1.04;
+
+/// STUB `[RUN TP-14]`: the request size below the 0.3 cap was read only in part (tire-slip Update 9 item 6), so this
+/// returns the cap for a spinning wheel (`rho > 1.04`, strict) and 0 otherwise. Replace when the size is read.
+pub fn anti_slip_target_stub(rho: f32) -> f32 {
+    if rho > ANTI_SLIP_RHO { ANTI_SLIP_CAP } else { 0.0 }
+}
+
+/// Anti-slip request of one wheel (5.7 `[code]`): "smoothed by averaging with its previous value each update".
+pub fn anti_slip_smooth(previous: f32, target: f32) -> f32 {
+    0.5 * (previous + target)
+}
+
+/// Requests of the two wheels of a powered axle after the pair rule (5.7 `[code]`): the smaller of the two is subtracted
+/// from both, so only the faster wheel is braked.
+pub fn anti_slip_pair(a: f32, b: f32) -> (f32, f32) {
+    let m = a.min(b);
+    (a - m, b - m)
 }
 
 /// Anti-slip request after the per-step halving that applies while anti-slip makes no request (BT-7).

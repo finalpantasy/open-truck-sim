@@ -404,10 +404,11 @@ fn fov_step(mult: f64, speed_ms: f64, dt: f64) -> f64 {
     if (target - mult).abs() <= step { target } else if target > mult { mult + step } else { mult - step }
 }
 
-/// The cab point the pull-in sweep starts at (spec 6.9.1 step 2, N1): the first exact `cam_cabin` locator found by
-/// walking the accessory models in accessory order (chassis, cabin, interior, and so on), else the vehicle's own model
-/// (we keep no list apart from the accessories), else `None`: the stored point stays at the origin. Near names
-/// (`cam_cabin_a` to `_c`) never count. `found` holds (accessory index, locator position in the truck frame).
+/// The cab point the pull-in sweep starts at (spec 6.9.1 step 2, N1): the first `cam_cabin` locator (prefix match, so
+/// `cam_cabin_a` to `_c` count: cameras-complete 12-10 late correction of N1) found by walking the accessory models in
+/// accessory order (chassis, cabin, interior, and so on), else the vehicle's own model (we keep no list apart from the
+/// accessories), else `None`: the stored point stays at the origin. The caller lists only parts visible in the instance
+/// variant (ICAM-2). `found` holds (accessory index, locator position in the truck frame).
 pub fn pick_cab_point(found: &[(usize, Vec3)]) -> Option<Vec3> {
     found.iter().min_by_key(|f| f.0).map(|f| f.1)
 }

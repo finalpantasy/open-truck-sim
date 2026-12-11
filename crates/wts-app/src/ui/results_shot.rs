@@ -42,7 +42,7 @@ pub fn results_shot(c: &Common, mut args: Vec<String>) -> Result<()> {
         delivered: &job,
         result: &result,
         level,
-        xp: 0,
+        xp: wts_economy::level::xp_for(&defs.level_xp, level),
         cargo: "Stones",
         origin: "Evanston",
         destination: "Rock Springs",

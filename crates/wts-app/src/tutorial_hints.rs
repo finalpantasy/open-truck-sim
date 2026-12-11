@@ -172,8 +172,8 @@ impl Evaluator {
                 if depth > 8 {
                     return None;
                 }
-                let subs: Vec<bool> = u.all("conditions").map(|c| self.value_inner(c, ctx, hints, depth + 1)).collect();
-                if k == "condition_and" { subs.iter().all(|b| *b) } else { subs.iter().any(|b| *b) }
+                let mut subs = u.all("conditions").map(|c| self.value_inner(c, ctx, hints, depth + 1)); // no Vec: this runs every frame
+                if k == "condition_and" { subs.all(|b| b) } else { subs.any(|b| b) }
             }
             "hint_ref" => {
                 let h = hints?.states.get(u.get("target_name")?)?;
@@ -217,7 +217,10 @@ impl Evaluator {
             self.since.remove(name);
             return false;
         }
-        let t0 = *self.since.entry(name.to_string()).or_insert(ctx.now);
+        if !self.since.contains_key(name) {
+            self.since.insert(name.to_string(), ctx.now); // the key is copied once, when the condition first holds
+        }
+        let t0 = self.since[name];
         ctx.now - t0 >= dur
     }
 
@@ -285,8 +288,15 @@ impl HintSet {
     /// One step. A hint starts when idle, enabled (`g_show_tutorial_hints`), under its caps, off cooldown and every start condition is true
     /// (R28: "all true"); while showing, dismiss first (no counts), then complete, then cancel (condition or `cancel_timeout`). One card at a time.
     pub fn tick(&mut self, ev: &mut Evaluator, ctx: &Ctx) {
+        // The definitions are moved out for the step instead of cloned (this runs every frame); the conditions read only `states`.
+        let defs = std::mem::take(&mut self.defs);
+        self.tick_with(&defs, ev, ctx);
+        self.defs = defs;
+    }
+
+    fn tick_with(&mut self, defs: &[HintDef], ev: &mut Evaluator, ctx: &Ctx) {
         if let Some(i) = self.active {
-            let d = self.defs[i].clone();
+            let d = &defs[i];
             let dismiss = d.dismiss.iter().any(|c| ev.eval(c, ctx, Some(self)));
             let complete = d.complete.iter().any(|c| ev.eval(c, ctx, Some(self)));
             let cancel = d.cancel.iter().any(|c| ev.eval(c, ctx, Some(self)));
@@ -311,10 +321,10 @@ impl HintSet {
         if !self.enabled {
             return;
         }
-        for i in 0..self.defs.len() {
-            let d = self.defs[i].clone();
+        for i in 0..defs.len() {
+            let d = &defs[i];
             let s = &self.states[&d.name];
-            if !Self::allowed(&d, ctx.job)
+            if !Self::allowed(d, ctx.job)
                 || d.max_show.is_some_and(|m| s.show_count >= m)
                 || d.max_complete.is_some_and(|m| s.complete_count >= m)
                 || d.max_cancel.is_some_and(|m| s.cancel_count >= m)
