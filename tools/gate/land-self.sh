@@ -24,7 +24,7 @@ gate_start=$SECONDS; gate_last=$SECONDS
 gate_mark() { local now=$SECONDS; echo "GATE STEP $1: $((now - gate_last)) s"; gate_last=$now; }
 M=${OTS_MAIN:-A:/dev/world-truck-sim}
 G=${OTS_GATE_DIR:-A:/dev/wts-gate}
-nslots=${OTS_GATE_SLOTS:-3}
+nslots=${OTS_GATE_SLOTS:-6}
 export GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe}
 . "$(dirname "$0")/lib.sh"
 export LOCK_LOG="$M/run/land-lock.log"

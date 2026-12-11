@@ -72,6 +72,7 @@ mod tests {
 
     #[test]
     fn parses_and_localizes_with_fallback() {
+        // hud-complete.md 5.3 (destination line: city name, localized then fallback)
         let u = unit("city_data : city.san_diego {\n city_name: \"San Diego\"\n city_name_localized: \"san_diego\"\n short_city_name: \"SD\"\n map_x_offsets[]: 1.5\n map_x_offsets[]: -2\n map_y_offsets[]: 3\n vehicle_brands[]: kenworth\n}\n");
         let c = CityNames::from_unit(&u);
         assert_eq!(c.map_x_offsets, vec![1.5, -2.0]);

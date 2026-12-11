@@ -75,6 +75,15 @@ pub fn start_node(truck: [f64; 3], under: &Under, snap: impl Fn([f64; 3], f64) -
     }
 }
 
+/// Which group of a prefab's navigation curves a kept curve belongs to (gps-complete 16.4): "with" when the dot product of the
+/// curve's tangent at the closest point with the truck heading is at least 0, else "against". Returns (with, alignment = |dot|).
+/// The speed does not pick the group. The final choice between the two bests (3.2 m / 5.0 m) is not implemented: the spec's
+/// "not within 5.0 m of the against best" leaves open which distance it measures.
+pub fn curve_group(tangent: [f64; 3], heading: [f64; 3]) -> (bool, f64) {
+    let dot = tangent[0] * heading[0] + tangent[1] * heading[1] + tangent[2] * heading[2];
+    (dot >= 0.0, dot.abs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +112,7 @@ mod tests {
 
     #[test]
     fn s17_1_step_3b_fallback_prefers_flagged_point_nearest_the_truck() {
+        // gps-complete 17.2, 17.3 (3b: exit nearest the truck, not the company item)
         // gps-complete 17.1, 17.4
         let truck = [510.0, 0.0, 0.0];
         let flagged = [[0.0, 0.0, 0.0], [600.0, 0.0, 0.0], [400.0, 0.0, 0.0]];
@@ -127,6 +137,7 @@ mod tests {
 
     #[test]
     fn s17_1_step_4_zone_then_marker_with_50_m_then_truck_position() {
+        // gps-complete 15.4 (company zone and marker items for the 250 m box)
         // gps-complete 17.1, 17.4
         let zone = Under::NoItem { zone_company: Some([100.0, 0.0, 0.0]), marker: Some([900.0, 0.0, 0.0]) };
         assert_eq!(start_node([0.0; 3], &zone, snap), Some(2));
@@ -150,7 +161,19 @@ mod tests {
 
     #[test]
     fn s17_4_road_under_the_truck_gives_the_road_end_node_not_the_yard_node() {
+        // gps-complete 15.1 (item the truck stands on), 16.4 (road case)
         // gps-complete 17.4, 7.8 step 3 road case
         assert_eq!(start_node([0.0; 3], &Under::Road { node: 5 }, snap), Some(5));
+    }
+
+    #[test]
+    fn s16_4_curve_group_is_the_sign_of_the_tangent_dot_heading() {
+        // gps-complete 16.4
+        assert_eq!(curve_group([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), (true, 1.0));
+        assert_eq!(curve_group([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]), (false, 1.0));
+        // Perpendicular: dot 0 counts as "with" (>= 0), alignment 0.
+        assert_eq!(curve_group([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), (true, 0.0));
+        let (w, a) = curve_group([0.6, 0.0, -0.8], [0.0, 0.0, 1.0]);
+        assert!(!w && (a - 0.8).abs() < 1e-12);
     }
 }

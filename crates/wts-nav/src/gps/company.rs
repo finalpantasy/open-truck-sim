@@ -302,6 +302,7 @@ mod tests {
 
     #[test]
     fn s3_5_skipped_items_and_failing_points_give_no_node_and_the_box_is_200_m() {
+        // gps-complete 17 (company yard start: 200 m box)
         let idx = Index::from_items(vec![
             QItem { skip: true, points: vec![pt(1, [1.0, 0.0, 0.0], true)] },
             QItem { skip: false, points: vec![pt(2, [2.0, 0.0, 0.0], false), pt(3, [150.0, 0.0, 0.0], true), pt(4, [0.0, 0.0, 200.5], true)] },
