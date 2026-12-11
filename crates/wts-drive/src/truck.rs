@@ -1435,7 +1435,7 @@ impl Truck {
         self.engine_brake_eff = if crate::controls::engine_brake_candidate(input.throttle, a, range, self.gear) { self.engine_brake_level } else { 0.0 };
         // Hill latch is a stub (RUN DRV-06 pitch; reader-questions "12-10 DRV-06 pitch": which pitch angle and Euler order stock
         // uses, and the unrun 0.5 trailer value). No pitch source is chosen, so the latch stays 0 and the brake passes through.
-        // The assist-off hold-brake values of 2.2 were guesses and can never apply while the latch is off; they are not read.
+        // The assist-off hold-brake values of 2.2 had no spec line and can never apply while the latch is off; they are not read.
         let _ = (speed, fwd_y);
     }
 
