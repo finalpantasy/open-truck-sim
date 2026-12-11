@@ -286,6 +286,7 @@ mod tests {
 
     #[test]
     fn s4_tc_floored_at_three() {
+        // gps-complete 13 (G6 tc values)
         let p = Params { tc_slow: 1.0, ..Params::default() };
         assert_eq!(p.tc(NODE_SLOW), 3.0);
     }
@@ -299,6 +300,7 @@ mod tests {
 
     #[test]
     fn s4_base_speed_class_without_limit_is_30_kmh() {
+        // gps-complete 16.3, 16.5 (O4: class limits)
         assert_eq!(base_speed(true, None, None, 30.6), V_UNKNOWN);
         assert_eq!(base_speed(true, Some(0.0), None, 30.6), 30.6, "listed with limit 0: vmax (16.3 O4)");
     }
@@ -367,6 +369,7 @@ mod tests {
 
     #[test]
     fn s4_gps_avoid_adds_20000_over_3() {
+        // gps-complete 16.3, 16.5 (O5), 0 (avoid +20000/3 is about 20 km of rural road)
         let p = Params::default();
         let a = ground(&p, 50.0, 20.0, 13.0, 0).cost;
         let b = ground(&p, 50.0, 20.0, 13.0, flag::GPS_AVOID).cost;
@@ -394,6 +397,7 @@ mod tests {
 
     #[test]
     fn s4_land_ferry_cost() {
+        // gps-complete 16.3, 16.5 (O3: land to ferry tc)
         // stock log: L 38.313316 → 2813.729980.
         let p = Params::default();
         assert!((land_ferry(&p, 0, 38.313_316, 20.0, 20.0) - 2_813.73).abs() < 0.008);
@@ -401,6 +405,7 @@ mod tests {
 
     #[test]
     fn s12_11_ferry_cost_612_t() {
+        // gps-complete 16.3, 16.5 (O2: ferry to ferry 612 T)
         let p = Params::default();
         assert!((ferry(&p, 0, 157.75, 35.0) - 21_420.0).abs() < 0.01);
         assert!((ferry(&p, 0, 157.75, 15.0) - 9_180.0).abs() < 0.01);
@@ -418,6 +423,7 @@ mod tests {
     /// Barstow entry 3: slow + city, freeway class 55 mph urban: 242.5845 m → 12.8971 s (x 0.85, not 0.25).
     #[test]
     fn s8_1_entry_time_slow_time_uses_085() {
+        // gps-complete 16.3, 16.5 (O1: one 0.85 factor on a slow-time edge)
         let p = Params::default();
         let t = entry_time(&p, 242.5845, 55.0 * MPH, flag::SLOW | flag::CITY);
         assert!((t - 12.8971).abs() < 0.002, "{t}");
