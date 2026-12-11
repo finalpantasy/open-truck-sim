@@ -236,7 +236,7 @@ mod tests {
         ClickState { guard_ok: true, ..Default::default() }
     }
 
-    // economy-complete.md B01: guard first, special take, else the Quick Job take.
+    // economy-complete.md B 1, B 1.2, B01: guard first, special take, else the Quick Job take.
     #[test]
     fn b01_quick_click() {
         assert_eq!(quick_click(&ClickState::default()), Click::Nothing);
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(quick_click(&st()), Click::Take(Source::Quick));
     }
 
-    // economy-complete.md B02, B03, B04, B06: order of the Freight Market branches.
+    // economy-complete.md B 1.2, B02, B03, B04, B06: order of the Freight Market branches.
     #[test]
     fn b02_freight_click_order() {
         assert_eq!(freight_click(&ClickState::default()), Click::Nothing);
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(freight_click(&ClickState { special: true, ..st() }), Click::SpecialTake);
     }
 
-    // economy-complete.md B05, B06: the Cargo Market click.
+    // economy-complete.md B 1.3, B05, B06: the Cargo Market click.
     #[test]
     fn b05_cargo_click() {
         assert_eq!(cargo_click(&st()), Click::Take(Source::CargoMarket));
