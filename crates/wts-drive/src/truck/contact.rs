@@ -782,6 +782,25 @@ impl Drop for EnvTruck {
     }
 }
 
+// truck-physics-complete N8.2 (partial build, `[code]`): wheel contact point and its world transform. The
+// per-wheel paved-surface value is `RUN TP-25` (its inputs are unnamed in the game) and is not built; the turn
+// record and the rope have no force on the truck.
+
+/// N8.2: wheel contact point in the truck frame: wheel position, plus the wheel's lateral offset on x, minus the
+/// wheel radius on y.
+pub fn wheel_contact_point(wheel_pos: [f32; 3], lateral_offset: f32, radius: f32) -> [f32; 3] {
+    [wheel_pos[0] + lateral_offset, wheel_pos[1] - radius, wheel_pos[2]]
+}
+
+/// N8.2: contact-point world transform: pose position plus the pose rotation (row-major 3x3) applied to the local
+/// point, carried into 512 m sectors. Returns the in-sector position and the sector step of x and z.
+pub fn contact_world(pos: [f32; 3], rot: [[f32; 3]; 3], local: [f32; 3]) -> ([f32; 3], [i32; 2]) {
+    let w = |i: usize| pos[i] + rot[i][0] * local[0] + rot[i][1] * local[1] + rot[i][2] * local[2];
+    let (x, sx) = crate::rest_anchor::wrap_sector(w(0));
+    let (z, sz) = crate::rest_anchor::wrap_sector(w(2));
+    ([x, w(1), z], [sx, sz])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,5 +847,22 @@ mod tests {
         let (n, depth, nearest, way) = box_triangle(H, &face).unwrap();
         assert!(depth > nearest + 0.15, "depth {depth} nearest {nearest}");
         assert!((way - Vec3::Z).length() < 1e-5 && way.dot(n) > 0.9 && nearest < 0.05);
+    }
+}
+
+#[cfg(test)]
+mod n8_2_tests {
+    use super::*;
+
+    // truck-physics-complete N8.2: contact point = wheel position + lateral offset on x - radius on y; the
+    // transform rotates it by the pose and carries x, z into 512 m sectors.
+    #[test]
+    fn n8_2_contact_point_and_world_transform() {
+        assert_eq!(wheel_contact_point([1.0, 0.5, -3.0], 0.2, 0.5), [1.2, 0.0, -3.0]);
+        // 90 degrees about y: local +x maps to world -z.
+        let ry = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        let (p, s) = contact_world([10.0, 1.0, 600.0], ry, [2.0, 0.5, 0.0]);
+        assert_eq!(s, [0, 1]);
+        assert!((p[0] - 10.0).abs() < 1e-4 && (p[1] - 1.5).abs() < 1e-6 && (p[2] - 86.0).abs() < 1e-3);
     }
 }
