@@ -967,6 +967,10 @@ impl OneShots {
             // measured, so the aero noise's gate). Not loaded yet: the reader does not decode `interior/noise`'s
             // multi instrument (audit C3), so `run` finds no slot.
             sl.run(audio, "noise", s.speed.abs() * 3.6 > ROLLING_KMH);
+            // sound-complete SC-2: the retarder loop runs while the value is not 0 and carries it in `retarder`.
+            let (ret, _rpm) = s.retarder();
+            sl.run(audio, "retarder", ret != 0.0);
+            sl.set("retarder", "retarder", ret);
             sl.update(audio, dt, &bus);
         }
         // Follow the bus gain of the loops that are playing (camera changes while a loop runs).

@@ -483,7 +483,10 @@ pub struct MapPlayer {
     reply: Receiver<(EventKey, Option<EventInstance>)>,
     ambients: HashMap<u32, Playing>,
     points: HashMap<usize, Playing>,
-    oneshots: Vec<EventInstance>,
+    /// One-shot layer instances with the id and event path the bank caps count them by (VL-8..VL-10).
+    oneshots: Vec<(u64, String, EventInstance)>,
+    caps: crate::event_cap::EventCaps,
+    next_shot: u64,
     layer: OneShotLayer,
     /// The listener the last selection ran for (the spec's 1 m gate).
     gate: Option<Pos>,
@@ -525,6 +528,8 @@ impl MapPlayer {
             ambients: HashMap::new(),
             points: HashMap::new(),
             oneshots: Vec::new(),
+            caps: Default::default(),
+            next_shot: 0,
             layer: OneShotLayer::default(),
             gate: None,
             selection: Selection::default(),
@@ -712,16 +717,35 @@ impl MapPlayer {
         });
         out.points = self.points.len();
         // MS-10: the one-shot layer follows the first (largest) ambient entry.
-        self.oneshots.retain(|o| !o.finished());
+        self.oneshots.retain(|(id, path, o)| {
+            let done = o.finished();
+            if done {
+                self.caps.finished(path, *id);
+            }
+            !done
+        });
         let first = self.selection.ambients.first().map(|e| e.0);
         let sfx = first.and_then(|u| self.units.sound[u as usize].sfx.clone().map(|k| (k, self.units.sound[u as usize].sfx_count)));
         let want = self.layer.update(dt, sfx.is_some(), sfx.as_ref().map_or(0, |s| s.1), self.oneshots.len() as u32);
         if want && let Some((k, _)) = sfx && let Some(Slot::Ready(t)) = self.slots.get(&k) {
             let mut o = (**t).clone();
             o.restart();
-            self.oneshots.push(o);
+            // sound-complete VL-8..VL-10: the event's cap and steal mode. The layer plays from the listener (MS-RUN-3), so
+            // every instance has the same distance and the unit volume: a capped event steals its oldest (ties go to the oldest).
+            let (id, outcome) = admit_shot(&mut self.caps, &mut self.next_shot, &k.1);
+            match outcome {
+                crate::event_cap::CapOutcome::Start => self.oneshots.push((id, k.1.clone(), o)),
+                crate::event_cap::CapOutcome::StopOne(old) => {
+                    if let Some(i) = self.oneshots.iter().position(|s| s.0 == old) {
+                        let (_, _, mut gone) = self.oneshots.remove(i);
+                        gone.stop(audio, 0.05);
+                    }
+                    self.oneshots.push((id, k.1.clone(), o));
+                }
+                crate::event_cap::CapOutcome::Refuse => {}
+            }
         }
-        for o in &mut self.oneshots {
+        for (_, _, o) in &mut self.oneshots {
             o.advance(dt);
             // MS-RUN-3 (position not read): plays from the listener.
             o.apply(audio, &|g, pitch| VoiceParams { gain: g, pitch, ..VoiceParams::default() });
@@ -731,9 +755,32 @@ impl MapPlayer {
     }
 }
 
+/// sound-complete VL-8..VL-10: registers one start of the one-shot layer's event `path` against its cap. The layer plays from
+/// the listener (MS-RUN-3), so every instance has distance 0 and the unit volume: a capped event steals its oldest.
+fn admit_shot(caps: &mut crate::event_cap::EventCaps, next: &mut u64, path: &str) -> (u64, crate::event_cap::CapOutcome) {
+    let id = *next;
+    *next += 1;
+    (id, caps.start(path, crate::event_cap::Instance { id, volume: 1.0, distance: 0.0 }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // sound-complete VL-8, VL-9, VL-10: the layer's start path stops the oldest running instance of a capped event (`weather/thunder`, 5, oldest) and leaves an uncapped one alone.
+    #[test]
+    fn vl8_cap_stops_the_oldest_one_shot_on_the_sixth_start() {
+        use crate::event_cap::CapOutcome::{Start, StopOne};
+        let (mut caps, mut next) = (crate::event_cap::EventCaps::default(), 0);
+        for want in 0..5 {
+            assert_eq!(admit_shot(&mut caps, &mut next, "event:/weather/thunder"), (want, Start));
+        }
+        assert_eq!(admit_shot(&mut caps, &mut next, "event:/weather/thunder"), (5, StopOne(0)));
+        assert_eq!(caps.count("event:/weather/thunder"), 5);
+        for _ in 0..9 {
+            assert_eq!(admit_shot(&mut caps, &mut next, "event:/ambience/uncapped_example").1, Start);
+        }
+    }
 
     fn item(kind: Kind, area: [f32; 2], m: f32, yaw_deg: f32, unit: u32) -> Item {
         Item { kind, pos: Pos::default(), yaw: yaw_deg.to_radians(), area, max_dist: m, unit, reverb: None, alive: true }
