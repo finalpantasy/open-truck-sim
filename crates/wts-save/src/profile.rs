@@ -394,8 +394,6 @@ impl Profile {
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
-        // `info.sii` is written before `game.sii`, then the profile (firstjob-complete C 5.2: queued in that order on
-        // the one profile file-task queue).
         // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
@@ -409,12 +407,14 @@ impl Profile {
             }
         }
         let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
-        write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
+        // Our order (save-format-complete.md 6.5): `game.sii` first, the profile, `info.sii` last, so a slot
+        // with an `info.sii` always has a complete `game.sii` (stock writes info first, 6.3; ours loads the same).
         write_atomic(&dir.join("game.sii"), &bytes)?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
         if let Ok(m) = game.profile_mirror() {
             self.refresh_profile(&m, now_unix)?;
         }
+        write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         Ok(())
     }
 

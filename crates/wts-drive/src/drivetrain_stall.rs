@@ -1,4 +1,5 @@
 //! Stall detection, engine lookup speed and the engine start flag (truck-drivetrain 3.7, Correction 12-10 ocv-dt).
+//! Parity: truck-physics-complete 3.7.
 //!
 //! The "mode" of the oracle is the driver-input mode (clutch binding), not the gearbox controller
 //! state. Open: the consumers of the start flag and of the three timers a stall starts (4.0, 0.4, 2.0 s).
@@ -93,6 +94,7 @@ mod tests {
     use super::*;
     use crate::drivetrain_tsv::{Table, near};
 
+    // truck-physics-complete 3.7
     #[test]
     fn s3_7_stall_oracle_rows() {
         let t = Table::parse(include_str!("../tests/data/snapphys-stall.tsv"));

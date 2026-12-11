@@ -1,5 +1,5 @@
 //! Oracle proof tables for the spring working point, damper coefficient and the aerodynamic
-//! drag (spec truck-physics-complete 6.2 and 8.1), every row. Column meanings: spec 6.2 proof note.
+//! drag (spec truck-physics-complete 6.2, 6.3 and 8.1), every row. Column meanings: spec 6.2 proof note.
 
 use wts_drive::data::SuspensionClass;
 use wts_drive::phys_rules::*;

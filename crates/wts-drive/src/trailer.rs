@@ -1,4 +1,5 @@
 //! The semi-trailer and its fifth-wheel coupling (spec 6.7, 8.3, 8.4).
+//! Parity: truck-physics-complete 8.3, 8.4.
 //!
 //! The trailer is one rigid body in the truck's physics frame. Its wheels run
 //! the same suspension and tire code as the truck's rear axles ([`crate::wheels`];
@@ -358,7 +359,7 @@ impl Trailer {
     /// axle's spring and damper give no force. The raised height is the axle's `residual_travel` (spec 8.6).
     /// The load moves to the other axles by the lever routine of spec 8.7 (`static_loads`), re-run whenever an axle's lift fraction passes 0 or returns to it. Not called unless a lift axle exists, so a trailer without one is unchanged.
     pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
-        // driving-controls-complete 9.2: overload test, `g_axle_drop_auto` on (stock default); which mass is RUN DRV-05.
+        // driving-controls-complete 9.2: overload test, `g_axle_drop_auto` on (stock default); DRV-05: the mass is this (first) trailer's own body mass.
         let heavy = crate::controls::lift_overload(true, Some(self.mass), speed);
         let mut refused = false;
         if let Some(raise) = request {
@@ -527,6 +528,7 @@ mod tests {
     // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
     const Z: [f32; 3] = [11.0, 12.4, 13.8];
 
+    // truck-physics-complete 8.3, 8.4
     #[test]
     fn down_loads_add_up_and_match_the_kingpin_lever() {
         let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);

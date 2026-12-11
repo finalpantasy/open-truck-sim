@@ -15,7 +15,7 @@ pub enum RulesEvent {
     /// Money out of the account, in the game's currency units (positive = the player pays).
     Money { reason: MoneyReason, amount: i64 },
     /// An offence was fined: the message token from `police_data.sii` and the amount.
-    Offence { kind: crate::fines::OffenceKind, message: String, amount: i64 },
+    Offence { kind: crate::fines::OffenceKind, message: String, amount: i64, overspeed_mps: f32 },
     /// A message token for the HUD (`@@you_are_getting_tired@@`).
     Message(&'static str),
     /// The tank ran out.

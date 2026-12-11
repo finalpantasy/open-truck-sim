@@ -1,4 +1,4 @@
-//! Spawn density rules (spec `traffic.md` 3.3, 3.4, 18.16; part A 3, 4).
+//! Spawn density rules (spec `traffic.md` 3.3, 3.4, 18.16; part A 3, 4). traffic-complete 4 (4.1 to 4.3 all here).
 //!
 //! `def/world/traffic_rules_spawn.sui` holds `traffic_rule_data` units with
 //! `rule: "density"`, `str_params[]` (the vehicle type first) and
@@ -96,6 +96,7 @@ pub fn speed_factor(v: f32) -> f32 {
     prev[1]
 }
 
+/// traffic-complete 4.3 (G = trunc(50 g_traffic)).
 /// `vehicle_spawn_count_limit` for a density setting `g` (part A 4).
 pub fn global_limit(g: f32) -> usize {
     (k::MAX_VEHICLE_COUNT * g).max(0.0) as usize
@@ -259,6 +260,7 @@ mod tests {
 
     #[test]
     fn count_limit_cuts_and_caps() {
+        // traffic-complete 4.3
         assert_eq!(global_limit(1.0), 50);
         assert_eq!(count_limit(22.5, 1.0, f32::INFINITY, 50), 22);
         assert_eq!(count_limit(40.0, 2.0, f32::INFINITY, 50), 50);

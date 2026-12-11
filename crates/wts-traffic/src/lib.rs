@@ -8,12 +8,16 @@
 //! `docs/traffic.md` has the method, what is read from the game and what has
 //! no stock measurement.
 
+pub mod aidrive;
+pub mod attempt;
 pub mod areas;
 pub mod calm;
 pub mod character;
 pub mod density;
 pub mod follow;
 pub mod lane_change;
+pub mod lane_rules;
+pub mod life;
 pub mod lanes;
 pub mod lateral;
 pub mod mix;
@@ -22,6 +26,7 @@ pub mod params;
 pub mod signals;
 pub mod sim;
 pub mod spawn_check;
+pub mod spawn_cond;
 pub mod speed;
 pub mod timers;
 pub mod trains;

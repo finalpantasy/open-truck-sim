@@ -52,8 +52,12 @@ mod effect_cov;
 mod effect_flags;
 mod compare;
 mod brakes;
+mod cam_hook; // --cam-rules: horizon lock in the cab view, look presets, auto-center
+mod toll_hook; // --toll-gate: toll gate activation and payment (wts-rules tollgate, tolls)
+mod hud_toll; // toll HUD message text (tolls-enforcement-complete T5)
 mod cam_look; // pure camera rules from cameras-complete (look clamp, range blend, auto-center, horizon lock), not yet wired
 mod cameras;
+mod cab_start; // start camera slot rules (cameras-complete section 1)
 mod controls;
 mod assists;
 mod cruise;
@@ -94,6 +98,7 @@ mod reflection;
 mod parity_ids;
 mod pick;
 mod save;
+mod save_quick;
 mod shot;
 mod sign_route;
 mod cost_hook;

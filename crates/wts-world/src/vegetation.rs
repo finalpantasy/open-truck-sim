@@ -763,14 +763,13 @@ pub fn plant_grey(x: f64, z: f64) -> u8 {
 /// R16: points kept per polygon; the rest are dropped.
 const POLYGON_POINT_CAP: usize = 12288;
 
-/// Centre strips stay off until two gaps are answered by the reader: which road pieces R32 calls segments (we use the item's
-/// R1.3 sample count; confirmed by ocv-csv). The corners now follow R32/R34 (Correction 12-10, third pass); the strip stays off
-/// until the open slot values (`v30`, `v34`, see [`strip_points`]) are settled.
-pub const CENTRE_STRIPS: bool = false;
+/// Centre strips are on: R32 to R35 are settled (vegetation-complete.md R32 "Correction 12-10 (ocv-csv)", no open lines). Segments
+/// are the item's R1.3 sample count (confirmed by ocv-csv). Not checked against a stock capture of strip plant positions.
+pub const CENTRE_STRIPS: bool = true;
 
-/// R32 (Correction 12-10, third pass): the two shifts from the centre line, `a = road_offset + minx(slot 0) - ext(slot 1)` on the
-/// right and `b = road_offset + minx(slot 3) - ext(slot 5)` on the left. `minx` = smallest shown-piece x of the slot model, `ext` =
-/// its shown-piece x extent; an empty slot gives 0 for both.
+/// R32 (Correction 12-10, ocv-csv): the two shifts from the centre line, `a = road_offset + minx(slot 0) + minx(slot 1) - maxx(slot 1)`
+/// on the right and `b = road_offset + minx(slot 3) + minx(slot 5) - maxx(slot 5)` on the left, over shown pieces; `minx - maxx` of an
+/// edge slot is minus its shown-piece x extent, so the edge slots pass `ext`. An empty slot gives 0 for both.
 fn strip_offsets(road_offset: f32, min0: f32, ext1: f32, min3: f32, ext5: f32) -> (f32, f32) {
     (road_offset + min0 - ext1, road_offset + min3 - ext5)
 }
@@ -871,7 +870,8 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
         let (min3, ext5) = (slot_template("template_left", r.left_template_look.0, r.left_template_variant.0), slot_edge(r.left_edge_right.0));
         let (sa, sb) = strip_offsets(half as f32, min0, ext1, min3, ext5);
         let frames: Vec<(DVec3, DVec3)> = (0..=steps).map(|i| { let (p, right, _, _) = crate::build::frame(a, b, i as f64 / steps as f64); (p, right) }).collect();
-        // OPEN ocv-csv v30 / v34: the vertical record fields of the four slot models are not settled; 0 until the reader gives them.
+        // R32 v30 / v34 (ocv-csv): the y of the slot models' `minx_h` / `maxx_h` locators; stock templates and edges have neither,
+        // so both heights are 0. The engine default for a missing locator was not read; taken as 0.
         let pts = strip_points(&frames, f64::from(sa), f64::from(sb), 0.0, 0.0);
         let cell = f64::from(d.center_vegetation_density) * 0.1;
         let (lo, hi) = SCALES[usize::from(d.center_vegetation_scale).min(8)];
@@ -1164,6 +1164,8 @@ mod tests {
     fn r32_offset_sums_and_empty_slot() {
         // a = 2.25 + (-0.5) - 1.0, b = 2.25 + (-0.25) - 0.5
         assert_eq!(strip_offsets(2.25, -0.5, 1.0, -0.25, 0.5), (0.75, 1.5));
+        // ocv-csv measured: us_tmpl2343 (road_offset 2.25, templates min x -0.5): 0.75 m with `sh` edges (ext 1.0), 1.25 m with `kb_dirt` (0.5).
+        assert_eq!(strip_offsets(2.25, -0.5, 1.0, -0.5, 0.5), (0.75, 1.25));
         // An empty slot gives minx = ext = 0.
         assert_eq!(strip_offsets(2.25, 0.0, 0.0, 0.0, 0.0), (2.25, 2.25));
     }
@@ -1567,7 +1569,6 @@ pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
 
 /// R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
 /// `None` = dropped. `draw` is the one draw (0..1) taken only in the 0.4..0.6 band with a B material.
-#[allow(dead_code)]
 pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
     if w > 0.6 {
         Some(false)

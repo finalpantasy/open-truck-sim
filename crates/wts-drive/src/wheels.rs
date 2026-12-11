@@ -1,4 +1,5 @@
 //! Wheels, shared by the truck and the trailer: the suspension force and the
+//! Parity: truck-physics-complete 5.7, 6.3.
 //! spin-and-bristle tire state of each wheel (spec sections 5 and 6), the
 //! ABS gates (5.7), and the body corners against the ground (ours).
 //!
@@ -479,6 +480,7 @@ mod tests {
     }
 
     /// An upright body under a slab 1 m over its roof: the upper corners are not sunk in the slab.
+    // truck-physics-complete 5.7, 6.3
     #[test]
     fn upright_roof_ignores_a_slab_overhead() {
         let (view, origin) = view();

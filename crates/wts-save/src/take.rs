@@ -474,6 +474,39 @@ pub struct Take {
     pub trailer_attached: bool,
 }
 
+/// The values of an offer that is not in the save (save-job-take.md 2: what the take copies).
+#[derive(Debug, Clone)]
+pub struct RuntimeOffer {
+    /// `cargo.<name>`.
+    pub cargo: String,
+    /// `<company>.<city>` of the target (the offer's `target`).
+    pub target: String,
+    pub shortest_distance_km: u32,
+    pub ferry_time: u32,
+    pub ferry_price: u32,
+    pub urgency: u8,
+    pub units_count: u32,
+    pub fill_ratio: f32,
+}
+
+struct OfferVals {
+    cargo: String,
+    target: String,
+    km: String,
+    extras: Vec<(&'static str, String)>,
+}
+
+impl OfferVals {
+    fn runtime(o: &RuntimeOffer, _text: bool) -> Self {
+        Self {
+            cargo: o.cargo.clone(),
+            target: o.target.clone(),
+            km: o.shortest_distance_km.to_string(),
+            extras: vec![("ferry_time", o.ferry_time.to_string()), ("ferry_price", o.ferry_price.to_string()), ("urgency", o.urgency.to_string()), ("units_count", o.units_count.to_string()), ("fill_ratio", o.fill_ratio.to_string())],
+        }
+    }
+}
+
 /// What a Cargo Market take needs (save-job-take.md 12.3). Cargo offers live only at runtime, so
 /// the caller passes the offer's values; the time limits already hold the load time L (12.4).
 #[derive(Debug, Clone)]
@@ -523,26 +556,50 @@ impl GameSave {
     /// `player.current_job` and the assigned record at them, resets the driving clocks on a
     /// company-truck take, and clears the slot in place (5.1). Returns the job's id.
     pub fn take_job(&mut self, t: &Take) -> Result<Id, Error> {
+        self.take_inner(t, None)
+    }
+
+    /// The same take for an offer the save has no `job_offer_data` record of (a market generated at
+    /// run time: a new career's save has `job_offer: 0`). The `player_job`, truck and trailer are
+    /// built from the offer's values as in 2 to 4; there is no slot to clear (5.1).
+    pub fn take_job_offer(&mut self, t: &Take, o: &RuntimeOffer) -> Result<Id, Error> {
+        self.take_inner(t, Some(o))
+    }
+
+    fn take_inner(&mut self, t: &Take, runtime: Option<&RuntimeOffer>) -> Result<Id, Error> {
         let player = self.first("player")?;
         if self.id(player, "current_job")?.is_some() {
             return Err(Error::Take("the player already has a job".into()));
         }
-        let company = crate::text::parse_id(&t.company).ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
-        let cb = self.block_of(&company)?;
-        let offer = self.ids(cb, "job_offer")?.get(t.slot).cloned().ok_or_else(|| Error::Take(format!("{} has no offer slot {}", t.company, t.slot)))?;
-        let ob = self.block_of(&offer)?;
-        let target = self.text(ob, "target")?;
-        if target.is_empty() {
-            return Err(Error::Take(format!("offer slot {} of {} is empty", t.slot, t.company)));
-        }
-        let raw = |s: &Self, f: &'static str| -> Result<String, Error> {
-            Ok(match s.get(ob, f)? {
-                Value::Id(i) => i.to_string(),
-                Value::Token(x) => bsii::token_to_string(*x),
-                Value::F32(b) => f32::from_bits(*b).to_string(),
-                _ => s.int(ob, f)?.to_string(),
-            })
+        let (offer, vals): (Option<Id>, OfferVals) = match runtime {
+            Some(o) => (None, OfferVals::runtime(o, self.text)),
+            None => {
+                let company = crate::text::parse_id(&t.company).ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
+                let cb = self.block_of(&company)?;
+                let offer = self.ids(cb, "job_offer")?.get(t.slot).cloned().ok_or_else(|| Error::Take(format!("{} has no offer slot {}", t.company, t.slot)))?;
+                let ob = self.block_of(&offer)?;
+                let target = self.text(ob, "target")?;
+                if target.is_empty() {
+                    return Err(Error::Take(format!("offer slot {} of {} is empty", t.slot, t.company)));
+                }
+                let raw = |s: &Self, f: &'static str| -> Result<String, Error> {
+                    Ok(match s.get(ob, f)? {
+                        Value::Id(i) => i.to_string(),
+                        Value::Token(x) => bsii::token_to_string(*x),
+                        Value::F32(b) => f32::from_bits(*b).to_string(),
+                        _ => s.int(ob, f)?.to_string(),
+                    })
+                };
+                let mut extras = vec![];
+                for f in ["ferry_time", "ferry_price", "urgency", "units_count", "fill_ratio"] {
+                    if self.has(ob, f) {
+                        extras.push((f, raw(self, f)?));
+                    }
+                }
+                (Some(offer), OfferVals { cargo: raw(self, "cargo")?, target, km: raw(self, "shortest_distance_km")?, extras })
+            }
         };
+        let target = vals.target.clone();
 
         // Ids for every new unit, fresh and unique.
         let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
@@ -576,6 +633,7 @@ impl GameSave {
         job.set("target_placement_medium", spot(&t.targets[1]));
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
+        job.set("source_placement", "(0, 0, 0) (1; 0, 0, 0)".to_string()); // firstjob-complete.md LR10: a stock take at a company writes no pick-up spot
         job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
@@ -583,18 +641,16 @@ impl GameSave {
         job.set("is_trailer_loaded", "true");
         job.set("online_job_id", if self.text { "nil".to_string() } else { u64::MAX.to_string() });
         job.set("autoload_used", "true");
-        job.set("cargo", raw(self, "cargo")?);
+        job.set("cargo", vals.cargo.clone());
         job.set("source_company", t.company.clone());
         job.set("target_company", format!("company.volatile.{target}"));
         job.set("cargo_model_index", t.cargo_model_index.to_string());
         job.set("is_articulated", t.is_articulated.to_string());
         job.set("is_cargo_market_job", "false");
         job.set("start_time", t.now.to_string());
-        job.set("planned_distance_km", raw(self, "shortest_distance_km")?);
-        for f in ["ferry_time", "ferry_price", "urgency", "units_count", "fill_ratio"] {
-            if self.has(ob, f) {
-                job.set(f, raw(self, f)?);
-            }
+        job.set("planned_distance_km", vals.km.clone());
+        for (f, v) in &vals.extras {
+            job.set(f, v.clone());
         }
 
         // Units: the job, then the truck's, then the trailer's.
@@ -661,8 +717,9 @@ impl GameSave {
             self.set(rec, attached_f, Value::Bool(u8::from(t.trailer_attached)))?;
         }
 
-        // The slot, cleared in place; company_truck and trailer_definition stay (5.1).
-        let ob = self.block_of(&offer)?;
+        // The slot, cleared in place; company_truck and trailer_definition stay (5.1). A runtime offer has no slot.
+        if let Some(offer) = offer.as_ref() {
+        let ob = self.block_of(offer)?;
         let clear: [(&'static str, &str); 11] = [
             ("target", "\"\""),
             ("expiration_time", "4294967295"),
@@ -698,6 +755,7 @@ impl GameSave {
                 }
             };
             self.set(ob, f, v)?;
+        }
         }
         // A job made for a company drops the trailer it holds as delivered (save-delivery.md 12.1 3a).
         let tc = format!("company.volatile.{target}");

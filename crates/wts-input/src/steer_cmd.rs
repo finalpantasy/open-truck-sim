@@ -1,6 +1,6 @@
 //! Steering input shaping: where the player's steering input becomes the
 //! command record the truck reads once per frame (spec
-//! `truck-physics-complete.md`, "Input shaping", rules IS-1 to IS-5, and 7.1).
+//! truck-physics-complete IS-1, IS-2, IS-3, IS-4, IS-5, 7.1 ("Input shaping").
 //!
 //! Settled rules only. Open items keep their stub:
 //! - IS-5 `q` (a truck field, 0 until identified): passed in by the caller,

@@ -302,6 +302,9 @@ fn with_decoder<R>(f: impl FnOnce(&mut Decoder, &mut Reader) -> R) -> Option<R> 
     })
 }
 
+/// Decodes and builds an asset in one step from the stored bytes; None falls back to decode, then `make`.
+type Direct<T> = dyn Fn(&mut Decoder, &wts_cook::store::IndexEntry, &[u8]) -> Option<T> + Sync;
+
 /// The names of one asset kind in the load trace.
 struct Kind {
     kind: u8,
@@ -317,8 +320,8 @@ impl Assets {
     /// the list needs from the cache comes in grouped reads
     /// (`Store::read_many`), each path once. `None` in: nothing asked for.
     /// `None` out: not in the cache, or its blob would not decode.
-    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync) -> Vec<Option<Arc<T>>> {
-        let out = self.load(k, paths, shelf, &make, true, jobs);
+    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync, direct: Option<&Direct<T>>) -> Vec<Option<Arc<T>>> {
+        let out = self.load(k, paths, shelf, &make, direct, true, jobs);
         let lost = paths.iter().zip(&out).filter(|(p, v)| p.is_some() && v.is_none()).count();
         missing.fetch_add(lost as u32, Ordering::Relaxed);
         out
@@ -334,7 +337,7 @@ impl Assets {
     /// worker were the longest chain left in a sector's load (docs/threads.md).
     /// A claim is taken, read, decoded and handed over inside one piece of
     /// that loop, so nothing waits for a claim whose owner is not running.
-    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
+    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), direct: Option<&Direct<T>>, first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
         /// One claim: at most this many stored bytes and blobs.
         const CLAIM_BYTES: u64 = 4 << 20;
         const CLAIM_BLOBS: usize = 64;
@@ -413,7 +416,8 @@ impl Assets {
                         let i = batch[n];
                         let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
                         // Handed over at once, for a job that waits for this one asset.
-                        if let Some(v) = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new) {
+                        let made = direct.and_then(|d| d(dec, &entries[n], stored)).or_else(|| self.store.decode(&entries[n], stored, dec).ok().and_then(make));
+                        if let Some(v) = made.map(Arc::new) {
                             shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(&v)));
                             shelf.done.notify_all();
                             got.push((i, v));
@@ -467,7 +471,7 @@ impl Assets {
             let again: Vec<usize> = wait.into_iter().filter(|i| out[*i].is_none()).collect();
             if !again.is_empty() && first_try {
                 let retry: Vec<Option<&str>> = again.iter().map(|i| paths[*i]).collect();
-                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false, jobs)) {
+                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, direct, false, jobs)) {
                     out[*i] = v;
                 }
             }
@@ -498,10 +502,19 @@ impl Assets {
                 max: v.header.max,
                 ..Default::default()
             })
-        })
+        }, None)
     }
 
     fn textures(&self, tobjs: &[Option<&str>], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedTexture>>> {
+        // A texture the cache holds shuffled (CODEC_TEX) is unshuffled straight into its mip vectors: no pass
+        // through the decoder's buffer and no second copy (the bytes are the same).
+        let direct = |dec: &mut Decoder, e: &wts_cook::store::IndexEntry, stored: &[u8]| -> Option<CookedTexture> {
+            if e.codec != wts_cook::store::CODEC_TEX {
+                return None;
+            }
+            wts_trace::span!("decode texture");
+            dec.decode_texture(stored, e.raw_len as usize).ok()
+        };
         self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, jobs, |blob| {
             wts_trace::span!("decode texture");
             let v = TextureView::new(blob)?;
@@ -513,7 +526,7 @@ impl Assets {
                 repeat: v.repeat(),
                 mips: (0..v.header.mip_count as usize).map(|l| v.mip(l).to_vec()).collect(),
             })
-        })
+        }, Some(&direct))
     }
 
     /// A sector's materials with their textures. Nothing here opens a game
@@ -832,6 +845,9 @@ struct Flight {
     cfg: StreamConfig,
     index: SectorIndex,
     tracked: HashMap<SectorId, Tracked>,
+    /// The radii before the Loading cover widened them, and the square's last pending count (`square_pending`).
+    cover_radii: Option<(f64, f64)>,
+    cover_waiting: usize,
     generation: u32,
     prepared: Arc<Handoff<Prepared>>,
     trash: Arc<Handoff<Trash>>,
@@ -884,6 +900,44 @@ impl Flight {
                 }
             }
         }
+    }
+
+    /// R29a (firstjob-complete): sectors overlapping the square of half-size `half` about `cam` that are not drawn yet.
+    /// While `cover` (the full-screen Loading cover), the streamer reaches the square's corners (half x sqrt 2) so every one of
+    /// them is asked for; the radii go back when the cover is gone. The load radius is only 2500 / 3500 m at the low view steps.
+    pub(crate) fn square_pending(&mut self, cam: WorldPos, half: f64, cover: bool) -> usize {
+        let (load, unload) = (self.streamer.config().load_radius, self.streamer.config().unload_radius);
+        if cover {
+            let want = (half * std::f64::consts::SQRT_2).ceil() + 1.0;
+            if load < want {
+                self.cover_radii = Some((load, unload));
+                self.streamer.set_radii(want, unload.max(want + 2000.0));
+                println!("career: loading: sector force started, square half {half:.0} m, load radius {load:.0} -> {want:.0} m");
+            }
+        } else if let Some((l, u)) = self.cover_radii.take() {
+            self.streamer.set_radii(l, u);
+        }
+        let c = [cam.0.x, cam.0.z];
+        let (x0, x1) = (((c[0] - half) / SECTOR_SIZE).floor() as i32, ((c[0] + half) / SECTOR_SIZE).floor() as i32);
+        let (z0, z1) = (((c[1] - half) / SECTOR_SIZE).floor() as i32, ((c[1] + half) / SECTOR_SIZE).floor() as i32);
+        let mut waiting = 0;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let id = SectorId::new(x, z);
+                if self.index.contains(id) && !matches!(self.tracked.get(&id), Some(Tracked::Chunk(k)) if self.renderer.chunk_ready(*k) || self.renderer.chunk_failed(*k)) {
+                    waiting += 1;
+                }
+            }
+        }
+        if cover && waiting != self.cover_waiting {
+            println!("career: loading: {waiting} sectors of the square still to load");
+            self.cover_waiting = waiting;
+        }
+        if waiting == 0 && self.cover_waiting == 0 {
+            println!("career: loading: sector force finished");
+            self.cover_waiting = usize::MAX;
+        }
+        waiting
     }
 
     /// How many of the needed sectors are not drawn yet.
@@ -1352,6 +1406,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         cfg: cfg.clone(),
         index,
         tracked: HashMap::with_capacity(1024),
+        cover_radii: None,
+        cover_waiting: usize::MAX,
         generation: 0,
         prepared: Handoff::new(256),
         trash,
