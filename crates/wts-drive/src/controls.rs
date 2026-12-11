@@ -651,6 +651,7 @@ mod tests {
     // driving-controls-complete 8, 8.2, 8.3
     #[test]
     fn real_automatic_and_sequential() {
+        // truck-physics-complete TP11, TP24
         assert_eq!(real_auto_button(R_DRIVE, R_REVERSE, 2.0, 1.5), R_DRIVE);
         assert_eq!(real_auto_button(R_DRIVE, R_REVERSE, 1.0, 1.5), R_REVERSE);
         assert_eq!(real_auto_button(R_DRIVE, R_REVERSE, 1.0, 0.1), R_DRIVE);
@@ -767,7 +768,7 @@ mod tests {
         assert!(b2_gear_to_gear(true, 0, 1, 1.0, 1.0));
         assert!((neutral_shaft_step(1000.0, 0.0, 1.0) - 700.0).abs() < 1e-3);
         assert_eq!(neutral_shaft_step(100.0, 0.0, 1.0), 0.0);
-        // driving-controls-complete DRV-04
+        // driving-controls-complete DRV-04; truck-physics-complete 4.3, TP7
         assert_eq!(auto_clutch_target(3, 850.0, 0.5, false), 0);
         assert_eq!(auto_clutch_target(3, 850.0, 0.5, true), 3, "lock-inhibit keeps the request");
         assert_eq!(auto_clutch_target(3, 900.0, 0.5, false), 3, "strict below 900");

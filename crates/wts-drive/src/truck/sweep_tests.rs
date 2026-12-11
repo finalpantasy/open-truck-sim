@@ -1,6 +1,7 @@
 //! Whole-truck checks of truck-physics-complete rules the unit modules cannot reach: the frame loop (2.1, 2.3) and
 //! steering (7.1 to 7.6), run on the synthetic truck of `truck::tests`.
 
+use super::tests::{flat_view, sample_spec, sample_trailer};
 use super::*;
 
 fn fresh(tuning: Tuning) -> Truck {
@@ -21,6 +22,7 @@ fn one_tick(t: &mut Truck, c: Controls) -> TruckState {
 // truck-physics-complete 2.1, 2.3
 #[test]
 fn s2_1_frame_clock_is_60_hz_capped_at_seven_steps_with_carry_and_three_substeps() {
+        // truck-physics-complete 2, TP1
     assert_eq!(TICK_HZ, 60);
     assert_eq!(SUBSTEPS, 3);
     let mut c = FrameClock::default();
@@ -107,6 +109,7 @@ fn s7_5_self_centering_is_zero_at_rest_and_capped_by_the_ratio_coefficient_at_sp
 // truck-physics-complete 7.6, 7.7
 #[test]
 fn s7_6_angles_follow_the_value_only_not_speed_and_rear_axles_stay_straight() {
+        // truck-physics-complete TP18, 7
     let angles = |kmh: f32| {
         let mut t = rolling(Tuning::default(), kmh);
         t.set_steering_mode(SteeringMode::Absolute);
@@ -129,6 +132,7 @@ fn s7_6_angles_follow_the_value_only_not_speed_and_rear_axles_stay_straight() {
 // truck-physics-complete 0.2, TP2
 #[test]
 fn s0_2_units_axes_and_wheel_numbering() {
+
     // rpm = w * 60 / (2 pi)
     assert!((RPM - 60.0 / (2.0 * std::f32::consts::PI)).abs() < 1e-4);
     let t = fresh(Tuning::default());
@@ -152,6 +156,7 @@ fn s0_2_units_axes_and_wheel_numbering() {
 // truck-physics-complete 3.3
 #[test]
 fn s3_3_inertias_scale_the_flywheel_and_the_transmission_hangs_off_it() {
+        // truck-physics-complete 3
     let t = fresh(Tuning::default());
     // sample spec: flywheel 1.5, inertia_scaling_const 1.0, transmission_rel_flywheel_inertia 0.5
     assert_eq!(t.c.i_engine, 1.5);
@@ -182,6 +187,7 @@ fn s4_4_driven_wheels_are_the_powered_axles_and_the_gearbox_sees_their_mean() {
 // truck-physics-complete 4.5 (the open case: wheel speeds stay independent, only the lock forces equality)
 #[test]
 fn s4_5_open_differential_keeps_wheel_speeds_apart_and_a_locked_one_gives_the_mean() {
+        // truck-physics-complete 4, TP8
     let spin = |locked: bool| {
         let mut t = rolling(Tuning::default(), 30.0);
         t.set_diff_lock(locked);
@@ -230,4 +236,83 @@ fn s4_9_1_acceleration_gear_walks_the_ratios_against_the_threshold() {
     assert_eq!(std_flat.g_acc(0.0), expect(9250.0, 5.0 * 1.2, 0.0, 0.0, &std_flat));
     let std_hi = Truck::new(spec, Tuning { adaptive_shift: 3.0, ..Tuning::default() }, [2000.0, 0.02, 2500.0], [0.0, -1.0]);
     assert_eq!(std_hi.g_acc(0.0), expect(9250.0, 5.0 * 0.8, 0.0, 0.0, &std_hi));
+}
+
+fn settle(t: &mut Truck, ticks: usize) -> TruckState {
+    let mut s = TruckState::default();
+    for _ in 0..ticks {
+        s = one_tick(t, Controls::default());
+    }
+    s
+}
+
+// truck-physics-complete 6.1, 6.4
+#[test]
+fn s6_4_wheel_force_carries_the_weight_and_a_stiffer_spring_compresses_less() {
+    let mut t = fresh(Tuning::default());
+    let s = settle(&mut t, 240);
+    let total: f32 = s.wheel_load[..s.wheel_count as usize].iter().sum();
+    // At rest the wheel forces carry the chassis weight: the cabin hangs on its own springs without loading the wheels.
+    let weight = t.c.mass * G;
+    assert!((total - weight).abs() < 0.12 * weight, "load {total} N against weight {weight} N");
+    assert!(s.wheel_load[..6].iter().all(|l| *l > 0.0));
+    // 6.1: the spring curve compresses less under the same weight with a higher stiffness slider.
+    let mut stiff = fresh(Tuning { suspension_stiffness: 2.0, ..Tuning::default() });
+    let s2 = settle(&mut stiff, 240);
+    assert!(s2.suspension[2] < s.suspension[2], "stiff {} soft {}", s2.suspension[2], s.suspension[2]);
+    // 6.5: an unevenly loaded pair stays level at rest (no roll of the body on a flat road).
+    assert!((s.suspension[0] - s.suspension[1]).abs() < 0.01 && (s.suspension[2] - s.suspension[3]).abs() < 0.01);
+}
+
+// truck-physics-complete 4.1, 4.2
+#[test]
+fn s4_2_open_clutch_frees_the_engine_and_a_closed_clutch_pulls_it_to_the_wheels() {
+    let setup = |p: f32| {
+        let mut t = rolling(Tuning::default(), 40.0);
+        let w = 40.0 / 3.6 / 0.51;
+        for i in 0..t.wheel_count {
+            t.wheels[i].omega = w;
+        }
+        t.gear = 6;
+        t.target_gear = 6;
+        t.phase = Phase::Waiting;
+        t.wait = 100.0;
+        t.clutch = p;
+        t.engine_omega = 800.0 / RPM;
+        t
+    };
+    let ratio = |t: &Truck| t.ratio(6) * t.c.final_drive;
+    // Open (p = 1): K * (1 - p) = 0, so the engine does not follow the gearbox side.
+    let mut open = setup(1.0);
+    let w_c = ratio(&open) * 40.0 / 3.6 / 0.51;
+    assert!(w_c * RPM > 2500.0, "gearbox side {} rpm", w_c * RPM);
+    one_tick(&mut open, Controls::default());
+    assert!((open.engine_omega * RPM - 800.0).abs() < 100.0, "free engine {} rpm", open.engine_omega * RPM);
+    // Closed (p = 0): the engine goes toward the gearbox side within a tick.
+    let mut closed = setup(0.0);
+    one_tick(&mut closed, Controls::default());
+    let after = closed.engine_omega * RPM;
+    assert!(after > 1500.0, "closed clutch {after} rpm, gearbox side {} rpm", w_c * RPM);
+}
+
+// truck-physics-complete 4.9.2, 4.9, 1.8
+#[test]
+fn s4_9_2_fresh_profile_keeps_engine_brake_and_retarder_off_and_the_brake_slider_scales_braking() {
+    let tu = Tuning::default();
+    assert_eq!(tu.adaptive_shift, 0.0, "g_adaptive_shift 0 in a fresh profile");
+    let mut t = rolling(tu.clone(), 40.0);
+    for _ in 0..30 {
+        one_tick(&mut t, Controls { brake: 1.0, ..Controls::default() });
+    }
+    assert_eq!((t.engine_brake_level, t.retarder_level), (0.0, 0.0), "no automatic engine brake or retarder");
+    // 1.8: g_brake_intensity scales the brake: a weaker slider leaves more speed after the same stop time.
+    let speed_after = |intensity: f32| {
+        let mut t = rolling(Tuning { brake_intensity: intensity, ..Tuning::default() }, 40.0);
+        let mut s = TruckState::default();
+        for _ in 0..40 {
+            s = one_tick(&mut t, Controls { brake: 1.0, ..Controls::default() });
+        }
+        s.speed
+    };
+    assert!(speed_after(0.3) > speed_after(1.0) + 0.5, "{} against {}", speed_after(0.3), speed_after(1.0));
 }

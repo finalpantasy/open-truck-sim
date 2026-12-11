@@ -1918,6 +1918,9 @@ impl Truck {
 }
 
 #[cfg(test)]
+mod sweep_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1926,7 +1929,7 @@ mod tests {
     use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec, TrailerSpec};
     use wts_stream::SectorId;
 
-    fn sample_spec() -> TruckSpec {
+    pub(super) fn sample_spec() -> TruckSpec {
         TruckSpec {
             truck: "test.truck".into(),
             chassis: "6x4".into(),
@@ -2041,7 +2044,7 @@ mod tests {
         assert_eq!(truck.tick(Controls::default(), &view).ground_item, 0, "plain test ground has no item");
     }
 
-    fn flat_view() -> CollisionView {
+    pub(super) fn flat_view() -> CollisionView {
         let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
         let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
         CollisionView::of(&[col])
@@ -2094,7 +2097,7 @@ mod tests {
         assert!((w.angle.to_degrees() - want).abs() < 0.05, "inner wheel {} deg, Ackermann {} deg", w.angle.to_degrees(), want);
     }
 
-    fn sample_trailer() -> TrailerSpec {
+    pub(super) fn sample_trailer() -> TrailerSpec {
         let axle = |z: f32| AxleSpec { z, y: 0.5, half_track: 1.0, radius: 0.5, width: 0.55, dual: true, powered: false, steered: false, kerb_load_kg: 0.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: false };
         TrailerSpec {
             chassis: "test.trailer".into(),
@@ -2191,7 +2194,4 @@ mod tests {
         assert_eq!(brake_k_b(1.0), 1.0);
         assert_eq!(brake_k_b(1.5), 1.5);
     }
-
-    #[path = "../../truck_sweep_tests.rs"]
-    mod sweep;
 }
