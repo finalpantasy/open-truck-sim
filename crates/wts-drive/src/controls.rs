@@ -494,6 +494,23 @@ pub fn shaped_clutch(c: f32, pedal_clutch_range: f32) -> f32 {
     ((c - 0.2) / pedal_clutch_range.clamp(0.1, 1.0) + 0.2).clamp(0.0, 1.0)
 }
 
+
+/// H-shifter clutch input `c` (driving-controls-complete 8.4a DRV-02, [code]): the shaped clutch value of the raw axis `a`
+/// (0 when no clutch control exists). The default range 1.0 gives `c = a`.
+pub fn hshifter_clutch_input(a: f32, pedal_clutch_range: f32) -> f32 {
+    shaped_clutch(a, pedal_clutch_range)
+}
+
+/// H-shifter clutch-brake input `u` (driving-controls-complete 8.4a DRV-02, [code]): 0 when `g_clutch_brake <= 0`; else
+/// `d = clamp(b, 0.01, 1)` below 1 and 0.01 at 1 or more (stock quirk), `u = clamp(1 - (1 - a) / d, 0, 1)` on the raw axis `a`.
+pub fn hshifter_clutch_brake_input(a: f32, g_clutch_brake: f32) -> f32 {
+    let b = g_clutch_brake;
+    if b <= 0.0 {
+        return 0.0;
+    }
+    let d = if b < 1.0 { b.clamp(0.01, 1.0) } else { 0.01 };
+    (1.0 - (1.0 - a) / d).clamp(0.0, 1.0)
+}
 /// Engine-brake candidate test (driving-controls-complete 5, [code], read 12-10): the selected position's level counts
 /// only when the throttle (after the W/S exchange) is not above 0, the shaped clutch value is not above 0 and the gear is not 0.
 pub fn engine_brake_candidate(throttle: f32, clutch_input: f32, pedal_clutch_range: f32, gear: i32) -> bool {
@@ -829,4 +846,20 @@ mod tests {
         assert!((1.0 / LIFT_RATE - 5.0).abs() < 1e-6);
     }
 
+
+    // driving-controls-complete 8.4a DRV-02: c uses the range cvar, u the raw axis; value 1 or more acts like 0.01.
+    #[test]
+    fn hshifter_clutch_inputs() {
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-5;
+        assert!(near(hshifter_clutch_input(0.7, 1.0), 0.7));
+        assert!(near(hshifter_clutch_input(0.7, 0.5), 1.0));
+        assert!(near(hshifter_clutch_input(0.1, 0.5), 0.0));
+        assert_eq!(hshifter_clutch_brake_input(0.95, 0.0), 0.0);
+        assert_eq!(hshifter_clutch_brake_input(0.95, -1.0), 0.0);
+        assert!(near(hshifter_clutch_brake_input(0.95, 0.5), 0.9));
+        assert!(near(hshifter_clutch_brake_input(0.995, 1.0), 0.5), "1 acts like 0.01");
+        assert!(near(hshifter_clutch_brake_input(0.995, 5.0), 0.5));
+        assert!(near(hshifter_clutch_brake_input(0.995, 0.005), 0.5), "d floors at 0.01");
+        assert_eq!(hshifter_clutch_brake_input(0.4, 0.5), 0.0);
+    }
 }
