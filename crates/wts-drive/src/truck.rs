@@ -572,16 +572,16 @@ impl Truck {
         let rolling = (0.001 * spec.tires.roll_resistance).clamp(0.001, 0.02);
         let wheel_viscous = 0.1 * ph.wheel_viscosity_factor;
 
-        // Holding throttles of the idle governor, 3.5. The in-gear load is
-        // rolling resistance plus wheel and transmission drag at idle speed in
-        // first gear, seen at the crank (the terms are `[inferred]`).
-        let k_neutral = holding_throttle(&torque_table, e.torque_nm, resistance, idle, 0.0);
-        let first = spec.gearbox.forward[0] * spec.gearbox.final_drive;
-        let drive_radius = spec.axles.iter().find(|x| x.powered).map_or(0.5, |x| x.radius);
-        let wheel_w = idle / first;
+        // Holding throttles of the idle governor: truck-physics-complete 3.5 step 1 `[code]` (Ridders search in
+        // [0.0001, 0.8], `drivetrain_engine::holding_throttle_*`). The search runs at `rpm_idle` (the setup-time
+        // effective idle is not read: warm value). `m` of the load estimate is the truck's own mass: the spec says
+        // the helper value "a vehicle mass" was not read (stub; truck-drivetrain Round 3).
+        let ktv = ph.thrust_characteristic_viscosity_factor;
+        let k_neutral = drivetrain_engine::holding_throttle_neutral(&torque_table, e.torque_nm, e.resistance_torque, ktv, e.rpm_idle);
         let wheels_all = spec.axles.len().min(MAX_WHEELS / 2) as f32 * 2.0;
-        let load = (rolling * spec.mass_kg * G * drive_radius + (wheels_all * wheel_viscous + spec.gearbox.final_drive.powi(2) * c_trans) * wheel_w) / first;
-        let k_gear = holding_throttle(&torque_table, e.torque_nm, resistance, idle, load);
+        let g1 = spec.gearbox.forward[0].min(-spec.gearbox.reverse.first().copied().unwrap_or(-spec.gearbox.forward[0]));
+        let load = drivetrain_engine::in_gear_load(idle, spec.gearbox.final_drive, g1, ph.wheel_viscosity_factor, wheels_all, 5.5, spec.mass_kg, rolling);
+        let k_gear = drivetrain_engine::holding_throttle_gear(&torque_table, e.torque_nm, e.resistance_torque, ktv, e.rpm_idle, load, g1);
         let range_mean = 0.25 * (e.rpm_range_low_gear.0 + e.rpm_range_low_gear.1 + e.rpm_range_high_gear.0 + e.rpm_range_high_gear.1);
         let hold_throttle = holding_throttle(&torque_table, e.torque_nm, resistance, range_mean / RPM, 0.0);
 
@@ -1710,30 +1710,39 @@ impl Truck {
         let in_gear = g != 0.0;
         let p = self.clutch;
         let rpm_e = self.engine_omega * RPM;
-        let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
         let idle_eff = crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, self.heat.engine_temp);
-        let u_idle = (((idle_eff - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
         let asked = if self.tuning.anti_slip { self.pedal.min(self.throttle_limit) } else { self.pedal };
-        let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
-        let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
-        let hysteresis = if in_gear { e.rpm_limit_hysteresis } else { e.rpm_limit_neutral_hysteresis };
-        if hysteresis > 0.0 {
-            if rpm_e > limit {
-                self.limiter_cut = true;
-            } else if rpm_e < limit - hysteresis {
-                self.limiter_cut = false;
-            }
-            if self.limiter_cut {
-                u = 0.0;
-            }
-        } else {
-            u = u.min(((limit + 50.0 - rpm_e) * 0.01).clamp(0.0, 1.0));
-        }
-        if c.turbo_rate > 0.0 && u > self.throttle_eff && u > u_idle && p <= 0.0 {
-            self.throttle_eff = (self.throttle_eff + 2.0 * (rpm_e / limit).max(0.2) * c.turbo_rate * H).min(u);
-        } else {
-            self.throttle_eff = u;
-        }
+        // truck-physics-complete 3.5: the six steps in order, `drivetrain_engine::effective_throttle`. AdBlue is not
+        // modelled (tank full, limit 1: stub, RUN TP-04). A stalled engine does not run, so the governor adds nothing.
+        let (throttle_eff, cut) = drivetrain_engine::effective_throttle(
+            &drivetrain_engine::ThrottleEngine {
+                electric: e.electric,
+                turbo: c.turbo_rate > 0.0,
+                volume: e.volume,
+                rpm_limit: e.rpm_limit,
+                rpm_limit_neutral: e.rpm_limit_neutral,
+                hysteresis: e.rpm_limit_hysteresis,
+                hysteresis_neutral: e.rpm_limit_neutral_hysteresis,
+                no_adblue_power_limit: 1.0,
+            },
+            &drivetrain_engine::ThrottleIn {
+                gear: self.gear,
+                speed_ms: speed,
+                pedal: if self.stalled { 0.0 } else { asked },
+                rpm: rpm_e,
+                idle_eff,
+                k_neutral: c.k_neutral,
+                k_gear: c.k_gear,
+                cut: self.limiter_cut,
+                prev: self.throttle_eff,
+                clutch_pedal: p,
+                adblue_left: 1.0,
+                running: !self.stalled,
+                h: H,
+            },
+        );
+        self.limiter_cut = cut;
+        self.throttle_eff = throttle_eff;
         // Automatic clutch: the lookup speed never drops under idle (3.7).
         let mut t_engine = engine_torque(&self.torque_table, c.t_max, c.resistance, self.throttle_eff, self.engine_omega.max(c.idle));
         t_engine *= (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
@@ -2278,5 +2287,54 @@ mod tests {
         assert_eq!(brake_k_b(-0.5), 0.0);
         assert_eq!(brake_k_b(1.0), 1.0);
         assert_eq!(brake_k_b(1.5), 1.5);
+    }
+}
+
+#[cfg(test)]
+mod batch9_tests {
+    use super::tests::{flat_view, sample_spec};
+    use super::*;
+
+    fn truck() -> Truck {
+        Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0])
+    }
+
+    /// truck-physics-complete 3.5 step 1: `k_N` is the throttle where the 3.6 torque is zero at idle speed.
+    #[test]
+    fn s3_5_neutral_holding_throttle_zeroes_the_torque_at_idle() {
+        let t = truck();
+        let e = &t.spec.engine;
+        let ktv = t.spec.physics.thrust_characteristic_viscosity_factor;
+        let at = |u: f32| drivetrain_engine::engine_torque(&t.torque_table, e.torque_nm, e.resistance_torque, ktv, u, t.c.idle, 0.0, false, 0.0);
+        let k = t.c.k_neutral;
+        assert!((0.0001..=0.8).contains(&k));
+        // The search tolerance is 0.01 in throttle: the sign changes inside one tolerance of k.
+        assert!(at((k - 0.01).max(0.0001)) <= 0.0 && at(k + 0.01) >= 0.0, "torque at k-0.01 {} and k+0.01 {}", at(k - 0.01), at(k + 0.01));
+    }
+
+    /// 3.5 step 1 and 2: the governor holds the engine near idle in neutral with no pedal.
+    #[test]
+    fn s3_5_idle_governor_holds_idle_in_neutral() {
+        let view = flat_view();
+        let mut t = truck();
+        let mut s = TruckState::default();
+        for _ in 0..300 {
+            s = t.tick(Controls::default(), &view);
+        }
+        let idle = t.spec.engine.rpm_idle;
+        assert!(t.engine_running() && (s.rpm - idle).abs() < 0.1 * idle, "rpm {} idle {idle}", s.rpm);
+    }
+
+    /// 3.5 step 3: the neutral rev limit (hysteresis cut or soft fade) holds the engine at full pedal in neutral.
+    #[test]
+    fn s3_5_rev_limit_holds_in_neutral_at_full_pedal() {
+        let view = flat_view();
+        let mut t = truck();
+        let limit = t.spec.engine.rpm_limit_neutral.max(t.spec.engine.rpm_limit);
+        let mut top = 0.0f32;
+        for _ in 0..300 {
+            top = top.max(t.tick(Controls { throttle: 1.0, ..Controls::default() }, &view).rpm);
+        }
+        assert!(top < limit + 200.0, "peak {top} limit {limit}");
     }
 }
