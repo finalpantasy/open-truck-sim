@@ -116,6 +116,7 @@ mod tests {
     // truck-physics-complete N5, N7, N8, 3.5, 6.8, 4.9.5
     #[test]
     fn adblue_follows_fuel_used_and_caps_throttle() {
+        // truck-physics-complete TP4
         assert_eq!(adblue_left(100.0, 1000.0, 1.0, 0.05), 100.0);
         assert!((adblue_left(100.0, 1000.0, 0.5, 0.05) - 75.0).abs() < 1e-3);
         assert_eq!(adblue_left(100.0, 1000.0, 0.0, 0.05), 50.0);
@@ -128,6 +129,7 @@ mod tests {
 
     #[test]
     fn ride_height_and_lift_axle() {
+        // truck-physics-complete TP17
         assert!((ride_height_step(1.0, 0.5, true) - 1.2).abs() < 1e-6);
         assert!((ride_height_step(1.0, 0.5, false) - 0.8).abs() < 1e-6);
         assert_eq!(ride_height_step(1.9, 1.0, true), 2.0);
