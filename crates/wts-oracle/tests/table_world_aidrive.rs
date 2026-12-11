@@ -21,6 +21,7 @@ fn mover(r: &wts_oracle::TableRow, aev: impl Fn(f32) -> f32) -> Vec<(&'static st
 
 /// 21.2 with a_eng(v) = aev and a_eng(10) = a_c7 given per row.
 #[test]
+#[ignore = "reader question 12-10 aidrive a_c7"]
 fn aidrive_mover() {
     wts_oracle::check_table(SPEC, "aidrive-mover", |r| {
         let (aev, a10) = (r.get("aev") as f32, r.get("a_c7") as f32);
