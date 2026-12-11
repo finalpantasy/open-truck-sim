@@ -845,7 +845,7 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
     let (me, f, tail) = at;
     let axle = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
-    // The trailer turns about the middle of its axles (its data); without them, a guess short of its tail.
+    // The trailer turns about the middle of its axles (its data); without them, a fallback short of its tail (open: reader question NG-7).
     let pivot = if rig.turn > 0.0 { rig.turn.min(len) } else { (len - TRAILER_OVERHANG_M).max(len * 0.6) };
     match std::mem::replace(way, RigWay::None) {
         RigWay::None => RigStep::Off,

@@ -47,7 +47,7 @@ use crate::{floats, take};
 #[path = "still_list.rs"]
 mod still_list; // still list hook: the `--still-list` file (one picture a line), written by `just shots-batch`
 
-/// x, y (a guess; none takes the lane's), z, heading in degrees.
+/// x, y (y optional; none takes the lane's), z, heading in degrees.
 type Stand = (f64, Option<f64>, f64, f64);
 
 /// One picture of a `--still-list`: where the truck stands and the file it goes to.
@@ -112,7 +112,7 @@ pub(super) struct Teaser {
     pub(super) truck: Extra,
     /// Chassis, engine and transmission file stems of the preset.
     parts: Vec<(String, String)>,
-    /// x, y (a guess; none takes the lane's), z, heading in degrees.
+    /// x, y (y optional; none takes the lane's), z, heading in degrees.
     stand: Option<Stand>,
     /// `--stand x,z,lane` or `x,z,lane-`: on the nearest lane, along it or against it.
     on_lane: Option<bool>,
@@ -269,9 +269,9 @@ impl Teaser {
     }
 
     /// The truck standing at `--stand`, on the ground under its wheels. None without `--stand`.
-    /// `guess` is the height to look for ground near; `rest` the suspension travel the wheel
+    /// `near_y` is the height to look for ground near; `rest` the suspension travel the wheel
     /// models are drawn at.
-    pub(super) fn hold(&mut self, view: Option<&CollisionView>, spec: &TruckSpec, rest: &[f32], guess: f64) -> Option<TruckState> {
+    pub(super) fn hold(&mut self, view: Option<&CollisionView>, spec: &TruckSpec, rest: &[f32], near_y: f64) -> Option<TruckState> {
         let (x, y, z, heading) = self.stand?;
         if let Some(h) = self.held {
             return Some(h);
@@ -279,7 +279,7 @@ impl Teaser {
         let a = heading.to_radians();
         let (fwd, right) = (DVec3::new(a.sin(), 0.0, -a.cos()), DVec3::new(a.cos(), 0.0, a.sin()));
         let yaw = Quat::from_rotation_y((-a.sin() as f32).atan2(a.cos() as f32));
-        let y0 = y.unwrap_or(guess);
+        let y0 = y.unwrap_or(near_y);
         let mut state = TruckState { position: [x, y0, z], orientation: yaw.to_array(), wheel_count: (spec.axles.len() * 2) as u32, steer_angle: self.steer.to_radians(), ..TruckState::default() };
         for (i, r) in rest.iter().enumerate().take(state.suspension.len()) {
             state.suspension[i] = *r;

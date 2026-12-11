@@ -6,7 +6,7 @@
 //! Pure logic: no game, no GPU. Nothing is drawn here; `HintSet::active()` exposes the id of the hint on the card, and the existing
 //! card code (`first_hints.rs`, `hud_notice.rs`) stays the only drawer.
 //!
-//! Not specified, so not guessed (they read as false): condition kinds the spec does not walk (impulse, wheel_slip, weather,
+//! Not specified, so not invented (they read as false): condition kinds the spec does not walk (impulse, wheel_slip, weather,
 //! items_collected, ...). Saved `state` values measured in profile files: 0 and 2 only; 1 (showing) is never saved by us (a showing
 //! hint is written as 0). Cancel counts are not in the save file (fields: state, show_count, complete_count, cooldown_timestamp,
 //! cooldown_conditions_active), so `max_cancel_count` is per session.

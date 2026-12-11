@@ -34,7 +34,7 @@ const CARGO_FREQUENCY: f64 = 0.015;
 /// despawns) at the locomotive's 72 km/h.
 const CARGO_LIFETIME_S: f64 = 850.0 / 20.0;
 /// Sectors with rail one train is spread over: stock allows one live train of a type in the whole world, and a
-/// view reaches about this many rail sectors. A guess.
+/// view reaches about this many rail sectors. Open: reader question NG-3.
 const RAIL_SECTORS_IN_VIEW: f64 = 3.0;
 /// Lane ends closer than this are one track continuing (the navigation graph's strict link distance).
 const JOIN_M: f64 = 2.25;
@@ -257,7 +257,7 @@ impl Placer<'_> {
             }
             let m = self.reg.model(self.vfs, &v.chassis);
             let Some(e) = self.reg.ends(self.vfs, &v.chassis) else { return self.count("train: model does not read") };
-            // Where the data has none (`couplers` empty) the body ends stand in, with the guessed gap.
+            // Where the data has none (`couplers` empty) the body ends stand in, with the gap constant (open: reader question NG-4).
             let (f, r) = if k == 0 { (e.0, m.couplers[2].unwrap_or(e.1)) } else { (m.couplers[0].unwrap_or(e.0 - COUPLER_GAP_M as f32 / 2.0), m.couplers[1].unwrap_or(e.1 + COUPLER_GAP_M as f32 / 2.0)) };
             hooks.push((f, r));
         }

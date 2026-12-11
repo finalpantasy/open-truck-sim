@@ -1,5 +1,5 @@
 //! Map sounds: point sounds, ambient areas and reverb zones (`sound-complete.md` section 10, rules MS-1..MS-11).
-//! sound-complete 10.7 (defaults: bank-defined distance attenuation, one-shot position not read) and 10.8 (open list, MS-RUN-1 to MS-RUN-3 queued, BLOCKED): not built, nothing guessed.
+//! sound-complete 10.7 (defaults: bank-defined distance attenuation, one-shot position not read) and 10.8 (open list, MS-RUN-1 to MS-RUN-3 queued, BLOCKED): not built, nothing invented.
 //!
 //! Pure logic only: item weights (MS-6), the three-ambient mix (MS-7), the reverb choice and its 0.7 s
 //! transition (MS-8), the one-second fades (MS-9), the one-shot layer timer (MS-10) and the `daytime` value (MS-11).
