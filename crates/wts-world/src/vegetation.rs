@@ -1923,3 +1923,93 @@ mod rule_tests {
         assert_eq!(instance_position([0, 0, 0, 1 << 10])[2], -4096.0 + 128.0);
     }
 }
+
+/// Probe for RQ-1211-VEGPICS-R1 (no values chosen here): every plant of the named curve models (default `rus_1z001`,
+/// `rus_1z002`) near a stand, next to the R42 sequence recomputed from each sub-curve's `random_seed`; the plants ours
+/// emits per item against the sequence length shows any plant ours drops.
+#[cfg(test)]
+mod veg_dump {
+    use super::*;
+
+    #[test]
+    #[ignore = "reads the stock install: WTS_DUMP_AT=x,z cargo test -p wts-world veg_dump -- --ignored --nocapture"]
+    fn dump_curve_plants() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Ok(vfs) = Vfs::open(std::path::Path::new(&game)) else { return };
+        let at: Vec<f64> = std::env::var("WTS_DUMP_AT").unwrap_or_else(|_| "-95934.9,12849.6".into()).split(',').filter_map(|n| n.parse().ok()).collect();
+        let only = std::env::var("WTS_DUMP_MODELS").unwrap_or_else(|_| "rus_1z001,rus_1z002".into());
+        let (jobs, defs) = (wts_jobs::Jobs::new(4), WorldDefs::load(&vfs));
+        let index = crate::map::MapIndex::open(&vfs, "usa");
+        let all: Vec<&crate::map::SectorName> = index.sectors.iter().collect();
+        let mut map = crate::map::load(&vfs, &jobs, "usa", &all).unwrap();
+        let everywhere = Region::from(Area { center: [at[0], 0.0, at[1]], radius: 1.0e7 });
+        let items = std::mem::take(&mut map.items);
+        let (mut expect, mut emitted, mut inside) = (0usize, 0usize, 0usize);
+        for item in items {
+            let (mut want, mut length, mut keys, mut near) = (Vec::new(), 0.0, Vec::new(), false);
+            if let ItemData::Curve(c) = &item.data
+                && let wts_formats::map::items::Curve::Multi(m) = &**c
+                && let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1]))
+            {
+                let path = curve_item_path(a, d, item.header.flags);
+                let curve = Curve::from_rec(&path);
+                length = curve.length();
+                near = curve.pts.iter().any(|p| (p.x - at[0]).hypot(p.z - at[1]) <= 200.0);
+                for sub in &m.subcurves {
+                    let key = sub.model.to_string();
+                    let Some(unit) = defs.curve_models.get(&key) else { continue };
+                    let name = unit.get("name").unwrap_or("").to_string();
+                    if !only.split(',').any(|o| name == o || key == o) || unit.get("model_desc").is_some() {
+                        continue;
+                    }
+                    keys.push((key, name, sub.random_seed));
+                    let lines: Vec<CurvePlant> = unit.all("vegetation").filter_map(parse_curve_plant).collect();
+                    let options = curve_variation(unit, sub.center_part_variation.0);
+                    let total: f64 = options.iter().map(|o| o.1).sum();
+                    let mut mt = Mt19937::new(sub.random_seed);
+                    let (mut remaining, mut seq) = (length, Vec::new());
+                    while remaining > 0.0 && seq.len() < 4000 && total > 0.0 {
+                        let u = mt.unit() * total;
+                        let (mut acc, mut pick) = (0.0, &options[options.len() - 1].0);
+                        for (n, w) in &options {
+                            acc += w;
+                            if u < acc {
+                                pick = n;
+                                break;
+                            }
+                        }
+                        let Some(e) = lines.iter().find(|l| &l.name == pick) else { break };
+                        let sp = if e.spacing.0 < e.spacing.1 { e.spacing.0 + mt.unit() * (e.spacing.1 - e.spacing.0) } else { e.spacing.0 } * f64::from(sub.stretch_coef);
+                        seq.push((e.name.clone(), e.model.clone(), sp));
+                        remaining -= sp;
+                        if sp <= 0.0 {
+                            break;
+                        }
+                    }
+                    want.push((seq, spacing_rescale(length, remaining)));
+                }
+            }
+            if !near || want.is_empty() {
+                continue;
+            }
+            let (uid, flags) = (item.header.uid, item.header.flags);
+            map.items = vec![item];
+            let mut ours = Vec::new();
+            curve_plants(&defs, &map, &everywhere, &mut ours, usize::MAX);
+            let n: usize = want.iter().map(|w| w.0.len()).sum();
+            println!("item {uid:#x} {keys:?} L {length:.1} flags {flags:#x}: R42 {n} plants (rescale {:?}), ours emits {}", want.iter().map(|w| (w.1 * 1e4).round() / 1e4).collect::<Vec<_>>(), ours.len());
+            expect += n;
+            emitted += ours.len();
+            // Emit order is sub-curve by sub-curve, then slot: the same order as the sequence.
+            let flat: Vec<_> = want.iter().flat_map(|w| w.0.iter()).collect();
+            for (i, p) in ours.iter().enumerate() {
+                let d = (p.position[0] - at[0]).hypot(p.position[2] - at[1]);
+                inside += usize::from(d <= 200.0);
+                let w = flat.get(i).map_or(("?".to_string(), "?".to_string(), 0.0), |w| (*w).clone());
+                println!("  #{i} {} ({}) spacing {:.2} -> {} scale {:.3} low {} at {:.1} {:.1} {:.1} yaw {:.2} dist {d:.0} m", w.0, w.1, w.2, p.model_pmd.rsplit('/').next().unwrap_or(""), p.scale, p.low, p.position[0], p.position[1], p.position[2], p.yaw);
+            }
+            map.items = vec![];
+        }
+        println!("items within 200 m of {at:?}: R42 expects {expect} plants, ours emits {emitted} ({inside} of them within 200 m)");
+    }
+}
