@@ -42,6 +42,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8], backup: Backup) -> std::io::Resul
 
 /// Like [`write_atomic`] with the content produced by `fill` (also the failure-injection point of the tests).
 /// On any error the temp file is removed and `path` is untouched.
+// save-format-complete 6, S14, S15: write to <target>.atomic, then rename over the target; a failed write keeps the old file.
+// save-format-complete S14b: no time budget aborts a write.
 pub fn write_atomic_with(path: &Path, backup: Backup, fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let tmp = sibling(path, ".atomic");
     let r = (|| {
@@ -89,6 +91,8 @@ mod tests {
         Err(std::io::Error::other("injected failure"))
     }
 
+    // save-format-complete 6, S14, S15: no .atomic is left after a commit.
+
     #[test]
     fn round_trip_is_byte_identical_and_leaves_no_temp() {
         let d = dir("rt");
@@ -101,6 +105,8 @@ mod tests {
         assert_eq!(names(&d), ["game.sii"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    // save-format-complete 6, S14, S15: a failed write changes nothing.
 
     #[test]
     fn failed_write_keeps_the_old_file_and_cleans_up() {
