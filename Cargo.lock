@@ -13636,6 +13636,7 @@ dependencies = [
  "wts-formats",
  "wts-freight",
  "wts-rules",
+ "wts-traffic",
 ]
 
 [[package]]
