@@ -237,6 +237,7 @@ impl Teaser {
         self.stand.map(|(x, y, z, _)| [x, y.unwrap_or(0.0), z])
     }
 
+    // ours: the default stand y is a tool choice of this stills CLI, not a stock rule and not a parity claim (reader-questions NG-12).
     /// Still list hook: every listed stand on its lane (`lane`, `lane-`) or at its lane's height when none
     /// was given. `near` is the nearest drivable lane to a point: its position and direction along it.
     pub(super) fn resolve(&mut self, near: impl Fn([f64; 3]) -> Option<([f64; 3], [f64; 2])>) {

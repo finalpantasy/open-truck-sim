@@ -600,6 +600,7 @@ const TRAILER_CLEAR_M: f64 = 1.3;
 /// The trailer's body behind its axles: the way-out checks turn it about a point this far short of its tail
 /// (a 53 ft trailer's tandem stands about 12 m behind the kingpin), not about the tail, which would cut
 /// every corner as a 15 m wheelbase does.
+// ours: not a stock rule and not a parity claim (reader-questions NG-7): stock trailers always carry axle data, this is the fallback for one without.
 const TRAILER_OVERHANG_M: f64 = 3.0;
 /// The trailer test of `leave_way` without `strict`, the previous round's: a rod pulled from its tail and
 /// every cell in a square of this half width (`YardGrid::clear_line`). It got Bitumen's 10:2 out by its
