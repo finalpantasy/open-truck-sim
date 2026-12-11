@@ -419,6 +419,8 @@ pub(super) struct Job {
     /// trailer-parking.md 0.3, 0.4 (skip parking): the pose the rig is put at, asked for once by the scripted run.
     autopark_req: Option<([f64; 3], [f64; 2])>,
     autoparked: bool,
+    /// Seconds the scripted run has driven on towards the spot to open the skip window.
+    skip_drive_s: f64,
     /// Truck origin to the trailer's rear end along a straight rig (set while driving straight).
     straight_tail_d: f64,
     dest_at: [f64; 3],
@@ -1189,6 +1191,7 @@ impl Job {
             script,
             autopark_req: None,
             autoparked: false,
+            skip_drive_s: 0.0,
             straight_tail_d: 0.0,
             scratch: Arc::new(Mutex::new(RouteScratch::default())),
             pending: None,
@@ -1764,7 +1767,9 @@ impl Job {
                 let spot = self.aim?;
                 // The skip row shows within 35 m of the placement (trailer-parking.md 0.3 rule 4): the lane follower hands
                 // over farther out, so the scripted run first drives on towards the spot until the window opens.
-                if self.script && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 {
+                // Only a short stretch, and not against something (the yard driver takes over from wherever it ends).
+                if self.script && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 && self.skip_drive_s < 8.0 && !(self.skip_drive_s > 2.0 && s.speed.abs() < 0.3) {
+                    self.skip_drive_s += self.dt;
                     return Some(pursue([spot.position[0], spot.position[2]], 2.5));
                 }
                 let (n, ax) = ([spot.position[0], spot.position[2]], spot.axis());
