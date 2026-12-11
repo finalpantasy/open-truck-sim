@@ -199,7 +199,7 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
 /// is read from the item graph (7.8; with no item under the truck, the truck position snapped to the nearest map
 /// node in a 200 m box), the lane nearest that node starts the one search. No node in the box: no start and no route
 /// (17.1 step 5, firstjob-complete.md LR9): no second lane is tried. The item under the truck (the road end node of
-/// 7.8, the prefab curve of 3a) is the nearest road or prefab lane within 3 m of the truck (15.1's fallback; the
+/// 7.8, the prefab curve of 3a) is the nearest road or prefab lane within 2 m of the truck (15.1's fallback; the
 /// drive's ground ray is not passed in). Without the item graph the truck position stands in.
 pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
     // The item under the truck (gps-complete.md 15.1, invisible-item fallback: the nearest road or prefab lane). Its
@@ -208,7 +208,7 @@ pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut Rou
     // prefab or in a yard can be a dead end (loaded save at -108535, -9329: the node 8 m ahead led only into one).
     let under_lane = graph
         .nearest_by(position, 1.0, |e| (e.kind == wts_nav::kind::ROAD || e.kind == wts_nav::kind::PREFAB) && e.flags & eflag::MAIN == eflag::MAIN)
-        .filter(|h| h.distance < 3.0);
+        .filter(|h| h.distance < 2.0);
     let under = under_lane.map(|h| {
         let e = &graph.edges[h.edge as usize];
         gps_locate::Under { uid: graph.items[e.item as usize].uid, prefab: e.kind == wts_nav::kind::PREFAB }
