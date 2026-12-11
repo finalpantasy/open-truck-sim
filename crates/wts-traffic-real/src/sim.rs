@@ -1237,7 +1237,7 @@ impl World {
             }
             // Walk back along the conflicting stream until LOOK_AHEAD: a gap is judged against the
             // whole critical gap (HCM tc about 5 s, 50 m at roundabout speed), not just one short feeder
-            // lane (a roundabout ring piece is about 28 m). Past the first hop the stream is assumed to
+            // lane (a roundabout ring piece is about 28 m). Past the first hop the stream is taken to
             // continue to the crossing (no route knowledge), and uncontrolled lanes always have the right.
             let mut base = x;
             for hop in 0..MAX_HOPS {
@@ -1392,7 +1392,7 @@ impl World {
     /// `GAP_V_MIN`) at full IDM acceleration `a_max` up to its desired speed, then constant. IDM never
     /// accelerates harder than `a_max` (Treiber, Hennecke, Helbing 2000), and HCM 6th ed. ch. 19-20 gaps
     /// are the actual arrival headways at the conflict point, so a queue moving off on green is timed by
-    /// where it will be, not by its present speed (a constant-speed guess puts a car pulling away at 1 m/s
+    /// where it will be, not by its present speed (a constant-speed estimate puts a car pulling away at 1 m/s
     /// 15 m out 15 s away; it arrives in about 4). A vehicle that cannot go (`blocked`: it, or a vehicle
     /// ahead of it on its lane, is held at a line) keeps the constant-speed time: it arrives only after
     /// the vehicle holding it, which has its own gap to find. Returns (speed, acceleration, top speed).
@@ -1702,12 +1702,12 @@ impl World {
             a_newf_now = self.follow(j, &e, lead_now.as_ref(), None);
             a_newf_new = self.follow(j, &e, Some(&self.nb(i, d - len)), lead_now.as_ref());
             // The new follower answers a cut-in only after its brake reaction time (`react`: it keeps its
-            // present acceleration meanwhile). MOBIL's safety test assumes an instant answer (Kesting,
+            // present acceleration meanwhile). MOBIL's safety test takes an instant answer (Kesting,
             // Treiber, Helbing 2007), so it is also applied to the state after the follower's median
             // expected-event reaction time (Green 2000 via `DriverTable::reaction_expected`), with this
             // vehicle at its new-lane acceleration (human driver model, Treiber, Kesting, Helbing 2006).
             // In a lane that ends (drop, ramp) the merge model may hold this vehicle back at up to its
-            // comfortable deceleration (`MergeAction::Adjust` is clamped to -b_comf), so assume it does.
+            // comfortable deceleration (`MergeAction::Adjust` is clamped to -b_comf), so it is taken to.
             let a_i = if matches!(self.road.lane(c).kind, LaneKind::Drop | LaneKind::OnRamp) { a_self_new.min(-f.driver[i].b_comf) } else { a_self_new };
             a_newf_new = a_newf_new.min(self.follower_after_reaction(i, j, d - len, a_i, c));
             nf_class = f.class[j];
@@ -1748,7 +1748,7 @@ impl World {
     /// Acceleration the new follower `j` needs once it reacts to `i` moving in `gap` m ahead of it on lane
     /// `c` (`-INFINITY` if they touch first). A human follower answers a cut-in only after its brake
     /// reaction time (`react`: it keeps its present acceleration meanwhile), but MOBIL's safety test
-    /// assumes an instant answer (Kesting, Treiber, Helbing 2007). So the test is also applied to the
+    /// takes an instant answer (Kesting, Treiber, Helbing 2007). So the test is also applied to the
     /// state after the follower's median expected-event reaction time (`DriverTable::reaction_expected`,
     /// Green 2000), with `i` at its new-lane acceleration `a_i` (human driver model with reaction time:
     /// Treiber, Kesting, Helbing 2006).

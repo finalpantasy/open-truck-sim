@@ -219,7 +219,7 @@ pub struct TruckSpec {
     /// `mass-and-centre` 9.2). `hinge2air`: on the hinge line at the front end of the cabin,
     /// 0.15 m plus the cabin spring travel above the `cabin` locator. `4air`: the locator.
     pub cabin_joint: [f32; 3],
-    /// Things the loader had to guess; shown by `drive_test`.
+    /// Things the loader could not read; shown by `drive_test`.
     pub notes: Vec<String>,
 }
 

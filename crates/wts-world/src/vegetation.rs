@@ -68,7 +68,7 @@ pub const MAX_PLACEMENTS: usize = 20_000;
 pub(crate) const MAX_SECTOR_PLACEMENTS: usize = 400_000;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
 const MAX_PER_BAND: usize = 20_000;
-/// Assumed distance from a road's centre line to its edge, metres.
+/// Distance from a road's centre line to its edge, metres (open: reader question NG-2).
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;

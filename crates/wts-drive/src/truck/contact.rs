@@ -59,7 +59,7 @@ const PASSES: usize = 10;
 /// trailer plus a second of travel).
 pub const OBSTACLE_REACH: f64 = 60.0;
 
-/// Working assumptions of the contact step.
+/// Working values of the contact step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContactTuning {
     /// Friction of body on obstacle.

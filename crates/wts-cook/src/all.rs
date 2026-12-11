@@ -841,7 +841,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
 }
 
 /// Why a named path is not in the tree, from what the archives' own folder
-/// listings hold next to it. Nothing is guessed about the file itself.
+/// listings hold next to it. Nothing about the file itself is invented.
 pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
     let (dir, name) = path.trim_start_matches('/').rsplit_once('/').unwrap_or(("", path));
     let (files, dirs) = vfs.list(dir);
