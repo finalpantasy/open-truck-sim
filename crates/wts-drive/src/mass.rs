@@ -366,6 +366,7 @@ mod tests {
 
     #[test]
     fn s11_7_inertia_terms_match_inverse_form() {
+        // truck-physics-complete TP17
         let (m, l, a, z) = (9950.0_f32, 9.45, 0.0, 2.4746);
         let i = chassis_inertia(m, l, a, z);
         let inv = [12.0 / m / (l * l + 1.0 + 12.0 * a * a + 12.0 * z * z), 12.0 / m / (l * l + 6.25 + 12.0 * z * z), 12.0 / m / (7.25 + 12.0 * a * a)];
