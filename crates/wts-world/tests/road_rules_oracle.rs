@@ -204,3 +204,12 @@ fn r2_6_no_cap_on_the_roll() {
         assert!((p.x - 10.0 * deg.to_radians().cos()).abs() < 1e-9 && (p.y - 10.0 * deg.to_radians().sin()).abs() < 1e-9, "{deg}: {p:?}");
     }
 }
+
+#[test]
+fn r4_8d_edge_variant_follows_flag_bit_24() {
+    // roads-complete R4.8d
+    assert_eq!(edge_variant_key(1 << 24), "variant_5");
+    assert_eq!(edge_variant_key(0), "variant_15");
+    assert_eq!(edge_variant_key(!(1u32 << 24)), "variant_15");
+    assert_eq!(edge_variant_key(u32::MAX), "variant_5");
+}
