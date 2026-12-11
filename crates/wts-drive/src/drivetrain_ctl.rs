@@ -286,9 +286,10 @@ pub fn shift_throttle_target(i: &ShiftThrIn) -> Option<f32> {
     if i.state == 0 || !i.auto_clutch {
         return Some(i.a);
     }
-    // An upshift is a lower ratio (`|g_t| < |g_n|`, neutral counts as ratio 0): the same as `|t| > |n|` for gears in, and the form that
-    // the table `fable-gbx-shift` follows for the neutral cases (5 to neutral is an upshift, neutral to 5 is not).
-    let up = i.g_t.abs() < i.g_n.abs();
+    // State 2 and the converter case compare the SIGNED ratios (neutral is ratio 0: 5 to neutral is an upshift, neutral to 5 is not;
+    // reverse -1 to -2 is a downshift). The non-converter rev-match branch compares gear numbers.
+    // truck-physics-complete reader round 2026-12-11 RQ-TPB5-2.
+    let up = i.g_t < i.g_n;
     let (conv, elec) = (i.kind.converter, i.kind.electric);
     match i.state {
         2 => Some(if !conv { 0.0 } else if up { i.a.min(i.h) } else { i.a.min(0.25) }),
@@ -302,7 +303,7 @@ pub fn shift_throttle_target(i: &ShiftThrIn) -> Option<f32> {
             if elec {
                 return Some(0.0);
             }
-            let r = if up { i.n_s * i.g_t } else { i.n_s * (i.g_n + (i.g_t - i.g_n) * i.wait_part) };
+            let r = if i.target.abs() > i.gear.abs() { i.n_s * i.g_t } else { i.n_s * (i.g_n + (i.g_t - i.g_n) * i.wait_part) };
             Some((0.01 * (r - i.rpm_e) + i.h).clamp(0.0, 0.2))
         }
         3 => {

@@ -322,15 +322,15 @@ impl Placer<'_> {
             }
         }
         self.natural_cargo(&lanes, holds);
-        // One depot consist per company area at most, rolled once at the area's center.
-        let areas: Vec<usize> = (0..self.zones.len()).filter(|k| self.zones[*k].tags.iter().any(|t| t == "company")).collect();
+        // One depot consist per company_area Traffic Area at most (world-items-complete.md T14: the gate is the area rule, not the local-area tag `company`, which depot_area also gives), rolled once at the area's center.
+        let areas = depot_areas(&self.zones);
         for k in areas {
             let (poly, range) = (self.zones[k].poly.clone(), self.zones[k].range);
             let center = [poly.iter().map(|p| p[0]).sum::<f64>() / poly.len() as f64, 0.0, poly.iter().map(|p| p[1]).sum::<f64>() / poly.len() as f64];
             if !holds(center) || chance(center, 30) >= DEPOT_FREQUENCY {
                 continue;
             }
-            let one = [super::Zone { poly, range, tags: vec!["x".into()] }];
+            let one = [super::Zone { poly, range, tags: vec!["x".into()], rule: String::new() }];
             let inside: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.points.first().is_some_and(|p| !super::zone_tags(&one, p.x, p.z).is_empty())).map(|(i, _)| i).collect();
             if inside.is_empty() {
                 continue;
@@ -425,4 +425,21 @@ pub fn plan_consist(vfs: &Vfs, kind: ConsistKind, area: &[String], key: [f64; 3]
         out.push(TrainUnit { chassis: v.chassis.clone(), variant: v.variant.clone(), look: v.look.clone(), colors: v.colors.clone(), hook_front: f, hook_rear: r, max_speed: v.max_speed, is_locomotive: k == 0 });
     }
     Ok(out)
+}
+
+/// The Traffic Areas a depot consist may stand in: those whose rule gives the depot rule (world-items-complete.md T14).
+fn depot_areas(zones: &[super::Zone]) -> Vec<usize> {
+    (0..zones.len()).filter(|k| crate::items::item_rules_more::depot_rule_reachable(&[zones[*k].rule.as_str()])).collect()
+}
+
+#[cfg(test)]
+mod depot_gate_tests {
+    use super::*;
+
+    // T14: `company_area` is the rule; `company` is the local-area tag that `depot_area` also gives, so it does not open the gate.
+    #[test]
+    fn depot_gate_is_the_company_area_rule() {
+        let z = |rule: &str, tag: &str| super::super::Zone { poly: Vec::new(), range: 0.0, tags: vec![tag.into()], rule: rule.into() };
+        assert_eq!(depot_areas(&[z("industry", "industrial"), z("company_area", "company"), z("depot_area", "company")]), vec![1]);
+    }
 }

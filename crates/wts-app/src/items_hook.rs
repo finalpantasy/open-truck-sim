@@ -2,7 +2,7 @@
 //!
 //! - V2: [`in_range`] is the item range test (bounding octagon against the camera shape from the view byte);
 //!   `spawn_sweep::parked_body_made` calls it for the parked bodies a job trailer may hit.
-//! - C7 and C9: traffic lights already cycle in `wts_traffic::signals` (cycle = sum of the four intervals, order
+//! - C7 and C9: traffic lights cycle in `wts_traffic::signals`, whose `Program::total` calls `signal_cycle` (cycle = sum of the four intervals, order
 //!   green, yellow, red, red-yellow, the order of the profile file's own `interval[]` comment); the tests below pin
 //!   that crate to the items.rs rule instead of duplicating it.
 //! - C1 and T14: hookup placement and depot trains are made in `wts_world::content` (its `Hook::Parked` kinds and the

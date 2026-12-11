@@ -260,11 +260,10 @@ pub fn g_rpm(hi: i32, dir: i32, shaft_rpm: f32, ratio: impl Fn(i32) -> f32, wind
     best
 }
 
-/// GB-G1: the start gear, `max(G_rpm, G_acc)`, signed by direction (`dir` -1 gives a reverse gear number).
-/// truck-physics-complete 4.9.1.
-pub fn start_gear(g_rpm: i32, g_acc: i32, dir: i32) -> i32 {
-    let g = g_rpm.max(g_acc);
-    if dir < 0 { -g } else { g }
+/// GB-G1: the start gear, the signed `max(G_rpm, G_acc)` with `G_acc >= 1`, so a reverse `G_rpm` never wins (no negation for reverse).
+/// truck-physics-complete reader round 2026-12-11 RQ-TPB5-1.
+pub fn start_gear(g_rpm: i32, g_acc: i32) -> i32 {
+    g_rpm.max(g_acc)
 }
 
 /// The smart sequential's match walk (4.9.4): gears from first; a gear giving under 150 rev/min returns neutral; the
@@ -525,8 +524,8 @@ mod batch5_tests {
         assert_eq!(g_rpm(13, 1, -100.0, ratio, win), 0);
         assert_eq!(g_rpm(13, -1, 100.0, ratio, win), 0);
         assert_eq!(g_rpm(13, 1, 0.0, ratio, win), 1);
-        assert_eq!(start_gear(3, 1, -1), -3);
-        assert_eq!(start_gear(0, 1, 1), 1);
+        assert_eq!(start_gear(-3, 1), 1, "a reverse window gear never beats G_acc");
+        assert_eq!(start_gear(0, 1), 1);
     }
 
     // truck-drivetrain GB-W3, W4

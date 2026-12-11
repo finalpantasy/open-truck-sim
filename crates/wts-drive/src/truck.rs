@@ -1258,33 +1258,14 @@ impl Truck {
         // GB-O: 3 kickdown, 4 decision (sees the `f` of the previous frame), 5 timer, 6 `f`.
         let idle = self.ctl_idle();
         let adaptive = self.tuning.adaptive_shift > 0.0;
-        // GB-K2: kickdown exists only when adaptive; arming and firing never share a frame.
-        if adaptive {
-            if !self.kick_armed {
-                self.kick_armed = self.ctl_throttle < 0.7;
-            } else if self.ctl_throttle > 0.99 {
-                self.kick_armed = false;
-                self.kickdown = true;
-            }
-        } else {
-            self.kick_armed = false;
-            self.kickdown = false;
-        }
+        // GB-K2: kickdown exists only when adaptive; otherwise armed and the flag stay as they are (oracle table, spec silent).
+        (self.kick_armed, self.kickdown) = drivetrain_ctl::kickdown_step(adaptive, self.ctl_throttle, self.kick_armed, self.kickdown);
         self.decide(input, speed, sin_grade);
         // GB-O5: no lower limit; "expired" is below 0.
         self.lockout -= DT;
         // GB-K1.
-        if adaptive {
-            let q = self.tuning.adaptive_shift;
-            if (self.ctl_throttle <= input.throttle && idle) || self.ctl_hold < 0.0 {
-                self.ctl_throttle = input.throttle;
-                self.ctl_hold = 4.0 / q;
-            } else {
-                self.ctl_hold -= DT;
-            }
-        } else {
-            self.ctl_throttle = input.throttle;
-        }
+        (self.ctl_throttle, self.ctl_hold) =
+            drivetrain_ctl::throttle_step(adaptive, self.tuning.adaptive_shift, input.throttle, self.ctl_throttle, self.ctl_hold, idle, DT);
     }
 
     /// Direction, stop-to-neutral and the decision (GB-N, GB-D).
@@ -1305,9 +1286,18 @@ impl Truck {
         // GB-N2a, b: no pulling-away exception. `launching` stands for the launch flag (3.7: its rule for a
         // truck without a converter is not read). N2c needs the hill-start latch, which the truck lacks.
         if self.gear != 0 && self.target_gear != 0 {
-            let idle_eff = self.c.idle * RPM;
-            let floor = 0.8 * idle_eff;
-            if rpm < floor || (rpm < floor + (1.0 - self.clutch) * idle_eff * input.brake.clamp(0.0, 1.0) && !self.launching) {
+            let stop = drivetrain_ctl::StopIn {
+                gear: self.gear,
+                rpm_e: rpm,
+                idle: self.c.idle * RPM,
+                clutch: self.clutch,
+                brake: input.brake.clamp(0.0, 1.0),
+                launch: self.launching,
+                hill_latch: 0.0,
+                travel_accel: 0.0,
+                crawl_exempt: false,
+            };
+            if drivetrain_ctl::stop_to_neutral(&stop) {
                 self.begin_shift(0);
                 return;
             }
@@ -1358,7 +1348,7 @@ impl Truck {
         }
         let can_acc = self.can_accelerate(n, f, sin_grade);
         let expired = self.lockout < 0.0;
-        // GB-D4: what starts a search. (D2, the speed-limiter flag, waits on RUN GBX-1.)
+        // GB-D4: what starts a search (D2, the speed-limiter flag, is closed: truck-drivetrain GBX-1).
         let trigger = self.kickdown
             || (converter && adaptive && expired && n != hi && f < 0.4)
             || (rpm > up && can_acc)
@@ -1884,14 +1874,11 @@ impl Truck {
                     // without a converter is not read).
                     let rpm_c = (c.final_drive * self.driven_omega() * self.ratio(self.gear) * RPM).abs();
                     let down_n = self.window(self.gear.abs().max(1), self.ctl_throttle, 0.0).0;
-                    let launch = self.launching && rpm_c <= down_n;
-                    let rate = drivetrain_ctl::close_rate(kind, shift_time, launch, self.tuning.auto_clutch, rpm, e.rpm_idle);
+                    let rate = drivetrain_ctl::engage_rate(kind, shift_time, self.launching, rpm_c, down_n, self.tuning.auto_clutch, rpm, e.rpm_idle);
                     // GB-C5: with the launch flag set (automatic clutch, no converter) the clutch moves only while
                     // the engine is above the lower window end and not falling.
-                    let moves = !(self.launching && !kind.converter && self.tuning.auto_clutch) || (rpm > down_n && !self.rpm_falling);
-                    if moves {
-                        self.clutch = (self.clutch - rate * H).max(0.0);
-                    }
+                    let rpm_prev = if self.rpm_falling { rpm + 1.0 } else { rpm };
+                    self.clutch = drivetrain_ctl::clutch_move(self.clutch, 0.0, rate, H, self.tuning.auto_clutch, kind.converter, self.launching, rpm, rpm_prev, down_n);
                     if self.clutch <= 0.0 {
                         self.launching = false;
                     }
@@ -1967,6 +1954,7 @@ impl Truck {
             ground_checks: self.ground_checks,
             ground_item: self.ground_item,
             ground_hit: self.ground_hit,
+            shaft_omega: self.c.final_drive * self.driven_omega(),
             ..TruckState::default()
         };
         for (i, w) in self.wheels[..self.wheel_count].iter().enumerate() {
@@ -2422,5 +2410,20 @@ mod batch9_tests {
         }
         let set = (0..t.wheel_count).filter_map(|i| t.rest_anchor(i)).count();
         assert!(set > 0, "after 2.8 s of rest no wheel has an anchor");
+    }
+
+    /// Hook of GB-K1/K2 through `drivetrain_ctl`: not adaptive the armed flag is left as it is and `f` follows the pedal; adaptive it arms.
+    #[test]
+    fn gbx_hook_kickdown_and_throttle_steps() {
+        let mut t = truck();
+        t.tuning.adaptive_shift = 0.0;
+        t.kick_armed = true;
+        t.controller(&Controls { throttle: 0.5, ..Controls::default() }, 0.0, 0.0);
+        assert!(t.kick_armed && !t.kickdown, "not adaptive: armed stays");
+        assert_eq!(t.ctl_throttle, 0.5);
+        t.tuning.adaptive_shift = 2.0;
+        t.kick_armed = false;
+        t.controller(&Controls { throttle: 0.5, ..Controls::default() }, 0.0, 0.0);
+        assert!(t.kick_armed, "adaptive: f < 0.7 arms");
     }
 }

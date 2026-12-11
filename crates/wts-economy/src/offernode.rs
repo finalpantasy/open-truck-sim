@@ -30,7 +30,8 @@ pub fn type_accepts_body(node_type: u32, body_type: &str) -> bool {
     list.contains(&body_type)
 }
 
-fn length_fits(flags: u32, def_length: f32) -> bool {
+/// One node's length fit (A29, A 4.9).
+pub fn length_fits(flags: u32, def_length: f32) -> bool {
     let code = node_length_code(flags);
     code == 29 || code as f32 >= def_length
 }

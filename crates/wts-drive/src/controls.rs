@@ -657,20 +657,22 @@ pub fn simple_direction(st: DirState, i: &DirIn) -> DirOut {
         target = Some(0);
         d = step_neutral(d);
     }
-    // Rule 5 reads `D` as it stands here: its "even when W is also pressed" needs it (reader question RQ-TPB5-5).
-    let d_rule5 = d;
-    // 3. Drive request.
+    // 3. Drive request; when it fires, rules 4 and 5 are skipped (W wins in D 2 and 3).
+    // truck-physics-complete reader round 2026-12-11 RQ-TPB5-5.
+    let mut done = false;
     if (d == DIR_FWD_NEUTRAL || d == DIR_NEUTRAL || (d == DIR_DRIVE && i.gear == 0)) && w > e {
         target = Some(i.start_gear);
         d = DIR_DRIVE;
+        done = true;
     }
-    // 4. Reverse request.
-    if (d == DIR_NEUTRAL || d == DIR_REV_NEUTRAL || (d == DIR_REVERSE && i.gear == 0)) && s > e {
+    // 4. Reverse request (skips rule 5 when it fires; reverse wins only in D 1 with W also pressed).
+    if !done && (d == DIR_NEUTRAL || d == DIR_REV_NEUTRAL || (d == DIR_REVERSE && i.gear == 0)) && s > e {
         target = Some(-1);
         d = DIR_REVERSE;
+        done = true;
     }
-    // 5. Latch use.
-    if latch && (DIR_REV_NEUTRAL..=DIR_FWD_NEUTRAL).contains(&d_rule5) {
+    // 5. Latch use, on the D value left by rules 3 and 4.
+    if !done && latch && (DIR_REV_NEUTRAL..=DIR_FWD_NEUTRAL).contains(&d) {
         if s > e {
             target = Some(-1);
             d = DIR_REVERSE;
@@ -1082,9 +1084,11 @@ mod batch5_tests {
         // Rolling in D 3 with W returns to drive without a latch.
         let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: false }, &inp(0.5, 0.0, 3.0, 0));
         assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
-        // Rule 5: latch with D 3, both pressed: S wins and the latch clears.
+        // W and S both pressed: drive in D 2 and 3 (rule 3 first), reverse only in D 1 (RQ-TPB5-5).
         let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: true }, &inp(0.5, 0.5, 0.0, 0));
-        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, false, Some(-1)));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
+        let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: true }, &inp(0.5, 0.5, 0.0, 0));
+        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, true, Some(-1)));
         // From reverse (D 1) W alone goes forward only through the latch.
         let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: false }, &inp(0.5, 0.0, 0.0, 0));
         assert_eq!((o.state.d, o.target), (DIR_REV_NEUTRAL, None));
