@@ -171,6 +171,7 @@ fn is_array(v: &Value) -> bool {
 }
 
 /// The whole binary document as game-style text.
+// save-format-complete S10, D1: game.sii text encoding (g_save_format 2).
 pub fn to_text(doc: &Document) -> String {
     let defs = doc.def_table();
     let mut o = String::with_capacity(doc.units().count() * 256);

@@ -35,6 +35,8 @@ fn a_huge_structure_id_parses_without_a_huge_table() {
     assert!(text::to_text(&back).contains(" game_time: 5\r\n"));
 }
 
+// save-format-complete L3: ScsC decode and its size check.
+
 #[test]
 fn scsc_with_a_hostile_size_field_is_an_error() {
     let mut header = [0u8; 56];
@@ -99,6 +101,7 @@ fn v1_placements_stay_seven_words() {
 }
 
 /// `info.sii` gets the save's clock even when the full summary cannot be read.
+// save-format-complete 3, S11: info.sii time comes from game_time.
 #[test]
 fn info_time_comes_from_the_economy_unit() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wts-save-hostile-info");

@@ -61,6 +61,8 @@ fn sample() -> Document {
     }
 }
 
+// save-format-complete 4, S10, L4, D1: the BSII tree round-trips byte for byte.
+
 #[test]
 fn bsii_round_trip_is_exact() {
     let d = sample();
@@ -140,6 +142,8 @@ fn summary_and_edits() {
     assert_eq!(g.doc.blocks[13..], sample().blocks[13..]);
 }
 
+// save-format-complete 4, P1: an edit changes only its line; every other byte is written back unchanged.
+
 #[test]
 fn text_doc_edit_keeps_other_bytes() {
     let src = "SiiNunit\r\n{\r\nsave_container : _nameless.1.2 {\r\n name: \"x\"\r\n time: 5\r\n}\r\n\r\n}\r\n";
@@ -148,6 +152,8 @@ fn text_doc_edit_keeps_other_bytes() {
     assert!(d.set(0, "time", "628"));
     assert_eq!(d.to_string(), src.replace("time: 5", "time: 628"));
 }
+
+// save-format-complete 1, 3, S9, S11, L1, D1: hex profile folder, slot list, info name and times, BSII game.sii.
 
 #[test]
 fn profile_folder_write_and_list() {
@@ -166,6 +172,8 @@ fn profile_folder_write_and_list() {
     assert_eq!((saves[0].name.as_str(), saves[0].game_time, saves[0].file_time), ("Quick save", 628, 200));
     assert_eq!(prof.load_game("quicksave").unwrap().doc, sample());
 }
+
+// save-format-complete S2: ten-slot rotation by folder.
 
 #[test]
 fn rotating_autosave_takes_unused_then_oldest() {
