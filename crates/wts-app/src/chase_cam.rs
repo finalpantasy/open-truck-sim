@@ -40,6 +40,10 @@ use winit::event::{DeviceEvent, MouseScrollDelta};
 mod sweep;
 
 /// The sweep's sphere radius: the unit's `validation_radius`, metres.
+/// Building flags of the chase camera's collision (cameras-complete CAM-B1, CAM-B2 [code], 3.6): both default false, so
+/// buildings use the 5 m parts and the non-railing collision shape.
+pub(crate) const USE_15M_VARIANT: bool = false;
+pub(crate) const RAILING_MODEL: bool = false;
 const RADIUS: f64 = 0.3;
 /// Pull-in speeds in fractions of the pivot distance per second (`validation_speed_negative`, `_positive`), and the least fraction.
 const IN_SPEED: f64 = 0.9;
@@ -590,6 +594,8 @@ mod tests {
     #[test]
     // cameras-mirrors-complete R9
     fn truck_alone_sits_where_stock_does() {
+        // cameras-complete CAM-B1, CAM-B2
+        assert!(!USE_15M_VARIANT && !RAILING_MODEL);
         let (at, yaw, down, fov) = Chase::default().place(&truck(None, 0.0));
         // cameras-complete 3, cameras-mirrors-complete 3 (rest pose, 3.1). Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
         assert!((at[1] - 4.281).abs() < 1e-3 && (at[2] - 7.060).abs() < 1e-3 && at[0].abs() < 1e-9, "{at:?}");
