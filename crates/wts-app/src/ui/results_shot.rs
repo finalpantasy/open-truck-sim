@@ -57,7 +57,7 @@ pub fn results_shot(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
     let screen = Results::new(&vfs, &mut o, &mut r, &view)?;
-    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1 })?;
+    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1, roll: 0.0 })?;
     o.begin(size.0 as f32, size.1 as f32);
     o.rect(0.0, 0.0, size.0 as f32, size.1 as f32, [40, 60, 90, 255]);
     screen.draw(&mut o, size, None);

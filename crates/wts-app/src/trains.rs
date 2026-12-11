@@ -643,7 +643,7 @@ impl TrainsDraw {
         let perp = DVec3::new(-dir.z, 0.0, dir.x).normalize_or_zero();
         let eye = pos + perp * 26.0 + DVec3::new(0.0, 3.2, 0.0) - dir * 4.0;
         let look = (pos + DVec3::new(0.0, 1.0, 0.0) - eye).normalize();
-        Some(Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 55.0, near: 0.1 })
+        Some(Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 55.0, near: 0.1, roll: 0.0 })
     }
 
     /// Takes the five pictures of a train passing a crossing, as their moments come.
