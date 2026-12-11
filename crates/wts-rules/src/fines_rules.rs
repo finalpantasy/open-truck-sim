@@ -115,6 +115,7 @@ pub fn attempt_overspeed(id: usize, limit: f32, speed: f32) -> Option<f32> {
     if (id == 3 || id == 6) && limit > 0.0 { Some(speed.abs() - limit) } else { None }
 }
 
+/// The fine amount (tolls-enforcement-complete.md O4).
 /// tolls-enforcement-complete.md O4a (RUN RD-FINE-F32), single precision end to end: `k = f32(L) x 0.08 + 0.2`, capped at 1.0;
 /// `a = (amount x k) x p`, `p = 2` with police near; ids 3 and 6 with `o >= 2.777778` multiply by `min(1.877^(o/2.777778), 12.5)`;
 /// `fine = ceil(a / d) x d`, `d = 20`, stored unsigned 32-bit.
