@@ -76,6 +76,19 @@ pub(crate) fn windows(mode: u8) -> [bool; 2] {
     [matches!(mode, 2 | 3), matches!(mode, 1 | 2)]
 }
 
+/// `g_mirrors_keep_hidden` nonzero hides both windows whatever the mode (cameras-mirrors-complete R37 [code], section 6).
+#[allow(dead_code)]
+pub(crate) fn windows_kept(shown: [bool; 2], keep_hidden: bool) -> [bool; 2] {
+    if keep_hidden { [false, false] } else { shown }
+}
+
+/// With the vehicle camera's mirrored-view flag the HUD windows swap sides (cameras-mirrors-complete R36 [code]; whether a
+/// stock ATS truck sets it is RUN CM-3, expected none).
+#[allow(dead_code)]
+pub(crate) fn windows_sided(shown: [bool; 2], mirrored_view: bool) -> [bool; 2] {
+    if mirrored_view { [shown[1], shown[0]] } else { shown }
+}
+
 /// The key: step the mode of the camera class in use.
 pub(crate) fn cycle() {
     let interior = PUBLISHED.lock().map_or(true, |p| p.interior);
@@ -194,5 +207,14 @@ mod tests {
         assert!((v0 - 0.15).abs() < 0.01 && (v1 - 0.85).abs() < 0.01, "{v0} {v1}");
         // 256 x 512 target, 0.7 of its height: 0.71 aspect against the 0.75 box.
         assert!((256.0_f32 / (512.0 * 0.7) - 0.714).abs() < 0.01);
+    }
+
+    #[test]
+    // cameras-mirrors-complete R36, R37
+    fn keep_hidden_hides_both_and_mirrored_view_swaps_the_sides() {
+        assert_eq!(windows_kept(windows(2), true), [false, false]);
+        assert_eq!(windows_kept(windows(3), false), [true, false]);
+        assert_eq!(windows_sided(windows(3), true), [false, true]);
+        assert_eq!(windows_sided(windows(3), false), [true, false]);
     }
 }
