@@ -248,7 +248,12 @@ impl QuadWord {
 /// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
 pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
     let w = QuadWord(q);
-    let mat = |i: usize| mats.get(i).or(mats.first()).cloned().unwrap_or_default();
+    // The def colour rides on the keys as a `#rrggbb` suffix (build.rs `terrain_mats`, the first material's, so one for the item).
+    // terrain-complete.md 6.3a, 6.3c: it is the vec of a corner whose palette entry is white; a palette entry replaces it, so it
+    // moves from the key into those corners' vertex colour and never multiplies a palette tint.
+    let def_dec = |c: u8| (f32::from(c) / 255.0).powf(2.2);
+    let def = mats.first().and_then(|m| split_tint(m).1).map_or([1.0f32; 3], |c| [def_dec(c[0]), def_dec(c[1]), def_dec(c[2])]);
+    let mat = |i: usize| mats.get(i).or(mats.first()).map(|m| split_tint(m).0.to_string()).unwrap_or_default();
     let b = w.takes_b(per_corner);
     let key = if w.a() == w.b() || b.iter().all(|&x| !x) {
         mat(w.a())
@@ -266,7 +271,9 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
     let col = std::array::from_fn(|k| {
         // Each corner reads its own palette nibble (terrain-complete.md 6.3, which overrules terrain-vertex-colour.md 7.1); a missing entry is white.
         let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
-        [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
+        let half = |l: f32| (l * 128.0 + 0.5).floor() as u8;
+        let a = if b[k] { 255 } else { 0 };
+        if c & 0x00ff_ffff == 0x00ff_ffff { [half(def[0]), half(def[1]), half(def[2]), a] } else { [lin(c), lin(c >> 8), lin(c >> 16), a] }
     });
     (key, col)
 }
@@ -722,6 +729,19 @@ mod tests {
         assert_eq!([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)), [0, 1, 2, 3]);
         // V1 bit 11 and V2 bit 8.
         assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
+    }
+
+    #[test]
+    fn def_colour_fills_white_palette_corners_only() {
+        // terrain-complete.md 6.3a, 6.3c: farmland def colour (190, 186, 171) -> (0.5149, 0.4910, 0.4072) linear.
+        let mats = vec![tint_key("/m/a.mat", [0.5149, 0.4910, 0.4072])];
+        let pal = [0x00ff_ffff, 0x00ca_caec];
+        let (k, col) = cell_paint(0x1000, true, &mats, &pal);
+        assert_eq!(k, "/m/a.mat");
+        // V0 (nibble 1) takes the palette only, as with no def colour; V1..V3 are white entries and take the def vec at half scale.
+        assert_eq!(col[0][..3], [107, 76, 76]);
+        assert_eq!(col[1][..3], [66, 63, 52]);
+        assert_eq!(cell_paint(0x1000, true, &["/m/a.mat".to_string()], &pal).1[0][..3], col[0][..3]);
     }
 
     #[test]
