@@ -73,3 +73,25 @@ fn fuel_49_service_mode_selector() {
     }
     assert_eq!(service_mode(0, true), None);
 }
+
+#[test]
+fn fuel_28_counter_before_test() {
+    // rules-complete.md FUEL-28 (RUN RQ-1211-RT1): the counter is incremented first, then tested "< 10": counters 1 to 9 are
+    // the 9 slow steps (0.618034 L whatever the capacity), 10 and up the fast step (16.18034 L at C >= 100, else 1.618034 L).
+    let mut counter = 0;
+    let mut slow = 0;
+    for _ in 0..12 {
+        counter = refuel_counter_next(counter, true);
+        let l = refuel_step(counter, 400.0, 1000.0, 1.0).0;
+        if l == 0.618034 {
+            slow += 1;
+        } else {
+            assert_eq!(l, 16.18034);
+        }
+    }
+    assert_eq!(slow, 9);
+    assert_eq!(refuel_step(9, 50.0, 1000.0, 1.0).0, 0.618034);
+    assert_eq!(refuel_step(10, 50.0, 1000.0, 1.0).0, 1.618034);
+    assert_eq!(refuel_step(10, 100.0, 1000.0, 1.0).0, 16.18034);
+    assert_eq!(refuel_counter_next(7, false), 0);
+}

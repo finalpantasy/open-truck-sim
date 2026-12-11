@@ -237,7 +237,7 @@ mod autosave_tests {
 }
 
 /// Whether a mode (the prompt the item area asks for) is allowed for the vehicle (R5-3). `mask` is the vehicle-mode mask of the
-/// vehicle kind (bit `1 << mode` set forbids), `kind` 0 truck / 1 car, `job_object` a pending job object on the player.
+/// vehicle kind (bit `1 << mode` set forbids), `kind` 0 truck / 1 bus / 2 car / 3 none (RUN RQ-1211-RT3), `job_object` a pending job object on the player.
 /// Refuel (24) and the service prompt (1) have no further test: no speed or engine test on entering the area.
 /// rules-complete.md F3 mode allowed for the vehicle (R5-3).
 pub fn mode_allowed(mask: u32, kind: u32, mode: u32, job_object: bool) -> bool {
