@@ -28,57 +28,101 @@ pub fn rear_clearance(safe_distance: f32, joint_cos: f32, chain_length: f32, cra
 /// What following found, for the overtaking and horn logic.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outcome {
-    /// Predicted contact within 3.5 s, or gap under 20 m.
+    /// Held up (bit 30 of the vehicle word): predicted contact within 3.5 s or a gap under 20 m on the raw gap, and
+    /// the own mode nibble is 1 or the lead's side value is 0 (traffic-complete 21.4 step 2, 22.1).
     pub held_up: bool,
     /// The lead is under 5 km/h.
     pub stopped_obstacle: bool,
+    /// Bit 29, "tight": raw gap g <= 0.6 e (22.1).
+    pub tight: bool,
+    /// Bit 31, "target lowered" by the time-gap rule (21.4 step 3).
+    pub lowered: bool,
 }
 
-/// Time until the gap `g` closes, if it does.
-fn contact_time(g: f32, dv: f32, da: f32) -> Option<f32> {
+/// The closest predicted hit among the leaders of one vehicle update (22.1, "closest-hit store"): it starts empty and
+/// the time at the largest float at the start of each update.
+#[derive(Clone, Copy, Debug)]
+pub struct Closest {
+    pub time: f32,
+    pub stored: bool,
+}
+
+impl Default for Closest {
+    fn default() -> Closest {
+        Closest { time: f32::MAX, stored: false }
+    }
+}
+
+/// The collision-time solver (traffic-complete 21.3): seconds until the gap `g` closes, `None` for -1.
+/// `dv` = lead speed - own speed, `da` = lead acceleration - own acceleration.
+pub fn contact_time(g: f32, dv: f32, da: f32) -> Option<f32> {
+    if g <= 0.0 {
+        return Some(0.0);
+    }
     if da >= 0.0 {
-        let closing = -dv;
-        if closing > 0.0 { Some(g / closing) } else { None }
+        if dv >= 0.0 { None } else { Some(g / -dv) }
     } else {
         let disc = dv * dv - 2.0 * da * g;
         if disc < 0.0 {
             return None;
         }
-        let t = (-dv - disc.sqrt()) / da;
-        (t >= 0.0).then_some(t)
+        Some((-dv - disc.sqrt()) / da)
     }
 }
 
 /// Lowers the plan for one lead. `a` is the follower's current acceleration,
 /// `w_curve` = 5 x |own lateral offset x own curvature|, `e` the extra margin
-/// (0 unless the lead is changing into the own lane).
+/// (0 unless the lead is changing into the own lane). One lead, side value 0, own mode nibble 0: the
+/// plain rule of a lead in the own lane.
 pub fn follow(plan: &mut Plan, c: &Character, a: f32, lead: &Lead, w_curve: f32, e: f32) -> Outcome {
+    follow_leader(plan, c, a, lead, 0, false, w_curve, e, &mut Closest::default())
+}
+
+/// The full rule of traffic-complete 21.4 with the corrections of 22.1, for one lead of possibly several.
+/// `side` is the lead's side value (0 = in the own lane), `mode1` whether the own mode nibble is 1,
+/// `closest` the store shared by all leads of this vehicle's update. Raw gap g = `lead.gap` - stop distance -
+/// `w_curve`; g - e is used only for the "6 m" test and the collision request.
+#[allow(clippy::too_many_arguments)]
+pub fn follow_leader(plan: &mut Plan, c: &Character, a: f32, lead: &Lead, side: i32, mode1: bool, w_curve: f32, e: f32, closest: &mut Closest) -> Outcome {
     let v = plan.speed();
-    let gap = lead.gap - c.stop_distance() - w_curve;
+    let g = lead.gap - c.stop_distance() - w_curve;
+    let gap_e = g - e;
     let mut out = Outcome { stopped_obstacle: lead.v < k::STOPPED_LEADER, ..Outcome::default() };
-    if gap - e <= 0.0 {
-        plan.req(if gap >= 0.0 { 0.9 * lead.v } else { 0.0 }, 0.0);
-        out.held_up = true;
+    let held_rule = mode1 || side == 0;
+    if gap_e <= 0.0 {
+        plan.req(if g >= 0.0 { 0.9 * lead.v } else { 0.0 }, 0.0);
+        out.held_up = held_rule;
+        out.tight = g <= 0.6 * e;
         return out;
     }
+    let (dv, da) = (lead.v - v, lead.a - a);
+    let t_g = contact_time(g, dv, da);
+    out.held_up = (t_g.is_some_and(|t| (0.0..=3.5).contains(&t)) || g < 20.0) && held_rule;
+    // Time gap: against the raw gap.
     let dg = (c.spacing_time() * lead.v).max(e);
-    if gap < 1.3 * dg {
-        let vt = if gap <= 0.8 * dg { 0.9 * lead.v } else { lead.v };
+    if g < 1.3 * dg {
+        let vt = if g <= 0.8 * dg { 0.9 * lead.v } else { lead.v };
         if vt < plan.ts {
             plan.ts = vt;
             plan.acc = plan.acc.min(if v <= vt { vt - v } else { -1.0 });
+            out.lowered = true;
         }
     }
-    let (dv, da) = (lead.v - v, lead.a - a);
-    let hit = contact_time(gap, dv, da);
-    let t = if hit.is_some() || gap - e <= 6.0 { contact_time(gap - e, dv, da) } else { None };
-    if let Some(t) = t {
-        let s_lead = (0.5 * lead.a * t * t + lead.v * t).max(0.0);
-        let kk = if lead.a < 0.0 { 1.0 } else { 0.6 };
-        let v_lead = (lead.v + kk * lead.a * t).max(0.0);
-        plan.req(v_lead, s_lead + gap - e);
+    // Closest-hit store.
+    let better = t_g.is_some_and(|t| t >= 0.0 && t < closest.time);
+    if better || !closest.stored {
+        closest.stored = true;
+        closest.time = t_g.filter(|t| *t >= 0.0).unwrap_or(f32::MAX);
     }
-    out.held_up = t.is_some_and(|t| t <= 3.5) || gap < 20.0;
+    if !better && gap_e > 6.0 {
+        return out;
+    }
+    if let Some(t) = contact_time(gap_e, dv, da).filter(|t| *t >= 0.0) {
+        let s_lead = (0.5 * lead.a * t * t + lead.v * t).max(0.0);
+        let kk = if lead.a <= 0.0 { 1.0 } else { 0.6 };
+        let v_lead = (lead.v + kk * lead.a * t).max(0.0);
+        plan.req(v_lead, s_lead + gap_e);
+    }
     out
 }
 

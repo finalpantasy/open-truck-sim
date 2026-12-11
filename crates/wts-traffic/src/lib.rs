@@ -13,6 +13,7 @@ pub mod attempt;
 pub mod areas;
 pub mod calm;
 pub mod character;
+pub mod conflict;
 pub mod density;
 pub mod follow;
 pub mod gate;

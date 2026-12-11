@@ -25,6 +25,7 @@ use wts_nav::query::LanePoint;
 use wts_nav::{Graph, NONE, curve, eflag, kind, link};
 
 use crate::character::{Character, unit};
+use crate::conflict::{ConflictMap, Rider, motion_of, wait_room};
 use crate::follow::{Lead, follow};
 use crate::density::{Density, count_limit, global_limit, speed_factor};
 use crate::limits::Limits;
@@ -240,6 +241,9 @@ struct Car {
     /// Seconds standing at the `stop` rule ahead; the edge whose rule was served.
     stop_wait: f32,
     stop_served: u32,
+    /// Seconds held by the right-of-way rule at a junction slot, and the calm mark of this vehicle (once per vehicle).
+    row_wait: f32,
+    row_marked: bool,
     /// The density rule's vehicle-type number (`Sim::rule_types`), u16::MAX for none; the mix vehicle, u32::MAX for none.
     vtype: u16,
     pick: u32,
@@ -257,9 +261,15 @@ struct Car {
     lat_timer: f32,
 }
 
+/// What the right-of-way query needs of vehicle `j`.
+fn rider<'a>(kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
+    let k = &kinds[j];
+    Rider { edge: c.edge, s: c.s, path: &c.path[..c.path_len as usize], speed: c.speed, front: k.front, back: k.back, prio: 0, kind: 1, motion: motion_of(c.speed, c.limit, k.drive.engine_power, k.drive.mass, c.ch.s, k.drive.deceleration_limit), id: j }
+}
+
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
 const NO_LIMITS: LaneLimits = LaneLimits { posted_default: 13.9, cap_default: f32::INFINITY, posted_own: 13.9, cap_own: f32::INFINITY, urban: false, k: 1, n: 1, no_speed_class: false };
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -313,6 +323,10 @@ pub struct Sim {
     zone_clock: f32,
     /// Spawn pause after a junction gridlock (spec 3.5, 18.16.2); nothing starts it until junction slots exist.
     calm: crate::calm::Calm,
+    /// Junction conflict objects (traffic.md 10, traffic-complete 22). `None` until the caller installs them; with none the step is unchanged.
+    conflicts: Option<Arc<ConflictMap>>,
+    /// Right of way at junction slots on (the default). Off: conflict objects are ignored.
+    row: bool,
     /// The active camera's ground position and forward; the truck's when never set.
     camera: Option<([f64; 2], [f32; 2])>,
     time: f64,
@@ -606,7 +620,7 @@ impl Sim {
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -653,6 +667,16 @@ impl Sim {
     /// The country speed-limit tables (`Limits::load`): urban and max limits for the speed bands.
     /// The active camera, once a frame: ground position and look direction. Without
     /// it the camera zones follow the truck.
+    /// Installs the junction conflict objects built from the prefab intersection records.
+    pub fn set_conflicts(&mut self, map: Option<Arc<ConflictMap>>) {
+        self.conflicts = map;
+    }
+
+    /// Right of way at junction slots on or off (on by default; inert without conflict objects).
+    pub fn set_right_of_way(&mut self, on: bool) {
+        self.row = on;
+    }
+
     pub fn set_camera(&mut self, position: [f64; 3], forward: [f32; 3]) {
         self.camera = Some(([position[0], position[2]], [forward[0], forward[2]]));
     }
@@ -1105,6 +1129,7 @@ impl Sim {
         self.refresh_candidates(player);
         self.spawn(player, dt);
         let signals = self.signals.clone();
+        let conflicts = if self.row { self.conflicts.clone() } else { None };
         let graph = self.graph.clone();
         let g = &*graph;
         let (mut at_red, mut alive) = (0u32, 0u32);
@@ -1247,6 +1272,18 @@ impl Sim {
             if car.dead_end && start <= reach {
                 consider(start - kind_i.front, 0.0, 0.0, 4, &mut obstacles);
             }
+            // Right of way at junction slots (traffic-complete 22): hold before the slot of a conflict object this
+            // vehicle loses to another vehicle crossing it.
+            let mut row_mode = None;
+            if let Some(map) = conflicts.as_deref() {
+                wts_trace::zone!("traffic right of way");
+                let me = rider(&self.kinds, i, &car);
+                let others = self.cars.iter().enumerate().filter(|(j, c)| c.alive && *j != i).map(|(j, c)| rider(&self.kinds, j, c));
+                if let Some(w) = wait_room(map, g, &me, others, reach) {
+                    consider(w.room - STOP_MARGIN, 0.0, 0.0, 6, &mut obstacles);
+                    row_mode = Some(w.mode);
+                }
+            }
 
             // ---- bends, and the player in the way
             let mut plan = Plan::new(ls, car.speed, &car.ch, kind_i.drive.deceleration_limit);
@@ -1294,6 +1331,16 @@ impl Sim {
                 follow(&mut plan, &car.ch, car.a, &Lead { gap, v: speed, a: accel }, 0.0, 0.0);
                 if gap < nearest.0 {
                     nearest = (gap, what);
+                }
+            }
+            if let Some(map) = conflicts.as_deref() {
+                let c = &mut self.cars[i];
+                c.row_wait = if row_mode.is_some() && car.speed < 0.5 { c.row_wait + dt } else { 0.0 };
+                let inside = map.slots_on(car.edge).iter().any(|sl| car.s >= sl.start && car.s <= sl.start + sl.len);
+                let mode = row_mode.map(u32::from).or_else(|| map.slots_on(car.edge).iter().find(|sl| car.s >= sl.start && car.s <= sl.start + sl.len).map(|sl| map.mode(sl.object)));
+                if let Some(mode) = mode.filter(|_| inside || row_mode.is_some()) {
+                    let r = crate::calm::SlotReport { mode, waited: car.still, slot_blocked: c.row_wait, obstacle_ahead_m: if nearest.0 <= 30.0 { nearest.0 } else { f32::INFINITY }, speed: car.speed };
+                    c.row_marked = self.calm.slot_report(&r, c.row_marked);
                 }
             }
             let grade = car.forward[1];

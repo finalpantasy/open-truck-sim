@@ -156,30 +156,41 @@ impl Plan {
         self.v
     }
 
-    /// `Req(vt, d)`: reach `vt` at `d` meters ahead (`d <= 0`: now). Only lowers `ts` and `acc`.
+    /// `Req(vt, d)`: reach `vt` at `d` meters ahead (`d <= 0`: now).
     pub fn req(&mut self, vt: f32, d: f32) {
+        self.req_with(vt, d, false);
+    }
+
+    /// `Req` of traffic-complete 20.2 (oracle `trafficdrive-req`, 672 rows): `bit` is the vehicle state bit that drops
+    /// the "hold the speed" band (acts only when `d <= S`). The pair it writes replaces ts and acc (not a minimum) and
+    /// is written only when its acc is at most the old acc. True when it acted.
+    pub fn req_with(&mut self, vt: f32, d: f32, bit: bool) -> bool {
         let v = self.v;
         if d <= 0.0 {
-            if vt <= self.ts {
-                self.ts = if vt < k::AI_SPEED_THRESHOLD { 0.0 } else { vt };
+            if vt > self.ts {
+                return false;
             }
+            let vt = if vt < k::AI_SPEED_THRESHOLD { 0.0 } else { vt };
+            self.ts = vt;
             if vt <= v {
-                self.acc = self.acc.min(10.0 * (vt - v));
+                self.acc = 10.0 * (vt - v);
             }
-            return;
+            return true;
         }
         if vt > v {
-            return;
+            return false;
         }
         let s = (v * v - vt * vt) / (2.0 * self.b.max(1e-3));
-        if d > 2.0 * s {
-            return;
+        if d > if bit { s } else { 2.0 * s } {
+            return false;
         }
         let (ts, acc) = if d <= 1.1 * s { (vt, -(v * v - vt * vt) / (2.0 * d)) } else { (v, 0.0) };
         if acc <= self.acc {
-            self.ts = self.ts.min(ts);
+            self.ts = ts;
             self.acc = acc;
+            return true;
         }
+        false
     }
 }
 
@@ -341,8 +352,9 @@ mod tests {
         let c = Character { s: 0.5, p: 0.5 };
         let mut p = Plan::new(20.0, 10.0, &c, 6.0);
         p.req(0.1, 0.0);
+        // traffic-complete 20.2: below 0.2 the request counts as 0, so acc = 10 (0 - v).
+        assert!((p.acc - 10.0 * (0.0 - 10.0)).abs() < 1e-4);
         assert_eq!(p.ts, 0.0);
-        assert!((p.acc - 10.0 * (0.1 - 10.0)).abs() < 1e-4);
     }
 
     #[test]

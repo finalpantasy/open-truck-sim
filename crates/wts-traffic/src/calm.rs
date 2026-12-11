@@ -3,8 +3,7 @@
 //! The name is stock's; a collision never starts it. The timer `s` (seconds) counts down 0.1 per 0.1 s manager tick.
 //! While `s > 0` the global spawn limit is multiplied by [`scale`], so no new vehicles appear for about 25 s.
 //!
-//! Who calls it: the junction-slot code, when a vehicle reports its wait at a slot (18.16.2). Ours has no junction
-//! slots yet (spec 10, right of way), so nothing reports and the timer stays at 0. The two reports are
+//! Who calls it: the junction-slot code ([`Calm::slot_report`], from the step when a conflict map is installed; without a map nothing reports and the timer stays at 0). The two reports are
 //! [`Calm::stuck_at_slot`] (case A) and [`Calm::moving_at_slot`] (case B); the conditions in front of them (the
 //! conflict mode, once per vehicle, standing over 10 s, the obstacle or route-chunk test) belong to the slot code.
 
@@ -45,6 +44,39 @@ impl Calm {
             self.s = (1.0 - scale(self.s)) * 10.0;
         }
     }
+
+    /// One vehicle's report from the junction-slot rule (traffic.md 18.16.2; traffic-complete 9.2). Runs for a vehicle
+    /// registered in a slot of an object in mode 0, 1, 3 or 5 (not 2, queue-only, not 4, same class). `marked` is the
+    /// vehicle's once-only mark; the return value is its new mark. INFERRED (open): the mark is set by a start only,
+    /// `waited` is the vehicle's standing time and `slot_blocked` the slot's own blocked time.
+    pub fn slot_report(&mut self, r: &SlotReport, marked: bool) -> bool {
+        if !matches!(r.mode, 0 | 1 | 3 | 5) {
+            return marked;
+        }
+        if scale(self.s) >= 1.0 {
+            if !marked && r.waited > 10.0 && (r.slot_blocked > 10.0 || r.obstacle_ahead_m < 10.0) {
+                self.stuck_at_slot();
+                return true;
+            }
+        } else {
+            self.moving_at_slot(r.speed);
+        }
+        marked
+    }
+}
+
+/// What the slot rule tells the calm timer about one vehicle.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotReport {
+    /// The conflict mode of the slot's object.
+    pub mode: u32,
+    /// Seconds the vehicle has waited.
+    pub waited: f32,
+    /// Seconds the slot has been blocked.
+    pub slot_blocked: f32,
+    /// Distance to the nearest object found by a lane query up to 30 m ahead (infinite when none).
+    pub obstacle_ahead_m: f32,
+    pub speed: f32,
 }
 
 #[cfg(test)]
@@ -94,5 +126,32 @@ mod tests {
         let mut c = Calm { s: 30.0 };
         c.moving_at_slot(4.0);
         assert!(near(c.s, 30.0));
+    }
+
+    fn report(mode: u32, waited: f32, blocked: f32, ahead: f32, speed: f32) -> SlotReport {
+        SlotReport { mode, waited, slot_blocked: blocked, obstacle_ahead_m: ahead, speed }
+    }
+
+    #[test]
+    fn slot_report_starts_a_calm_once_per_vehicle_in_modes_0_1_3_5() {
+        let mut c = Calm::default();
+        assert!(!c.slot_report(&report(3, 5.0, 20.0, 1.0, 0.0), false), "waited under 10 s");
+        assert!(!c.slot_report(&report(3, 12.0, 5.0, 20.0, 0.0), false), "neither blocked nor an object near");
+        assert!(!c.slot_report(&report(4, 12.0, 20.0, 1.0, 0.0), false) && c.s == 0.0, "mode 4 never");
+        assert!(!c.slot_report(&report(2, 12.0, 20.0, 1.0, 0.0), false) && c.s == 0.0, "mode 2 never");
+        assert!(c.slot_report(&report(1, 12.0, 11.0, 50.0, 0.0), false));
+        assert!(near(c.s, 45.0));
+        let mut d = Calm::default();
+        assert!(d.slot_report(&report(5, 12.0, 0.0, 9.0, 0.0), false), "an object within 10 m ahead");
+        let mut e = Calm::default();
+        assert!(e.slot_report(&report(0, 12.0, 11.0, 50.0, 0.0), true), "a marked vehicle keeps its mark");
+        assert!(e.s == 0.0, "and starts nothing");
+    }
+
+    #[test]
+    fn slot_report_release_while_running() {
+        let mut c = Calm { s: 30.0 };
+        c.slot_report(&report(3, 0.0, 0.0, 99.0, 6.0), false);
+        assert!(near(c.s, 10.0));
     }
 }
