@@ -44,7 +44,7 @@ pub struct Entry {
     pub suffix_no_ferry: [f64; 2],
 }
 
-/// The entries of a found path (6): entry 0 the start state (own values 0, the first edge's item and tc), then one
+/// The entries of a found path (gps-complete 6, route state): entry 0 the start state (own values 0, the first edge's item and tc), then one
 /// entry per path edge at the state it reaches. Suffix sums filled.
 pub fn entries(graph: &super::GpsGraph, path: &[super::GEdge]) -> Vec<Entry> {
     let Some(first) = path.first() else { return Vec::new() };
@@ -114,7 +114,7 @@ fn with_offset(entries: &[Entry], i: usize, d: f64, no_ferry: bool) -> [f64; 2] 
     [v[0] + off, v[1] + off / NO_PROVIDER_SPEED]
 }
 
-/// The shown pair (distance m, time s) for one frame (8.2). `no_ferry` is the multiplayer session state 5 case.
+/// The shown pair (distance m, time s) for one frame (gps-complete 8.2; the arms and numbers of 8.4). `no_ferry` is the multiplayer session state 5 case.
 ///
 /// Arm A and C: the entry's suffix pair plus the offset tc x d to its node; the entry's own values are not added (8.2).
 pub fn shown(entries: &[Entry], arm: Arm, no_ferry: bool) -> [f64; 2] {
@@ -159,7 +159,7 @@ pub fn checkpoint(entries: &[Entry], shown: [f64; 2], checkpoint: usize, no_ferr
     [(shown[0] - v[0]).max(0.0), (shown[1] - v[1]).max(0.0)]
 }
 
-/// Telemetry `truck.navigation.distance` and `.time`: the shown pair, each clamped at 0 (8.5).
+/// Telemetry `truck.navigation.distance` and `.time`: the shown pair, each clamped at 0 (gps-complete 8.5).
 pub fn telemetry(shown: [f64; 2]) -> [f32; 2] {
     [shown[0].max(0.0) as f32, shown[1].max(0.0) as f32]
 }
@@ -196,7 +196,7 @@ pub fn panel_distance(metres: f64, miles: bool) -> (u64, PanelUnit) {
     }
 }
 
-/// The per-frame match (7.3): the entry whose item is under the truck, looked for from `last - 5` to `last + 10`
+/// The per-frame match (gps-complete 7, re-plan trigger 3): the entry whose item is under the truck, looked for from `last - 5` to `last + 10`
 /// (inclusive, clipped to the list) in list order. `None`: no match in the window.
 pub fn rematch<T: PartialEq>(items: impl Fn(usize) -> T, len: usize, last: usize, truck_item: T) -> Option<usize> {
     if len == 0 {

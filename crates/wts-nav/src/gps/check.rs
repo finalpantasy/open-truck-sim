@@ -216,7 +216,7 @@ fn kind_name(d: &DumpEdge) -> String {
     format!("{}-{}-{tag}", k(&d.from), k(&d.to))
 }
 
-/// Matches every enabled dump edge to our edge (from node, to node, item uid) and compares.
+/// Matches every enabled dump edge to our edge (from node, to node, item uid) and compares (gps-complete 14.5, the full-dump check).
 pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
     let mut r = Report::default();
     let mut used = vec![false; g.edges.len()];

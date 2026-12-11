@@ -181,7 +181,7 @@ impl Index {
         self.query_by(g, p, half, vehicle, false)
     }
 
-    /// [`Self::query`], over map nodes only when `map_only` (7.8 step 3 "nearest graph node").
+    /// The snap of gps-complete 3.1: the vnode with the smallest squared 3D distance in the box, a strictly smaller one winning; over map nodes only when `map_only` (7.8 step 3 "nearest graph node").
     pub fn query_by(&self, g: &GpsGraph, p: [f64; 3], half: f64, vehicle: u8, map_only: bool) -> Option<(u32, u32)> {
         let mut cand: Vec<(u32, u32)> = Vec::new();
         for cx in cell(p[0] - half)..=cell(p[0] + half) {
