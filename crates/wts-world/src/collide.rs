@@ -761,7 +761,7 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 .ok()
                 .and_then(|d| wts_formats::model::Descriptor::parse(&d).ok())
                 .and_then(|d| d.materials.into_iter().next())
-                .map(|mats| mats.iter().map(|m| wts_formats::material::Material::load(vfs, m).is_ok_and(|m| m.substance.as_deref() == Some("invis"))).collect())
+                .map(|mats| mats.iter().map(|m| wts_formats::material::Material::load(vfs, m).is_ok_and(|m| crate::curve_coll::group_of(crate::curve_coll::substance_id(m.substance.as_deref())) == 3)).collect())
                 .unwrap_or_default();
             // One shape per drawn variant and set of listed optional `_col*` parts: a model with flag bit 16 or a
             // prefab with bit 4 lists them through `wts_formats::optional_parts`, so collision follows what is drawn.
