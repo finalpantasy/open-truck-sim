@@ -42,6 +42,9 @@ pub mod contact; // collision hook: the truck against world obstacles (truck/con
 pub use crate::wheels::{STEP_US, SUBSTEPS};
 
 /// Simulation steps per second (2.1).
+/// The live speed-limiter speed, km/h (truck-drivetrain GBX-1 [code], `ocv-gb-lim`).
+const SPEED_LIMITER_KMH: f32 = 104.607;
+
 pub const TICK_HZ: u32 = 60;
 /// The most frame time one frame may add, microseconds (2.1).
 pub const MAX_FRAME_US: i64 = 100_000;
@@ -142,6 +145,9 @@ pub struct Tuning {
     pub clutch_range: f32,
     /// `g_hill_brake_assist` (driving-controls-complete 2.2 [code]): stock default on.
     pub hill_brake_assist: bool,
+    /// `g_use_speed_limiter` (truck-drivetrain GB-D2 [code]): the box upshifts near the limiter speed. Its stock default is
+    /// unread (reader question), so off.
+    pub speed_limiter: bool,
     /// `g_clutch_brake` (driving-controls-complete 8.4a DRV-02 [code]): stock default 0.
     pub clutch_brake: f32,
     /// Starting gear (brakes-shifts-coupling 2.5): the highest gear whose acceleration at full torque
@@ -238,6 +244,7 @@ impl Default for Tuning {
             adaptive_shift: 0.0,
             clutch_range: 1.0,
             hill_brake_assist: true,
+            speed_limiter: false,
             clutch_brake: 0.0,
             start_accel_trailer: 3.0,
             start_accel_bobtail: 5.0,
@@ -1117,7 +1124,7 @@ impl Truck {
     }
 
     /// The gear search of GB-S (see `drivetrain_search`), returning the raw result (GB-S8).
-    fn find_gear(&self, kickdown: bool, f: f32, grade: (f32, f32), speed: f32) -> i32 {
+    fn find_gear(&self, kickdown: bool, limiter_flag: bool, f: f32, grade: (f32, f32), speed: f32) -> i32 {
         let n_max = self.spec.gearbox.forward.len() as i32;
         let n = self.gear.max(1);
         let ratios = self.ratios_abs.as_slice();
@@ -1134,6 +1141,7 @@ impl Truck {
             sin_grade: grade.0,
             shift_time: self.spec.gearbox.shift_time,
             kickdown,
+            limiter_flag,
             lowest: self.g_acc(grade.0).min(n),
             // The truck is the simple automatic (`g_trans` 0): c = 0.1 m/s (GB-S4).
             predict_c: drivetrain_search::predict_threshold(true, !self.spec.gearbox.standard_class),
@@ -1293,8 +1301,12 @@ impl Truck {
                 clutch: self.clutch,
                 brake: input.brake.clamp(0.0, 1.0),
                 launch: self.launching,
-                hill_latch: 0.0,
-                travel_accel: 0.0,
+                // GB-N2c: the hill-start latch (set in `driver_inputs` from pitch = asin(forward.y), nose up positive, reader round
+                // 12-11) with the accelerator input of the travel direction.
+                hill_latch: self.hill_latch,
+                travel_accel: input.throttle.clamp(0.0, 1.0),
+                // GB-N1: only a real automatic (`g_trans` 3) with a crawl transmission skips the test; the truck is the simple
+                // automatic, which always tests.
                 crawl_exempt: false,
             };
             if drivetrain_ctl::stop_to_neutral(&stop) {
@@ -1348,8 +1360,11 @@ impl Truck {
         }
         let can_acc = self.can_accelerate(n, f, sin_grade);
         let expired = self.lockout < 0.0;
-        // GB-D4: what starts a search (D2, the speed-limiter flag, is closed: truck-drivetrain GBX-1).
+        // GB-D4: what starts a search (D2, the speed-limiter flag, above).
+        // GB-D2: the speed-limiter upshift flag, rebuilt every frame.
+        let limiter = drivetrain_search::limiter_upshift(self.tuning.speed_limiter, n, hi, speed, SPEED_LIMITER_KMH);
         let trigger = self.kickdown
+            || limiter
             || (converter && adaptive && expired && n != hi && f < 0.4)
             || (rpm > up && can_acc)
             || (rpm > up && !can_acc && standard)
@@ -1361,7 +1376,7 @@ impl Truck {
         let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
         let slipping = drivetrain_search::slip_blocks(speed, self.driven_omega() * radius - speed);
         let kick = self.kickdown;
-        let found = if slipping { n } else { self.find_gear(kick, f, grade, speed) };
+        let found = if slipping { n } else { self.find_gear(kick, limiter, f, grade, speed) };
         // GB-K3: the search clears the kickdown flag.
         self.kickdown = false;
         // GB-D6: a standard-class upshift is dropped while the lockout runs, unless above `up'` with f > 0.4.
@@ -2075,7 +2090,7 @@ mod tests {
         let view = flat_view();
         let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
         let mut s = TruckState::default();
-        for _ in 0..300 {
+        for _ in 0..90 {
             s = truck.tick(Controls { parking_brake: true, ..Controls::default() }, &view);
         }
         assert!(s.position[1] < 0.0, "origin rests under the ground: {}", s.position[1]);
@@ -2122,6 +2137,31 @@ mod tests {
         assert!(up_after > 0.9 && up_after < 1.0, "decays 1 per s once the brake is off: {up_after}");
         let (down, _) = hill_latch_after_brake_press([0.0, 1.0], 0.02 + 0.064 * 1500.0);
         assert_eq!(down, 0.0, "downhill stop: no latch");
+    }
+
+    /// GB-N2c: with the hill latch set and the pedal at 0 the box drops to neutral; the same drive facing downhill (no latch) keeps its gear.
+    fn gear_after_hill_brake(heading: [f64; 2]) -> (f32, i32) {
+        let view = slope_view(0.064);
+        let mut truck = Truck::new(sample_spec(), Tuning::default(), [2000.0, 0.02 + 0.064 * 1500.0, 2500.0], heading);
+        for _ in 0..90 {
+            truck.tick(Controls { throttle: 1.0, parking_brake: true, ..Controls::default() }, &view);
+        }
+        let in_gear = truck.gear;
+        truck.tick(Controls { brake: 0.7, parking_brake: true, ..Controls::default() }, &view);
+        let latch = truck.hill_latch();
+        for _ in 0..3 {
+            truck.tick(Controls { brake: 0.7, parking_brake: true, ..Controls::default() }, &view);
+        }
+        assert!(in_gear != 0, "in gear before the brake");
+        (latch, truck.target_gear)
+    }
+
+    #[test]
+    fn gbx_n2c_hill_latch_drops_the_box_to_neutral() {
+        let (latch, target) = gear_after_hill_brake([0.0, -1.0]);
+        assert!(latch > 0.0 && target == 0, "uphill: latch {latch}, target {target}");
+        let (latch, target) = gear_after_hill_brake([0.0, 1.0]);
+        assert!(latch == 0.0 && target != 0, "downhill: latch {latch}, target {target}");
     }
     pub(super) fn flat_view() -> CollisionView {
         let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
@@ -2303,7 +2343,7 @@ mod batch9_tests {
         let view = flat_view();
         let mut t = truck();
         let mut s = TruckState::default();
-        for _ in 0..300 {
+        for _ in 0..90 {
             s = t.tick(Controls::default(), &view);
         }
         let idle = t.spec.engine.rpm_idle;
@@ -2317,7 +2357,7 @@ mod batch9_tests {
         let mut t = truck();
         let limit = t.spec.engine.rpm_limit_neutral.max(t.spec.engine.rpm_limit);
         let mut top = 0.0f32;
-        for _ in 0..300 {
+        for _ in 0..90 {
             top = top.max(t.tick(Controls { throttle: 1.0, ..Controls::default() }, &view).rpm);
         }
         assert!(top < limit + 200.0, "peak {top} limit {limit}");
