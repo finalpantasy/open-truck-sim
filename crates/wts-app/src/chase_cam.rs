@@ -1,4 +1,4 @@
-//! The chase camera (key 2), from wts-re `specs/chase-camera.md` (the unit `camera.behind.basic`,
+//! cameras-complete 3, cameras-mirrors-complete 3 (cam2 chase camera). The chase camera (key 2), from wts-re `specs/chase-camera.md` (the unit `camera.behind.basic`,
 //! `/def/camera/units/behind_rotation_basic.sui`, plus the behavior read from the game).
 //!
 //! The camera orbits a pivot 1.5 m up and 1.5 m ahead of the truck's origin (in the truck's own frame,
@@ -591,7 +591,7 @@ mod tests {
     // cameras-mirrors-complete R9
     fn truck_alone_sits_where_stock_does() {
         let (at, yaw, down, fov) = Chase::default().place(&truck(None, 0.0));
-        // Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
+        // cameras-complete 3, cameras-mirrors-complete 3 (rest pose, 3.1). Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
         assert!((at[1] - 4.281).abs() < 1e-3 && (at[2] - 7.060).abs() < 1e-3 && at[0].abs() < 1e-9, "{at:?}");
         assert!(yaw.abs() < 1e-9 && (down - 18.0).abs() < 1e-9 && (fov - 48.517).abs() < 1e-3);
     }
