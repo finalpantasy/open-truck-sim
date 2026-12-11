@@ -90,3 +90,33 @@ This branch's own landing through the old gate (main 199d2fcd): check 91 s, lint
 simulation 43 s, then `desktop-build` 984 s, again mostly the lock wait behind other landings; 1133 s before
 the main watch. The new gate prints land-lock-wait, recheck, merge and desktop-copy separately, and a lock
 whose holder died or predates the boot is taken over (tools/gate/lib.sh, tests in tools/gate/test.sh).
+
+## Catch-up without a rebuild, one lint build (2026-12-11, gate-speed3)
+
+Before, from 70 land logs of 2026-12-11 (`GATE STEP` lines): 174 build steps, median 128 s, p90 336 s, max 857 s
+(a 730 s kill hit some). Main moved while a branch was checked in 82 rounds; each round merged main and rebuilt, so
+the catch-up loop (3 rounds, then 2 locked rechecks) cost up to 5 builds; one land spent about 2,000 s. Only a main
+change outside the build (docs, run/, tools/gate) skipped the rebuild.
+
+Changes in `tools/gate/land-self.sh` and `lib.sh`:
+- `catch_up` takes the files the branch changed before the merge and the files main changed since the merge base.
+  `crates_disjoint` (tested in `tools/gate/test.sh`) says no rebuild is needed when every changed path belongs to a
+  crate, no Cargo.toml or Cargo.lock moved, no crate changed on both sides, and neither side's crates are in the
+  other side's dependency closure (path and dev dependencies from `cargo metadata --no-deps`, cached per main hash in
+  `run/gate-meta/`). wts-app depends on nearly everything, so touching it, or touching anything it uses, rebuilds.
+  A skipped catch-up runs lint only and sets `built=0` (the slot's exe predates main's code, so no desktop copy or
+  main watch; the next full landing covers them). A real break between two independent crate sets cannot exist: each
+  side was already built and tested against the other's base. Anything else (shared crate, dependency edge, new
+  crate, shaders or other unowned path, any Cargo.toml) rebuilds as before.
+- Gate tests: nothing to cut. The full class compiles test targets (`--all-targets --no-run`) for the touched crates,
+  their dependents and wts-app and runs only the two job simulations; the crate and tests classes run `cargo test`
+  for the touched crates alone (`tcrates`, not the dependents). Full suites already run only at publish.
+- lint-bvcheck: 70 logs show 66 runs at 1 to 16 s and three at 148, 240 and 299 s (items2b, parity-sky2,
+  sound-wire2), all in the first step after the slot checkout. wts-lint has no dependencies and builds in about
+  1 s, so the time is waiting, not compiling: three separate `cargo run -q` calls each took cargo's locks and `-q`
+  hid any "Blocking waiting for file lock" line. The cause of the wait itself was not captured (logs hold no
+  detail). Now one `cargo build -q -p wts-lint --bins` runs the three tools' build once and the tools run directly
+  (about 3.5 s per call with cargo before, 1.6 s for the three after on an idle PC); a run over 10 s prints
+  `GATE LINT SLOW` with the split between the cargo build and the tools, so the next occurrence names the part.
+
+After (real landings): see the table below, filled from `run/gate-log.jsonl` and the land log.

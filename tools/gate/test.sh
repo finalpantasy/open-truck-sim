@@ -192,5 +192,22 @@ check "drops: a Drops-main line in the land message accepts it" 'drops_check "$D
 g commit -q --allow-empty -m "why" -m "Drops-main: rewritten in lane"
 check "drops: a Drops-main line in a commit accepts it" 'drops_check "$D" main lane >/dev/null'
 
+# catch-up skips the rebuild only for independent crate sets (crates_disjoint)
+cm=$'wts-a crates/wts-a \nwts-b crates/wts-b wts-a\nwts-c crates/wts-c\nwts-app crates/wts-app wts-a wts-b wts-c'
+check "disjoint: two unrelated crates" 'crates_disjoint "$cm" "crates/wts-c/src/x.rs" "crates/wts-b/src/y.rs docs/z.md"'
+check "disjoint: main edits a crate the branch crate depends on: rebuild" '! crates_disjoint "$cm" "crates/wts-b/src/x.rs" "crates/wts-a/src/y.rs"'
+check "disjoint: main edits a dependent of the branch crate: rebuild" '! crates_disjoint "$cm" "crates/wts-a/src/x.rs" "crates/wts-b/src/y.rs"'
+check "disjoint: same crate on both sides: rebuild" '! crates_disjoint "$cm" "crates/wts-c/src/x.rs" "crates/wts-c/src/y.rs"'
+check "disjoint: wts-app on one side, a dependency on the other: rebuild" '! crates_disjoint "$cm" "crates/wts-app/src/x.rs" "crates/wts-c/src/y.rs"'
+check "disjoint: Cargo.toml moved: rebuild" '! crates_disjoint "$cm" "crates/wts-c/Cargo.toml" "crates/wts-b/src/y.rs"'
+check "disjoint: a path no crate owns: rebuild" '! crates_disjoint "$cm" "crates/wts-c/src/x.rs" "shaders/a.glsl"'
+check "disjoint: docs only on the branch side" 'crates_disjoint "$cm" "docs/a.md" "crates/wts-b/src/y.rs"'
+
+# added_tests: names of the #[test] fns a diff adds
+A="$T/at"; git init -q -b main "$A"; ga() { git -C "$A" -c user.name=t -c user.email=t@t "$@"; }
+mkdir -p "$A/c"; printf '#[test]\nfn old_one() {}\nfn helper() {}\n' > "$A/c/a.rs"; ga add -A; ga commit -q -m base
+printf '#[test]\nfn old_one() {}\nfn helper() {}\n#[test]\n#[ignore]\nfn new_two() {}\nfn not_a_test() {}\n#[test]\nfn new_three() {}\n' > "$A/c/a.rs"; ga commit -q -am add
+check "added_tests: names the added tests only" '[ "$(cd "$A" && added_tests HEAD~1 c | tr "\n" " ")" = "new_three new_two " ]'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1
