@@ -322,3 +322,25 @@ fn s7_8_barstow_job_3_keeps_its_first_frame_route() {
         assert!(!r.frame(&w.gps, &truck(at, 0.0, None)).1, "kept while standing");
     }
 }
+
+/// gps-complete 17.3 Check Y1 (RUN Y1, stock measured): on the Aberdeen SD yard prefab the start is the exit point nearest the
+/// TRUCK snapped to a map node in 200 m, not the company rule's node. The three measured truck spots and start nodes.
+#[test]
+#[ignore]
+fn s17_3_y1_aberdeen_start_follows_the_truck_not_the_company() {
+    let Some(w) = world() else { return eprintln!("skipped: no install") };
+    // (truck x, z, expected start node x, y, z): the spec's census values, 0.1 m.
+    let cases = [(-10916.9, -37116.2, -10938.1, 23.87, -37153.3), (-10920.0, -36988.2, -10920.0, 23.87, -36988.2), (-10801.4, -36944.1, -10920.0, 23.87, -36988.2)];
+    for (tx, tz, nx, ny, nz) in cases {
+        // The prefab is the one whose exit point lies at the truck spot (the first two spots are exits).
+        let near = |p: &[f64; 3], x: f64, z: f64| (p[0] - x).hypot(p[2] - z) < 150.0;
+        let Some((&uid, exits)) = w.gps.exits.iter().find(|(_, v)| v.iter().any(|p| near(p, -10920.0, -36988.2)) && v.iter().any(|p| near(p, -10916.9, -37116.2))) else { return eprintln!("skipped: no Aberdeen prefab") };
+        let y = exits.iter().map(|p| p[1]).fold(f64::NAN, f64::min);
+        let t = TruckIn { pos: [tx, y, tz], under: Some(Under { uid, prefab: true }), ..TruckIn::default() };
+        let req = GpsRequest { start: GpsStart::Located(t), target: GpsTarget::Position([nx, ny, nz]) };
+        let mut scratch = SearchScratch::default();
+        let r = route::gps_search(&w.gps, &w.sites, &req, &mut scratch).expect("a route (the target is the stock start node)");
+        let at = w.gps.node_pos(wts_nav::gps::GpsGraph::node_of(r.entries[0].state));
+        assert!((at[0] - nx).abs() < 0.2 && (at[1] - ny).abs() < 0.2 && (at[2] - nz).abs() < 0.2, "truck ({tx}, {tz}): start node {at:?}, stock ({nx}, {ny}, {nz})");
+    }
+}
