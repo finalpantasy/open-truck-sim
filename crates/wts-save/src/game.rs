@@ -1659,6 +1659,62 @@ impl GameSave {
     /// or no such text.
     /// Removes `screen` from `economy.screen_access_list`, the list of LOCKED screens (economy.md 7,
     /// first-job.md 1.2). Returns whether it was there.
+    /// Sets `value` under `key` in the economy's `registry` unit (firstjob-complete.md LR16: the position `i` with `keys[i] == key`
+    /// selects `data[index[i]]`). A key the registry lacks is appended to all four arrays (data, valid, keys, index) with
+    /// `valid` true and its `index` the new `data` slot. Ok(false) when the save has no registry unit (nothing written).
+    pub fn set_registry(&mut self, key: i32, value: i32) -> Result<bool, Error> {
+        let Ok(reg) = self.first("registry") else { return Ok(false) };
+        let ints = |v: &Value| -> Option<Vec<i64>> {
+            Some(match v {
+                Value::I32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
+                Value::U32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
+                Value::I64Arr(a) => a.clone(),
+                // A text save writes an empty array as `field: 0`, which reads as a scalar.
+                Value::I32(0) | Value::U32(0) | Value::I64(0) => vec![],
+                _ => return None,
+            })
+        };
+        let like = |old: &Value, v: Vec<i64>| match old {
+            Value::U32Arr(_) => Value::U32Arr(v.iter().map(|&x| x as u32).collect()),
+            Value::I64Arr(_) => Value::I64Arr(v),
+            _ => Value::I32Arr(v.iter().map(|&x| x as i32).collect()),
+        };
+        let mut data = ints(self.get(reg, "data")?).ok_or(Error::Type("registry".into(), "data"))?;
+        let mut keys = ints(self.get(reg, "keys")?).ok_or(Error::Type("registry".into(), "keys"))?;
+        let mut index = ints(self.get(reg, "index")?).ok_or(Error::Type("registry".into(), "index"))?;
+        let mut valid = match self.get(reg, "valid")? {
+            Value::BoolArr(a) => a.clone(),
+            Value::I32(0) | Value::U32(0) => vec![],
+            _ => return Err(Error::Type("registry".into(), "valid")),
+        };
+        match keys.iter().position(|&k| k == i64::from(key)) {
+            Some(i) => {
+                let slot = usize::try_from(index.get(i).copied().unwrap_or(-1)).ok().filter(|&s| s < data.len()).ok_or(Error::Type("registry".into(), "index"))?;
+                data[slot] = i64::from(value);
+            }
+            None => {
+                index.push(data.len() as i64);
+                data.push(i64::from(value));
+                valid.push(1);
+                keys.push(i64::from(key));
+            }
+        }
+        let (od, ok, oi) = (self.get(reg, "data")?.clone(), self.get(reg, "keys")?.clone(), self.get(reg, "index")?.clone());
+        self.set(reg, "data", like(&od, data))?;
+        self.set(reg, "valid", Value::BoolArr(valid))?;
+        self.set(reg, "keys", like(&ok, keys))?;
+        self.set(reg, "index", like(&oi, index))?;
+        Ok(true)
+    }
+
+    /// The route kind the save handler writes at every save (LR17, LR18): registry key 2 = 1 while the player holds a job (the
+    /// job route), 0 with none. Ok(false) without a registry or a player unit.
+    pub fn set_route_kind(&mut self) -> Result<bool, Error> {
+        let Ok(player) = self.first("player") else { return Ok(false) };
+        let job = self.has(player, "current_job") && self.id(player, "current_job")?.is_some();
+        self.set_registry(2, i32::from(job))
+    }
+
     pub fn unlock_screen(&mut self, screen: &str) -> Result<bool, Error> {
         let econ = self.first("economy")?;
         if !self.has(econ, "screen_access_list") {
