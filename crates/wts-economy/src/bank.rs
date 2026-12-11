@@ -1,4 +1,4 @@
-//! Rules: economy-complete.md D01, D02, D03, D04, D07, D08, D15, D 3.2, D 3.3, D 3.4, D 3.5.
+//! Rules: economy-complete.md D01, D02, D03, D04, D07, D08, D15, D 3.2, D 3.3, D 3.4, D 3.5, D 4, D 5, D12, D13.
 //! Bank: balance, history, loans (spec `economy.md` section 5) and the money events of the rules lane.
 
 use crate::defs::{EconomyDefs, LoanOffer};
@@ -18,6 +18,8 @@ pub enum Reason {
     LoanTaken,
     /// One line for all loans of the day (`@@bank_msg_payment@@`).
     LoanPayment,
+    /// The fine for abandoning a job (economy-complete.md B84).
+    AbandonedJob,
     Rules(MoneyReason),
 }
 
@@ -342,5 +344,32 @@ mod tests {
         assert_eq!(elapsed_days(800, 800 + 1360), 0);
         assert_eq!(elapsed_days(800, 800 + 1360 + 1440), 1);
         assert_eq!(elapsed_days(2000, 1000), 0, "now before the stamp");
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    /// economy-complete.md D 4, D 5: a withdrawal during a payment run can start the overdraft mid-run, and the 400,000
+    /// offer costs 5,788 a day, not 5,768.
+    #[test]
+    fn d4_withdraw_starts_the_overdraft_and_d5_the_big_loan() {
+        let mut b = Bank::new(100);
+        b.book(10, -150, Reason::LoanPayment);
+        assert!(b.overdraft);
+        assert_eq!((b.overdraft_timer_s, b.overdraft_warn_count), (0.0, 0));
+        let big = Loan::new(&LoanOffer { amount: 400_000, interest_rate: 0.23, duration_weeks: 26 }, 0);
+        assert_ne!(big.daily(), 5768);
+    }
+
+    /// economy-complete.md D12, D13: the bank screen's greyed offer (borrow cell) and the repay confirm gate.
+    #[test]
+    fn d12_d13_borrow_cell_and_repay_gate() {
+        let offers = [LoanOffer { amount: 10_000, interest_rate: 0.05, duration_weeks: 4 }];
+        assert_eq!(borrow_shown(&offers, 25_000), 20_000);
+        assert_eq!(borrow_shown(&offers, 9_999), 0);
+        assert!(crate::bankevents::can_repay(0, 5_000, 5_000));
+        assert!(!crate::bankevents::can_repay(0, 5_001, 5_000));
     }
 }
