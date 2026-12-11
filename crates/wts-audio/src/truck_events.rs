@@ -318,7 +318,7 @@ impl TruckSound for EventTruck {
         // `brake` (`[inferred]`): (1 - throttle) times the engine brake level. `thr_change` (`[inferred]`): the rate of
         // change of the throttle per second. This truck's engine and exhaust events have no `thr_change` input (the
         // bank lists rpm, load, brake, turbo and play), so it is set for banks that do.
-        let brake = ((1.0 - s.throttle.clamp(0.0, 1.0)) * s.engine_brake.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let brake = s.brake_param(); // sound-complete SC-2
         let thr_change = if dt > 1e-4 { ((s.throttle - self.last_throttle) / dt).clamp(-1.0, 1.0) } else { 0.0 };
         self.last_throttle = s.throttle;
         self.cab += (cab_now - self.cab) * toward(0.12);
