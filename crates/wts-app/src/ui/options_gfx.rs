@@ -3,8 +3,6 @@
 //! screens call these. Float cvar text is the `%g` form (`fmt_g`), as the spec's acceptance numbers print it.
 //! The four weather flag cvars are `g_rain_reflect_cache`, `_traffic`, `_actor` (singular) and `_hookups` (reader answer: exe strings and stock config.cfg).
 
-#![allow(dead_code)] // some rows (mirrors, lights) have no menu row yet
-
 use std::collections::BTreeMap;
 
 use wts_save::options::{self as nopt, File};
@@ -39,11 +37,13 @@ impl Cvars {
     }
     /// The text of one config file (home, profile or local) as the game would write it now: header, blank line,
     /// `uset` lines for the cvars that file owns, in the cvar table's order.
+    #[allow(dead_code)]
     pub fn file_text(&self, file: File) -> String {
         let entries: Vec<(&str, &str)> = nopt::CVARS.iter().filter(|c| c.3 == file).filter_map(|c| self.map.get(c.0).map(|v| (c.0, v.as_str()))).collect();
         nopt::config_text(&entries)
     }
     /// "Reset to defaults": each listed cvar gets its default text (options-complete 0 rule 5).
+    #[allow(dead_code)]
     pub fn reset(&mut self, names: &[&str]) {
         for n in names {
             if let Some(c) = nopt::find(n) {
@@ -62,17 +62,21 @@ pub fn aa_load(v: i32) -> i32 {
     v.clamp(0, 6)
 }
 /// SSAO list, index = `r_ssao` (12.1).
+#[allow(dead_code)]
 pub const SSAO_LABELS: [&str; 4] = ["Disabled", "Low", "Medium", "High"];
 /// TAA tuning (2.2): out-of-range clamps to 0..2.
+#[allow(dead_code)]
 pub const TAA_TUNING_LABELS: [&str; 3] = ["Adaptive clarity", "Always soft", "Always sharp"];
 pub fn taa_tuning_load(v: i32) -> i32 {
     v.clamp(0, 2)
 }
 /// TAA luma sharpening: integer slider 0..20, value = slider / 10 (12.1).
+#[allow(dead_code)]
 pub fn taa_sharp_text(slider: i32) -> String {
     fmt_g(f64::from(slider.clamp(0, 20)) / 10.0)
 }
 /// A negative stored value loads as 0 (12.1).
+#[allow(dead_code)]
 pub fn taa_sharp_load(v: f64) -> i32 {
     ((v.max(0.0) * 10.0).round() as i32).min(20)
 }
@@ -80,8 +84,10 @@ pub fn taa_sharp_load(v: f64) -> i32 {
 pub const FPS_RANGE: (i32, i32) = (0, 400);
 
 /// options-complete 2.2: scaling list, nine entries; the cvar pair.
+#[allow(dead_code)]
 pub const SCALES: [(f32, f32); 9] = [(0.5, 0.5), (0.75, 0.75), (0.75, 1.0), (1.0, 1.0), (1.0, 1.25), (1.25, 1.25), (1.0, 2.0), (1.5, 2.0), (2.0, 2.0)];
 /// Entry of a pair, `None` = the tenth "custom" state.
+#[allow(dead_code)]
 pub fn scale_index(p: (f32, f32)) -> Option<usize> {
     SCALES.iter().position(|&s| s == p)
 }
@@ -96,14 +102,18 @@ pub fn texture_detail(entry: i32) -> i32 {
     2 - entry
 }
 /// Reflection scaling entry to `g_reflection_scale` = index - 1 (2.2).
+#[allow(dead_code)]
 pub fn reflection_scale(entry: i32) -> i32 {
     entry - 1
 }
 /// Reflection detail entry to `g_reflection`: 0, 1, 3 (2.2).
+#[allow(dead_code)]
 pub const REFLECTION_DETAIL: [i32; 3] = [0, 1, 3];
 /// Mirror resolution entries to `r_mirror_scale_x` = `_y` (2.2).
+#[allow(dead_code)]
 pub const MIRROR_SCALE: [f32; 3] = [0.5, 1.0, 2.0];
 /// Mirror distance entries to `r_mirror_view_distance` (2.2).
+#[allow(dead_code)]
 pub const MIRROR_DISTANCE: [f32; 4] = [80.0, 120.0, 200.0, 400.0];
 /// Light ranges entries (`g_light_distance_factor`, `g_light_span_factor`) (2.2).
 pub const LIGHT_RANGES: [(f32, f32); 4] = [(0.0, 0.0), (0.25, 0.25), (0.5, 0.5), (1.0, 1.0)];
@@ -339,6 +349,7 @@ impl Staged {
 
 /// When a graphics cvar takes effect (new-game-options-complete 5, NGO-A1, NGO-A3, NGO-A4, NGO-A5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum When {
     /// Written by the Apply button.
     Apply,
@@ -349,6 +360,7 @@ pub enum When {
 }
 
 /// The group of `cvar`: Apply group first (`r_aa` .. `r_taa_luma_sharpen`), then the confirm group, else at once.
+#[allow(dead_code)]
 pub fn takes_effect(cvar: &str) -> When {
     let s = preset_staged(1);
     let (mut a, mut c) = (Cvars::default(), Cvars::default());
@@ -363,6 +375,7 @@ pub fn takes_effect(cvar: &str) -> When {
     }
 }
 
+#[allow(dead_code)]
 fn preset_staged(k: usize) -> Staged {
     let mut s = Staged { looks: preset(0, 1920), display: Display { width: 1920, height: 1080, refresh: 60, fullscreen: true, vsync: Some(1), fps: 300, fps_inactive: 30 }, quality: -1 };
     s.choose_preset(k);
@@ -370,34 +383,41 @@ fn preset_staged(k: usize) -> Staged {
 }
 
 /// options-complete 2.4: the Simple/Advanced switch writes `g_gfx_advanced` at once.
+#[allow(dead_code)]
 pub fn set_advanced(cv: &mut Cvars, advanced: bool) {
     cv.set("g_gfx_advanced", u8::from(advanced).to_string());
 }
 
 /// options-complete 12.4: the keep-settings prompt (section 0 rule 3): a float counted down by frame time, shown as whole seconds.
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct KeepPrompt {
     left: f32,
 }
 impl KeepPrompt {
     /// Start value 20 seconds, set when the prompt opens.
+    #[allow(dead_code)]
     pub fn open() -> KeepPrompt {
         KeepPrompt { left: 20.0 }
     }
+    #[allow(dead_code)]
     pub fn tick(&mut self, dt: f32) {
         if self.left < 1.0e8 {
             self.left -= dt;
         }
     }
     /// "Reverting in N sec.": the remaining time rounded up (measured 16 at 4.5 s, 6 at 14.4 s, 3 at 17.5 s).
+    #[allow(dead_code)]
     pub fn seconds(&self) -> i32 {
         self.left.max(0.0).ceil() as i32
     }
     /// True when the time ran out unanswered: the old mode is restored.
+    #[allow(dead_code)]
     pub fn expired(&self) -> bool {
         self.left <= 0.0
     }
     /// Answering replaces the timer by a large sentinel.
+    #[allow(dead_code)]
     pub fn answer(&mut self) {
         self.left = 1.0e9;
     }
@@ -410,6 +430,7 @@ impl KeepPrompt {
 /// options-complete 15.2 (PR-5, closed 12-10, [code]): the 38 cvars the safe-mode routine writes, in this order, at every safe-mode
 /// start. Integers print as `%d`, floats as float text (`%g`, the form `config.cfg` holds: `80`, `0.75`). Nothing else is written
 /// after `r_scale_y`. What starts the routine (`-safe` or the crash guard) was not read; the caller decides.
+#[allow(dead_code)]
 pub const SAFE_MODE_WRITES: [(&str, &str); 38] = [
     ("r_deferred", "1"),
     ("r_deferred_mirrors", "0"),
@@ -452,6 +473,7 @@ pub const SAFE_MODE_WRITES: [(&str, &str); 38] = [
 ];
 
 /// options-complete 15.2 safe-mode branch: write the fixed reduced set (the hardware step is skipped; `r_setup_done` is not touched).
+#[allow(dead_code)]
 pub fn apply_safe_mode(cv: &mut Cvars) {
     for (n, v) in SAFE_MODE_WRITES {
         cv.set(n, v);
@@ -460,6 +482,7 @@ pub fn apply_safe_mode(cv: &mut Cvars) {
 
 /// One `default_setup_config` unit (13.4). Fields hold the unit's values; `None` is "unset" / nil in the table.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct HwConfig {
     pub deferred: bool,
     pub deferred_mirrors: bool,
@@ -491,6 +514,7 @@ pub struct HwConfig {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 const fn cfg(
     deferred_mirrors: bool,
     mirror_view_distance: f32,
@@ -539,12 +563,15 @@ const fn cfg(
     }
 }
 
+#[allow(dead_code)]
 const OFF4: Option<[bool; 4]> = Some([false; 4]);
+#[allow(dead_code)]
 const ON4: Option<[bool; 4]> = Some([true; 4]);
 
 /// options-complete 13.4 config table [data], by unit name. `ati.hd.4850`, `nv.gtx.285` and `nv.gtx.250` equal `nv.gtx.460`.
 /// Argument order: mirrors, mirror distance, mlaa, ssao, shadows, aniso, texture, veg/grass, reflection, pedestrian, dof, sunshafts,
 /// headlights, flare, rain type, rain flags, optimal.
+#[allow(dead_code)]
 pub fn hw_config(name: &str) -> Option<HwConfig> {
     Some(match name {
         "default" => cfg(true, 80.0, false, 1, 2, 0.2, 1, 1, 1, true, true, true, true, true, 1, None, None),
@@ -565,6 +592,7 @@ impl HwConfig {
     /// options-complete 15.1 [code]: keep the worse value of the two, field by field. On/off keys AND, numbers minimum,
     /// `texture_quality` maximum (inverted scale), `reflection` bitwise AND, nil `optimal` loses (stored as the largest unsigned).
     /// An unset rain-flag set against a set one keeps the set one: the spec does not say and no stock tie pairs them (RQ-1211-OB1).
+    #[allow(dead_code)]
     pub fn merge(&self, o: &HwConfig) -> HwConfig {
         let opt = |a: Option<(i32, i32)>| a.map_or((u32::MAX, u32::MAX), |(x, y)| (x as u32, y as u32));
         let (ax, ay) = opt(self.optimal);
@@ -604,6 +632,7 @@ impl HwConfig {
 
 /// One `default_setup_entry` (13.3). Ids and memory bounds are `None` when the entry does not set them.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct HwEntry {
     pub weight: u32,
     pub vendor_id: Option<u32>,
@@ -615,6 +644,7 @@ pub struct HwEntry {
 
 /// The four generic memory entries (13.3 text): `Default`, `<200MB`, `<300MB`, `>300MB`. The 1,651 card entries come from the player's
 /// install (`def/default_gfx_setup.sii` and its two included files); no parser here.
+#[allow(dead_code)]
 pub fn generic_entries() -> [HwEntry; 4] {
     let e = |weight, memory_min, memory_max, name: &str| HwEntry { weight, vendor_id: None, device_id: None, memory_min, memory_max, config: hw_config(name).unwrap() };
     [e(0, None, None, "default"), e(1000, None, Some(200), "minimum"), e(10, Some(201), Some(300), "deferred.lower"), e(10, Some(301), None, "deferred.medium")]
@@ -622,6 +652,7 @@ pub fn generic_entries() -> [HwEntry; 4] {
 
 /// What the video device reports (13.2): adapter ids and dedicated memory in MB, `None` = unknown (-1).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[allow(dead_code)]
 pub struct Adapter {
     pub vendor_id: Option<u32>,
     pub device_id: Option<u32>,
@@ -629,6 +660,7 @@ pub struct Adapter {
 }
 
 /// options-complete 13.2 [code]: does an entry match the adapter.
+#[allow(dead_code)]
 pub fn entry_matches(e: &HwEntry, a: &Adapter) -> bool {
     if a.memory_mb.is_none() && (e.memory_min.is_some() || e.memory_max.is_some()) {
         return false;
@@ -651,6 +683,7 @@ pub fn entry_matches(e: &HwEntry, a: &Adapter) -> bool {
 
 /// options-complete 13.2 + 15.1 [code]: matches in file order; the pick starts as the first match's config; a strictly higher weight
 /// replaces it (earlier merges dropped), an equal weight merges, a lower one is skipped.
+#[allow(dead_code)]
 pub fn select_config(entries: &[HwEntry], a: &Adapter) -> Option<HwConfig> {
     let mut pick: Option<(u32, HwConfig)> = None;
     for e in entries.iter().filter(|e| entry_matches(e, a)) {
@@ -665,6 +698,7 @@ pub fn select_config(entries: &[HwEntry], a: &Adapter) -> Option<HwConfig> {
 }
 
 /// options-complete 13.4 scale rule [code]: `r_scale` for one axis. 1.0 when optimal is nil, the screen size is 0 or `deferred` is off.
+#[allow(dead_code)]
 pub fn hw_scale(optimal: Option<i32>, screen: i32, deferred: bool, can_supersample: bool) -> f32 {
     match optimal {
         Some(o) if screen > 0 && deferred => {
@@ -678,6 +712,7 @@ pub fn hw_scale(optimal: Option<i32>, screen: i32, deferred: bool, can_supersamp
 impl HwConfig {
     /// options-complete 13.4 [code]: the cvars written, in order. `r_normal_maps` is not written: 13.4 lists no config key for it
     /// (reader question RQ-1211-OB1), so it keeps the saved or default value.
+    #[allow(dead_code)]
     pub fn write(&self, cv: &mut Cvars, width: i32, height: i32) {
         let b = |v: bool| u8::from(v).to_string();
         let sh = if (0..6).contains(&self.shadows_quality) { self.shadows_quality as usize } else { 0 };
@@ -722,6 +757,7 @@ impl HwConfig {
 /// options-complete 15.2 [code]: the start-up step. In safe mode the reduced set is written and `r_setup_done` is left alone; otherwise
 /// the hardware default runs only while `r_setup_done` reads 0 (its built-in default), then writes `r_setup_done` 1. `width` and `height`
 /// are the size the video device reports at that moment. Returns true when anything was written.
+#[allow(dead_code)]
 pub fn hardware_default(cv: &mut Cvars, safe_mode: bool, entries: &[HwEntry], adapter: &Adapter, width: i32, height: i32) -> bool {
     if safe_mode {
         apply_safe_mode(cv);
