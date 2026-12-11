@@ -984,8 +984,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         print!("{}", crate::weather::Weather::HELP); // weather hook
         print!("{}", wipers::Wipers::HELP); // wipers hook
         print!("{}", teaser::HELP); // teaser hook
+        println!("  --options FILE      saved options hook: --view, --size, --vsync, --mute, gearbox, hints from the settings file (flags given here win)");
         return Ok(());
     }
+    crate::ui::options_apply::apply_file(&mut args); // options hook (ui/options_apply.rs): `--options FILE` hands the saved options over
     os::raise_frame_thread();
     // What ran before this function: the operating system loading the program.
     let launch_s = os::seconds_since_process_start();

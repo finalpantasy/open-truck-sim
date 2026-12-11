@@ -14,7 +14,7 @@ pub const FADE_MS: u32 = 1_200_000;
 pub const DEFAULT_BAD_WEATHER_SETTING: f32 = 0.07;
 
 /// Which clock the weather timers (W2) and the climate timer (C1) count in: real seconds or
-/// game seconds, paused or not. OPEN: RUN SW-1. Until it returns this is real seconds scaled by 1.
+/// game seconds. SW-1 settled 12-10: real frame seconds (W2). The paused case is open (SW-1b).
 /// Every caller multiplies frame time by this one constant, so the answer changes one line.
 pub const TIMER_SECONDS_PER_REAL_SECOND: f32 = 1.0; // stub SW-1
 
@@ -52,6 +52,7 @@ pub fn next_state(g: f32, current: Weather) -> Weather {
 /// here), `g` the setting, `raw` one raw 32-bit random draw (ignored when g is 0 or 1).
 pub fn period_seconds(state: Weather, f: f32, g: f32, raw: u32) -> f32 {
     let f = f.clamp(0.0, 1.0);
+    let g = g.clamp(0.0, 1.0); // W3: g is clamped to [0, 1] first (correction 12-10)
     if g == 0.0 || g == 1.0 {
         return match state {
             Weather::Nice => (1.0 - g) * YEAR_SECONDS,
@@ -68,6 +69,36 @@ pub fn period_seconds(state: Weather, f: f32, g: f32, raw: u32) -> f32 {
     }
 }
 
+/// W3, no climate loaded: the factor `f` is the setting `g` clamped to [0, 1].
+pub fn period_seconds_no_climate(state: Weather, g: f32, raw: u32) -> f32 {
+    period_seconds(state, g.clamp(0.0, 1.0), g, raw)
+}
+
+/// W1 + W4 + W6 start: what one expiry of the weather timer decides (oracle `clim-choose`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub target: Weather,
+    /// Thunderstorm flag after the choice: redrawn only for a bad target, else the old flag stays (W4).
+    pub thunder: bool,
+    /// Transition start stamp, game ms of the day (W4, W6).
+    pub start_ms: u32,
+}
+
+/// Steady-state expiry: choose the target (W1), redraw the thunderstorm flag when it is bad (W4)
+/// and stamp the transition start (W6). `raw` is one raw 32-bit draw.
+pub fn choose_transition(g: f32, current: Weather, thunder_before: bool, raw: u32, minute_counter: u32, fraction: f32) -> Choice {
+    let target = next_state(g, current);
+    let thunder = if target == Weather::Bad { thunderstorm(raw) } else { thunder_before };
+    Choice { target, thunder, start_ms: transition_stamp_ms(minute_counter, fraction) }
+}
+
+/// C1 decision (`climate-env.md` C1.5, first branch): a lookup result that differs from the active
+/// climate name starts the faded switch (W6); the same name changes nothing. `None` (no sector,
+/// C1.3) keeps the climate.
+pub fn climate_switch_needed(active: &str, looked_up: Option<&str>) -> bool {
+    matches!(looked_up, Some(n) if n != active)
+}
+
 /// W4: thunderstorm draw, made each time the target state is bad.
 pub fn thunderstorm(raw: u32) -> bool {
     r23(raw) as f32 * (1.0 / 8_388_608.0) < THUNDERSTORM_PROBABILITY
@@ -76,7 +107,9 @@ pub fn thunderstorm(raw: u32) -> bool {
 /// W6: cross-fade progress from game milliseconds of the day; wraps midnight. 1.0 or more
 /// means commit.
 pub fn fade_progress(start_ms: u32, now_ms: u32) -> f32 {
-    ((now_ms + 86_400_000 - start_ms) % 86_400_000) as f32 / FADE_MS as f32
+    const DAY_MS: u32 = 86_400_000;
+    let d = (now_ms % DAY_MS) as i64 - (start_ms % DAY_MS) as i64;
+    (if d < 0 { d + DAY_MS as i64 } else { d }) as f32 / FADE_MS as f32
 }
 
 /// Weather timer (W1, W2, W3). Steady state only; the fade (W6) belongs to the caller.
