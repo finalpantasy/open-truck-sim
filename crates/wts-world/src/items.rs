@@ -1119,6 +1119,7 @@ pub mod item_rules_more {
         use super::*;
 
         // world-items-complete.md V1
+        // world-items-complete.md 1
         #[test]
         fn v1_guard() {
             assert!(guard_passes(0, &[], 0));
@@ -1197,6 +1198,7 @@ pub mod item_rules_more {
         }
 
         // world-items-complete.md C5, C6
+        // world-items-complete.md 2
         #[test]
         fn c5_c6_people() {
             assert_eq!(mover_kind(1, 0.0), Some(MoverKind::Standing));
@@ -1227,6 +1229,7 @@ pub mod item_rules_more {
         }
 
         // world-items-complete.md T13
+        // world-items-complete.md 3
         #[test]
         fn t13_count_sharing() {
             assert!(train_may_spawn(1, 0));
@@ -1505,3 +1508,175 @@ mod tests {
         assert_eq!((a.1, b.1), (0, 2));
     }
 }
+
+/// Acceptance rows of `world-items-complete.md` that the content and train rule modules must reproduce. The values come
+/// from the spec's section 0 and the rule text, not from the code under test.
+#[cfg(test)]
+mod world_items_parity {
+    use crate::content::slot_rules::{fill_chance, light_at, pick_line, probability_passes, time_passes, Light, Stream};
+    use crate::rail::train_rules::{
+        attempt_interval, car_pitch, chain_order, count_limit, crossing_shortfall, first_car_offset, group_count, pattern_matches, rule_at, Step,
+        AI_LIMIT, KEEP_ZONES, RANGED_RADIUS, RETRY_SECONDS, SPAWN_AHEAD, SPAWN_BEHIND, SPAWN_UNSEEN, STOP_SECONDS,
+    };
+
+    // world-items-complete.md 0
+    // world-items-complete.md 4
+    // world-items-complete.md 5
+    #[test]
+    fn section_0_acceptance_rows() {
+        // Metro rule at 18:00: frequency 0.7, live limit trunc(1 x 1.86) = 1 (T2, T3).
+        let (f, l) = rule_at(&[(0.0, 0.1, 1.0), (7.0, 0.8, 2.0), (17.0, 0.8, 2.0)], 18 * 60);
+        assert!((f - 0.7).abs() < 1e-4 && (l - 1.857).abs() < 1e-3, "{f} {l}");
+        assert_eq!(count_limit(2, 1.0, 1.0, l), 1);
+        // One rule, M = D' = K = 1: (0.5 + 1.5) / 2 / 0.015 = 66.7 s (T4).
+        assert!((attempt_interval(0.5, 0.015, 1.0, 1.0, 1.0) - 66.7).abs() < 0.05);
+        // Signal offset 26, durations (20, 4, 44, 0): red with 41.9 s left 0.1 s after creation (C9).
+        let (light, left) = light_at(26.0, 0.1, 20.0, 4.0, 68.0);
+        assert!(light == Light::Red && (left - 41.9).abs() < 1e-9);
+        // Two passing lines p1 = 0.9, p2 = 0.1: fill chance 0.91 (C2).
+        assert!((fill_chance(&[0.9, 0.1]) - 0.91).abs() < 1e-12);
+        // Cargo chain 5: 7 to 16 cars (T6).
+        assert_eq!((group_count(7, 16, 0), group_count(7, 16, u32::MAX)), (7, 16));
+    }
+
+    // world-items-complete.md C2
+    #[test]
+    fn c2_slot_stream_and_line_pick() {
+        // s0 = seed, s1 = seed + (seed >> 3), s2 = seed + (seed >> 5), s3 = seed x 0x81; seed 0 becomes 0x2e35d5ff.
+        assert_eq!(Stream::seeded(64).words(), [64, 72, 66, 64 * 0x81]);
+        assert_eq!(Stream::seeded(0).words()[0], 0x2e35_d5ff);
+        // xorshift128 with shifts 11, 19, 8: the first draw from seed 1 (s = [1, 1, 1, 0x81]).
+        let mut s = Stream::seeded(1);
+        let t: u32 = 1 ^ (1 << 11);
+        assert_eq!(s.next_u32(), 0x81 ^ (0x81 >> 19) ^ t ^ (t >> 8));
+        // Pick among passing lines: (count x draw) >> 32; none = empty.
+        assert_eq!((pick_line(0, 9), pick_line(5, 0), pick_line(5, u32::MAX)), (None, Some(0), Some(4)));
+    }
+
+    // world-items-complete.md C3
+    #[test]
+    fn c3_probability_and_time_units() {
+        let mut s = Stream::seeded(3);
+        let mut r = Stream::seeded(3);
+        // The stream advances in every case, so a p <= 0 call consumes one draw like any other.
+        assert!(!probability_passes(&mut s, 0.0));
+        r.next_u32();
+        assert_eq!(s.words(), r.words());
+        let v = r.next_u32();
+        let roll = (v & 0x00ff_ffff) as f32 * 100.0 / 16_777_216.0;
+        assert_eq!(probability_passes(&mut s, 50.0), roll < 50.0);
+        assert!(probability_passes(&mut s, 100.0));
+        // Time unit: inclusive pairs on minute mod 1440; an empty list fails.
+        assert!(time_passes(300, &[(300, 300)]) && time_passes(1440 + 5, &[(0, 10)]) && !time_passes(11, &[(0, 10)]) && !time_passes(0, &[]));
+    }
+
+    // world-items-complete.md C9
+    #[test]
+    fn c9_signal_clock_phases() {
+        // Cycle 68 s: green [0, 20), yellow [20, 24), red [24, 68); the phase wraps at the cycle.
+        assert_eq!(light_at(0.0, 19.9, 20.0, 4.0, 68.0).0, Light::Green);
+        assert_eq!(light_at(0.0, 24.0, 20.0, 4.0, 68.0).0, Light::Red);
+        let (l, left) = light_at(60.0, 10.0, 20.0, 4.0, 68.0);
+        assert!(l == Light::Green && (left - 18.0).abs() < 1e-9, "{l:?} {left}");
+    }
+
+    // world-items-complete.md T2
+    #[test]
+    fn t2_rule_table_interpolates_around_the_day() {
+        let tri = [(0.0, 0.1, 1.0), (12.0, 0.5, 3.0)];
+        let (f, l) = rule_at(&tri, 6 * 60);
+        assert!((f - 0.3).abs() < 1e-5 && (l - 2.0).abs() < 1e-5);
+        // After the last triple the line runs on to the first one plus 24 h.
+        let (f, _) = rule_at(&tri, 18 * 60);
+        assert!((f - 0.3).abs() < 1e-5);
+        assert_eq!(rule_at(&[(0.0, 0.015, 1.0)], 700), (0.015, 1.0));
+    }
+
+    // world-items-complete.md T3
+    #[test]
+    fn t3_live_count_limit() {
+        assert_eq!(count_limit(5, 1.0, 1.0, 1.86), 1);
+        assert_eq!(count_limit(5, 3.0, 2.0, 1.5), 3, "density capped at 2, then trunc(2 x 1.5)");
+        assert_eq!(count_limit(2, 9.0, 9.0, 4.0), 2, "never above the group cap G'");
+        assert_eq!(count_limit(5, 0.2, 9.0, 1.5), 1, "density below 1 counts as 1");
+    }
+
+    // world-items-complete.md T4
+    #[test]
+    fn t4_attempt_timer() {
+        // lerp(0.5, 1.5, u) / (f x M x D' x K).
+        assert!((attempt_interval(0.0, 0.5, 2.0, 1.0, 1.0) - 0.5).abs() < 1e-6);
+        assert!((attempt_interval(1.0, 0.5, 2.0, 1.0, 1.0) - 1.5).abs() < 1e-6);
+        assert_eq!(attempt_interval(0.3, 0.0, 1.0, 1.0, 1.0), 0.0);
+        assert_eq!(RETRY_SECONDS, 1.0);
+    }
+
+    // world-items-complete.md T5
+    #[test]
+    fn t5_chain_is_tried_from_a_random_start_with_wrap() {
+        assert_eq!(chain_order(4, 1 << 31), [2, 3, 0, 1]);
+        assert_eq!(chain_order(1, 12345), [0]);
+        assert!(chain_order(0, 7).is_empty());
+    }
+
+    // world-items-complete.md T6
+    #[test]
+    fn t6_group_counts() {
+        assert_eq!(group_count(2, 3, 1 << 31), 3, "2 + floor(0.5 x 2)");
+        assert_eq!(group_count(2, 3, (1 << 31) - 1), 2);
+        assert_eq!(group_count(6, 6, 99), 6);
+    }
+
+    // world-items-complete.md T7
+    #[test]
+    fn t7_pattern_and_ranged_radius() {
+        assert!(pattern_matches("a*c", "abbbc") && pattern_matches("a?c", "abc") && !pattern_matches("a?c", "ac"));
+        assert!(pattern_matches("*", "") && !pattern_matches("a", "A"));
+        assert_eq!(RANGED_RADIUS, 250.0);
+    }
+
+    // world-items-complete.md T8
+    #[test]
+    fn t8_crossing_shortfall_ignores_the_start_lane() {
+        let walk = [Step { length: 50.0, crossing: true }];
+        assert_eq!(crossing_shortfall(100.0, &walk, 300.0), Some(200.0));
+        assert_eq!(crossing_shortfall(100.0, &[], 300.0), None);
+        let far = [Step { length: 50.0, crossing: false }, Step { length: 50.0, crossing: true }];
+        assert_eq!(crossing_shortfall(400.0, &far, 300.0), None, "past c before the crossing lane");
+    }
+
+    // world-items-complete.md T9
+    #[test]
+    fn t9_spawn_and_keep_distances() {
+        assert_eq!((SPAWN_AHEAD, SPAWN_BEHIND, SPAWN_UNSEEN), (600.0, 200.0, 80.0));
+        assert_eq!(KEEP_ZONES, (800.0, 250.0, 150.0));
+        assert_eq!(AI_LIMIT, 50);
+        assert!(KEEP_ZONES.0 > SPAWN_AHEAD && KEEP_ZONES.1 > SPAWN_BEHIND && KEEP_ZONES.2 > SPAWN_UNSEEN, "despawn lies outside the spawn ring");
+    }
+
+    // world-items-complete.md T10
+    #[test]
+    fn t10_consist_layout() {
+        // Pitch = |hook_f z| + s_hook z; first car = locomotive center + 9.945 + |hook_f z|.
+        assert!((car_pitch(-8.0, 9.33) - 17.33).abs() < 1e-12);
+        assert!((first_car_offset(2.0) - 11.945).abs() < 1e-12);
+    }
+
+    // world-items-complete.md T11
+    #[test]
+    fn t11_stop_durations() {
+        assert_eq!(STOP_SECONDS.map(|(_, s)| s), [4.0, 10.0, 60.0, 1_000_000.0]);
+        assert_eq!(STOP_SECONDS.map(|(n, _)| n), ["train_stop_v", "train_stop_s", "train_stop_l", "train_stop_f"]);
+    }
+}
+
+// Spec stubs, no code (open rules keep their RUN ids, no numbers guessed):
+// world-items-complete.md V7: the dynamic LOD distance compare is not located, RUN WI-3.
+// world-items-complete.md V14: whether g_lod_factor_pedestrian scales the four mover `lod_distances`, RUN WI-6.
+// world-items-complete.md V15: the parked LOD distance and g_lod_factor_parked consumer, RUN WI-7.
+// world-items-complete.md C4: re-roll of a parked slot after a time change while loaded, RUN WI-7.
+// world-items-complete.md C7: signal durations come from def/world/semaphore_profile*.sii per program (data, read by the road event and signal builders).
+// world-items-complete.md C11: when a road event is rolled, RUN WI-9.
+// world-items-complete.md C12: prop collision is a cross-reference to world-content-2 sections 12 and 22.3-22.4, built in sign_body above.
+// world-items-complete.md T12: effect of a depot consist's `context` flag on motion, RUN WI-8.
+// world-items-complete.md T14: Bakersfield depot trajectory rules need the map read (itemsat), RUN WI-8.

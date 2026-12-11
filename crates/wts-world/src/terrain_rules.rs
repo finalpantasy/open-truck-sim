@@ -343,6 +343,14 @@ pub fn left_strip_start(half_median: f32, left_template: Option<TemplateRange>, 
     base + TC_R2B_ADDITIVE_TERMS
 }
 
+// Spec stubs, no code here (no numbers guessed):
+// terrain-complete.md 5.3: prefab node column-0 normals from the border array, source open, RUN TC-R6.
+// terrain-complete.md 8: UVs are world-space texgen in the shader (ground vertices carry none); whether the QuadMaterial
+// rotation turns the texture is open, RUN TC-R4.
+// terrain-complete.md 9: prefab node ground builds in the item builder, not this file; bent-corner height H open, RUN TC-R6.
+// terrain-complete.md 10: road-template transition pieces build in the item builder, not this file.
+// terrain-complete.md 12: the open list; every entry there is a RUN id (TN-1, TC-R2 .. TC-R10) and stays unbuilt.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +400,8 @@ mod tests {
         assert!((f64::from(a) - b).abs() <= tol * (1.0 + b.abs()), "{what}: got {a}, want {b}");
     }
 
+    // terrain-complete.md 2.2
+    // terrain-complete.md 2
     #[test]
     fn te_p1_profile_expand() {
         let (h, rows) = table(PROFILE);
@@ -442,6 +452,8 @@ mod tests {
         }
     }
 
+    // terrain-complete.md 3
+    // terrain-complete.md 3.1
     #[test]
     fn te_r1_row_generator_no_transition_rows() {
         // Every oracle row outside a transition (the neighbour profiles are not in the proof table), noise value 1.
@@ -472,6 +484,7 @@ mod tests {
         assert_eq!(rows.len(), 5);
     }
 
+    // terrain-complete.md 1
     #[test]
     fn te_r1_row_spec_vectors() {
         let cur = profile_of(1.0, 1.0);
@@ -490,6 +503,7 @@ mod tests {
         assert!(grid_row(&mk(0, 4), &|_, _| 0.0).iter().all(|v| *v == [100.0, 5.0, 200.0]));
     }
 
+    // terrain-complete.md 4
     #[test]
     fn te_r2_jitter_with_real_noise() {
         // Real table noise at the world position (terrain-complete.md 4.1 values), rows outside transitions.
@@ -522,6 +536,8 @@ mod tests {
         v
     }
 
+    // terrain-complete.md 5
+    // terrain-complete.md 5.1
     #[test]
     fn te_n1_interior_normals() {
         let (h, rows) = table(NINT);
@@ -540,6 +556,8 @@ mod tests {
         assert_eq!(rows.len(), 18);
     }
 
+    // terrain-complete.md 5.2
+    // terrain-complete.md 12b
     #[test]
     fn te_n2_edge_row_normals() {
         let (h, rows) = table(NEDGE);
@@ -559,6 +577,7 @@ mod tests {
         assert_eq!(rows.len(), 34);
     }
 
+    // terrain-complete.md 5.4
     #[test]
     fn s5_4_stored_normals_key() {
         let mut n = vec![[0.0, 1.0, 0.0]; 3 * 4];
@@ -599,6 +618,8 @@ mod tests {
         }
     }
 
+    // terrain-complete.md 11
+    // terrain-complete.md 13
     #[test]
     fn tn_1_tables_bit_exact_over_all_cells() {
         // Both 256 x 256 tables, bit for bit (terrain-noise.md 1.2; terrain-complete.md 4.3: pairwise S, real halves).
@@ -617,6 +638,7 @@ mod tests {
         assert_eq!((bad_t, bad_tc), (0, 0), "cells differing from the oracle: T {bad_t}, Tc {bad_tc}");
     }
 
+    // terrain-complete.md 4.2
     #[test]
     fn tn_1_lookup_cells() {
         let (h, rows) = table(LOOKUP);
@@ -627,6 +649,7 @@ mod tests {
         assert!(rows.len() > 10_000);
     }
 
+    // terrain-complete.md 2.1
     #[test]
     fn s6_3_corner_flags_alpha_and_palette() {
         // k0 bit 9, k1 bit 11, k2 bit 8, k3 bit 10; nibbles k0 12-15, k1 20-23, k2 16-19, k3 24-27.
@@ -656,6 +679,7 @@ mod tests {
     }
 
 
+    // terrain-complete.md 3.2
     #[test]
     fn s3_2_left_and_right_strip_start_stock_cases() {
         // Template x ranges and edge extents from the spec text (3.2), edges as one shown piece of the stated extent.
@@ -682,6 +706,7 @@ mod tests {
         assert!((left_strip_start(0.0, None, r12, None, None) - 5.5f32).abs() < 1e-4);
     }
 
+    // terrain-complete.md 12b
     #[test]
     fn tc_c1_brightness_marker_cells() {
         // 12b: 98 rows with the cell the 4.2 rule picks (cx, cz), the value n there, and b = 0.5 + 0.2 n, upper clamp only.
