@@ -101,6 +101,7 @@ fn mx_4_fade_law() {
     assert!((b.fader() - 0.4).abs() < 1e-6);
 }
 
+// sound-complete SC-15
 #[test]
 fn mx_4_fade_times() {
     assert_eq!((FADE_USER, FADE_SCENE, FADE_FOCUS), (0.5, 1.0, 1.5));

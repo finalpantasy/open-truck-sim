@@ -29,6 +29,7 @@
 //! ```
 
 pub mod cab_eq;
+pub mod cab_triggers;
 pub mod decode;
 pub mod engine_feed;
 #[cfg(feature = "device")]
