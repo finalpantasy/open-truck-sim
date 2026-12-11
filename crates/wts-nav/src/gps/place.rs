@@ -194,6 +194,7 @@ mod tests {
         (pl, [-18.378_298, 0.0, 6.842_077_3])
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_game_sine_cosine_of_half_pi() {
         let (s, c) = sincos(1.570_796_4);
@@ -202,6 +203,7 @@ mod tests {
         assert_eq!(sincos(0.0), (0.0, 1.0));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_origin_rotation_facing_plus_z() {
         // h = 180, pitch 0: q = (-8.742278e-8, -0, 0.99999994, -0).
@@ -211,6 +213,7 @@ mod tests {
         assert_eq!((q[1], q[3]), (0.0, 0.0));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_cell_split_and_add() {
         let c = split([-7_766.59, 23.0, -26_413.04]);
@@ -220,6 +223,7 @@ mod tests {
         assert_eq!((a.x, a.y, a.z, a.cx, a.cz), (8.0, 3.0, -8.0, 4, 3));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_example_q_item_and_placement() {
         let (pl, _) = example();
@@ -229,6 +233,7 @@ mod tests {
         assert!((pl.at.x - -86.433_93).abs() < 1e-3 && (pl.at.z - -278.631_68).abs() < 1e-3, "{:?}", pl.at);
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_example_vnode_7_z_and_chord() {
         let (pl, end) = example();
