@@ -280,9 +280,9 @@ pub fn parse_intersections(ppd: &[u8]) -> Vec<IntersectionRecord> {
 
 /// Record flags and the entries' curve classes to the object's mode (22.10 item 1): bit 16 mode 2 (skipped);
 /// else bit 17 mode 4 when every class equals the first entry's, else mode 3; else bit 18 mode 1; else mode 0.
-/// OROW-1 (open, 22.10): mode 5 (exactly 2 entries, shared second-flag bit, curve-end tests, turn-curve side test)
+/// open: OROW-1 (22.10): mode 5 (exactly 2 entries, shared second-flag bit, curve-end tests, turn-curve side test)
 /// needs the curves' second flag words, lengths and direction vectors, which the map does not carry; it stays
-/// mode 3 here until those are read. Not guessed.
+/// mode 3 here until those are read.
 pub fn mode_of(flags: u32, classes: &[u8]) -> u8 {
     if flags & (1 << 16) != 0 {
         2
