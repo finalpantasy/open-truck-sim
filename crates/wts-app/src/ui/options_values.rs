@@ -2,12 +2,11 @@
 //! from `options-complete.md` (ATS 1.62.2.2). Pure functions; the menu rows call them. Float text is `%g`
 //! (`options_gfx::fmt_g`). Controls-tab values are `controls.sii` constants, not cvars (NGO-F4).
 
-#![allow(dead_code)] // the menu rows adopt these in later rounds
-
 use super::options_gfx::fmt_g;
 
 /// Gameplay and Interface change handler, toggles (options-complete 4, OP-06): 1 if checked else 0, except Smart throttle
 /// control `g_throttle_double_tap`, which writes 2.
+#[allow(dead_code)]
 pub fn toggle_text(cvar: &str, checked: bool) -> &'static str {
     match (cvar, checked) {
         ("g_throttle_double_tap", true) => "2",
@@ -19,6 +18,7 @@ pub fn toggle_text(cvar: &str, checked: bool) -> &'static str {
 }
 
 /// Slider scale of a gameplay or interface cvar (options-complete 4): 0.01, 0.005, or 0.03 for road events.
+#[allow(dead_code)]
 pub fn slider_scale(cvar: &str) -> Option<f64> {
     match cvar {
         "g_cam_steering_value" | "g_cam_physics_value" | "g_cam_fov_speed" | "g_driveshaft_torque" | "g_suspension_stiffness" | "g_cabin_suspension_stiffness" | "g_bumps" | "g_bad_weather_factor" => Some(0.01),
@@ -29,15 +29,18 @@ pub fn slider_scale(cvar: &str) -> Option<f64> {
 }
 
 /// Integer slider value to cvar text (options-complete 4, 12.2, OP-06). `None` for a cvar with no plain scale.
+#[allow(dead_code)]
 pub fn slider_text(cvar: &str, s: i32) -> Option<String> {
     slider_scale(cvar).map(|k| fmt_g(f64::from(s) * k))
 }
 
 /// Brake intensity (12.2): slider 50..150, `9 ^ ((s - 50) / 100 - 0.5)`.
+#[allow(dead_code)]
 pub fn brake_intensity(s: i32) -> f64 {
     9f64.powf(f64::from(s.clamp(50, 150) - 50) / 100.0 - 0.5)
 }
 /// Brake intensity load: `50 + floor(100 log9(b) + 50.5)`; at or below 0.33 loads as 50.
+#[allow(dead_code)]
 pub fn brake_slider(b: f64) -> i32 {
     if b <= 0.33 {
         return 50;
@@ -45,10 +48,12 @@ pub fn brake_slider(b: f64) -> i32 {
     (50 + (100.0 * b.ln() / 9f64.ln() + 50.5).floor() as i32).clamp(50, 150)
 }
 /// Job distance (12.2): slider 50..150, `25 ^ (0.5 - (s - 50) / 100)`.
+#[allow(dead_code)]
 pub fn job_distance(s: i32) -> f64 {
     25f64.powf(0.5 - f64::from(s.clamp(50, 150) - 50) / 100.0)
 }
 /// Job distance load: `v = max(0.5 - ln(d) / ln(25), 0)`, `s = floor(100 v + 0.5) + 50`; at or below 0.2 loads as 150.
+#[allow(dead_code)]
 pub fn job_slider(d: f64) -> i32 {
     if d <= 0.2 {
         return 150;
@@ -58,27 +63,36 @@ pub fn job_slider(d: f64) -> i32 {
 }
 
 /// `g_trans` list (options-complete 4): (label, value) in list order.
+#[allow(dead_code)]
 pub const TRANSMISSION: [(&str, i32); 4] = [("Simple automatic", 0), ("Real automatic", 3), ("Sequential", 1), ("H-Shifter", 2)];
 /// `g_emergency_brake` labels by value; any other value shows no selection (4).
+#[allow(dead_code)]
 pub fn emergency_brake_label(v: i32) -> Option<&'static str> {
     ["Disabled", "Only vehicles", "Full detection"].get(usize::try_from(v).ok()?).copied()
 }
 /// `g_trailer_cables_mode` entries 0..4 (4, data order).
+#[allow(dead_code)]
 pub const TRAILER_CABLES: [&str; 5] = ["None", "First player trailer", "Player trailers", "Player trailers & first traffic trailers", "Player & all traffic trailers"];
 /// Auto camera centering delay: seconds for entries 0..5 (4); entry 0 is "Disabled" (12.3).
+#[allow(dead_code)]
 pub const CAM_CENTER_DELAY: [f32; 6] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
 /// Camera movement speed entries (4, 12.3): (label, `g_cam_auto_move_speed`, `g_cam_auto_move_interior_mult`).
+#[allow(dead_code)]
 pub const CAM_MOVE: [(&str, f32, f32); 4] = [("Instant", 0.0, 1.0), ("Fast", 1.9, 1.5), ("Medium", 1.0, 1.6), ("Slow", 0.6, 2.0)];
 /// The loader picks the entry by speed alone (within 0.01, last match wins), so a fresh 0.0 / 1.6 shows Instant (12.3).
+#[allow(dead_code)]
 pub fn cam_move_entry(speed: f32) -> Option<usize> {
     CAM_MOVE.iter().rposition(|e| (speed - e.1).abs() < 0.01)
 }
 /// Parking difficulty list (12.3): the cvar is the index.
+#[allow(dead_code)]
 pub const PARKING: [&str; 4] = ["Always select", "Safe parking", "Skilled parking", "Random parking"];
 
 /// Weight unit list entries write these texts (options-complete 5, 12.3).
+#[allow(dead_code)]
 pub const WEIGHT_TEXT: [&str; 4] = ["kg", "lb", "lb_short", "lb_only"];
 /// Reading back: `lb` 1, `lb_short` 2, `lb_only` 3, anything else 0 (12.3).
+#[allow(dead_code)]
 pub fn weight_entry(text: &str) -> usize {
     match text {
         "lb" => 1,
@@ -94,18 +108,22 @@ pub fn unit_text(index: usize) -> String {
 
 /// Shifter Toggles use Switch Mode (options-complete 15.4, row 2110) is a binding style, not a cvar: checked = 2 (switch, the input drives the
 /// on/off pair), unchecked = 1 (toggle, the input drives `...tgl`). It never touches `g_hshifter_synchronized`.
+#[allow(dead_code)]
 pub fn shifter_style(checked: bool) -> u8 {
     if checked { 2 } else { 1 }
 }
 /// The `controls.sii` mixes of Shifter Toggle 1 (row 2070) and 2 (row 2080): (on, off, tgl).
+#[allow(dead_code)]
 pub const SHIFTER_MIXES: [[&str; 3]; 2] = [["gearsel1on", "gearsel1off", "gearsel1tgl"], ["gearsel2on", "gearsel2off", "gearsel2tgl"]];
 /// Row change (15.4): each toggle that has a binding of the switchable kind (`Some(style)`) with the old style takes the new one; others are left.
 /// A keyboard-only profile (both `None`) is left unchanged.
+#[allow(dead_code)]
 pub fn shifter_rewrite(styles: [Option<u8>; 2], checked: bool) -> [Option<u8>; 2] {
     let (new, old) = (shifter_style(checked), shifter_style(!checked));
     styles.map(|s| s.map(|v| if v == old { new } else { v }))
 }
 /// Box state on load comes from Shifter Toggle 1's binding only (15.4); no switchable binding gives `None`.
+#[allow(dead_code)]
 pub fn shifter_box_load(toggle1: Option<u8>) -> Option<bool> {
     toggle1.map(|v| v == 2)
 }
@@ -119,6 +137,7 @@ pub fn volume_load(text: &str) -> i32 {
     (text.parse::<f32>().unwrap_or(0.0) * 100.0) as i32
 }
 /// Audio toggles of 11.1 (OP-09): (cvar, text) for control id `id` set to `on`. 309 is inverted: checked writes 0.
+#[allow(dead_code)]
 pub fn audio_toggle(id: i32, on: bool) -> Option<(&'static str, String)> {
     let b = |x: bool| u8::from(x).to_string();
     let name = match id {
@@ -139,15 +158,18 @@ pub fn audio_toggle(id: i32, on: bool) -> Option<(&'static str, String)> {
     Some((name, b(on)))
 }
 /// CB beep type (11.1): entry 0 writes `roger01`, other entries their name.
+#[allow(dead_code)]
 pub fn cb_beep_text(entry: usize, name: &str) -> String {
     if entry == 0 { "roger01".into() } else { name.to_string() }
 }
 /// Audio driver (11.1): the first list entry "- system default driver -" writes the empty text.
+#[allow(dead_code)]
 pub fn audio_driver_text(entry: usize, text: &str) -> String {
     if entry == 0 { String::new() } else { text.to_string() }
 }
 
 /// Online tab (options-complete 11.2, OP-11): ids 1000, 1001, 1002 write 0/1; 1103 resets the three to -1, -1, 1.
+#[allow(dead_code)]
 pub fn online_toggle(id: i32, on: bool) -> Option<(&'static str, &'static str)> {
     let t = if on { "1" } else { "0" };
     match id {
@@ -157,6 +179,7 @@ pub fn online_toggle(id: i32, on: bool) -> Option<(&'static str, &'static str)> 
         _ => None,
     }
 }
+#[allow(dead_code)]
 pub const ONLINE_RESET: [(&str, &str); 3] = [("g_news", "-1"), ("g_online_loading_screens", "-1"), ("g_online_billboards", "1")];
 
 /// Controller axis modes (options-complete 11.3, OP-10): the pair (`c_jz<axis>` centered, `c_ji<axis>` inverted).
@@ -168,6 +191,7 @@ pub enum AxisMode {
     InvertedCentered,
 }
 impl AxisMode {
+    #[allow(dead_code)]
     pub fn flags(self) -> (u8, u8) {
         match self {
             AxisMode::Normal => (0, 0),
@@ -176,6 +200,7 @@ impl AxisMode {
             AxisMode::InvertedCentered => (1, 1),
         }
     }
+    #[allow(dead_code)]
     pub fn from_flags(centered: u8, inverted: u8) -> AxisMode {
         match (centered != 0, inverted != 0) {
             (false, false) => AxisMode::Normal,
@@ -185,6 +210,7 @@ impl AxisMode {
         }
     }
     /// Raw axis a in -1..1 mapped by the mode: centered uses the raw axis, else the full range `a x -0.5 + 0.5`; inverted negates.
+    #[allow(dead_code)]
     pub fn map(self, a: f32) -> f32 {
         let (c, i) = self.flags();
         let v = if c == 1 { a } else { a * -0.5 + 0.5 };
@@ -196,6 +222,7 @@ pub const STOCK_THROTTLE: AxisMode = AxisMode::InvertedCentered;
 pub const STOCK_BRAKE: AxisMode = AxisMode::Centered;
 pub const STOCK_CLUTCH: AxisMode = AxisMode::Inverted;
 /// Stock deadzones (11.3): steering 0, the other five axes 0.1.
+#[allow(dead_code)]
 pub const STOCK_DEADZONES: [(&str, f32); 6] = [("c_steer_dz", 0.0), ("c_throt_dz", 0.1), ("c_brake_dz", 0.1), ("c_clutch_dz", 0.1), ("c_ud_dz", 0.1), ("c_lr_dz", 0.1)];
 
 /// Controls tab (options-complete 12.5, OP-10): steering sensitivity slider s writes `c_rsteersens` = s x 0.01 and `c_asteersens` = x 6.
@@ -204,6 +231,7 @@ pub fn steering_sens(s: i32) -> [(&'static str, String); 2] {
     [("c_rsteersens", fmt_g(r)), ("c_asteersens", fmt_g(r * 6.0))]
 }
 /// The loader shows round(100 x `c_rsteersens`).
+#[allow(dead_code)]
 pub fn steering_sens_load(c_rsteersens: f64) -> i32 {
     (100.0 * c_rsteersens).round() as i32
 }
@@ -233,13 +261,16 @@ pub fn controls_range(row: i32) -> Option<(i32, i32)> {
     }
 }
 /// Cursor speed row 610 (options-complete 14.4): integer slider 200..1000.
+#[allow(dead_code)]
 pub const CURSOR_SPEED: (i32, i32) = (200, 1000);
 
 /// Brightness (options-complete 12.6): slider s writes the gray offset `clamp(s / 100, 0, 1) x 8 - 4`, printed `%g`.
+#[allow(dead_code)]
 pub fn gray_offset_text(s: i32) -> String {
     fmt_g((f64::from(s) / 100.0).clamp(0.0, 1.0) * 8.0 - 4.0)
 }
 /// The cvar that receives it: the HDR pair on an HDR display (12.6).
+#[allow(dead_code)]
 pub fn gray_offset_cvar(hdr: bool) -> &'static str {
     if hdr { "r_hdr_display_gray_offset" } else { "r_sdr_display_gray_offset" }
 }
