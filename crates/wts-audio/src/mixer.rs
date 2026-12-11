@@ -45,6 +45,7 @@ pub fn core_priority(class: usize, own: i32) -> u16 {
 
 // sound-complete VL-7: no per-event stealing mode is set here (stealing comes only from the banks).
 // VL-8..VL-10 (per-event instance caps and stealing modes) are not built: the bank reader does not decode
+// sound-complete 11.4, 11.6, VL-8 (bank max-instances: 1,935 of 2,000 unlimited), VL-9 and the open list: blocked, game check VOICE-1; no number is guessed.
 // the max-instances field, and the stealing mode per event is open (game check VOICE-1). Nothing is guessed.
 /// Frames between parameter updates inside one render call.
 pub const BLOCK: usize = 128;
