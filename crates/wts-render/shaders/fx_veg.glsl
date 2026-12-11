@@ -10,8 +10,8 @@ const float LEAF_LIFT = 4.0;
 // factor is sat(d/60 - 4) against a per-pixel hash. Unflagged vertices never fade. The flags come from the
 // vertex colour (R59 packed mode: g and b >= 0.5, band = floor((255g - 128)/42), 1 = fade_in, 2 = fade_out;
 // plain mode: fade_in = g >= 0.5, fade_out = b >= 0.5). Other plants keep the fifth of their view range.
-// Open (the spec does not say): which side of the factor a fade_in vertex draws on; taken as the
-// complement of fade_out (visible with probability factor).
+// Sides (RQ-1211-VEGFADE-IN, [code]): fade_in draws where hash < factor, fade_out where hash > factor (one shared hash);
+// the collapse is at the vertex stage, inclusive bounds.
 void veg_fade(uint kind, bool extras) {
     float d = length(i_rel);
     // Interleaved gradient noise (Jorge Jimenez, 2014).
@@ -28,8 +28,8 @@ void veg_fade(uint kind, bool extras) {
             fade_out = i_col.b >= 0.5;
         }
         float f = clamp(d / 60.0 - 4.0, 0.0, 1.0);
-        if (fade_out && (d > 308.0 || 1.0 - f <= h)) discard;
-        if (fade_in && (d < 232.0 || f <= h)) discard;
+        if (fade_out && (d >= 308.0 || f >= h)) discard;
+        if (fade_in && (d <= 232.0 || f <= h)) discard;
         return;
     }
     float fade = clamp(5.0 - 5.0 * d / F.view.y, 0.0, 1.0);
