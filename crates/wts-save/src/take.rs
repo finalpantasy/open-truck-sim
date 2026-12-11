@@ -633,6 +633,7 @@ impl GameSave {
         job.set("target_placement_medium", spot(&t.targets[1]));
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
+        job.set("source_placement", "(0, 0, 0) (1; 0, 0, 0)".to_string()); // firstjob-complete.md LR10: a stock take at a company writes no pick-up spot
         job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
