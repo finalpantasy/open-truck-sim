@@ -1,10 +1,9 @@
 //! Options, Graphics tab: the cvar store, the value maps, the presets and the Apply / keep-prompt write order,
 //! from `options-complete.md` (ATS 1.62.2.2) and `new-game-options-complete.md`. Pure data and functions; the menu
 //! screens call these. Float cvar text is the `%g` form (`fmt_g`), as the spec's acceptance numbers print it.
-//! Unconfirmed: the names of the three weather flags other than `cache` (spec 2.2 lists the words only), see
-//! `A:/dev/wts-re/notes/reader-questions.md`.
+//! The four weather flag cvars are `g_rain_reflect_cache`, `_traffic`, `_actor` (singular) and `_hookups` (reader answer: exe strings and stock config.cfg).
 
-#![allow(dead_code)] // the menu rows adopt these in later rounds
+#![allow(dead_code)] // some rows (mirrors, lights) have no menu row yet
 
 use std::collections::BTreeMap;
 
@@ -121,7 +120,8 @@ pub const WEATHER: [Weather; 4] = [
     Weather { reflection: 3, flags: [false, true, true, true] },
     Weather { reflection: 3, flags: [true; 4] },
 ];
-const WEATHER_FLAG_CVARS: [&str; 4] = ["g_rain_reflect_cache", "g_rain_reflect_traffic", "g_rain_reflect_actors", "g_rain_reflect_hookups"];
+/// options-complete 2.2 weather flags in order; `actor` is singular (reader answer).
+const WEATHER_FLAG_CVARS: [&str; 4] = ["g_rain_reflect_cache", "g_rain_reflect_traffic", "g_rain_reflect_actor", "g_rain_reflect_hookups"];
 
 /// What a preset (and the Advanced rows) fix. Cvar-valued, not list indexes.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,7 +201,66 @@ pub fn preset(k: usize, width: i32) -> Looks {
     }
 }
 
+/// The cvar's text, or its code default from the cvar table (new-game-options-complete 4.1).
+fn text_or_default(cv: &Cvars, name: &str) -> String {
+    cv.get(name).map(str::to_string).unwrap_or_else(|| nopt::find(name).map_or(String::new(), |c| c.2.to_string()))
+}
+
 impl Staged {
+    /// The staged state a cvar store holds (the load path of the options screen; an absent cvar reads its code default).
+    /// options-complete 2.2 value maps read backwards: texture entry = 2 - `r_texture_detail`, shadow entry by
+    /// (`r_sun_shadow_quality`, `r_sun_shadow_texture_size`), scaling by the `r_scale_x`/`_y` pair, weather entry by
+    /// `g_rain_reflection`. Rows with no cvar here keep the Medium preset's values.
+    pub fn from_cvars(cv: &Cvars) -> Staged {
+        let i = |n: &str, fb: i32| text_or_default(cv, n).parse::<i32>().unwrap_or(fb);
+        let f = |n: &str, fb: f32| text_or_default(cv, n).parse::<f32>().unwrap_or(fb);
+        let mut l = preset(2, 1920);
+        l.aa = aa_load(i("r_aa", l.aa));
+        l.taa_tuning = taa_tuning_load(i("r_taa_tuning", 0));
+        l.taa_sharp = f("r_taa_luma_sharpen", 1.0).max(0.0);
+        l.ssao = i("r_ssao", l.ssao).clamp(0, 3);
+        let (sq, ss) = (i("r_sun_shadow_quality", 2), i("r_sun_shadow_texture_size", 2048));
+        l.shadow = SHADOWS.iter().position(|e| e.1 == sq && e.2 == ss).or_else(|| SHADOWS.iter().rposition(|e| e.1 == sq)).unwrap_or(l.shadow);
+        l.scale = (f("r_scale_x", l.scale.0), f("r_scale_y", l.scale.1));
+        let reflection = i("g_rain_reflection", l.weather.reflection);
+        l.weather = WEATHER.iter().copied().find(|w| w.reflection == reflection).unwrap_or(l.weather);
+        for (n, f) in WEATHER_FLAG_CVARS.iter().zip(l.weather.flags.iter_mut()) {
+            if let Some(c) = cv.get(n) {
+                *f = c == "1";
+            }
+        }
+        l.normal_maps = i("r_normal_maps", 1) != 0;
+        l.aniso = f("r_anisotropy_factor", l.aniso);
+        l.texture_entry = (2 - i("r_texture_detail", 0)).clamp(0, 2);
+        l.reflection_scale = i("g_reflection_scale", l.reflection_scale);
+        l.reflection_detail = i("g_reflection", l.reflection_detail);
+        l.mirrors = i("r_deferred_mirrors", l.mirrors);
+        l.mirror_scale = f("r_mirror_scale_x", l.mirror_scale);
+        l.mirror_distance = f("r_mirror_view_distance", l.mirror_distance);
+        l.far_shadow_disable = i("r_far_shadow_disable", 0) != 0;
+        l.interior_shadow = i("r_interior_shadow", 0) != 0;
+        l.lights = (f("g_light_distance_factor", l.lights.0), f("g_light_span_factor", l.lights.1));
+        l.veg = i("g_veg_detail", l.veg);
+        l.grass = i("g_grass_density", l.grass);
+        l.tire_smoke = i("g_tire_smoke", l.tire_smoke);
+        l.toggles = i("r_dof", 1) != 0;
+        let display = Display {
+            width: i("r_mode_width", 0),
+            height: i("r_mode_height", 0),
+            refresh: i("r_mode_refresh", 0),
+            fullscreen: i("r_fullscreen", 1) != 0,
+            vsync: Some(i("r_vsync", 1)),
+            fps: i("t_limit_fps", 0),
+            fps_inactive: i("t_limit_fps_inactive", 0),
+        };
+        Staged { looks: l, display, quality: i("g_gfx_quality", -1) }
+    }
+
+    /// The preset stop the staged looks equal, else -1 "custom" (OP-05).
+    pub fn quality_now(&self) -> i32 {
+        (0..4).find(|&k| self.matches_preset(k)).map_or(-1, |k| k as i32)
+    }
+
     /// Simple mode: choosing stop `k` writes the pending values from the preset (2.3); the display rows stay.
     pub fn choose_preset(&mut self, k: usize) {
         self.looks = preset(k, self.display.width);

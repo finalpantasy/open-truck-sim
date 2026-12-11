@@ -168,6 +168,8 @@ impl PendingList {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prepared {
     pub rule: usize,
+    /// The region of the first spot it was prepared for (6.1 step 3: later spots must match it).
+    pub region: u32,
     pub ready: bool,
     pub age: f32,
     /// Frame polls so far while not ready (6.2).
@@ -182,7 +184,12 @@ pub struct PreparedCache {
 impl PreparedCache {
     /// 6.1 step 4: a new entry, not ready, age timer 5 s.
     pub fn prepare(&mut self, rule: usize) -> usize {
-        self.entries.push(Prepared { rule, ready: false, age: CACHE_LIFE, polls: 0 });
+        self.prepare_in(rule, 0)
+    }
+
+    /// [`Self::prepare`] with the region of the first spot (6.1 step 3).
+    pub fn prepare_in(&mut self, rule: usize, region: u32) -> usize {
+        self.entries.push(Prepared { rule, region, ready: false, age: CACHE_LIFE, polls: 0 });
         self.entries.len() - 1
     }
 
