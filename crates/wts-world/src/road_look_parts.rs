@@ -3,7 +3,7 @@
 //! R5.1 the current variant's visibility table; R5.2 plus the parts named in the item's own add list (the look's
 //! `add_parts_*` lists are the editor menu only and never reach here); R5.3 never a collision part.
 //!
-//! Stubs, not guesses:
+//! Stubs (open rules, each with its RUN id):
 //! - O4 (R5.4, RUN RL-2 in `road-template-parts.md`): the overlay scheme pick is open, so no overlay part is drawn,
 //!   whether the variant table or the add list names it.
 //! - O13 (R5.5, RUN RD-3): an add-list name the model lacks is skipped silently.
