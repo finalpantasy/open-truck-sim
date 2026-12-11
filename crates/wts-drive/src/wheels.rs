@@ -257,10 +257,11 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     for i in 0..n {
         let w = &mut wheels[i];
         if w.contact {
-            // SP-3: the boost reads the wheel point's vertical velocity along the body's up axis (the point where the
-            // force acts: the wheel mount; which point the game reads is not stated, reader question 12-10).
+            // SP-3: the boost reads "the wheel point's body-frame vertical velocity". STUB (reader question 12-10
+            // tp-b1: which point, the wheel mount, the contact point or the wheel centre): no point is chosen, the read
+            // is 0 and the boost never fires until a reader answers. The force still acts at the mount.
             let mount = pos + rot * w.mount;
-            let vertical = p.vel_at(mount).dot(up);
+            let vertical = 0.0f32;
             // A lifted axle has its spring and damper zeroed by its owner, so the lift cut (fraction above 0.9) is 0 here.
             let f = phys_rules::wheel_force(spring_f[i], damper_f[i], hit_d[i], vertical, 0.0, p.tilt_deg);
             acc.add(normal[i] * f.body_force, mount);
