@@ -1214,7 +1214,7 @@ impl Flight {
 }
 
 fn camera(position: [f64; 3], yaw_deg: f64, pitch_down_deg: f64, fov: f32) -> Camera {
-    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1 }
+    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1, roll: 0.0 }
 }
 
 fn mib(bytes: u64) -> f64 {

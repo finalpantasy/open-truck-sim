@@ -81,7 +81,7 @@ pub(crate) fn camera_exact(cams: &Value, id: &str, cam: &str) -> Result<Camera> 
     let v = |k: &str| -> Result<Vec<f64>> { Ok(e[k].as_array().with_context(|| k.to_string())?.iter().filter_map(Value::as_f64).collect()) };
     let (p, f) = (v("camera_position")?, v("camera_forward")?);
     ensure!(p.len() == 3 && f.len() == 3, "cameras file: {id} {cam} position or forward");
-    Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32 })
+    Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32, roll: 0.0 })
 }
 
 /// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west): the rest pose of the
@@ -95,7 +95,7 @@ pub(crate) fn camera(_file: &Value, _spot: &Value, pose: &Value) -> Result<Camer
     let heading = crate::fly::play::chase_cam::heading_of(glam::Quat::from_rotation_y(turns("heading_turns") as f32));
     let (position, yaw, pitch, fov_y) = crate::fly::play::chase_cam::rest_place(glam::DVec3::from_slice(&p), rot, heading, 18.0, 9.0);
     ensure!(pose["heading_turns"].as_f64().is_some(), "pose without heading");
-    Ok(Camera { position, yaw: yaw.rem_euclid(360.0), pitch, fov_y, near: 0.1 })
+    Ok(Camera { position, yaw: yaw.rem_euclid(360.0), pitch, fov_y, near: 0.1, roll: 0.0 })
 }
 
 fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>, cube_at: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
