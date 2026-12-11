@@ -60,6 +60,8 @@ fn hundredths(x: f32) -> i128 {
 /// k = min(20 + 8 x level, 100) hundredths, police factor in hundredths, fine_amounts whole. Binary
 /// doubles give 468 of the 4,368 stock oracle rows wrong. Only the overspeed multiplier is a real number:
 /// a / rounding is rounded to 6 decimals before the ceil.
+/// rules-complete.md A1 A2 A3 A4 measured fine amounts by level.
+/// tolls-enforcement-complete.md A1 A2 A3 fine amounts by level, police near and stored overspeed.
 pub fn fine_amount(d: &RulesDefs, kind: OffenceKind, level: u32, police_near: bool, overspeed_mps: f32) -> i64 {
     let p = &d.police;
     let Some(&base) = p.fine_amounts.get(kind.index()) else { return 0 };
@@ -128,6 +130,7 @@ impl Offences {
         truck_speed >= 1.0 && (c.other_speed_mps <= 1.0 || c.truck_toward_mps >= c.other_toward_mps)
     }
 
+    /// tolls-enforcement-complete.md O2 timers, O3 probability gate, O7 crash (0), O11 no lights (4).
     pub fn step(&mut self, d: &RulesDefs, i: &RulesInput, events: &mut Vec<RulesEvent>) {
         if i.autopilot {
             return;
@@ -190,6 +193,7 @@ impl Offences {
             }
             // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
             // special transport job (enforcement.md 9.6).
+            // rules-complete.md FINE-22 special transport job active: wrong way and red light are not fined.
             if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
                 continue;
             }
@@ -247,6 +251,7 @@ mod tests {
     #[test]
     // tolls-enforcement-complete A2, O1
     fn reported_offences_match_the_stock_measurement() {
+        // rules-complete.md A1, A2, A3 (camera 140, skipped weighing 480, skipped inspection 2040 at level 6)
         let d = spec_defs();
         let mut o = Offences::default();
         let mut ev = Vec::new();
