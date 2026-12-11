@@ -76,7 +76,7 @@ mod career_hook; // new career after the first delivery: results, Company Brandi
 mod first_gate;
 mod jobs_popup;
 mod first_hints;
-#[allow(dead_code)] // data + rules; the card drawer (first_hints.rs) adopts it in a later step
+// run by first_hints.rs (the card driver)
 mod tutorial_hints;
 mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
