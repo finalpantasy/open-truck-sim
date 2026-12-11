@@ -100,11 +100,15 @@ impl Placement {
     }
 }
 
-/// One model of a vegetation set: its hi-poly file and its sprite card.
+/// One model of a vegetation set: its hi-level file and its sprite card.
+///
+/// `hi` is the model level 2 draws (R58: hi, then med, then the sprite). `sprite_only` is set for a
+/// sprite-only model (only `sprite_model`, or `detail_vegetation`), which R58 always draws as the sprite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plant {
     pub hi: String,
     pub sprite: Option<String>,
+    pub sprite_only: bool,
 }
 
 /// Small deterministic generator (SplitMix64).
@@ -511,11 +515,13 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         // R10: the hi/low flag is evaluated once at generation, no hysteresis.
                         // Hi or sprite, decided once: inside the hi-poly distance of the row's reference point (3D); kinds 2 and 3 override.
                         let inside = (pos - mid).length_squared() < hi_d2;
-                        let low = match held {
-                            Some(2) => true,
-                            Some(3) => false,
-                            _ => !(distance_rule && inside),
-                        };
+                        // R58: a sprite-only model is low whatever the distance or sphere says.
+                        let low = plant.sprite_only
+                            || match held {
+                                Some(2) => true,
+                                Some(3) => false,
+                                _ => !(distance_rule && inside),
+                            };
                         out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low, position: pos.to_array(), yaw, scale });
                     }
                 }
@@ -544,10 +550,15 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
         let weights: Vec<f64> = u.all("occurrence").map(|w| w.trim().parse::<f64>().unwrap_or(1.0)).collect();
         for (i, m) in u.all("model").enumerate() {
             let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
-            if let Some(hi) = vm.get("hi_poly_model") {
-                let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
+            // R58: level 2 draws hi, then med, then the sprite; a sprite-only model (only `sprite_model`, or detail
+            // vegetation) always draws the sprite. A model with none of the three draws nothing.
+            let paths = [vm.get("sprite_model"), vm.get("med_poly_model"), vm.get("hi_poly_model")];
+            let detail = vm.get("detail_vegetation").is_some_and(|v| v.trim() == "true");
+            let level = if detail && paths[0].is_some() { Some(0) } else { pick_level(2, paths.map(|p| p.is_some())) };
+            if let Some((level, path)) = level.and_then(|l| paths[l].map(|p| (l, p))) {
+                // Level 0 here means a detail model or one with no med or hi model: both are sprite-only.
                 out.occ.push(weights.get(i).copied().unwrap_or(1.0));
-                out.unique.push(plant);
+                out.unique.push(Plant { hi: path.to_string(), sprite: paths[0].map(str::to_string), sprite_only: level == 0 });
             }
         }
         if let Some(path) = u.get("distribution_map_path") {
@@ -985,7 +996,7 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
                         if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                             continue;
                         }
-                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low: held == Some(2), position: pos.to_array(), yaw, scale });
+                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low: plant.sprite_only || held == Some(2), position: pos.to_array(), yaw, scale });
                     }
                 }
             }
@@ -1299,7 +1310,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn run_noise(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>, noise: crate::terrain::SideNoise) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
-        let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
+        let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()), sprite_only: false }, Plant { hi: "/b.pmd".into(), sprite: None, sprite_only: false }];
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
@@ -1532,6 +1543,28 @@ mod tests {
         assert_eq!((sphere_test(&s, inside2, false), sphere_test(&s, out, false)), (Some(Some(2)), Some(None)));
         // Inclusion mode: inside any sphere (kind 1 too) keeps, outside all removes.
         assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
+    }
+
+    // R58: sprite-only models (only `sprite_model`, or `detail_vegetation`) stay in the set and are always the sprite;
+    // a med-only model draws its med level; a model with no level drops out.
+    #[test]
+    fn r58_sprite_only_models_resolve_to_the_sprite() {
+        let unit = |text: &str| wts_formats::sii::parse(text, &mut |_| None).remove(0);
+        let mut defs = WorldDefs::default();
+        for (name, body) in [
+            ("tree", "hi_poly_model: \"/t.pmd\"\n sprite_model: \"/t_s.pmd\""),
+            ("grass", "sprite_model: \"/g_s.pmd\""),
+            ("tuft", "hi_poly_model: \"/u.pmd\"\n sprite_model: \"/u_s.pmd\"\n detail_vegetation: true"),
+            ("bush", "med_poly_model: \"/b_m.pmd\""),
+            ("none", "colbox_size: (1, 1, 1)"),
+        ] {
+            defs.vegetation_models.insert(name.into(), unit(&format!("vegetation_model : vegetmodel.{name}\n{{\n {body}\n}}\n")));
+        }
+        let set = "vegetation : veg.s\n{\n model[]: vegetmodel.tree\n model[]: vegetmodel.grass\n model[]: vegetmodel.tuft\n model[]: vegetmodel.bush\n model[]: vegetmodel.none\n}\n";
+        defs.vegetation.insert("s".into(), unit(set));
+        let got = resolve(&defs, &mut HashMap::new(), "s").unique;
+        let want = [("/t.pmd", false), ("/g_s.pmd", true), ("/u_s.pmd", true), ("/b_m.pmd", false)];
+        assert_eq!(got.iter().map(|p| (p.hi.as_str(), p.sprite_only)).collect::<Vec<_>>(), want);
     }
 
     // R23: sphere kinds 2 and 3 force low and hi.
