@@ -130,7 +130,7 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::after_load(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
     }
@@ -278,8 +278,7 @@ fn saved_flags(flow: u32, intro_finished: bool) -> u32 {
     if intro { flow } else { flow & !access::FLAG_INTRO_DONE }
 }
 
-/// `economy.screen_access_list` as the flow leaves it, for the save writer.
-#[allow(dead_code)]
+/// `economy.screen_access_list` as the flow leaves it, for the save writer (C 2.7: 36 until the first desktop is built, then 38).
 pub fn access() -> Option<Vec<String>> {
     STATE.lock().ok()?.as_ref().map(|f| f.access.saved().to_vec())
 }
@@ -463,9 +462,11 @@ fn branding_done(f: &mut Flow, name: &str, logo: &str) {
     go(f, Phase::Loading);
 }
 
-fn new_desktop(f: &Flow, first: bool) -> Desktop {
+fn new_desktop(f: &mut Flow, first: bool) -> Desktop {
     let top = format!("{} / Level {}", profile_name(f), f.level);
     let bit3 = f.flags & access::FLAG_FIRST_JOB_PAST != 0;
+    // C 2.7: building the desktop's vehicle-mode bar adds the two mode locks (36 to 38 with bit 3 clear); ots has no bus or car mode.
+    f.access.desktop_built(bit3, false, false);
     let mut d = Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top);
     // desktop-jobs-complete.md R6: the profile's part of the top bar (name, face, company name and logo).
     if let Some(p) = f.profile.as_deref().and_then(|dir| wts_save::profile::Profile::open(dir).ok()) {
