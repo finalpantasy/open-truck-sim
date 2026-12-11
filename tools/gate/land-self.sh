@@ -38,6 +38,9 @@ IDENT='^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpanta
 # touches none of them never starts a GPU run.
 DRAW_PATHS='^crates/(wts-render|wts-stream|wts-cook|wts-world|wts-formats|wts-traffic|rw-[a-z]+)/|^crates/wts-app/src/(main|play|frame_trace|detail_ring|head_start|shot|cameras|chase_cam|reflection|mirrors|flares|daynight|weather|maplights|truck_model|trailer_model|truck_paint|truck_lights|paint_job|plates|nmap_uv|trains|wipers|dash|logo|hud[a-z_]*)\.rs$|^crates/wts-app/src/ui/|\.(glsl|vert|frag|comp|wgsl|hlsl)$|^Cargo\.(toml|lock)$|^\.cargo/'
 
+# Paths no build or job simulation reads (the lint still checks them).
+no_build_path() { case "$1" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE|tools/gate/*) return 0 ;; esac; return 1; }
+
 # Scope: the crates the branch changes, every crate that depends on them, and always wts-app (the job
 # simulation runs in it). A change outside any crate that can reach the build (root Cargo.toml, Cargo.lock,
 # .cargo, tools) checks the whole workspace; docs, markdown, the justfile and run/ do not.
@@ -47,7 +50,7 @@ land_scope() {
     files=$(git diff --name-only "$(git merge-base main HEAD)" HEAD)
     set=" wts-app "
     for f in $files; do
-        case "$f" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE|tools/gate/*) continue ;; esac
+        no_build_path "$f" && continue
         p=$(echo "$meta" | awk -v f="$f" '{ if (index(f, $2 "/") == 1 && length($2) > best) { best = length($2); n = $1 } } END { print n }')
         if [ -z "$p" ]; then full=1; else case "$set" in *" $p "*) ;; *) set="$set$p " ;; esac; fi
     done
@@ -175,6 +178,24 @@ run_gate() {
     step=build-and-simulations; gate_job land-gate 1 || return 1
 }
 
+# Merge main into the branch and re-run the build check (no job simulations) on the result, as job $1. When
+# everything main changed since the branch last had it is outside the build (no_build_path), the merged code is
+# the code just gated: lint only, no build.
+catch_up() {
+    local base f code=0
+    base=$(git merge-base main HEAD)
+    git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
+    tips=("$(git rev-parse HEAD)")
+    for f in $(git diff --name-only "$base" main); do no_build_path "$f" || { code=1; break; }; done
+    slot_checkout "$(git rev-parse HEAD)"
+    if [ $code -eq 1 ]; then
+        scope=$(land_scope); gate_job "$1" 0 || fail_exit
+    else
+        echo "main changed only files outside the build since this branch last had it: lint only"
+    fi
+    gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
+}
+
 # After a landing at $h: the desktop build (the gate already built the land ots.exe of this tree), then the
 # main watch. The window drive check runs on main only when what landed since the last watched commit touches
 # drawing, streaming or the frame loop (DRAW_PATHS), at most every 30 minutes. A run killed at the cap is
@@ -264,16 +285,20 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     step=slot-wait; open_slot
     run_gate || fail_exit
     if [ "$mode" = dry ]; then echo "GATE PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
+    # Catch up with main before the lock (gate-speed 12-10: the locked recheck held run/land.lock for its queue
+    # wait and build, so every landing waited on everyone else's rebuild). Up to 3 rounds outside the lock; the
+    # locked recheck below then only runs when main moved again in the last round's few minutes.
+    rounds=0
+    while [ $rounds -lt 3 ] && ! git merge-base --is-ancestor main HEAD; do
+        rounds=$((rounds + 1)); step=catch-up
+        echo "main moved while you checked: merging it and re-running the build check (round $rounds, no lock held)"
+        catch_up land-catchup; gate_mark catch-up
+    done
     take_land_lock
     if ! git merge-base --is-ancestor main HEAD; then
         step=recheck
-        echo "main moved while you checked: merging it under the lock and re-running the build check only"
-        git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
-        tips=("$(git rev-parse HEAD)")
-        scope=$(land_scope); slot_checkout "$(git rev-parse HEAD)"
-        gate_job land-recheck 0 || fail_exit
-        gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
-        gate_mark recheck
+        echo "main moved again: merging it under the lock and re-running the build check only"
+        catch_up land-recheck; gate_mark recheck
     fi
     step=identity-scan
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev "$IDENT"; then echo "identity scan failed"; exit 1; fi
