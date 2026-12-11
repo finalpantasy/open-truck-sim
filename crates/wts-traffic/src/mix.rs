@@ -148,6 +148,7 @@ impl Cond {
         }
     }
 
+    /// traffic-complete 7.3 (spawn conditions; ours has no sun, rain, weather or region input).
     pub fn passes(&self, ctx: &Ctx) -> bool {
         match self {
             Cond::Area { none: true, patterns } => !patterns.iter().any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
@@ -252,6 +253,7 @@ impl Mix {
 
     /// The pick of part A 5 for type `vtype` with the rule's tag string `tags` (`urban !large_city`). `r1`, `r2`, `r3`
     /// are uniforms in [0, 1): the weighted draw, the walk direction, the variant draw.
+    /// traffic-complete 7.2 (storage pick: weighted start, random direction, walk, variants).
     pub fn pick(&self, vtype: u16, tags: &str, ctx: &Ctx, r1: f32, r2: f32, r3: f32) -> Option<Pick> {
         let t = self.types.get(usize::from(vtype))?;
         let weights = t.weights.get(&ctx.country)?;
@@ -331,6 +333,7 @@ mod tests {
 
     #[test]
     fn time_wraps_past_midnight() {
+        // traffic-complete 7.3
         let c = Cond::Time(vec![(1320, 360)]);
         assert!(c.passes(&Ctx { minute: 1400, ..Ctx::default() }));
         assert!(c.passes(&Ctx { minute: 100, ..Ctx::default() }));
