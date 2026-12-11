@@ -118,6 +118,13 @@ const TRUCK_AXLES: u32 = 2;
 /// lower of the two countries' weight limits for the axle count. `limits` is `None` for the
 /// candidate check and when a country is unknown.
 pub fn calc_units(cargo: &Cargo, trailer: &TrailerDef, limits: Option<(&[f32], &[f32])>) -> u32 {
+    calc_units_ctx(cargo, trailer, limits, false, 1.0)
+}
+
+/// The unit calculator of `job-offers-answers.md` 10.13 steps 1 to 6. `exempt_single` is the "single unit exempt" flag (freight
+/// 0, cargo market 1); `fill` is the fill ratio already resolved by [`fill_ratio`]. Step 5 divides by the raw cargo mass
+/// (correction 12-10): a mass of 0 or less under a country limit gives 0 units.
+pub fn calc_units_ctx(cargo: &Cargo, trailer: &TrailerDef, limits: Option<(&[f32], &[f32])>, exempt_single: bool, fill: f32) -> u32 {
     if !cargo.body_types.contains(&trailer.body_type) {
         return 0;
     }
@@ -126,13 +133,27 @@ pub fn calc_units(cargo: &Cargo, trailer: &TrailerDef, limits: Option<(&[f32], &
     let own = trailer.body_mass + trailer.chassis_mass;
     let whole = |room: f32, unit: f32| if room < unit { 0 } else { (room / unit) as u32 };
     let mut units = whole(trailer.volume, volume).min(whole(trailer.gross_limit - own, mass));
-    if let Some((a, b)) = limits.filter(|_| !cargo.overweight) {
+    if let Some((a, b)) = limits.filter(|_| !cargo.overweight && !(exempt_single && units == 1)) {
         let at = |list: &[f32]| list.get((trailer.axles + TRUCK_AXLES).saturating_sub(2).min(list.len().saturating_sub(1) as u32) as usize).copied();
         if let Some(limit) = [at(a), at(b)].into_iter().flatten().reduce(f32::min) {
-            units = units.min(whole(limit - (own + TRUCK_KG), mass));
+            units = units.min(if cargo.mass <= 0.0 { 0 } else { whole(limit - (own + TRUCK_KG), cargo.mass) });
         }
     }
-    units
+    (units as f32 * fill) as u32
+}
+
+/// Step 6 of 10.13: the preset when above 0; else the trailer body's `economy_trailers_data` entry `(min, max)`: `min` when
+/// `min >= max`, else `min + (raw >> 9) x 2^-23 x (max - min)` from the generator's raw word; else 1.0. `None`: min < max
+/// and no generator word (the economy's own fill draw is not specified; reader question).
+pub fn fill_ratio(preset: f32, entry: Option<(f32, f32)>, generator_raw: Option<u32>) -> Option<f32> {
+    if preset > 0.0 {
+        return Some(preset);
+    }
+    let Some((min, max)) = entry else { return Some(1.0) };
+    if min >= max {
+        return Some(min);
+    }
+    generator_raw.map(|r| min + (r >> 9) as f32 * (1.0 / 8_388_608.0) * (max - min))
 }
 
 /// [`calc_units`] over the install's cargoes, trailers and country limits.

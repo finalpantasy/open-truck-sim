@@ -14,3 +14,4 @@ wts-traffic = { path = "../wts-traffic" }
 wts-formats = { workspace = true }
 wts-freight = { path = "../wts-freight" }
 wts-drive = { path = "../wts-drive" }
+wts-nav = { path = "../wts-nav" }
