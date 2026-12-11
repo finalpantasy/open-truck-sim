@@ -558,7 +558,7 @@ impl TrafficDraw {
         let far = self.poses.iter().filter(|p| p.alive && p.queued).map(|p| (self.player - DVec3::from_array(p.position)).dot(f)).fold(0.0f64, f64::max);
         let view = |eye: DVec3, at: DVec3, fov_y: f32| {
             let look = at - eye;
-            Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y, near: 0.1 }
+            Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y, near: 0.1, roll: 0.0 }
         };
         let mid = self.player - f * (far * 0.5);
         self.pending.push_back((view(self.player - f * (far + 14.0) + right * 6.0 + DVec3::Y * 5.0, self.player - f * (far * 0.4) + DVec3::Y * 1.5, 45.0), "traffic-queue.png"));
@@ -595,7 +595,7 @@ impl TrafficDraw {
                 // Behind and beside the row, looking along it to the signal.
                 let eye = at - f * 30.0 + right * 5.5 + DVec3::Y * 5.0;
                 let look = at + f * 12.0 + DVec3::Y * 2.0 - eye;
-                let row_view = Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 45.0, near: 0.1 };
+                let row_view = Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 45.0, near: 0.1, roll: 0.0 };
                 // The lit red lens that faces the row and is nearest ahead of it.
                 let t = self.traffic.time();
                 let head = self.signals.lenses.iter().filter(|l| l.lamp == Lamp::Red && self.signals.lamp(l.signal, t).lights(Lamp::Red)).filter(|l| Vec3::from_array(l.normal).as_dvec3().dot(f) < -0.5).map(|l| (l, DVec3::from_array(l.position) - at)).filter(|(_, d)| d.dot(f) > 0.0 && d.length() < 90.0).min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
@@ -603,7 +603,7 @@ impl TrafficDraw {
                     let (c, n) = (DVec3::from_array(l.position), Vec3::from_array(l.normal).as_dvec3());
                     let eye = c + n * 9.0 - DVec3::Y * 1.2;
                     let look = c - DVec3::Y * 0.3 - eye;
-                    Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 30.0, near: 0.1 }
+                    Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 30.0, near: 0.1, roll: 0.0 }
                 });
                 self.leader = best.0;
                 self.views = [Some(row_view), head_view];

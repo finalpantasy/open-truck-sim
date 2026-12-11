@@ -2069,6 +2069,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
+        let cam = if cam_rules && view_mode == View::Interior { wts_render::Camera { roll: crate::cam_hook::roll_of(crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK)), ..cam } } else { cam }; // cam hook (cam_hook.rs): the horizon lock leaves its residual roll in the picture
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
