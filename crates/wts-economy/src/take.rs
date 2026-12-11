@@ -182,7 +182,7 @@ mod tests {
         }
     }
 
-    // economy-complete.md B 2.2, B 2.3, B24, B25, B26, B28, B29 and the S1 example of B 3.5: start 600, 41 km: 539 / 939.
+    // economy-complete.md B 2.1, B20, B 2.2, B 2.3, B24, B25, B26, B28, B29 and the S1 example of B 3.5: start 600, 41 km: 539 / 939.
     #[test]
     fn b2_3_quick_job_fields() {
         let ctx = Context { now: 600, driving_time: 0, litres: 280.0, own_trailer_articulated: false };
@@ -196,7 +196,7 @@ mod tests {
         assert!(!j.is_articulated);
     }
 
-    // economy-complete.md B 2.3 (Cargo Market column), B75, B74, B71: no company truck or trailer, not loaded, own trailer
+    // economy-complete.md B 2.1 (Cargo Market has its own routine), B 2.3 (Cargo Market column), B75, B74, B71: no company truck or trailer, not loaded, own trailer
     // decides articulation, loading time added to both limits (7 units x 30 s = 3 minutes).
     #[test]
     fn b2_3_cargo_market_fields() {

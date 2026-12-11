@@ -258,6 +258,7 @@ mod tests {
 
     #[test]
     fn money_short_form_o_f1() {
+        // hud-complete.md 11 (money format: sign, digits with commas, M abbreviation from 1e6), 6
         let t = |v, p| text(|s| write_money(s, v, p));
         assert_eq!(t(500, true), "+500");
         assert_eq!(t(-350, true), "-350");
