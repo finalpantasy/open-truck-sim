@@ -443,6 +443,8 @@ pub(super) struct Job {
     seed: u64,
     offer: usize,
     pub cargo_kg: f32,
+    /// Freight cargo fragility for the damage event (damage-complete DC-06).
+    cargo_fragility: f32,
     /// Where the truck starts so the trailer stands in the pick-up place, and its direction.
     pub start: ([f64; 3], [f64; 2]),
     /// Job menu (job_menu.rs): the origin of the trailer standing in the pick-up place (Y is the place's node), and the kingpin's height above that origin.
@@ -1096,6 +1098,7 @@ impl Job {
         let (scale, metric) = map_units(map);
         let mut o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
         let econ = super::econ_hook::quote(vfs, l.defs.cargoes.get(&o.cargo), &o); // econ hook (econ_hook.rs): the stock pay and delivery window
+        let cargo_fragility = l.defs.cargoes.get(&o.cargo).map_or(wts_freight::defs::DEFAULT_CARGO_FRAGILITY, |cargo| cargo.fragility);
         if let Some(t) = &econ { o.pay = t.pay as f64; }
         let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
@@ -1192,6 +1195,7 @@ impl Job {
             seed: a.seed,
             offer: a.n,
             cargo_kg,
+            cargo_fragility,
             start,
             stand: (stand_at, trailer.kingpin[1]),
             at_load_point: pickup.is_load(),
@@ -1316,6 +1320,11 @@ impl Job {
     /// Job menu (job_menu.rs): the stage, the metres driven and the pay.
     pub fn progress(&self) -> (Stage, f64, f64) {
         (self.stage, self.driven_m, self.pay)
+    }
+
+    /// Fragility of the live job cargo. `None` means the delivery is already complete.
+    pub fn damage_fragility(&self) -> Option<f32> {
+        (self.stage != Stage::Delivered).then_some(self.cargo_fragility)
     }
 
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
