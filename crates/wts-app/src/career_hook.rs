@@ -425,6 +425,7 @@ fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, 
     crate::fly::play::econ_hook::credit_xp(); // E R20: the screen's XP total is credited on Continue
     f.flags = f.access.continue_results(f.flags);
     f.level = levels.1;
+    crate::save::want_continue_save(); // E R46: the Continue save is the last step; the writer refuses it while a cinematic plays (R41)
     crate::first_gate::set_open(false); // bit 3 is set: the first job is past, taking another offer is allowed (D R25)
     // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
     // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).

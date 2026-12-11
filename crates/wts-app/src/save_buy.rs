@@ -48,6 +48,7 @@ fn offer(vfs: &Vfs, path: &str, root_kind: &str) -> Result<Vec<TextUnit>> {
     Ok(units)
 }
 
+/// truck-dealer-complete.md 4.1, 7, R23: one accessory unit per offer part, list price and required level.
 /// Section 4 for every accessory: `refund` 0, white part colours, the paint job's masks and the paint
 /// def's colours over the offer's (the trailer offer's own base colour loses to its def's locked one;
 /// colours neither has are left to the save's defaults). Returns the summed price and the level.
@@ -78,6 +79,7 @@ fn parts(vfs: &Vfs, path: &str, accessories: &mut [TextUnit]) -> Result<(i64, u3
     Ok((price, level))
 }
 
+/// truck-dealer-complete.md 7, R23 (the vehicle unit of a purchase).
 /// Builds offer `<brand>/<offer>` as a new truck plated in `city` (the garage's city token, as in
 /// `city.<token>`). `taken` says whether a plate text is already used.
 pub fn dealer_truck(vfs: &Vfs, brand: &str, offer_name: &str, city: &str, taken: impl Fn(&str) -> bool) -> Result<DealerTruck> {

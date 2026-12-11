@@ -239,6 +239,10 @@ impl Profile {
             set(format!("user_data[{slot}]"), crate::text::quote_str(v));
         }
         set("save_time".into(), now_unix.to_string());
+        // firstjob-complete E R39: a profile save also stamps `creation_time` when it is -1 (a field the file lacks is not added).
+        if t.units[u].get("creation_time").is_some_and(|v| v.trim() == "-1") {
+            t.set(u, "creation_time", &now_unix.to_string());
+        }
         write_atomic(&path, t.to_string().as_bytes())
     }
 
@@ -419,14 +423,13 @@ impl Profile {
             }
         }
         let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
-        // Our order (save-format-complete.md 6.5): `game.sii` first, the profile, `info.sii` last, so a slot
-        // with an `info.sii` always has a complete `game.sii` (stock writes info first, 6.3; ours loads the same).
+        // firstjob-complete C 5.2 `[measured]`: `info.sii` is written first, then `game.sii`, then `profile.sii`.
+        write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         write_atomic(&dir.join("game.sii"), &bytes)?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
         if let Ok(m) = game.profile_mirror() {
             self.refresh_profile(&m, now_unix)?;
         }
-        write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         Ok(())
     }
 
@@ -783,6 +786,23 @@ mod tests {
         // customization keeps the largest game time any save had
         p.refresh_profile(&crate::game::ProfileMirror { game_time: 500, ..m }, 1_796_660_000).unwrap();
         assert!(std::fs::read_to_string(p.dir.join("profile.sii")).unwrap().contains(" customization: 601"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// firstjob-complete E R39: the profile save stamps `creation_time` only when it is -1.
+    #[test]
+    fn a_profile_save_stamps_creation_time_only_when_unset() {
+        let (dir, p) = temp_profile("ctime");
+        let m = crate::game::ProfileMirror { experience: 0, distance: 0, game_time: 600, relations: vec![62; 20], deliveries: 0, trucks: 0, garages_small: 0, garages_large: 0, game_minutes: 0, real_minutes: 0, truck_model: String::new(), models_owned: String::new(), trailers: 0 };
+        let before = Profile::open(&p.dir).unwrap().creation_time;
+        p.refresh_profile(&m, before as u64 + 100).unwrap();
+        assert_eq!(Profile::open(&p.dir).unwrap().creation_time, before, "a set creation_time stays");
+        let path = p.dir.join("profile.sii");
+        let text = std::fs::read_to_string(&path).unwrap().replace(&format!(" creation_time: {before}"), " creation_time: -1");
+        std::fs::write(&path, text).unwrap();
+        p.refresh_profile(&m, 1_796_700_000).unwrap();
+        let after = Profile::open(&p.dir).unwrap();
+        assert_eq!((after.creation_time, after.save_time), (1_796_700_000, 1_796_700_000));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
