@@ -184,9 +184,27 @@ impl Profile {
 
     /// Company Branding confirmed (`first-job.md` 9.7): stores the company name and the logo as a bare token,
     /// the way stock writes it (`logo: logo_0`, measured); an empty logo stays `""`.
+    /// firstjob-complete E 5 `[measured]` (Branding Confirm, R8): this is a profile save, so `save_time` moves to now (1796743913 ->
+    /// 1796744470) and `profile.bak.sii` is not touched (C 5.3: only the career load finish writes it); no game save is written.
     pub fn set_company(&self, name: &str, logo: &str) -> Result<(), Error> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.set_company_at(name, logo, now)
+    }
+
+    /// [`Profile::set_company`] with the clock given.
+    pub fn set_company_at(&self, name: &str, logo: &str, now_unix: u64) -> Result<(), Error> {
         let token = if logo.is_empty() { crate::text::quote_str(logo) } else { logo.to_string() };
-        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", token)])
+        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", token), ("save_time", now_unix.to_string())])?;
+        // firstjob-complete E 2.12 R39 (E50): a profile save also stamps `creation_time` when it is -1.
+        let path = self.dir.join("profile.sii");
+        let mut t = TextDoc::parse(&String::from_utf8_lossy(&read(&path)?.bytes));
+        if let Some(u) = t.units.iter().position(|u| u.kind == "user_profile") {
+            if t.units[u].get("creation_time").is_some_and(|v| v.trim() == "-1") {
+                t.set(u, "creation_time", &now_unix.to_string());
+                write_atomic(&path, t.to_string().as_bytes())?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the values of existing `user_profile` fields and writes the file back as text.
@@ -207,7 +225,7 @@ impl Profile {
     /// experience, distance, `customization` (the largest game time any save had), `cached_stats`, and
     /// `user_data` slots 5 to 12 and 16. `save_time` is the info's `file_time`. Slots 4, 20 and the rest keep
     /// their values; no field is added.
-    /// firstjob-complete E 2.12 `[code]` (R39): saving the profile sets `save_time` to now, and `creation_time` too when it is -1.
+    /// firstjob-complete E 2.12 `[code]` (R39, row E-50): saving the profile sets `save_time` to now, and `creation_time` too when it is -1.
     /// save-format-complete 2, S12: profile.sii mirrors; keys a stock profile lacks are not added (P1: other slots copied unchanged).
     fn refresh_profile(&self, m: &crate::game::ProfileMirror, now_unix: u64) -> Result<(), Error> {
         let path = self.dir.join("profile.sii");
@@ -756,6 +774,18 @@ mod tests {
         assert_eq!(back.logo, "logo_3");
         let text = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap();
         assert!(text.contains("logo: logo_3"), "stock writes the logo as a bare token");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// firstjob-complete E 5 (Branding Confirm) and E R39: a profile save stamps `save_time`; the bak is left alone.
+    #[test]
+    fn branding_confirm_stamps_save_time_and_leaves_the_bak() {
+        let (dir, p) = temp_profile("brandstamp");
+        std::fs::write(p.dir.join("profile.bak.sii"), "bak").unwrap();
+        p.set_company_at("OTS Test", "logo_0", 1_796_744_470).unwrap();
+        let back = Profile::open(&p.dir).unwrap();
+        assert_eq!((back.save_time, back.company_name.as_str(), back.logo.as_str()), (1_796_744_470, "OTS Test", "logo_0"));
+        assert_eq!(std::fs::read_to_string(p.dir.join("profile.bak.sii")).unwrap(), "bak");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
