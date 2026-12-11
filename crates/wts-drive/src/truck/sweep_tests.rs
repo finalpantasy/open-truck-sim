@@ -316,3 +316,21 @@ fn s4_9_2_fresh_profile_keeps_engine_brake_and_retarder_off_and_the_brake_slider
     };
     assert!(speed_after(0.3) > speed_after(1.0) + 0.5, "{} against {}", speed_after(0.3), speed_after(1.0));
 }
+
+// truck-physics-complete 2.2, 2.3, 2.4, SP-9: h = dt / 3 with dt = 16 666 us, 60 steps per second, and the rest
+// anchors hold only after 1 s at rest (N8.1).
+#[test]
+fn s2_3_sp9_substep_is_a_third_of_the_fixed_step_and_anchors_wait_one_second() {
+    assert_eq!(STEP_US, 16_666);
+    assert!((crate::rest_anchor::WORLD_STEP_S - STEP_US as f32 * 1e-6).abs() < 1e-9);
+    assert!((crate::rest_anchor::WORLD_STEP_S / SUBSTEPS as f32 - 1.0 / 180.0).abs() < 2e-6);
+    // Rest anchors: 1 s timer at the 60 Hz step is 61 world steps (16 666 us each).
+    let mut a = crate::rest_anchor::RestAnchor::default();
+    let i = crate::rest_anchor::AnchorInput {
+        in_contact: true, spin_speed: 0.0, contact_vel_long: 0.0, contact_vel_lat: 0.0,
+        contact_point: [0.0; 3], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    let mut n = 0;
+    while a.anchor.is_none() { a.step(&i, crate::rest_anchor::WORLD_STEP_S, false); n += 1; }
+    assert_eq!(n, 61);
+}
