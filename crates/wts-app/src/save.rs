@@ -1315,6 +1315,29 @@ mod career_tests {
         let m = g.profile_mirror().unwrap();
         assert_eq!((m.deliveries, m.distance, m.real_minutes, m.garages_small), (1, 19, 2, 1)); // the odometer carries a km only above 1.0
         assert_eq!(Profile::open(&profile.dir).unwrap().distance_km, 19);
+
+        // menus-and-autosave.md 4.16 (round 9) and save-format-complete.md 5: loading writes no save, and a quit writes the
+        // plain `autosave` whichever slot was loaded. A rotating slot stands for the numbered saves.
+        let drive = write_stock(&profile.dir, "autosave", &done, StockSlot::Drive).unwrap();
+        let slot = drive.file_name().unwrap().to_string_lossy().to_string();
+        let stamp = |p: &Profile| p.saves().iter().map(|s| (s.slot.clone(), s.file_time)).collect::<Vec<_>>();
+        let before = stamp(&Profile::open(&profile.dir).unwrap());
+        for s in [slot.as_str(), "autosave"] {
+            let mut args = vec!["--profile".to_string(), profile.dir.display().to_string(), "--save-slot".to_string(), s.to_string()];
+            let mut hook = SaveHook::take(&mut args).unwrap();
+            assert!(hook.loaded.is_some() && !hook.first_save_due, "{s}: a load of an existing save writes nothing at its finish");
+            assert!(!hook.drive_timer(0.016), "{s}: no autosave on the first frame after a load");
+            assert!(!hook.delivery_due(false), "{s}");
+        }
+        assert_eq!(stamp(&Profile::open(&profile.dir).unwrap()), before, "loading changed a save");
+        let mut args = vec!["--profile".to_string(), profile.dir.display().to_string(), "--save-slot".to_string(), slot.clone()];
+        let hook = SaveHook::take(&mut args).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        hook.save_on_exit(&done);
+        let after = Profile::open(&profile.dir).unwrap();
+        let t = |name: &str| after.saves().iter().find(|s| s.slot == name).map(|s| s.file_time);
+        assert_eq!(t(&slot), before.iter().find(|b| b.0 == slot).map(|b| b.1), "the loaded slot was rewritten by the quit");
+        assert!(t("autosave") > before.iter().find(|b| b.0 == "autosave").map(|b| b.1), "quit did not write the plain autosave");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
