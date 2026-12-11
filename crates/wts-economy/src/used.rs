@@ -172,6 +172,7 @@ pub fn value(parts: &[Part], odometer: u64, wear: &[f64; 5], unfixable: &[f64; 5
         .sum()
 }
 
+/// truck-dealer-complete.md 4.5, 13.2, R14 (generation, kinds, wear, price range).
 /// Steps 1-9 for one offer. `dealer` and `used` are the eligible candidate pools; `now` is the game minute.
 pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64) -> Option<Offer> {
     // 1 kind
@@ -247,6 +248,7 @@ pub struct Stock {
     pub preferred_failed: bool,
 }
 
+/// truck-dealer-complete.md 4.5, R14 (12 to 18 offers; refresh and expiry, R15, are not built here).
 /// Target N = 12 + floor(7 x r / 2^32); fills N slots. With a `preferred` (brand, model) its slot goes first, then each slot goes to the next brand of
 /// [`BRAND_ORDER`] with no offer yet, then to any brand (C 2.8 step 3, truck-dealer.md 2.5). A slot that finds no candidate is lost.
 pub fn build_at_yes(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64, preferred: Option<(&str, &str)>) -> Stock {
