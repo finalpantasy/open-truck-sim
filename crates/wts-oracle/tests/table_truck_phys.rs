@@ -30,11 +30,11 @@ fn spring_shape(r: &TableRow) -> Out {
 fn spring_force(r: &TableRow, pd90: f32) -> Out {
     let axle = r.int("idx") as usize / 2;
     let steered = (r.int("mask") as u32) >> axle & 1 == 1;
-    // The case's second axle carries 1.3 * F0.
+    // Spec truck-physics-complete.md line 1538: the second axle in the case carries 1.3 * F0.
     let f_axle = r.get("F0") as f32 * if axle == 0 { 1.0 } else { 1.3 };
     let k = spring_scale(f_axle, r.get("w") as f32);
     let chassis = if r.int("arr") != 0 { Some(r.get("dfac") as f32) } else { None };
-    // Global rear factor is fed as 1.25 * pd90 (the printed second factor is unused).
+    // Spec truck-physics-complete.md lines 1548-1549: the rear factor is 1.25 * pd90 (the printed pd94 is unused).
     let c = damper_coefficient(steered, chassis, pd90, 1.25 * pd90, r.get("k") as f32, f_axle, r.get("Lfree") as f32, r.get("T_st") as f32);
     vec![("k", k as f64), ("c", c as f64)]
 }
@@ -45,7 +45,7 @@ fn spring_force_b(r: &TableRow) -> Out {
     spring_force(r, r.get("p_c9") as f32)
 }
 
-// 8.1: the case feeds the direction (dx, 0.5 dx, -1.5 dx) and the global A of 3.
+// 8.1: spec truck-physics-complete.md lines 1833-1838 state the inputs (dx, 0.5 dx, -1.5 dx) and the global A of 3.
 fn drag(r: &TableRow) -> Out {
     let d = r.get("dx") as f32;
     let f = drag_force(r.get("A") as f32, 3.0, r.get("vf") as f32, [d, 0.5 * d, -1.5 * d]);

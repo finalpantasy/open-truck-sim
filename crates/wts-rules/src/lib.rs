@@ -9,6 +9,7 @@
 //! The rules follow the behavior spec `rules.md`. What the spec leaves open has a line in
 //! `run/lanes/re-questions.md` and is left out, never filled with a fitted number.
 
+pub mod camera_window;
 pub mod crossing;
 pub mod damage;
 pub mod damage_rules;
