@@ -56,6 +56,7 @@ pub mod menu_options;
 pub mod settings_store;
 pub mod options_gfx; // options-complete graphics value maps, presets, apply order
 pub mod options_values; // options-complete gameplay, audio, online, controller conversions
+pub mod options_controls; // options-complete Controls tab: axes, change handler, key conflict, FFB data and effect inputs, Steam Input row
 pub mod options_apply; // options-complete batch 5: saved options handed to `ots play` at start
 pub mod status;
 
