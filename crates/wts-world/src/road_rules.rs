@@ -212,3 +212,12 @@ pub fn sample_t(i: u32, n: u32) -> f64 {
 pub fn edge_variant_key(item_flags: u32) -> &'static str {
     if item_flags & FLAG_PER_5M != 0 { "variant_5" } else { "variant_15" }
 }
+
+/// Whether one side of an item takes a hand-over from the item before its start node (roads-complete R1.6). Once per
+/// side: the previous item is a Road item, this item has a template look (either side), the neighbour's look builds
+/// geometry, the template model looks differ (the `.pmd` look names of `right_tmpl_look` / `left_tmpl_look`, not the
+/// variants) and the stored sample count (R1.5) exceeds n (3 in per-5 m mode, bit 24, else 1).
+pub fn side_takes_handover(prev_is_road: bool, has_template: bool, prev_builds_geometry: bool, prev_model_look: u64, own_model_look: u64, item_flags: u32, stored_samples: u32) -> bool {
+    let n = if item_flags & FLAG_PER_5M != 0 { 3 } else { 1 };
+    prev_is_road && has_template && prev_builds_geometry && prev_model_look != own_model_look && stored_samples > n
+}
