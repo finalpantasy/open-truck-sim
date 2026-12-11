@@ -38,9 +38,10 @@
 //! - detail vegetation (grass tufts) skips cells whose word has bit 28 set; this module
 //!   places no grass;
 //! - the lattice point table is the stock 616-point table (vegetation-complete R13), so plant counts and positions follow the rule;
-//! - the start and end distances are measured from the road edge on a road item (where the
-//!   road look's template models end on that side, [`road_half`]; a look without templates
-//!   takes [`ROAD_HALF_WIDTH`]); a terrain item is measured from its own curve;
+//! - the start and end distances are measured from column 0 of the side's own grid (vegetation-complete R7a, RUN
+//!   ng-road-edge): on a road item that is where the road look's template models end plus the edge model width
+//!   ([`road_start`]); a road look without templates has no such grid in stock, so it gets no plants; a terrain
+//!   item is measured from its own curve;
 //! - terrain height is the curve height (flat terrain, milestone 0).
 
 
@@ -67,7 +68,8 @@ pub const MAX_PLACEMENTS: usize = 20_000;
 pub(crate) const MAX_SECTOR_PLACEMENTS: usize = 400_000;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
 const MAX_PER_BAND: usize = 20_000;
-/// Distance from a road's centre line to its edge, metres (open: reader question NG-2).
+/// Detail-strip fallback only (build.rs, grass tufts; not the plant bands). Plant bands have no such constant:
+/// vegetation-complete R7a [code] RUN ng-road-edge. Whether tuft strips need one is a new reader question.
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;
@@ -1058,7 +1060,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 if !grows(&data.right.vegetation) && !grows(&data.left.vegetation) {
                     continue;
                 }
-                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [ROAD_HALF_WIDTH; 2]);
+                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [0.0; 2]);
                 sides = [
                     (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
                     (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
@@ -1075,7 +1077,11 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         }
         let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
         let base = match &item.data {
-            ItemData::Road(r) => road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges).unwrap_or(base),
+            // R7a: no template models, no side grid, no band.
+            ItemData::Road(r) => match road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges) {
+                Some(b) => b,
+                None => continue,
+            },
             _ => base,
         };
         let reach = sides
