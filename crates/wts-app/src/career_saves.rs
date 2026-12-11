@@ -307,6 +307,7 @@ mod tests {
 
     /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
     /// firstjob-complete C8, C45, C37.
+    /// firstjob-complete C 2.1, C 5.2, C 5.3.
     #[test]
     fn a_new_career_writes_bak_then_autosave_then_hq_then_yes_then_autosave_job() {
         let (dir, mut c) = career("timeline");
