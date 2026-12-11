@@ -58,6 +58,8 @@ pub struct SaveState {
     /// Map metres the trailer moved coupled since the stock save was loaded ([`SaveHook`] fills it in).
     #[serde(skip)]
     pub trailer_m: f64,
+    #[serde(skip)]
+    pub drive_sample: Option<DriveSample>,
 }
 
 /// A stock save's `player_job`, in the names our freight data uses.
@@ -260,20 +262,32 @@ pub fn note_delivery(r: wts_save::game::DeliveryResult) {
     *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
 
+/// Captured with the truck pose, before the asynchronous slot write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriveSample {
+    pub litres: f32,
+    pub tank: f32,
+    pub driving: u32,
+    pub break_timer: u32,
+}
+
+impl DriveSample {
+    /// save-delivery 11.2, rules-complete R5F-1. Preserve absent fields in older slots.
+    pub fn apply(self, game: &mut wts_save::game::GameSave) -> Result<()> {
+        let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
+        if self.tank > 0.0 {
+            game.set_fuel(self.litres / self.tank, self.tank).map_err(err)?;
+        }
+        let player = game.first("player").map_err(err)?;
+        game.set_number(player, "driving_time", f64::from(self.driving)).map_err(err)?;
+        game.set_number(player, "time_since_mandatory_break", f64::from(self.break_timer)).map_err(err)?;
+        Ok(())
+    }
+}
+
 /// The source slot's save as it was before this run wrote anything: read once, then reused. Every
 /// write is "the loaded save plus everything since the load", so a write into the source slot
 /// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
-/// The driven truck's fuel (litres, tank litres) as the rules hook last reported it ([`report_fuel`]).
-static FUEL: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
-
-/// Called by the fuel model (rules hook) with the tank's litres and capacity; the next stock save
-/// writes `fuel_relative` and the job's fuel sample from it (save-delivery.md 11.2). Until a
-/// caller reports, stock saves keep the fuel they were read with.
-#[allow(dead_code)]
-pub fn report_fuel(litres: f32, tank_litres: f32) {
-    *FUEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((litres, tank_litres));
-}
-
 fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str, state: &SaveState) -> Result<wts_save::game::GameSave> {
     // The document and whether it was a text save (written back the same way).
     type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
@@ -378,10 +392,7 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
     if let Some(bits) = crate::career_hook::flags() {
         game.or_player_flags(bits).map_err(err)?;
     }
-    if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner())
-        && tank > 0.0 {
-            game.set_fuel(litres / tank, tank).map_err(err)?;
-        }
+    if let Some(sample) = state.drive_sample && !state.job.as_ref().is_some_and(crate::save_quick::is_taken) { sample.apply(&mut game)?; }
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
@@ -683,6 +694,7 @@ pub fn snapshot(
         stock_job: None,
         real_s: 0.0,
         trailer_m: 0.0,
+        drive_sample: None,
     }
 }
 
@@ -823,6 +835,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         }),
         real_s: 0.0,
         trailer_m: 0.0,
+        drive_sample: None,
     })
 }
 

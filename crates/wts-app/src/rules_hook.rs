@@ -1,5 +1,5 @@
 //! Rules hook (crates/wts-rules): fuel, damage, offences and fatigue running beside the drive.
-//! `ots play --rules` turns it on; with the flag off nothing here runs. The truck's numbers go in
+//! Fuel and fatigue run during ordinary play. `--rules` also runs the offence checks. The truck's numbers go in
 //! through [`wts_rules::RulesInput`], the events come out and are printed (the economy lane books
 //! the money events, the HUD lane draws the view).
 //!
@@ -14,7 +14,7 @@ use wts_nav::{Graph, eflag};
 use wts_formats::vfs::Vfs;
 use wts_rules::{Rules, RulesDefs, RulesEvent, RulesInput, fuel};
 
-pub const HELP: &str = "  --rules             rules hook: fuel, damage, fines and fatigue (crates/wts-rules); prints their events\n";
+pub const HELP: &str = "  --rules             enable offence checks and print drive events\n";
 
 /// The engine torque of the last physics tick (f32 bits), from the simulation thread.
 static TORQUE: AtomicU32 = AtomicU32::new(0);
@@ -24,12 +24,12 @@ static SCALE: AtomicU32 = AtomicU32::new(0);
 /// Litres burnt since the hook started (or the save was read), f32 bits.
 static USED_L: AtomicU32 = AtomicU32::new(0);
 
-/// The game time scale of the last simulated frame; `None` without `--rules` or before its first frame.
+/// The game time scale of the last simulated frame; `None` before its first frame.
 pub fn time_scale() -> Option<f32> {
     Some(f32::from_bits(SCALE.load(Relaxed))).filter(|s| *s > 0.0)
 }
 
-/// Litres of fuel burnt so far; `None` without `--rules`.
+/// Litres of fuel burnt so far; `None` before setup.
 pub fn used_liters() -> Option<f32> {
     ON.load(Relaxed).then(|| f32::from_bits(USED_L.load(Relaxed)))
 }
@@ -43,6 +43,12 @@ pub fn sim_tick(truck: &Truck) {
 
 pub struct Hook {
     rules: Rules,
+    diagnostics: bool,
+    physical_m: f64,
+    resume_vehicle: bool,
+    simple: bool,
+    rank: usize,
+    previous_link: Option<bool>,
     events: Vec<RulesEvent>,
     start_liters: f32,
     told: usize,
@@ -84,7 +90,7 @@ impl Under {
                 Some(h) if h.distance <= Self::REACH_M => (true, graph.edges[h.edge as usize].flags & eflag::SLOW_TIME != 0),
                 _ => (false, false),
             };
-            if item != self.item {
+            if item != self.item && cfg!(debug_assertions) {
                 let what = match item { (false, _) => "no road or prefab under the truck", (true, true) => "city item (node 0 bit 25)", (true, false) => "open-road item" };
                 println!("rules: time scale item at x {:.1} z {:.1}: {what}", p[0], p[2]);
             }
@@ -94,8 +100,37 @@ impl Under {
     }
 }
 
+/// rules-complete b6, b10: assignment and each link transition set the rate.
+/// Reusing the same Fuel keeps the partial kilometer when the rate changes.
+fn link_rate(fuel: &mut fuel::Fuel, previous: &mut Option<bool>, coupled: bool, rank: usize) {
+    if *previous != Some(coupled) {
+        fuel.set_simple(Some(fuel::simple_l_per_km(fuel.defs.kind, coupled, rank)));
+        *previous = Some(coupled);
+    }
+}
+
+#[test]
+fn live_drive_link_changes_keep_fractional_distance() {
+    let mut f = fuel::Fuel::new(fuel::FuelDefs { tank_liters: 400.0, ..Default::default() }, 1.0);
+    let mut previous = None;
+    let mut events = Vec::new();
+    let half = RulesInput { speed_mps: 25.0, time_scale: 20.0, dt: 1.0, engine_running: true, ..Default::default() };
+    link_rate(&mut f, &mut previous, false, 0);
+    f.step(&half, &mut events);
+    assert_eq!(f.trip_liters, 0.0);
+    link_rate(&mut f, &mut previous, true, 0);
+    f.step(&half, &mut events);
+    assert!((f.trip_liters - 0.32 / 0.65).abs() < 1e-6);
+    link_rate(&mut f, &mut previous, false, 6);
+    f.step(&half, &mut events);
+    f.step(&half, &mut events);
+    assert!((f.trip_liters - 0.32 / 0.65 - 0.23).abs() < 1e-6);
+}
+
 impl Hook {
-    pub fn new(vfs: &Vfs, spec: &TruckSpec) -> Hook {
+    pub fn new(vfs: &Vfs, spec: &TruckSpec, diagnostics: bool) -> Hook {
+        USED_L.store(0, Relaxed);
+        SCALE.store(0, Relaxed);
         ON.store(true, Relaxed);
         let defs = RulesDefs::load(vfs);
         for n in &defs.notes {
@@ -108,13 +143,24 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
+        Hook { rules, diagnostics, physical_m: 0.0, resume_vehicle: false, simple: true, rank: 0, previous_link: None, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
-    pub fn load_save(&mut self, profile: &std::path::Path, slot: &str) {
+    pub fn load_save(&mut self, profile: &std::path::Path, slot: &str, resume: bool, damage: &mut crate::damage_hook::Hook, active_job: bool) {
+        if let Ok(p) = wts_save::profile::Profile::open(profile) {
+            self.simple = p.cvar("g_fuel_simulation").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) == 0;
+            self.rules.fatigue.fatigue_option = p.cvar("g_fatigue").and_then(|v| v.parse::<i32>().ok()).unwrap_or(1) != 0;
+        }
         match saved_wear(profile, slot, &mut self.rules.damage) {
-            Ok(fuel) => {
+            Ok(saved) => {
+                self.rank = saved.rank;
+                if !resume { return; }
+                self.resume_vehicle = true;
+                damage.restore(&self.rules.damage, active_job);
+                self.rules.fatigue.fatigue = saved.driving;
+                self.rules.fatigue.drive = saved.break_timer;
+                let fuel = saved.fuel;
                 if let Some(f) = fuel {
                     self.rules.fuel = fuel::Fuel::new(self.rules.fuel.defs.clone(), f);
                     self.start_liters = self.rules.fuel.liters();
@@ -135,7 +181,7 @@ impl Hook {
             let x = v.fuel_liters / v.tank_liters;
             crate::hud_stock::feed::fuel(x, crate::hud_stock::fuel_warning(x, v.tank_liters, 0.0, 0.0));
         }
-        crate::hud_stock::feed::damage(v.truck_damage, v.trailer_damage, v.cargo_damage);
+
         let max = self.rules.defs.economy.maximum_driving_time;
         if max > 0.0 {
             crate::hud_stock::feed::fatigue(v.fatigue_minutes as f32 / max, v.minutes_until_break as i32);
@@ -143,7 +189,7 @@ impl Hook {
     }
 
     /// Once a frame while the truck is simulated.
-    pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
+    pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool, coupled: bool) -> f32 {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
         // R5F-6: held = parking brake. Not wired yet: screen_open and multiplayer (no source here).
         let scale = self.scale.update(&wts_rules::fatigue::ScaleSituation { held: s.flags & 2 != 0, speed_mps: s.speed, on_item, slow_item: in_city, multiplayer: false, screen_open: false });
@@ -159,11 +205,19 @@ impl Hook {
             lights_required: night,
             ..Default::default()
         };
+        self.physical_m += f64::from(dt * s.speed.abs());
         self.events.clear();
-        self.rules.step(&input, &mut self.events);
+        if self.simple { link_rate(&mut self.rules.fuel, &mut self.previous_link, coupled, self.rank); }
+        // The live damage hook owns contacts and distance wear in both modes.
+        self.rules.fuel.step(&input, &mut self.events);
+        self.rules.fatigue.step(&input, &mut self.events);
+        if self.diagnostics {
+            self.rules.offences.break_overdue = self.rules.fatigue.break_due;
+            self.rules.offences.step(&self.rules.defs, &input, &mut self.events);
+        }
         USED_L.store((self.start_liters - self.rules.view().fuel_liters).max(0.0).to_bits(), Relaxed);
         for e in &self.events {
-            println!("rules: {e:?}");
+            if self.diagnostics { println!("rules: {e:?}"); }
             if let RulesEvent::Offence { kind, amount, overspeed_mps, .. } = e {
                 self.log.add(u64::from(crate::fly::play::econ_hook::minute()), kind.index(), *amount); // rules-complete.md FINE-13
                 crate::hud_toll::show_fine(kind.index(), *overspeed_mps, *amount); // tolls-enforcement-complete.md 3.3a
@@ -173,19 +227,30 @@ impl Hook {
             self.told += 1;
         }
         self.feed();
+        scale
     }
 
-    pub fn report(&self) {
+    /// A newly assigned company truck must not write its tank into the previous vehicle.
+    pub fn capture(&self, mut state: crate::save::SaveState) -> crate::save::SaveState {
+        if self.resume_vehicle {
+            let f = &self.rules.fuel;
+            let rest = &self.rules.fatigue;
+            state.drive_sample = Some(crate::save::DriveSample { litres: f.liters(), tank: f.defs.tank_liters, driving: rest.fatigue, break_timer: rest.drive });
+        }
+        state
+    }
+
+    pub fn report(&self, truck_damage: f32) {
         let (v, f) = (self.rules.view(), &self.rules.fuel);
         println!(
             "rules: {:.3} km driven ({:.2} game km), fuel {:.2}/{:.0} l, used {:.3} l, average {} l/100 game km, truck damage {:.5}, minutes until break {}, {} events",
-            self.rules.odometer_km(),
+            self.physical_m / 1000.0,
             f.trip_m / 1000.0,
             v.fuel_liters,
             v.tank_liters,
             self.start_liters - v.fuel_liters,
             f.average_l_per_100km().map_or("-".into(), |a| format!("{a:.1}")),
-            v.truck_damage,
+            truck_damage,
             v.minutes_until_break,
             self.told
         );
@@ -202,8 +267,9 @@ impl std::fmt::Display for SaveAbsent {
 }
 impl std::error::Error for SaveAbsent {}
 
-/// The wear of the save's driven truck and its trailer into `d`; returns the truck's `fuel_relative`.
-fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::DamageState) -> anyhow::Result<Option<f32>> {
+#[derive(Debug)]
+struct SavedDrive { fuel: Option<f32>, rank: usize, driving: u32, break_timer: u32 }
+fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::DamageState) -> anyhow::Result<SavedDrive> {
     use wts_save::bsii::Value;
     if !profile.join("save").join(slot).join("game.sii").is_file() {
         return Err(SaveAbsent.into());
@@ -257,7 +323,8 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
         // rules.md 3.1: the trailer has its own integrity odometer (g_t = 1 + 1e-6 km).
         d.trailer_odometer_km = f64::from(num(t, "integrity_odometer")) + f64::from(num(t, "integrity_odometer_float_part"));
     }
-    Ok(fuel)
+    let rank = g.first("economy").map_or(0, |e| num(e, "mechanical") as usize);
+    Ok(SavedDrive { fuel, rank, driving: num(player, "driving_time") as u32, break_timer: num(player, "time_since_mandatory_break") as u32 })
 }
 
 /// The stock fuel run of the behavior spec `rules.md` 1.9 (run 2), repeated in our drive on level ground:
@@ -288,9 +355,11 @@ mod absent_save {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("scs.flatbed.single_53_4.flatbed".into(), at, true)), job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let mut text = first::game_text(&start);
+        text = text.replacen(" assigned_vehicles_mode: truck\n", " assigned_vehicles_mode: truck\n driving_time: 8\n time_since_mandatory_break: 6\n", 1);
+        text = text.replacen(" stored_camera_mode: 2\n", " stored_camera_mode: 2\n mechanical: 4\n", 1);
         let truck_wear = " cabin_wear: 0.25\n chassis_wear: 0.125\n engine_wear: 0.5\n transmission_wear: 0.0625\n cabin_wear_unfixable: 0.03125\n engine_wear_unfixable: 0.015625\n wheels_wear: 2\n wheels_wear[0]: 0.25\n wheels_wear[1]: 0.75\n integrity_odometer: 120\n";
         assert!(text.contains(" fuel_relative: 1\n") && text.contains(" cargo_damage: 0\n"));
-        text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.375\n{truck_wear}"), 1);
+        text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.75\n{truck_wear}"), 1);
         text = text.replacen(" integrity_odometer: 0\n", "", 1);
         text = text.replacen(" cargo_damage: 0\n", " cargo_damage: 0.0625\n trailer_body_wear: 0.125\n", 1);
         // Integral values come back as integers from a text save: wheels at 1 must read 1, not 0.
@@ -301,13 +370,16 @@ mod absent_save {
         std::fs::write(dir.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n brand: kenworth\r\n map_path: \"/map/usa.mbd\"\r\n company_name: \"Co\"\r\n cached_experience: 0\r\n cached_distance: 0\r\n profile_name: \"T\"\r\n}\r\n\r\n}\r\n").unwrap();
         std::fs::write(dir.join("save/1/info.sii"), first::info_text()).unwrap();
         let doc = wts_save::from_text::to_document(&text).expect("text save parses");
-        let game = wts_save::game::GameSave::from_text(doc);
+        let mut game = wts_save::game::GameSave::from_text(doc);
+        crate::save::DriveSample { litres: 150.0, tank: 400.0, driving: 21, break_timer: 19 }.apply(&mut game).unwrap();
         let prof = wts_save::profile::Profile::open(&dir).unwrap();
         prof.write_game("autosave", "1", &game, "Autosave", 1).unwrap();
         let mut d = wts_rules::damage::DamageState::default();
         let fuel = saved_wear(&dir, "autosave", &mut d);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(fuel.expect("the written save reads"), Some(0.375));
+        let saved = fuel.expect("the written save reads");
+        assert_eq!(saved.fuel, Some(0.375));
+        assert_eq!((saved.rank, saved.driving, saved.break_timer), (4, 21, 19));
         use wts_rules::damage::{CABIN, CHASSIS, ENGINE, TRANSMISSION, T_BODY, WHEELS};
         assert_eq!([d.truck[CABIN], d.truck[CHASSIS], d.truck[ENGINE], d.truck[TRANSMISSION], d.truck[WHEELS]], [0.25, 0.125, 0.5, 0.0625, 0.5]);
         assert_eq!((d.truck_unfixable[CABIN], d.truck_unfixable[ENGINE]), (0.03125, 0.015625));

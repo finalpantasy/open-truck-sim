@@ -109,7 +109,7 @@ mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, o
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "rules_hook.rs"]
-pub(crate) mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel, damage, fines and fatigue behind --rules
+pub(crate) mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel and fatigue; --rules adds fines
 #[path = "econ_hook.rs"]
 pub(crate) mod econ_hook; // econ hook (econ_hook.rs, crates/wts-economy): pay, bank and XP behind --econ
 #[path = "trailer_model.rs"]
@@ -971,8 +971,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
     let mut damage_hook = crate::damage_hook::Hook::default(); // damage hook
-    let mut rules_hook = rules_on.then(|| rules_hook::Hook::new(&vfs, &spec)); // rules hook
-    if let (Some(h), Some((dir, slot))) = (rules_hook.as_mut(), save_hook.stock.as_ref()) { h.load_save(dir, slot); } // rules hook
+    let mut rules_hook = rules_hook::Hook::new(&vfs, &spec, rules_on); // rules hook
+    if let Some((dir, slot)) = save_hook.stock.as_ref() { rules_hook.load_save(dir, slot, save_hook.loaded.is_some() && !truck_arg_given, &mut damage_hook, job.is_some()); } // rules hook
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
             day.set_clock(s.clock.hours, s.clock.rate);
@@ -1399,22 +1399,22 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         if crate::save::take_continue_save() { // firstjob E R46: Results Continue writes the plain autosave, requested before the garage intro starts
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_continue_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+            save_hook.spawn_continue_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
         }
         if crate::career_hook::cinematic() { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
             app.quick_save = false;
         } else if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+            save_hook.spawn_quick_save(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
         } else if crate::save::take_job_save() { // first job hook (row 34): `autosave_job` before the job exists, D R20 step 2
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), None), crate::save::StockSlot::Job);
         } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_drive_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+            save_hook.spawn_drive_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
         } else if save_hook.delivery_due(job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered)) && !crate::career_hook::wants() { // a career writes it at Continue (E R46) // save hook: stock's autosave at delivery
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())), crate::save::StockSlot::Delivery);
+            save_hook.spawn_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))), crate::save::StockSlot::Delivery);
         }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
@@ -1430,14 +1430,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
             }
         }
-        if rules_hook.is_none() {
+        let drive_scale = rules_hook.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running(), coupled);
+        {
             let cargo_fragility = job.as_ref().and_then(|j| j.damage_fragility());
-            damage_hook.frame(cur.orientation, dt as f32, if step < 50.0 { step as f32 } else { 0.0 }, cur.speed, coupled, cargo_fragility, 1.0); // DC-03: stock trailer integrity km at load is unavailable; keep g at the documented stub value.
+            damage_hook.frame(cur.orientation, dt as f32, if step < 50.0 { step as f32 } else { 0.0 }, drive_scale, coupled, cargo_fragility);
             if let Some(ticket) = job.as_mut().and_then(|j| j.econ.as_mut()) {
                 ticket.set_cargo_damage(damage_hook.cargo_damage());
             }
         } // damage hook (damage_hook.rs)
-        if let Some(h) = rules_hook.as_mut() { h.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
@@ -1808,7 +1808,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let wall_s = wall.elapsed().as_secs_f64();
     if save_hook.save_path.is_some() || save_hook.stock.is_some() { // save hook: --save, or --profile writes its stock quicksave
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-        save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+        save_hook.save_on_exit(&rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
     }
     if thread_report || cost.on {
         let r = wts_trace::threads::report();
@@ -1909,7 +1909,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             failures.push(format!("the truck is {off_lane:.1} m from the nearest lane"));
         }
         stall.report(&mut failures); // progress hook
-        if let Some(h) = &rules_hook { h.report(); } // rules hook
+        if rules_on { rules_hook.report(damage_hook.truck_damage()); } // rules hook
         if let Some(h) = &toll_gates { h.report(); } // toll hook
         if moved < 100.0 && traffic_park.is_none() {
             failures.push(format!("the truck moved only {moved:.0} m"));
