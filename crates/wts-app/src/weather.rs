@@ -138,6 +138,9 @@ impl Weather {
         if let Some(d) = &mut self.dynamics {
             let (rain, max_wet) = if self.mode == WeatherMode::Rain { (self.intensity, 1.0) } else { (0.0, 1.0) };
             d.update(dt.clamp(0.0, 0.25), hours.unwrap_or(13.0), rain, max_wet);
+            if let Some(raw) = d.sky_raw.take() {
+                SKY_REDRAW.store(raw as u64 | 1 << 32, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         let Some(bad) = &self.bad else { return };
         self.time_s = (self.time_s + dt.clamp(0.0, 0.25)) % 3600.0;
@@ -168,6 +171,15 @@ impl Weather {
     }
 }
 
+/// S4: a sky redraw waiting for the sky upload (bit 32 set, low bits the random draw).
+static SKY_REDRAW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Takes the pending sky redraw (the draw for the entry pick), if any.
+pub fn take_sky_redraw() -> Option<u32> {
+    let v = SKY_REDRAW.swap(0, std::sync::atomic::Ordering::Relaxed);
+    (v >> 32 != 0).then_some(v as u32)
+}
+
 /// Live weather state from the world rules (spec sky-weather-complete 2, 4, 5). Runs beside the
 /// CLI-chosen look: `--weather` is a forced weather (W5), so the state here never changes what
 /// the renderer is given. Wetness binding is open (sky-weather-complete SW-9), so nothing reads
@@ -185,6 +197,8 @@ pub struct Dynamics {
     pub target_cleared: bool,
     /// S4: sky entry redraws so far.
     pub sky_redraws: u32,
+    /// S4: the draw to hand the sky for the redraw just signalled.
+    pub sky_raw: Option<u32>,
     rng: u32,
 }
 
@@ -204,6 +218,7 @@ impl Dynamics {
             climate_ticks: 0,
             target_cleared: true,
             sky_redraws: 0,
+            sky_raw: None,
             rng: 0x9E37_79B9,
         };
         let raw = d.raw();
@@ -246,6 +261,7 @@ impl Dynamics {
                     // S4: a transition starting with the target index cleared redraws the sky entry.
                     if w::sky_redraw_needed(false, true, self.target_cleared) {
                         self.sky_redraws += 1;
+                        self.sky_raw = Some(self.raw());
                         self.target_cleared = false;
                     }
                 }
@@ -316,6 +332,7 @@ mod dynamics_tests {
         d.update(0.5, 13.0, 0.0, 0.0);
         assert_eq!(d.sky_redraws, 1);
         assert!(!d.target_cleared);
+        assert!(d.sky_raw.is_some(), "the redraw carries a draw for the sky pick");
         d.update(0.5, 13.0 + 21.0 / 60.0, 0.0, 0.0);
         assert!(d.target_cleared, "commit clears the target index");
         assert_eq!(d.sky_redraws, 1);

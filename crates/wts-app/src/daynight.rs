@@ -223,6 +223,13 @@ impl DayNight {
         if self.climate.is_empty() {
             return;
         }
+        // sky-weather-complete S4: a redraw from the weather timers draws the sky entry again.
+        if let Some(raw) = crate::weather::take_sky_redraw() {
+            if self.climate.redraw(self.clock.as_ref().map_or(13.0, |c| c.hours), raw) {
+                self.shown = None;
+                self.sky_init = false;
+            }
+        }
         let s = match &self.clock {
             Some(c) => {
                 // The light is worked out again only when the clock has moved a second of game time.
