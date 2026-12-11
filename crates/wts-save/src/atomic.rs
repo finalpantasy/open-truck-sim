@@ -91,6 +91,24 @@ mod tests {
         Err(std::io::Error::other("injected failure"))
     }
 
+    // save-format-complete S14b, SFC-6: the time budget is below 0 and never fires, so a slow write still commits.
+
+    #[test]
+    fn a_slow_write_is_never_cut_short() {
+        let d = dir("slow");
+        let p = d.join("game.sii");
+        write_atomic_with(&p, Backup::Off, |f| {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                f.write_all(b"chunk")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"chunkchunkchunk");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     // save-format-complete 6, S14, S15: no .atomic is left after a commit.
 
     #[test]
