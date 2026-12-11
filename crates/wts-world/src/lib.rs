@@ -20,6 +20,7 @@ pub mod train_rng;
 pub mod road_events;
 mod road_posts;
 pub mod road_look_parts;
+pub(crate) mod road_parts;
 pub mod road_rules;
 pub mod curve_coll;
 pub mod item_curve;
