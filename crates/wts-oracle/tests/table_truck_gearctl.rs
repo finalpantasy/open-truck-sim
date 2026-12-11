@@ -26,10 +26,15 @@ fn neutralwait(r: &TableRow) -> Out {
 }
 
 // Controller states 0 to 2: rpm 800, start flag off, shift time 1 s (the case's fixed inputs).
-// Columns f_c12 and f_c13 are not compared: the spec does not name them (reader question 12-10).
+// f_c12 = gear engaged at the end of the neutral wait (state 1 to 3), f_c13 = shift started from idle (state 0, target differs from gear):
+// truck-drivetrain.md DT-Q4, RUN RQ-1210-DT4.
 fn gearctl(r: &TableRow) -> Out {
     let i = CtlIn { state: r.int("st") as u8, target: r.int("tgt") as i32, gear: r.int("gear") as i32, pedal: r.get("pedal") as f32, throttle: r.get("thr") as f32, timer: r.get("tmr") as f32, rpm_e: 800.0, start_flag: false, shift_time: 1.0, kind: DIESEL };
-    ctl_out(&i)
+    let mut o = ctl_out(&i);
+    let c = ctl_step(&i);
+    o.push(("f_c12", c.gear_set as u32 as f64));
+    o.push(("f_c13", c.change_wanted as u32 as f64));
+    o
 }
 
 // State 3 (engage): the table carries the engine speed and the start flag (f_c9).
@@ -51,8 +56,8 @@ fn ctl_out(i: &CtlIn) -> Out {
     ]
 }
 
-// 3.7 stall (ignored, reader question 12-10: column positions and fixed inputs are not stated). Output columns by position: p_c14 start flag, p_c15 stalled, p_c16 filtered clutch speed, p_c17 lookup,
-// p_c18 / p_c19 / p_c20 the three stall timers; s_c13 is the start flag before the call. Speeds are rev/min in the
+// 3.7 stall (truck-drivetrain.md DT-Q3, RUN RQ-1210-DT3). Output columns by position: p_c14 start flag, p_c15 stalled, p_c16 filtered clutch speed, p_c17 lookup;
+// p_c18..p_c20 (constants written on a new stall, consumer unread) stay unbound and are not compared; s_c13 is the start flag before the call. Speeds are rev/min in the
 // table and rad/s in ours; engine volume 14.9 L, diesel.
 fn stall(r: &TableRow) -> Out {
     const RPM: f32 = 9.549296;
@@ -76,9 +81,6 @@ fn stall(r: &TableRow) -> Out {
         ("p_c15", o.stalled as u32 as f64),
         ("p_c16", o.w_cf as f64),
         ("p_c17", o.lookup as f64),
-        ("p_c18", o.timers[0] as f64),
-        ("p_c19", o.timers[1] as f64),
-        ("p_c20", o.timers[2] as f64),
         ("p_c14", flag as u32 as f64),
     ]
 }
@@ -105,7 +107,6 @@ fn controller_states() {
 }
 
 #[test]
-#[ignore = "reader question 12-10: names of stall columns p_c14..p_c20, and the 14.9 L volume / 650 rpm idle written into the stall case"]
 fn stall_and_start_flag() {
     check_table("truck-drivetrain", "snapphys-stall", stall, 1e-3);
 }
