@@ -349,7 +349,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<GpsGraph> {
 
 /// Builds the graph from loaded items and definitions.
 pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
-    // 14.4: a node stored in both .base and .aux is read from the first copy loaded (the .base one).
+    // gps-complete 14.4: a node stored in both .base and .aux is read from the first copy loaded (the .base one).
     let mut raw_node: HashMap<u64, u32> = HashMap::with_capacity(raw.nodes.len());
     for (i, n) in raw.nodes.iter().enumerate() {
         raw_node.entry(n.uid).or_insert(i as u32);
@@ -651,6 +651,7 @@ mod tests {
         assert!(roads.iter().all(|e| e.country == 7));
     }
 
+    // gps-complete 14.2.
     #[test]
     fn s14_2_stored_length_is_the_file_value_and_cost_length_the_f32_chord() {
         // Log line 280037, road 0x5a8df9a11bb90001: file 48.238197, chord 53.542469 -> L = 53.54247.
@@ -890,7 +891,7 @@ pub fn describe_item(vfs: &Vfs, jobs: &Jobs, uid: u64) -> Result<String> {
     Ok(out)
 }
 
-/// The road item's variant fields that pick lanes (14.6 step 3).
+/// The road item's variant fields that pick lanes (gps-complete 14.6 step 3).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ItemVariants {
     pub rvar: u64,
