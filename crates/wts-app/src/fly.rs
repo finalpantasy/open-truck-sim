@@ -736,6 +736,9 @@ fn prepare(pkg: &Arc<SectorPackage>, assets: &Assets, jobs: &Jobs) -> SharedChun
     for i in &pkg.instances {
         chunk.instance(i.local, i.basis);
     }
+    for &(i, g) in &pkg.plant_grey {
+        chunk.set_instance_grey(i, g);
+    }
     if layout.is_none() {
         for (di, d) in pkg.draws.iter().enumerate() {
             if let Some(&mesh) = map.get(d.mesh as usize).filter(|m| **m != u32::MAX) {

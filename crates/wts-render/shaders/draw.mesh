@@ -65,7 +65,9 @@ void main() {
         vec2 uv;
         uint vi = d.a.z + mverts[d.b.y + m.m.x + k];
         fetch_vertex(vi, pos, nrm, uv);
-        fetch_extra(vi, d.a.z, d.b.w, uv, o_col[k], o_uv12[k]);
+        vec4 col;
+        fetch_extra(vi, d.a.z, d.b.w, uv, col, o_uv12[k]);
+        o_col[k] = plant_grey(I, d, col);
         vec3 rel = o + B * pos;
         o_rel[k] = rel;
         o_nrm[k] = B * nrm;

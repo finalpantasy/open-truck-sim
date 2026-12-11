@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 104;
+pub const BUILDER_VERSION: u32 = 105;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -167,6 +167,9 @@ pub struct SectorPackage {
     /// Optional collision parts (`_col*`) the instances list, as (instance, part token), instance ascending: collide
     /// keeps them besides the parts the drawn variant shows (`wts_formats::optional_parts`).
     pub coll_parts: Vec<(u32, u64)>,
+    /// Scattered plants: (instance, grey byte), instance ascending. vegetation-complete R30 / R29 hi word 0 colour; the renderer
+    /// multiplies the leaf vertex red by 2 g (leaves-vertex-colour.md E). Word 1 (normal x/y, frame angle) is unread (RUN VEG-R29w1).
+    pub plant_grey: Vec<(u32, u8)>,
     /// The small plants that grow on the sector's ground (see `detail.rs`).
     pub detail: crate::detail::DetailSet,
     pub info: BuildInfo,
@@ -359,6 +362,8 @@ impl SectorPackage {
         put(&mut b, &self.coll_parts.iter().map(|p| p.0).collect::<Vec<u32>>());
         put(&mut b, &self.coll_parts.iter().map(|p| p.1).collect::<Vec<u64>>());
         put(&mut b, &self.instance_items);
+        put(&mut b, &self.plant_grey.iter().map(|p| p.0).collect::<Vec<u32>>());
+        put(&mut b, &self.plant_grey.iter().map(|p| p.1).collect::<Vec<u8>>());
         b
     }
 
@@ -438,6 +443,11 @@ impl SectorPackage {
         }
         let coll_parts: Vec<(u32, u64)> = cp_inst.into_iter().zip(cp_tok).collect();
         let instance_items: Vec<u64> = r.pods()?;
+        let (pg_inst, pg_grey): (Vec<u32>, Vec<u8>) = (r.pods()?, r.pods()?);
+        if pg_inst.len() != pg_grey.len() || pg_inst.iter().any(|&i| i as usize >= instances.len()) {
+            return None;
+        }
+        let plant_grey: Vec<(u32, u8)> = pg_inst.into_iter().zip(pg_grey).collect();
         if instance_items.len() != instances.len() {
             return None;
         }
@@ -463,6 +473,7 @@ impl SectorPackage {
             draws,
             curve_coll,
             coll_parts,
+            plant_grey,
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
             bytes: 0,
@@ -879,6 +890,9 @@ impl SectorBuilder {
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(DVec3::from(w.instance.position)), basis: w.instance.basis });
             pkg.instance_items.push(w.item);
+            if w.grey != 0 {
+                pkg.plant_grey.push((instance, w.grey));
+            }
             pkg.coll_parts.extend(w.parts.iter().filter(|&&t| wts_formats::token_text(t).starts_with("_col")).map(|&t| (instance, t)));
             match w.body {
                 crate::build::Body::Static => body_open = false,
@@ -1017,6 +1031,7 @@ mod tests {
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
             curve_coll: crate::curve_coll::CollSet { points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tris: vec![[0, 1, 2]], shapes: vec![[0, 1, 0]] },
             coll_parts: vec![(0, 7)],
+            plant_grey: vec![(0, 120)],
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0, color: [10, 20, 30, 0] }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
             bytes: 0,
@@ -1029,6 +1044,7 @@ mod tests {
         assert_eq!(q.free, p.free);
         assert_eq!(q.curve_coll, p.curve_coll);
         assert_eq!(q.coll_parts, p.coll_parts);
+        assert_eq!(q.plant_grey, p.plant_grey);
         assert_eq!(q.free_mass, p.free_mass);
         assert_eq!(q.bodiless, p.bodiless);
         assert_eq!(q.instance_items, p.instance_items);
