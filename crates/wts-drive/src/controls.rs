@@ -201,6 +201,7 @@ pub enum SeqButton {
 
 /// Gear `G` after a sequential button (positive forward, 0 neutral, negative reverse; `top` forward gears,
 /// `reverses` reverse gears allowed) at signed forward speed `v` m/s (spec 8.3 [code]).
+/// truck-physics-complete 4.9.4.
 pub fn sequential_button(g: i32, b: SeqButton, v: f32, top: i32, reverses: i32) -> i32 {
     match b {
         SeqButton::Up if g == 0 && v < -1.0 => g,
@@ -216,17 +217,20 @@ pub fn sequential_button(g: i32, b: SeqButton, v: f32, top: i32, reverses: i32) 
 /// Smart sequential (`g_intelligent_transmission` 1, spec 8.3 [code], truck-physics 4.9.4): up picks
 /// `max(G + 1, match_up, G_acc)`, down picks `min(G - 1, max(match_dn, G_acc))`. The matches and `G_acc` come from
 /// truck-physics 4.9.4; the caller caps the result as [`sequential_button`] does.
+/// truck-physics-complete 4.9.4.
 pub fn smart_sequential(g: i32, up: bool, match_up: i32, match_dn: i32, g_acc: i32) -> i32 {
     if up { (g + 1).max(match_up).max(g_acc) } else { (g - 1).min(match_dn.max(g_acc)) }
 }
 
 /// Smart-sequential acceleration threshold, m/s^2: 2.4 with a trailer, 5.0 without (spec 8.3, truck-physics 4.9.4).
+/// truck-physics-complete 4.9.4.
 pub fn smart_acc_threshold(trailer: bool) -> f32 {
     if trailer { 2.4 } else { 5.0 }
 }
 
 /// Reverse gears allowed at damage `d` (0..1): `max(1, N - floor(N * clamp(d - 0.1, 0, 1)))` (spec 8.3, truck-physics
 /// N7.5 [code]; which damage: TP-24).
+/// truck-physics-complete N7.5.
 pub fn reverses_allowed(n: i32, d: f32) -> i32 {
     (n - (n as f32 * (d - 0.1).clamp(0.0, 1.0)).floor() as i32).max(1)
 }
@@ -258,11 +262,13 @@ impl Selector {
 }
 
 /// Slot of this frame: the first H position (layout order, 1-based) whose input is pressed, 0 for none (spec 8.4).
+/// truck-physics-complete N8.4.
 pub fn hshifter_slot(pressed: &[bool]) -> usize {
     pressed.iter().position(|&p| p).map_or(0, |i| i + 1)
 }
 
 /// Layout table index: `i = s`, then for each selector in order `i = 2 i + bit` (spec 8.4 [code]).
+/// truck-physics-complete N8.4.
 pub fn hshifter_index(slot: usize, bits: &[bool]) -> usize {
     bits.iter().fold(slot, |i, &b| 2 * i + usize::from(b))
 }
@@ -270,6 +276,7 @@ pub fn hshifter_index(slot: usize, bits: &[bool]) -> usize {
 /// Requested gear `g'`: `layout[i]`; an empty entry (`None`), a missing index, or a gear above `top` or below
 /// `-reverses` keeps the current gear `g` (spec 8.4 [code]). The stock layout tables are open (**RUN DRV-03**):
 /// the caller passes its own.
+/// truck-physics-complete N6.5.
 pub fn hshifter_request(layout: &[Option<i32>], i: usize, g: i32, top: i32, reverses: i32) -> i32 {
     match layout.get(i).copied().flatten() {
         Some(r) if r <= top && r >= -reverses => r,
@@ -307,6 +314,7 @@ pub fn clutch_target(mode: ClutchMode, c: f32, change_pending: bool) -> f32 {
 
 /// Rate at which the clutch value `k` (0 engaged, 1 open) moves toward `q`, per second (spec 8.4 [code],
 /// truck-physics N7.5): 10; with no clutch control 5 with a torque converter, else `3 / shift_time`.
+/// truck-physics-complete N6.5, N7.5.
 pub fn clutch_rate(mode: ClutchMode, converter: bool, shift_time: f32) -> f32 {
     match mode {
         ClutchMode::None if converter => 5.0,
@@ -344,6 +352,7 @@ pub fn clutch_phase(k: f32, q: f32) -> ClutchPhase {
 
 /// Synchro time set when the clutch reaches fully open or the lever leaves a gear: `0.5 shift_time`, 0 with a torque
 /// converter or an electric engine (spec 8.4 [code]).
+/// truck-physics-complete N6.5.
 pub fn synchro_time(shift_time: f32, converter_or_electric: bool) -> f32 {
     if converter_or_electric { 0.0 } else { 0.5 * shift_time }
 }
@@ -575,6 +584,144 @@ pub fn truck_lift_refused(last_liftable: bool, overload: bool) -> bool {
 // ---- 10. Coupling ----------------------------------------------------------------------------------------
 
 // Built in `crate::coupling` from the coupling spec, which section 10 only summarizes.
+
+
+// ---- 4.10 Direction state of the automatic gearbox (truck-physics-complete 4.10, N8.3) -------------------------------
+
+/// Direction state `D` of the automatic gearbox (truck-physics 4.10 [code]): 4 drive, 3 forward-neutral, 2 neutral,
+/// 1 reverse-neutral, 0 reverse. A new gearbox object starts at 2 (neutral).
+pub const DIR_DRIVE: u8 = 4;
+pub const DIR_FWD_NEUTRAL: u8 = 3;
+pub const DIR_NEUTRAL: u8 = 2;
+pub const DIR_REV_NEUTRAL: u8 = 1;
+pub const DIR_REVERSE: u8 = 0;
+/// The threshold `e` of the W and S inputs, and the idle-latch speed (m/s) of the simple automatic (4.10, N8.3).
+pub const DIR_INPUT_E: f32 = 0.01;
+pub const DIR_LATCH_SPEED: f32 = 0.1;
+
+/// The simple automatic's per-frame state (the direction `D` and the idle latch).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DirState {
+    pub d: u8,
+    pub latch: bool,
+}
+
+impl Default for DirState {
+    fn default() -> Self {
+        DirState { d: DIR_NEUTRAL, latch: false }
+    }
+}
+
+/// Inputs of one simple-automatic direction update (rules 1 to 5 of 4.10, in that order).
+#[derive(Debug, Clone, Copy)]
+pub struct DirIn {
+    /// W and S amounts, 0..1 (never exchanged for the gearbox).
+    pub w: f32,
+    pub s: f32,
+    /// `|forward speed|`, m/s.
+    pub speed: f32,
+    /// The current gear (signed, 0 neutral).
+    pub gear: i32,
+    /// The forward starting gear of 4.9.1 / GB-G (`max(G_rpm, G_acc)`).
+    pub start_gear: i32,
+    /// Rule 2: the shift logic's stop test made the target neutral this frame (GB-N).
+    pub stop_to_neutral: bool,
+    /// The player is not driving (autopilot or scripted): the gearbox ignores W and S (RUN TP-11).
+    pub driving: bool,
+}
+
+/// The result of one update: the new state and, when a rule chose one, the target gear.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DirOut {
+    pub state: DirState,
+    pub target: Option<i32>,
+}
+
+/// Rules 1 to 5 of 4.10 for the simple automatic (`g_trans` 0), once a frame. Rule 1 idle latch; 2 stopping to
+/// neutral; 3 drive request; 4 reverse request; 5 latch use. Reverse selects target -1.
+/// truck-physics-complete 4.10, N8.3.
+pub fn simple_direction(st: DirState, i: &DirIn) -> DirOut {
+    let e = DIR_INPUT_E;
+    let (mut d, mut latch, mut target) = (st.d, st.latch, None);
+    let (w, s) = if i.driving { (i.w, i.s) } else { (0.0, 0.0) };
+    // 1. Idle latch.
+    if i.speed >= DIR_LATCH_SPEED {
+        latch = false;
+    } else if w < e && s < e {
+        latch = true;
+        target = Some(0);
+        d = step_neutral(d);
+    }
+    // 2. Stopping to neutral.
+    if i.stop_to_neutral {
+        target = Some(0);
+        d = step_neutral(d);
+    }
+    // Rule 5 reads `D` as it stands here: its "even when W is also pressed" needs it (reader question RQ-TPB5-5).
+    let d_rule5 = d;
+    // 3. Drive request.
+    if (d == DIR_FWD_NEUTRAL || d == DIR_NEUTRAL || (d == DIR_DRIVE && i.gear == 0)) && w > e {
+        target = Some(i.start_gear);
+        d = DIR_DRIVE;
+    }
+    // 4. Reverse request.
+    if (d == DIR_NEUTRAL || d == DIR_REV_NEUTRAL || (d == DIR_REVERSE && i.gear == 0)) && s > e {
+        target = Some(-1);
+        d = DIR_REVERSE;
+    }
+    // 5. Latch use.
+    if latch && (DIR_REV_NEUTRAL..=DIR_FWD_NEUTRAL).contains(&d_rule5) {
+        if s > e {
+            target = Some(-1);
+            d = DIR_REVERSE;
+            latch = false;
+        } else if w > e {
+            target = Some(i.start_gear);
+            d = DIR_DRIVE;
+            latch = false;
+        }
+    }
+    DirOut { state: DirState { d, latch }, target }
+}
+
+fn step_neutral(d: u8) -> u8 {
+    match d {
+        DIR_DRIVE => DIR_FWD_NEUTRAL,
+        DIR_REVERSE => DIR_REV_NEUTRAL,
+        d => d,
+    }
+}
+
+/// The truck counts as reversing when `D` is 0 or 1.
+/// truck-physics-complete 4.10.
+pub fn dir_reversing(d: u8) -> bool {
+    d <= DIR_REV_NEUTRAL
+}
+
+/// Real automatic (`g_trans` 3) per frame (4.10): with `R` neutral the target is neutral; with `W > 0.01` in `D` 1 to 3,
+/// `D` 1 with `R` reverse selects reverse (`D` 0) and `D` 2 or 3 with `R` drive selects the starting gear (`D` 4).
+/// A Neutral press changes `D` to 2 (`neutral_pressed`).
+/// truck-physics-complete 4.10.
+pub fn real_automatic_direction(d: u8, r: u8, w: f32, start_gear: i32, neutral_pressed: bool) -> (u8, Option<i32>) {
+    let mut d = d;
+    let mut target = None;
+    if neutral_pressed {
+        d = DIR_NEUTRAL;
+    }
+    if r == R_NEUTRAL {
+        target = Some(0);
+    }
+    if (DIR_REV_NEUTRAL..=DIR_FWD_NEUTRAL).contains(&d) && w > DIR_INPUT_E {
+        if d == DIR_REV_NEUTRAL && r == R_REVERSE {
+            target = Some(-1);
+            d = DIR_REVERSE;
+        } else if (d == DIR_NEUTRAL || d == DIR_FWD_NEUTRAL) && r == R_DRIVE {
+            target = Some(start_gear);
+            d = DIR_DRIVE;
+        }
+    }
+    (d, target)
+}
 
 #[cfg(test)]
 mod tests {
@@ -891,5 +1038,72 @@ mod tests {
         assert!(near(hshifter_clutch_brake_input(0.995, 5.0), 0.5));
         assert!(near(hshifter_clutch_brake_input(0.995, 0.005), 0.5), "d floors at 0.01");
         assert_eq!(hshifter_clutch_brake_input(0.4, 0.5), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod batch5_tests {
+    use super::*;
+
+    fn inp(w: f32, s: f32, speed: f32, gear: i32) -> DirIn {
+        DirIn { w, s, speed, gear, start_gear: 2, stop_to_neutral: false, driving: true }
+    }
+
+    // truck-physics-complete 4.10 rules 1 to 5 (the measured stop-and-reverse sequence, N8.3)
+    #[test]
+    fn s4_10_simple_direction_sequence() {
+        let mut st = DirState { d: DIR_DRIVE, latch: false };
+        // Moving in drive with S held: S never selects reverse.
+        let o = simple_direction(st, &inp(0.0, 1.0, 4.0, 5));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, None));
+        // The stop test makes the target neutral: D becomes 3. S held at the stop: no latch, no reverse.
+        st = simple_direction(o.state, &DirIn { stop_to_neutral: true, ..inp(0.0, 1.0, 0.05, 5) }).state;
+        assert_eq!(st.d, DIR_FWD_NEUTRAL);
+        let o = simple_direction(st, &inp(0.0, 1.0, 0.0, 0));
+        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_FWD_NEUTRAL, false, None), "holding S through the stop does not reverse");
+        // Release both: latch set, target neutral.
+        let o = simple_direction(o.state, &inp(0.0, 0.0, 0.0, 0));
+        assert!(o.state.latch);
+        // Press S: reverse (-1), D 0, latch cleared.
+        let o = simple_direction(o.state, &inp(0.0, 1.0, 0.0, 0));
+        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, false, Some(-1)));
+        // Reverse: W is the brake; D stays 0 while in gear.
+        let o = simple_direction(o.state, &inp(1.0, 0.0, 2.0, -1));
+        assert_eq!((o.state.d, o.target), (DIR_REVERSE, None));
+    }
+
+    #[test]
+    fn s4_10_direction_rules_3_to_5() {
+        // Rule 3 and 4: from neutral D 2, W beats S.
+        let o = simple_direction(DirState::default(), &inp(0.5, 0.5, 0.0, 0));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
+        let o = simple_direction(DirState::default(), &inp(0.0, 0.5, 0.0, 0));
+        assert_eq!((o.state.d, o.target), (DIR_REVERSE, Some(-1)));
+        // Rolling in D 3 with W returns to drive without a latch.
+        let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: false }, &inp(0.5, 0.0, 3.0, 0));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
+        // Rule 5: latch with D 3, both pressed: S wins and the latch clears.
+        let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: true }, &inp(0.5, 0.5, 0.0, 0));
+        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, false, Some(-1)));
+        // From reverse (D 1) W alone goes forward only through the latch.
+        let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: false }, &inp(0.5, 0.0, 0.0, 0));
+        assert_eq!((o.state.d, o.target), (DIR_REV_NEUTRAL, None));
+        let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: true }, &inp(0.5, 0.0, 0.0, 0));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
+        // Not driving: W and S are ignored (the latch sets as both read zero).
+        let o = simple_direction(DirState::default(), &DirIn { driving: false, ..inp(1.0, 0.0, 0.0, 0) });
+        assert_eq!(o.state.d, DIR_NEUTRAL);
+        assert!(dir_reversing(DIR_REVERSE) && dir_reversing(DIR_REV_NEUTRAL) && !dir_reversing(DIR_NEUTRAL));
+        assert_eq!(DirState::default().d, DIR_NEUTRAL);
+    }
+
+    // truck-physics-complete 4.10 real automatic
+    #[test]
+    fn s4_10_real_automatic_direction() {
+        assert_eq!(real_automatic_direction(DIR_NEUTRAL, R_NEUTRAL, 0.0, 2, false), (DIR_NEUTRAL, Some(0)));
+        assert_eq!(real_automatic_direction(DIR_NEUTRAL, R_DRIVE, 0.5, 2, false), (DIR_DRIVE, Some(2)));
+        assert_eq!(real_automatic_direction(DIR_REV_NEUTRAL, R_REVERSE, 0.5, 2, false), (DIR_REVERSE, Some(-1)));
+        assert_eq!(real_automatic_direction(DIR_NEUTRAL, R_REVERSE, 0.5, 2, false), (DIR_NEUTRAL, None), "D 2 with R reverse stays");
+        assert_eq!(real_automatic_direction(DIR_DRIVE, R_DRIVE, 0.0, 2, true).0, DIR_NEUTRAL, "a Neutral press sets D to 2");
     }
 }
