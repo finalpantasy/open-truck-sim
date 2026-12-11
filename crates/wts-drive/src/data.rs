@@ -1,4 +1,5 @@
 //! A truck's numbers, read at run time from the player's own game files.
+//! Parity: truck-physics-complete 1.1 to 1.8 (data answers data-TP-04, data-TP-14, data-Q19).
 //!
 //! Everything here comes from the `.sii` definition files and the chassis and
 //! tire models of the local install: nothing is stored in the repo.
@@ -909,5 +910,23 @@ mod load_rule_tests {
         assert_eq!(brake_positions(3, 0), 3);
         assert_eq!(brake_positions(3, 5), 5);
         assert_eq!(brake_positions(3, 3), 3);
+    }
+}
+
+#[cfg(test)]
+mod chassis_field_tests {
+    use super::*;
+
+    // truck-physics-complete 1.3, 1.4 (data answers data-TP-04, data-TP-14): the chassis fields no stock truck sets read as absent.
+    #[test]
+    fn chassis_tank_and_rotor_fields() {
+        let text = "accessory_chassis_data : t.chassis\n{\n tank_size: 758\n brake_rotor_diameter[]: 0.308\n brake_rotor_diameter[]: 0.356\n disc_brake[]: true\n disc_brake[]: false\n}\n";
+        let units = wts_formats::sii::parse(text, &mut |_| None);
+        let u = &units[0];
+        assert_eq!(num(u, "tank_size").unwrap(), 758.0);
+        assert_eq!(nums(u, "brake_rotor_diameter"), vec![0.308, 0.356]);
+        assert_eq!(u.all("disc_brake").count(), 2);
+        let none = wts_formats::sii::parse("accessory_chassis_data : t.c\n{\n tank_size: 833\n}\n", &mut |_| None);
+        assert!(nums(&none[0], "brake_rotor_diameter").is_empty() && none[0].all("disc_brake").next().is_none());
     }
 }

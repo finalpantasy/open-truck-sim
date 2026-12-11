@@ -13801,6 +13801,7 @@ dependencies = [
  "wts-formats",
  "wts-jobs",
  "wts-nav",
+ "wts-oracle",
  "wts-stream",
  "wts-trace",
  "xxhash-rust",
