@@ -36,9 +36,10 @@ One reader covers the whole runtime path of the system, and the spec holds:
   picture itself is what is being measured: 640x360, 30 fps or lower, muted, one at a time, quit when done.
 - Where code and measurement disagree, the measurement wins, and the code reading is redone until they agree.
 
-## 4. Clean room (the repo is public)
+## 4. No SCS code (the repo is public)
 - Decompiled code, pseudo-code, addresses and byte patterns stay under `A:/dev/wts-re`. Specs carry behavior only.
-- The reader and the implementer are different agents. The implementer never opens decompiled output.
+- Owner 12-11: the reader and the implementer may be the same agent. Read the decompile, write the rule into the
+  spec, then write our own Rust from the rule. Never copy, translate or port a decompiled function line by line.
 
 ## 5. Implementing a COMPLETE spec
 - Implement the whole spec in one go, not rule by rule.
@@ -46,7 +47,7 @@ One reader covers the whole runtime path of the system, and the spec holds:
 - Checked by code: `just land-self` lands only with a `Status: COMPLETE` spec (or `--no-spec "<why>"`), and `just spec-lint` flags headers, guesses, untagged numbers and addresses.
 - Acceptance compares measured numbers against stock at the same spot or save, within the spec's tolerance.
   Pictures only find defects.
-- A mismatch is never tuned away. It goes back to the reader as a spec gap, and the implementer waits or works on
+- A mismatch is never tuned away. It is a spec gap: read the missing rule now (same agent), or log a reader question and work on
   something else.
 
 ## 6. Upkeep

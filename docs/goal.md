@@ -22,7 +22,7 @@ fully GPU-driven.
 - A new engine is fast by design. It survives SCS updates because only the file parsers
   depend on SCS, and it can be published, because players bring their own game.
 
-Decompiling is used only to answer specific questions, under the clean-room rule in
+Decompiling is how we learn what stock does (owner 12-11: one agent may read and implement), under the no-SCS-code rule in
 `AGENTS.md`.
 
 ## Owner's list (all of it is in scope)
