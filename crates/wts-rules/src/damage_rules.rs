@@ -110,6 +110,7 @@ pub fn full_reset(parts: &mut [Part]) {
 
 /// rules-complete.md DMG-22: partial reset. Damage 0, part unfixable capped at 0.5, each wheel unfixable set to
 /// `min(mean wheel unfixable, 0.5)`.
+/// rules-complete.md DMG-57 caller of partial reset (portal action accepted).
 pub fn partial_reset(parts: &mut [Part], wheels: &mut [Part]) {
     let mean = mean_wheel_unfixable(wheels);
     for p in parts {
@@ -236,6 +237,7 @@ pub fn quick_travel_truck(core: f32, s_w: f32) -> bool {
 
 /// rules-complete.md DMG-35 and DMG-36: a trailer chain is refused when its mean core is above 0.2 or its mean of
 /// `max(wheel, core)` is above 0.6.
+/// rules-complete.md A10 quick travel with a damaged chain.
 pub fn quick_travel_chain(cores: &[f32], wheels: &[f32]) -> bool {
     let n = cores.len().max(1) as f32;
     let mean_core = cores.iter().sum::<f32>() / n;
@@ -249,12 +251,14 @@ pub fn restoration_offered(core: f32, s_w: f32, integrity_km: f64) -> bool {
 }
 
 /// rules-complete.md DMG-45: restoration is refused when `money < price` (strict).
+/// rules-complete.md A11 total restoration refused short of money.
 pub fn restoration_allowed(money: i64, price: i64) -> bool {
     money >= price
 }
 
 /// rules-complete.md DMG-51: repair and replace price of one row. `parts` are `(accessory price P, f)` with
 /// `f = min(damage, 1 - unfixable)`. Repair adds `trunc(P * f)` when `f >= 0.01`; replace adds the full `P`.
+/// rules-complete.md F8 service screen row prices (R5-6).
 pub fn row_prices(parts: &[(f32, f32)]) -> (i64, i64) {
     let mut repair = 0i64;
     let mut replace = 0i64;
@@ -326,6 +330,7 @@ mod tests {
 
     #[test]
     fn dmg_11_trailer_spread_has_no_gate() {
+        // rules-complete.md DMG-11 trailer damage spread
         let mut parts = [Part::default(); 2];
         let mut wheels = [Part::default(); 1];
         spread_trailer(&mut parts, &mut wheels, 0.01, [1.0, 1.0, 1.0], [0.1, 0.1, 0.1], 1.0);
@@ -334,6 +339,7 @@ mod tests {
 
     #[test]
     fn dmg_12_and_13_cargo_and_car() {
+        // rules-complete.md DMG-13 car-job unit damage
         // rules-complete.md DMG-12 example 4: F 0.2, d 0.2954, 1 + 2D = 1 gives 0.011816.
         assert!((cargo_damage_added(0.2, 0.2954, 1.0, 0.0) - 0.011816).abs() < 1e-6);
         assert_eq!(severity_added(true, 0.3), 0.3);
@@ -343,6 +349,7 @@ mod tests {
 
     #[test]
     fn dmg_14_15_wheel_means() {
+        // rules-complete.md DMG-14 mean wheel damage, DMG-15 mean wheel unfixable
         let w = [p(0.2, 0.1), p(0.4, 0.3)];
         assert!((mean_wheel_damage(&w) - 0.3).abs() < 1e-6 && (mean_wheel_unfixable(&w) - 0.2).abs() < 1e-6);
         assert_eq!(mean_wheel_damage(&[]), 0.0);
@@ -350,6 +357,7 @@ mod tests {
 
     #[test]
     fn dmg_16_17_18_wear() {
+        // rules-complete.md DMG-16 truck wear per distance, DMG-18 trailer wear per distance
         let (d, u) = truck_wear(10.0, 1.0);
         assert!((d - 2e-5).abs() < 1e-9 && (u - 2e-6).abs() < 1e-10);
         assert_eq!(wheel_steps(4, 0.0), 4, "four accessories: four times the rate");
@@ -359,6 +367,7 @@ mod tests {
 
     #[test]
     fn dmg_19_to_28_resets_and_core() {
+        // rules-complete.md DMG-25 core damage, DMG-26 max unfixable
         let mut parts = [p(0.3, 0.6), p(0.1, 0.2), p(0.4, 0.0), p(0.0, 0.0)];
         let mut wheels = [p(0.2, 0.9), p(0.2, 0.3)];
         assert!((truck_core(&parts) - 0.9).abs() < 1e-6, "DMG-25");
@@ -374,6 +383,7 @@ mod tests {
 
     #[test]
     fn dmg_29_30_31_33_effects() {
+        // rules-complete.md DMG-29 gauge effects, DMG-30 air compressor, DMG-31 gear grind, DMG-33 dashboard lights
         let i = GaugeInput { s_e: 0.5, s_c: 0.2, rpm: 1000.0, throttle: 1.0, electric: false };
         let (oil, ex, bat) = gauge_targets(&i);
         assert!((oil - 125.0).abs() < 1e-4 && (ex - 750.0).abs() < 1e-4);
@@ -388,6 +398,7 @@ mod tests {
 
     #[test]
     fn dmg_52_53_54_driving_effects() {
+        // rules-complete.md DMG-52 torque factor, DMG-53 gear limits, DMG-54 wet grip
         assert!((engine_torque_factor(0.5, true, 0.0) - 0.8).abs() < 1e-6);
         assert_eq!(engine_torque_factor(0.5, false, 1.0), 0.0);
         assert_eq!(gear_limits(12, 4, 0.0), (12, 4));
@@ -399,6 +410,7 @@ mod tests {
 
     #[test]
     fn dmg_61_62_engine_failures() {
+        // rules-complete.md DMG-61 running failure roll, DMG-62 start failure
         assert!(start_succeeds(0.1, 0.0, true), "core <= 0.2 always starts");
         assert!(!start_succeeds(0.5, 0.25, true) && start_succeeds(0.5, 0.31, true));
         assert!(!start_succeeds(0.0, 0.9, false));
@@ -412,6 +424,7 @@ mod tests {
 
     #[test]
     fn dmg_34_35_36_quick_travel() {
+        // rules-complete.md A10 (0.21 refused, 0.19 with wheels 0.59 allowed, 0.61 refused)
         assert!(quick_travel_truck(0.2, 0.6) && !quick_travel_truck(0.21, 0.0) && !quick_travel_truck(0.0, 0.61));
         // example 7: chain core 0.19 and wheels 0.59 allowed, wheels 0.61 refused.
         assert!(quick_travel_chain(&[0.19], &[0.59]) && !quick_travel_chain(&[0.19], &[0.61]));
@@ -419,6 +432,8 @@ mod tests {
 
     #[test]
     fn dmg_44_45_restoration() {
+        // rules-complete.md A11 (180,375 refused at 1,543)
+        // rules-complete.md DMG-44 restoration offer
         assert!(restoration_offered(0.0, 0.01, 0.0) && !restoration_offered(0.0, 0.009, 0.0));
         assert!(restoration_offered(0.0, 0.0, 10_000.0));
         // example 5: $180,375 refused at $1,543.
@@ -427,6 +442,7 @@ mod tests {
 
     #[test]
     fn dmg_51_row_prices() {
+        // rules-complete.md DMG-51 row repair price and display
         // example 6: engine row f = 0.10, P 37950: 3795; cabin f = 0.0091 free.
         assert_eq!(row_prices(&[(37950.0, 0.10)]), (3795, 37950));
         assert_eq!(row_prices(&[(1000.0, 0.0091)]), (0, 1000));
@@ -436,6 +452,7 @@ mod tests {
 
     #[test]
     fn dmg_55_58_hired_service() {
+        // rules-complete.md DMG-55 hired-driver service, DMG-58 max-unfixable gate
         assert!(hired_service_allowed(0.2) && !hired_service_allowed(0.21));
         assert_eq!(hired_accessory_cost(1000.0, 0.5, 0.3), 1000);
         assert_eq!(hired_accessory_cost(1000.0, 0.5, 0.1), 500);
@@ -446,6 +463,7 @@ mod tests {
 
     #[test]
     fn dmg_64_accessory_value() {
+        // rules-complete.md DMG-64 accessory value with wear
         assert_eq!(accessory_value(1000.0, 0.0, 0.0, 0.0), 1000);
         assert_eq!(accessory_value(1000.0, 0.2, 0.1, 0.0), 1000 - 200 - 200);
         assert_eq!(accessory_value(1000.0, 1.0, 1.0, 0.0), 100, "floor 0.1 P");

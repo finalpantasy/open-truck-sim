@@ -1,4 +1,4 @@
-//! Rules: economy-complete.md B 3.1, B 3.2, B 3.3, B 3.4, B 3.5.
+//! Rules: economy-complete.md B 3, B 3.1, B 3.2, B 3.3, B 3.4, B 3.5, B29, B75, A39.
 //! The delivery window a take writes into the job: `time_lower_limit` and `time_upper_limit` (spec
 //! `economy-complete.md` B 3.1 to B 3.5). Written once at the take; nothing moves them later (B 3.3).
 
@@ -59,7 +59,7 @@ pub fn limits(rules: &Rules, now: u32, km: u16, ferry: u16, urgency: u32, drivin
 mod tests {
     use super::*;
 
-    /// economy-complete.md B 3.5: the ten worked examples (first jobs, quick jobs with and without a sleep, and the
+    /// economy-complete.md B 3, B 3.5, A39, B29, B75: the ten worked examples (first jobs, quick jobs with and without a sleep, and the
     /// Cargo Market batteries with L = 28).
     #[test]
     fn b3_5_worked_examples() {
@@ -81,7 +81,7 @@ mod tests {
         }
     }
 
-    /// economy-complete.md B 3.4: km 0 gives `t = ferry`; P above 840 clamps; d exactly 840 does not sleep; urgency
+    /// economy-complete.md B 3.3, B 3.4: km 0 gives `t = ferry`; P above 840 clamps; d exactly 840 does not sleep; urgency
     /// 1 and 2 use windows 250 and 90; a cleared slot's urgency has no window; maximum driving time 0 has no answer.
     #[test]
     fn b3_4_edge_cases() {
