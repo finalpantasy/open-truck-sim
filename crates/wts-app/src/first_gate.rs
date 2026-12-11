@@ -204,12 +204,14 @@ mod tests {
     }
 
     /// D R1-R5: the event runs on a new career with every condition met.
+    /// firstjob-complete D8, D 2.1.
     #[test]
     fn first_job_event_runs_when_ready_and_relevant() {
         assert_eq!(step(&new_career()), Step::Run);
     }
 
     /// D R3: each of the six ready conditions alone holds the event back (it waits, it stays).
+    /// firstjob-complete D 2.1.
     #[test]
     fn each_ready_condition_holds_the_event_back() {
         let cases: [fn(&mut Facts); 6] = [
@@ -290,6 +292,7 @@ mod tests {
     }
 
     /// D R25-R26: the guard order, and the cancel sites.
+    /// firstjob-complete D 2.6, D45.
     #[test]
     fn no_cancel_first_job_guard() {
         assert_eq!(take_guard(false, false, false), Take::Nothing);
@@ -302,6 +305,7 @@ mod tests {
     }
 
     /// D R36, measured on h1, h4, M0: gap 6.67 / 8.96 / 8.76 m, same heading. Outside 6.7-9 m or a turned truck fails.
+    /// firstjob-complete D 2.8.
     #[test]
     fn trailer_placement_gap_and_heading() {
         let tr = |p: [f64; 3]| p;
@@ -319,6 +323,7 @@ mod tests {
     }
 
     /// D 2.9, measured (trailer-parking C1): origin 7.40 m forward, 0.003 m lateral; box length from the flags.
+    /// firstjob-complete D 2.8.
     #[test]
     fn node_box() {
         assert_eq!(node_box_len(0x30), 17.0);
@@ -331,6 +336,7 @@ mod tests {
     }
 
     /// D R35: a new career has 0 XP, level 0, so the journey timer stays off; it arms from level 2.
+    /// firstjob-complete D 2.8.
     #[test]
     fn journey_timer_is_off_below_level_two() {
         let table = [200, 500, 900]; // only the first step (200) is stock; the rest is a test table
