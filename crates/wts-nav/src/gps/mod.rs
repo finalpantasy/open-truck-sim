@@ -285,7 +285,21 @@ impl GpsGraph {
 
     /// [`Self::search`] with avoid pins: states closed to the search except as a start or target (gps-complete 3.2, 5).
     pub fn search_avoid(&self, starts: &[u32], targets: &[u32], avoid: &[u32], scratch: &mut SearchScratch) -> Option<GPath> {
-        search::astar_avoid(self, starts, targets, avoid, scratch)
+        let marked = if self.search_starts_marked(starts) { starts } else { &[] };
+        search::astar_marked(self, starts, marked, targets, avoid, scratch)
+    }
+
+    /// Whether a search from `starts` begins marked (route-advisor 10.3 `[code]`, read 2026-12-11): the truck class bit
+    /// is tested against both node-side masks (bits 5-7 and 28-30) of the start map node, whatever the start direction;
+    /// one flag for the whole search, so every start state is marked or none. A prefab-internal start node is not read
+    /// yet (reader-questions RQ-1211-MARKEDSTART-VNODE): unmarked.
+    pub fn search_starts_marked(&self, starts: &[u32]) -> bool {
+        let bit = 1u8 << vehicle::TRUCK;
+        starts.iter().any(|&s| {
+            let n = (s / 2) as usize;
+            n < self.map_nodes
+                && (graph::closed_mask(self.nodes[n].flags, graph::FWD) | graph::closed_mask(self.nodes[n].flags, graph::BACK)) & bit != 0
+        })
     }
 
     /// Both states of a node.
