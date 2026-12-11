@@ -53,7 +53,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let vfs = Arc::new(Vfs::open(&c.game)?);
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
     let sector_cache = Path::new(&sector_cache);
     let _ = std::fs::create_dir_all(sector_cache);
@@ -274,7 +274,7 @@ fn test_yard_arrival(company_name: &str, arrive_pos: [f64; 3], arrive_heading: [
     let vfs = Arc::new(Vfs::open(&c.game)?);
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
     let sector_cache = Path::new(&sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, &c.map, sector_cache)?;
@@ -368,7 +368,7 @@ fn print_yard_map(name: &str, center: [f64; 3], half_m: f64, marks: &[(&str, [f6
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
     let sector_cache = Path::new(&sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", sector_cache)?;
@@ -475,7 +475,7 @@ fn what_mesh_env() {
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
-    let builder = SectorBuilder::new(vfs, defs, Path::new("A:/dev/cache/wts-cook-3002/index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
+    let builder = SectorBuilder::new(vfs, defs, &wts_cook::all::cache_dir().join("index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
     for spec in std::env::var("OTS_SIM_WHAT").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
         let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();
         let pkg = builder.build(SectorId::new((v[0] / 4000.0).floor() as i32, (v[2] / 4000.0).floor() as i32)).unwrap();
@@ -532,7 +532,7 @@ fn ground_tris_env() {
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
-    let index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let index = &wts_cook::all::cache_dir().join("index.wtsi");
     // `OTS_SIM_PMC=<model>`: the model's collision shapes (first variant), in the model's frame.
     if let Ok(model) = std::env::var("OTS_SIM_PMC") {
         match wts_formats::collision::load(&vfs, &model) {
@@ -781,7 +781,7 @@ fn kind_map_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
     let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", Path::new(&cache))?;
     let obstacles = Streamer::start(builder, vfs, Arc::new(wts_cook::Store::open(store_index)?));
@@ -935,7 +935,7 @@ fn ground_line_env() -> anyhow::Result<()> {
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let builder = SectorBuilder::new(vfs.clone(), defs, store_index, &jobs, "usa", Path::new(&cache))?;
     let store = Arc::new(wts_cook::open(store_index)?);
     for spec in std::env::var("OTS_SIM_LINE").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
@@ -982,7 +982,7 @@ fn drive_at_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
-    let store_index = Path::new("A:/dev/cache/wts-cook-3002/index.wtsi");
+    let store_index = &wts_cook::all::cache_dir().join("index.wtsi");
     let sector_cache = std::env::var("OTS_SIM_CACHE").unwrap_or_else(|_| "A:/dev/wts-targets/gemini-jobs-second-yard/sector-cache".into());
     let sector_cache = Path::new(&sector_cache);
     let builder = SectorBuilder::new(vfs.clone(), defs.clone(), store_index, &jobs, "usa", sector_cache)?;
@@ -1065,7 +1065,7 @@ fn coll_near_env() {
     let jobs = Jobs::new(0);
     let defs = Arc::new(WorldDefs::load(&vfs));
     let cache = std::env::var("OTS_SIM_CACHE").expect("OTS_SIM_CACHE");
-    let builder = SectorBuilder::new(vfs.clone(), defs, Path::new("A:/dev/cache/wts-cook-3002/index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
+    let builder = SectorBuilder::new(vfs.clone(), defs, &wts_cook::all::cache_dir().join("index.wtsi"), &jobs, "usa", Path::new(&cache)).unwrap();
     let mut meshes: std::collections::HashMap<String, (Vec<[f32; 3]>, Vec<[u32; 3]>)> = Default::default();
     for spec in std::env::var("OTS_SIM_COLL").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
         let v: Vec<f64> = spec.split(',').map(|x| x.trim().parse().expect("number")).collect();

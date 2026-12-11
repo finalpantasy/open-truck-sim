@@ -123,7 +123,7 @@ fn package_points(p: &SectorPackage) -> (Vec<DVec3>, Vec<DVec3>, usize) {
 #[test]
 fn neighbors_match_the_whole_area_build_along_their_edge() {
     let game = std::env::var("WTS_GAME").unwrap_or_else(|_| DEFAULT_GAME.into());
-    let cook = PathBuf::from(std::env::var("WTS_COOK").unwrap_or_else(|_| "A:/dev/cache/wts-cook-3002".into())).join("index.wtsi");
+    let cook = PathBuf::from(std::env::var("WTS_COOK").unwrap_or_else(|_| wts_cook::all::cache_dir().display().to_string())).join("index.wtsi");
     if !Path::new(&game).is_dir() || !cook.is_file() {
         eprintln!("skipped: needs the game at {game} and the cooked store at {}", cook.display());
         return;

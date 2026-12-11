@@ -21,7 +21,7 @@ use wts_formats::vfs::Vfs;
 #[test]
 fn cooked_materials_equal_parsed_mat_files() {
     let game = std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"), PathBuf::from);
-    let cache = std::env::var_os("WTS_COOK").map_or_else(|| PathBuf::from("A:/dev/cache/wts-cook-3002"), PathBuf::from);
+    let cache = std::env::var_os("WTS_COOK").map_or_else(|| wts_cook::all::cache_dir(), PathBuf::from);
     let Ok(vfs) = Vfs::open(&game) else {
         eprintln!("no game install at {}: skipped", game.display());
         return;

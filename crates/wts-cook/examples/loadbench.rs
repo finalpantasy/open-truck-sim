@@ -795,7 +795,7 @@ fn main() -> Result<()> {
     wts_trace::init("main");
     below_normal_priority();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()));
+    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| wts_cook::all::default_cache()));
     let game = PathBuf::from(take(&mut args, "--game").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
     let n: usize = take(&mut args, "--n").map_or(Ok(500), |v| v.parse())?;
     let list_cache = take(&mut args, "--list-cache").map_or_else(|| cache.clone(), PathBuf::from);

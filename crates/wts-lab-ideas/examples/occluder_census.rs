@@ -615,7 +615,7 @@ fn main() -> Result<()> {
         UNKNOWN_OPAQUE.store(true, Ordering::Relaxed);
     }
     let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| wts_cook::all::cache_dir().display().to_string()));
     let cache = PathBuf::from(take(&mut args, "--cache").context("--cache DIR is required")?);
     let ro: Vec<PathBuf> = take(&mut args, "--ro").map(|s| s.split(',').map(PathBuf::from).collect()).unwrap_or_default();
     let route_path = take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into());

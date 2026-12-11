@@ -11,7 +11,7 @@ use wts_cook::{Decoder, Reader};
 
 #[test]
 fn direct_texture_equals_blob_texture() {
-    let cache = std::env::var_os("WTS_COOK").map_or_else(|| PathBuf::from("A:/dev/cache/wts-cook-3002"), PathBuf::from);
+    let cache = std::env::var_os("WTS_COOK").map_or_else(|| wts_cook::all::cache_dir(), PathBuf::from);
     let Ok(store) = store::open(&store::index_path(&cache)) else {
         eprintln!("no cooked cache at {}: skipped", cache.display());
         return;

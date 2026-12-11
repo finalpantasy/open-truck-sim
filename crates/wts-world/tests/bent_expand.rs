@@ -47,7 +47,7 @@ fn expand_all(pkg: &wts_world::SectorPackage) -> (u64, usize, f64) {
 #[test]
 fn expanded_recipe_meshes_keep_their_bytes() {
     let game = std::env::var("WTS_GAME").unwrap_or_else(|_| DEFAULT_GAME.into());
-    let cook = PathBuf::from(std::env::var("WTS_COOK").unwrap_or_else(|_| "A:/dev/cache/wts-cook-3002".into())).join("index.wtsi");
+    let cook = PathBuf::from(std::env::var("WTS_COOK").unwrap_or_else(|_| wts_cook::all::cache_dir().display().to_string())).join("index.wtsi");
     if !Path::new(&game).is_dir() || !cook.is_file() {
         eprintln!("skipped: needs the game at {game} and the cooked store at {}", cook.display());
         return;
