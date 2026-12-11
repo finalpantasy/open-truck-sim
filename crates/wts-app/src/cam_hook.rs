@@ -1,8 +1,5 @@
-//! Camera rules hook behind `--cam-rules`: the horizon lock of the cab view (cameras-complete HL-1 to HL-4, default
-//! `g_camera_horizon_lock` 0.5, section 4.7 [code]). The camera takes the truck's rotation times the correction C, so
-//! about half of the body's pitch and roll is cancelled. The camera has no roll yet: only the yaw and pitch of the
-//! corrected forward direction reach the picture. Not wired: physical head movement (IC-H, RUN CAM-K3b), auto-center
-//! (default delay 0 = off, AC-1), look presets (RUN CAM-K5); the view-edge clamp (IC-L4) already stands in controls.rs.
+//! Cab horizon lock, look presets and auto-center. The eye stays attached to the truck.
+//! Only the view orientation receives the horizon correction (cameras-complete HL-4).
 use crate::cam_look::horizon_correction;
 use glam::Quat;
 
@@ -15,10 +12,30 @@ pub fn locked(rot: Quat, lock: f64) -> Quat {
     rot * Quat::from_xyzw(c[1] as f32, c[2] as f32, c[3] as f32, c[0] as f32).normalize()
 }
 
+/// Renderer angles (right, down, clockwise) for the stock cab view before look offsets.
+/// cameras-complete HL-1 to HL-4 [code], CAM-K6 [measured].
+pub fn cab_angles(body: Quat) -> (f64, f32, f64) {
+    let view = locked(body, HORIZON_LOCK);
+    let fwd = view * glam::Vec3::NEG_Z;
+    let yaw = f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees();
+    let down = -fwd.y.clamp(-1.0, 1.0).asin().to_degrees();
+    (yaw, down, roll_of(view))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::Vec3;
+    // CAM-K6 [measured], Western Star 57X, 3 degrees down at rest.
+    #[test]
+    fn cab_matches_climb_descent_and_flat_at_default_lock() {
+        for (pitch, elevation) in [(3.06_f32, -1.47), (-4.21, -5.11), (-1.04, -3.52)] {
+            let (yaw, down, roll) = cab_angles(Quat::from_rotation_x(pitch.to_radians()));
+            assert!((-3.0 - down - elevation).abs() < 0.01);
+            assert_eq!((yaw, roll), (0.0, 0.0));
+        }
+    }
+
     fn pitch_deg(q: Quat) -> f32 { (q * Vec3::NEG_Z).y.asin().to_degrees() }
     #[test]
     // cameras-complete HL-4 single-axis anchor: pitch 40 deg, lock 0.5 corrects 16.05 deg
@@ -247,7 +264,7 @@ mod roll_tests {
         // Right side down (Rz negative about +Z toward the viewer's right) is positive roll.
         let body = Quat::from_rotation_z(-30f32.to_radians());
         assert!((roll_of(body) - 30.0).abs() < 1e-3, "{}", roll_of(body));
-        let kept = roll_of(locked(body, 0.5));
+        let (_, _, kept) = cab_angles(body);
         assert!((kept - (30.0 - 13.333)).abs() < 0.1, "{kept}");
     }
 }
