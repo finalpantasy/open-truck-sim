@@ -198,6 +198,7 @@ impl Profile {
     /// experience, distance, `customization` (the largest game time any save had), `cached_stats`, and
     /// `user_data` slots 5 to 12 and 16. `save_time` is the info's `file_time`. Slots 4, 20 and the rest keep
     /// their values; no field is added.
+    // save-format-complete 2, S12: profile.sii mirrors; keys a stock profile lacks are not added (P1: other slots copied unchanged).
     fn refresh_profile(&self, m: &crate::game::ProfileMirror, now_unix: u64) -> Result<(), Error> {
         let path = self.dir.join("profile.sii");
         let d = read(&path)?;
@@ -322,6 +323,7 @@ impl Profile {
     }
 
     /// Save slots, newest first.
+    // save-format-complete L1, S9: slots are folders under save/ with an info.sii; a folder without one is not listed.
     pub fn saves(&self) -> Vec<SaveSlot> {
         let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else { return vec![] };
         let mut v: Vec<SaveSlot> = rd
@@ -378,6 +380,7 @@ impl Profile {
     /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
     /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
     /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
+    // save-format-complete 6, S9, S11: file list of one save (game.sii, profile.sii, info.sii); info mirrors set from the game.
     pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
@@ -562,6 +565,7 @@ uset g_park_brake_init \"0\"
 ";
 
 /// Folder name the game uses for a profile name.
+// save-format-complete 1: profile folder = the name's bytes as uppercase hex.
 pub fn folder_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
 }

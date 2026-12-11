@@ -198,25 +198,30 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
 /// The route from where the truck's graph location puts the start (gps-complete.md 17.1, 17.4): the truck's location
 /// is read from the item graph (7.8; with no item under the truck, the truck position snapped to the nearest map
 /// node in a 200 m box), the lane nearest that node starts the one search. No node in the box: no start and no route
-/// (17.1 step 5): no second lane is tried. The item under the truck (the road end node of 7.8, the prefab curve of 3a)
-/// is not known here; the GPS strip reads it for its own search. Without the item graph the truck position stands in.
+/// (17.1 step 5, firstjob-complete.md LR9): no second lane is tried. The item under the truck (the road end node of
+/// 7.8, the prefab curve of 3a) is the nearest road or prefab lane within 3 m of the truck (15.1's fallback; the
+/// drive's ground ray is not passed in). Without the item graph the truck position stands in.
 pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
+    // The item under the truck (gps-complete.md 15.1, invisible-item fallback: the nearest road or prefab lane). Its
+    // location is a state on that item (7.8 step 3: the road end the truck's side drives to, or the prefab curve), so
+    // the search starts on the item's own lane under the truck, not on the lane that leaves the end node, which on a
+    // prefab or in a yard can be a dead end (loaded save at -108535, -9329: the node 8 m ahead led only into one).
+    let under_lane = graph
+        .nearest_by(position, 1.0, |e| (e.kind == wts_nav::kind::ROAD || e.kind == wts_nav::kind::PREFAB) && e.flags & eflag::MAIN == eflag::MAIN)
+        .filter(|h| h.distance < 3.0);
+    let under = under_lane.map(|h| {
+        let e = &graph.edges[h.edge as usize];
+        gps_locate::Under { uid: graph.items[e.item as usize].uid, prefab: e.kind == wts_nav::kind::PREFAB }
+    });
     let at = match GPS.get().and_then(Option::as_ref) {
-        Some(gps) => match gps_locate::locate(gps, &TruckIn { pos: position, ..TruckIn::default() }) {
+        Some(gps) => match gps_locate::locate(gps, &TruckIn { pos: position, under, ..TruckIn::default() }) {
+            gps_locate::Loc::Node { dir: Some(_), .. } if under_lane.is_some() => return search(graph, under_lane?, to, scratch),
             gps_locate::Loc::Node { node, .. } => gps.node_pos(node),
             gps_locate::Loc::None => position,
         },
         None => position,
     };
-    let first = graph.nearest_with(at, 1.0, eflag::MAIN);
-    let found = first.and_then(|from| search(graph, from, to, scratch));
-    if found.is_some() {
-        return found;
-    }
-    // The GPS node of a truck on a prefab or in a yard can sit on a lane with no way on to the target (loaded save at
-    // -108537, -9331, run/playthrough-1210c r4: 8 m off, 90 lanes looked at, none leads out): the lane under the truck starts the route.
-    let own = graph.nearest_with(position, 0.0, eflag::MAIN)?;
-    search(graph, own, to, scratch)
+    search(graph, graph.nearest_with(at, 1.0, eflag::MAIN)?, to, scratch)
 }
 
 /// Where the truck is on a [`Line`].
@@ -490,6 +495,26 @@ mod tests {
         let route = route.expect("a route from the yard's graph location");
         println!("start node {off:.1} m from the truck; start lane {} at {:.1} m; {} lanes", first.edge, first.distance, route.path.len());
         assert_eq!(route.from.edge, first.edge, "the one start lane is the nearest to the graph location");
+    }
+
+
+    /// firstjob-complete.md LR5, LR6, LR9: a save loaded with the truck on a road 8 m before a prefab end node (run
+    /// save-load2 r4: -108535.8, 6.2, -9329.3) gets its route from one search, started from the lane the truck's
+    /// graph location is on; the lane that leaves the end node is a dead end. Needs the player's cached lane graph and
+    /// the game's item graph; skipped without them.
+    #[test]
+    fn a_loaded_save_on_a_road_before_a_dead_end_node_routes() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Some(path) = wts_nav::cache::path_for(&game).ok().filter(|p| p.is_file()) else { return };
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(&game) else { return };
+        let Some(_) = gps_graph(&vfs, &wts_jobs::Jobs::new(0)) else { return };
+        let g = wts_nav::cache::load(&path).expect("lane graph");
+        let truck = [-108535.8, 6.2, -9329.3];
+        let to = Hit { edge: 76707, s: 16.234894, distance: 2.249883, position: [-108253.7119140625, 6.2109375, -8546.234619140625] };
+        let mut scratch = RouteScratch::default();
+        let route = search_from(&g, truck, to, &mut scratch).expect("a route from the loaded truck's lane");
+        assert_eq!(route.from.edge, 77100, "the lane under the truck starts it");
+        assert!(route.path.len() > 20, "{} lanes", route.path.len());
     }
 
     fn bent() -> Line {

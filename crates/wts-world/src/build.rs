@@ -1232,10 +1232,9 @@ pub(crate) fn terrain_mat_tinted(defs: &WorldDefs, token: &str) -> String {
     terrain::tint_key(&terrain_mat(defs, token), [c[0], c[1], c[2]])
 }
 
-/// Keys of an item's materials: the first material's def colour applies to the whole item (6.3a).
+/// Keys of an item's materials, each with its own def colour (terrain-complete.md 6.3d TC-R3d.1: slot tint A / B).
 pub(crate) fn terrain_mats(defs: &WorldDefs, materials: &[wts_formats::map::common::QuadMaterial]) -> Vec<String> {
-    let c = materials.first().map_or([1.0, 1.0, 1.0, 0.0], |m| terrain::def_color_linear(defs.terrain_materials.get(&m.material.to_string()).and_then(|u| u.get("color"))));
-    materials.iter().map(|m| terrain::tint_key(&terrain_mat(defs, &m.material.to_string()), [c[0], c[1], c[2]])).collect()
+    materials.iter().map(|m| terrain_mat_tinted(defs, &m.material.to_string())).collect()
 }
 
 /// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn
