@@ -3,13 +3,23 @@
 //! (company, offer slot, economy minute); every stock write then starts from the save as loaded,
 //! tears down the job the save still holds (save-delivery.md 1.3) and takes the offer into it, so
 //! the autosave, the quicksave and the exit save hold the job the player drives.
-//! Open (not stated by a spec, left at a stand-in): the unload spots' rotation (identity),
-//! the tank size when the truck parts name none.
+//! Open (not stated by a spec, left at a stand-in): the tank size when the truck parts name none.
 
 use anyhow::{Context, Result};
 use std::sync::{Arc, Mutex};
 use wts_formats::vfs::Vfs;
 use wts_save::game::{GameSave, Placement};
+
+/// An unload spot as the job menu knows it: the map node's position and the horizontal facing the site reader keeps (`Spot::heading`).
+pub type Spot = ([f64; 3], [f64; 2]);
+
+/// The stored `target_placement` of a spawn node (save-job-take.md QJ-4a): the node's position and its pure yaw rotation,
+/// copied unchanged (no added yaw, no 180 degree turn, no trailer box shift). The site reader keeps the node's facing
+/// as `heading` = (sin yaw, cos yaw), so the quaternion is (cos yaw/2; 0, sin yaw/2, 0) with yaw in (-pi, pi].
+pub fn node_placement(pos: [f64; 3], heading: [f64; 2]) -> Placement {
+    let yaw = heading[0].atan2(heading[1]);
+    Placement { pos, rot: [(yaw / 2.0).cos() as f32, 0.0, (yaw / 2.0).sin() as f32, 0.0] }
+}
 
 /// Litres when the company truck's parts name no tank (save-job-take.md 6 step 5 fallback); not measured.
 const TANK_FALLBACK_L: f32 = 400.0;
@@ -25,14 +35,14 @@ struct Taken {
     /// The offer itself: the save has no record of a generated market (a new career's save has `job_offer: 0`).
     offer: crate::save::stock_take::OfferIn,
     ferry_price: u32,
-    targets: [Option<[f64; 3]>; 3],
+    targets: [Option<Spot>; 3],
 }
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 
 /// The job menu calls this when a desktop take is made: `company` is `<company>.<city>` of the slot.
 /// `ferry_price` is the offer's (QJ-3); `targets` the target company's easy, medium and hard unload spot positions (QJ-4, none = empty).
-pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn, ferry_price: u32, targets: [Option<[f64; 3]>; 3]) {
+pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn, ferry_price: u32, targets: [Option<Spot>; 3]) {
     let t = Taken { ferry_price, targets, vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer };
     *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
 }
@@ -92,7 +102,7 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
         slot: t.slot,
         now: t.now,
         first_job_truck: None,
-        targets: t.targets.map(|p| p.map(|pos| Placement { pos, rot: [1.0, 0.0, 0.0, 0.0] })),
+        targets: t.targets.map(|p| p.map(|(pos, heading)| node_placement(pos, heading))),
         truck_pose: None,
         trailer_pose: trailer.unwrap_or(Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] }),
         trailer_attached: coupled,
@@ -130,4 +140,20 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
     .map_err(err)?;
     println!("save: the desktop take is in the save: {} slot {}", t.company, t.slot);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// save-job-take.md QJ-4c: GPW spawn node 4, stored rotation (0.382082; -2.5e-9, -0.924128, -6.1e-9), yaw 3.92569 rad.
+    #[test]
+    fn unload_spot_keeps_the_node_yaw() {
+        let yaw = 3.92569f64;
+        let p = node_placement([-100608.109, 3.969, 23894.348], [yaw.sin(), yaw.cos()]);
+        assert_eq!(p.pos, [-100608.109, 3.969, 23894.348]);
+        for (got, want) in p.rot.iter().zip([0.382082f32, 0.0, -0.924128, 0.0]) {
+            assert!((got - want).abs() < 1e-4, "{:?}", p.rot);
+        }
+    }
 }

@@ -9,6 +9,8 @@
 //! Citation grammar: `<stem>-complete` (optional `.md`) then a list of items, each `ID` or `ID-ID` range,
 //! separated by `,` `;` `/` `and` (a bare number needs a comma or `and` before it; a spaced item needs a letter prefix).
 
+pub mod gaps;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One parsed reference: `prefix` letters (dashes dropped), `sep` (`""` or `" "`), number text.
@@ -21,10 +23,22 @@ pub struct Item {
 
 impl Item {
     pub fn key(&self) -> String {
-        let zeros_ok = self.sep.is_empty() && !self.prefix.is_empty() && self.num.bytes().all(|c| c.is_ascii_digit());
-        let num = if zeros_ok { self.num.trim_start_matches('0') } else { self.num.as_str() };
+        let zeros_ok = self.sep.is_empty()
+            && !self.prefix.is_empty()
+            && self.num.bytes().all(|c| c.is_ascii_digit());
+        let num = if zeros_ok {
+            self.num.trim_start_matches('0')
+        } else {
+            self.num.as_str()
+        };
         let num = if num.is_empty() { "0" } else { num };
-        let sep = if self.prefix.is_empty() { "" } else if num.contains('.') { " " } else { self.sep };
+        let sep = if self.prefix.is_empty() {
+            ""
+        } else if num.contains('.') {
+            " "
+        } else {
+            self.sep
+        };
         format!("{}{}{}", self.prefix, sep, num)
     }
 }
@@ -72,7 +86,10 @@ fn parse_item(s: &str) -> Option<(Item, usize)> {
         let mut j = l1;
         prefix.push_str(&s[..l1]);
         if b.get(j) == Some(&b'-') {
-            let l2 = b[j + 1..].iter().take_while(|c| c.is_ascii_uppercase()).count();
+            let l2 = b[j + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_uppercase())
+                .count();
             if (1..=3).contains(&l2) && b.get(j + 1 + l2).is_some_and(|c| c.is_ascii_digit()) {
                 prefix.push_str(&s[j + 1..j + 1 + l2]);
                 j += 1 + l2;
@@ -113,7 +130,9 @@ fn parse_number(s: &str) -> Option<(String, usize)> {
     while b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
         i += 1 + b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
     }
-    if b.get(i).is_some_and(|c| c.is_ascii_lowercase()) && !b.get(i + 1).is_some_and(|c| is_alnum(*c)) {
+    if b.get(i).is_some_and(|c| c.is_ascii_lowercase())
+        && !b.get(i + 1).is_some_and(|c| is_alnum(*c))
+    {
         i += 1;
     } else if b.get(i).is_some_and(|c| is_alnum(*c)) {
         return None;
@@ -133,15 +152,25 @@ pub fn expand_range(a: &Item, b: &Item) -> Vec<Item> {
     let (ha, ta) = split(&a.num);
     let (hb, tb) = split(&b.num);
     let both = vec![a.clone(), b.clone()];
-    if a.prefix != b.prefix || ha != hb || !ta.bytes().all(|c| c.is_ascii_digit()) || !tb.bytes().all(|c| c.is_ascii_digit()) {
+    if a.prefix != b.prefix
+        || ha != hb
+        || !ta.bytes().all(|c| c.is_ascii_digit())
+        || !tb.bytes().all(|c| c.is_ascii_digit())
+    {
         return both;
     }
-    let (Ok(x), Ok(y)) = (ta.parse::<u32>(), tb.parse::<u32>()) else { return both };
+    let (Ok(x), Ok(y)) = (ta.parse::<u32>(), tb.parse::<u32>()) else {
+        return both;
+    };
     if x > y || y - x > 200 {
         return both;
     }
     (x..=y)
-        .map(|v| Item { prefix: a.prefix.clone(), sep: a.sep, num: format!("{ha}{v:0w$}", w = ta.len()) })
+        .map(|v| Item {
+            prefix: a.prefix.clone(),
+            sep: a.sep,
+            num: format!("{ha}{v:0w$}", w = ta.len()),
+        })
         .collect()
 }
 
@@ -149,15 +178,26 @@ pub fn expand_range(a: &Item, b: &Item) -> Vec<Item> {
 pub fn parse_refs(s: &str) -> Vec<Item> {
     let s = s.strip_prefix(".md").unwrap_or(s);
     let s = s.trim_start_matches(['`', '"', ' ', ':']);
-    let s = ["sections ", "section ", "rule "].iter().find_map(|w| s.strip_prefix(w)).unwrap_or(s);
-    let rule_word = s.len() > 7 && s.as_bytes()[0].is_ascii_uppercase() && s[1..].starts_with(" rule ");
+    let s = ["sections ", "section ", "rule "]
+        .iter()
+        .find_map(|w| s.strip_prefix(w))
+        .unwrap_or(s);
+    let rule_word =
+        s.len() > 7 && s.as_bytes()[0].is_ascii_uppercase() && s[1..].starts_with(" rule ");
     let owned;
-    let s = if rule_word { owned = format!("{}{}", &s[..1], &s[7..]); owned.as_str() } else { s };
+    let s = if rule_word {
+        owned = format!("{}{}", &s[..1], &s[7..]);
+        owned.as_str()
+    } else {
+        s
+    };
     let mut rest = s.trim_start_matches([' ', '\u{a7}', '(']);
     let mut out: Vec<Item> = Vec::new();
     let mut first = true;
     loop {
-        let Some((it, n)) = parse_item(rest) else { break };
+        let Some((it, n)) = parse_item(rest) else {
+            break;
+        };
         if !first && it.prefix.is_empty() && !out.is_empty() {
             // bare number items are only reached through a comma or "and" (checked by the caller loop below)
         }
@@ -166,14 +206,15 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
         let mut range_end = None;
         for sepr in ["-", "\u{2013}", "..", " to "] {
             if let Some(r) = rest.strip_prefix(sepr)
-                && let Some((mut it2, n2)) = parse_item(r) {
-                    if it2.prefix.is_empty() {
-                        it2.prefix = it.prefix.clone();
-                        it2.sep = it.sep;
-                    }
-                    range_end = Some((it2, sepr.len() + n2));
-                    break;
+                && let Some((mut it2, n2)) = parse_item(r)
+            {
+                if it2.prefix.is_empty() {
+                    it2.prefix = it.prefix.clone();
+                    it2.sep = it.sep;
                 }
+                range_end = Some((it2, sepr.len() + n2));
+                break;
+            }
         }
         match range_end {
             Some((it2, n2)) => {
@@ -186,7 +227,11 @@ pub fn parse_refs(s: &str) -> Vec<Item> {
         let mut r = rest;
         let mut strong = false;
         loop {
-            if let Some(x) = r.strip_prefix(',').or_else(|| r.strip_prefix(';')).or_else(|| r.strip_prefix('/')) {
+            if let Some(x) = r
+                .strip_prefix(',')
+                .or_else(|| r.strip_prefix(';'))
+                .or_else(|| r.strip_prefix('/'))
+            {
                 r = x;
                 strong = true;
             } else if let Some(x) = r.strip_prefix(" and ").or_else(|| r.strip_prefix(" & ")) {
@@ -233,16 +278,25 @@ pub fn bullet_prefixes(spec: &str) -> &'static [&'static str] {
 
 /// Same as [`parse_rules`] plus bullet-defined ids whose prefix is in `bullets`.
 pub fn parse_rules_with(text: &str, bullets: &[&str]) -> BTreeSet<String> {
-    let mut rules = BTreeSet::new();
+    parse_rule_defs(text, bullets)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// Rule keys with the 0-based line that defines each (a range row yields several keys on one line).
+pub fn parse_rule_defs(text: &str, bullets: &[&str]) -> Vec<(String, usize)> {
+    let mut rules = Vec::new();
     let mut part = String::new();
-    for line in text.lines() {
+    for (ln, line) in text.lines().enumerate() {
         if let Some(h) = line.strip_prefix('#') {
             let level = 1 + h.bytes().take_while(|c| *c == b'#').count();
             let h = h.trim_start_matches('#').trim_start();
             if level == 1
-                && let Some(p) = part_letter(h) {
-                    part = p;
-                }
+                && let Some(p) = part_letter(h)
+            {
+                part = p;
+            }
             let h = h.strip_prefix('[').unwrap_or(h);
             let (own, body) = match parse_item(h) {
                 Some((it, n)) => (it, &h[n..]),
@@ -257,22 +311,39 @@ pub fn parse_rules_with(text: &str, bullets: &[&str]) -> BTreeSet<String> {
                 it.prefix = part.clone();
                 it.sep = " ";
             }
-            rules.insert(it.key());
+            rules.push((it.key(), ln));
         } else if let Some(row) = line.strip_prefix('|') {
-            let cell = row.split('|').next().unwrap_or("").trim().trim_matches(['*', '`']).trim();
+            let cell = row
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['*', '`'])
+                .trim();
             if let Some((it, n)) = parse_item(cell)
-                && n == cell.len() && !it.prefix.is_empty() && it.sep.is_empty() {
-                    rules.insert(it.key());
-                } else if !cell.contains("..") && !cell.contains([',', ' ']) && cell.contains(['-', '\u{2013}']) && cell.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.,\xe2\x80\x93 ".contains(&c)) {
-            // a row naming a range of rules: `R1.1-R1.5`
-            for it in parse_refs(cell) {
-                if !it.prefix.is_empty() {
-                    rules.insert(it.key());
+                && n == cell.len()
+                && !it.prefix.is_empty()
+                && it.sep.is_empty()
+            {
+                rules.push((it.key(), ln));
+            } else if !cell.contains("..")
+                && !cell.contains([',', ' '])
+                && cell.contains(['-', '\u{2013}'])
+                && cell
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-.,\xe2\x80\x93 ".contains(&c))
+            {
+                // a row naming a range of rules: `R1.1-R1.5`
+                for it in parse_refs(cell) {
+                    if !it.prefix.is_empty() {
+                        rules.push((it.key(), ln));
+                    }
                 }
             }
-        }
-        } else if let Some(it) = bullet_rule(line).filter(|it| bullets.contains(&it.prefix.as_str())) {
-            rules.insert(it.key());
+        } else if let Some(it) =
+            bullet_rule(line).filter(|it| bullets.contains(&it.prefix.as_str()))
+        {
+            rules.push((it.key(), ln));
         }
     }
     rules
@@ -310,10 +381,11 @@ pub fn find_cites(line: &str, specs: &[String]) -> Vec<(String, Vec<Item>)> {
         while let Some(p) = line[from..].find(sp.as_str()) {
             let at = from + p;
             from = at + sp.len();
-            let before_ok = at == 0 || !{
-                let c = line.as_bytes()[at - 1];
-                is_alnum(c) || c == b'-' || c == b'_'
-            };
+            let before_ok = at == 0
+                || !{
+                    let c = line.as_bytes()[at - 1];
+                    is_alnum(c) || c == b'-' || c == b'_'
+                };
             if before_ok {
                 out.push((sp.clone(), parse_refs(&line[from..])));
             }
@@ -354,7 +426,10 @@ fn code_only(line: &str, in_block: &mut bool) -> String {
                 if b.get(i + 2) == Some(&'\'') {
                     i += 3;
                 } else if b.get(i + 1) == Some(&'\\') {
-                    let e = b[i + 2..].iter().position(|c| *c == '\'').map(|p| i + 3 + p);
+                    let e = b[i + 2..]
+                        .iter()
+                        .position(|c| *c == '\'')
+                        .map(|p| i + 3 + p);
                     i = e.unwrap_or(i + 1);
                 } else {
                     o.push('\'');
@@ -371,7 +446,10 @@ fn code_only(line: &str, in_block: &mut bool) -> String {
 }
 
 fn is_test_attr(t: &str) -> bool {
-    t.starts_with("#[test]") || t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test") || t.contains("::test]")
+    t.starts_with("#[test]")
+        || t.starts_with("#[cfg(test)]")
+        || t.starts_with("#[cfg(all(test")
+        || t.contains("::test]")
 }
 
 /// Citations in one source file. `path_is_test`: file under `tests/` or named `tests.rs` / `*_tests.rs`.
@@ -387,14 +465,22 @@ pub fn context_cites(comment: &str, ctx: &BTreeMap<String, Spec>) -> Vec<(String
     let b = comment.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        let word_start = b[i].is_ascii_uppercase() && (i == 0 || !(is_alnum(b[i - 1]) || b"-_.".contains(&b[i - 1])));
+        let word_start = b[i].is_ascii_uppercase()
+            && (i == 0 || !(is_alnum(b[i - 1]) || b"-_.".contains(&b[i - 1])));
         if !word_start {
             i += 1;
             continue;
         }
-        for it in parse_refs(&comment[i..]).into_iter().filter(|it| !it.prefix.is_empty()) {
+        for it in parse_refs(&comment[i..])
+            .into_iter()
+            .filter(|it| !it.prefix.is_empty())
+        {
             let key = it.key();
-            let hits: Vec<&String> = ctx.iter().filter(|(_, sp)| sp.rules.contains(&key)).map(|(k, _)| k).collect();
+            let hits: Vec<&String> = ctx
+                .iter()
+                .filter(|(_, sp)| sp.rules.contains(&key))
+                .map(|(k, _)| k)
+                .collect();
             if hits.len() == 1 {
                 out.push((hits[0].clone(), vec![it]));
             }
@@ -407,7 +493,12 @@ pub fn context_cites(comment: &str, ctx: &BTreeMap<String, Spec>) -> Vec<(String
 }
 
 /// [`scan_source`] plus file-context citations: `ctx` holds the specs this file names (empty: none).
-pub fn scan_source_ctx(text: &str, path_is_test: bool, specs: &[String], ctx: &BTreeMap<String, Spec>) -> Vec<Cite> {
+pub fn scan_source_ctx(
+    text: &str,
+    path_is_test: bool,
+    specs: &[String],
+    ctx: &BTreeMap<String, Spec>,
+) -> Vec<Cite> {
     let mut cites: Vec<Cite> = Vec::new();
     let mut depth: i32 = 0;
     let mut region: Option<i32> = None;
@@ -426,7 +517,11 @@ pub fn scan_source_ctx(text: &str, path_is_test: bool, specs: &[String], ctx: &B
                 cites[i].tested = true;
             }
         }
-        let code = if is_comment { String::new() } else { code_only(line, &mut in_block) };
+        let code = if is_comment {
+            String::new()
+        } else {
+            code_only(line, &mut in_block)
+        };
         if !is_comment && !is_attr && !code.trim().is_empty() {
             block.clear();
         } else if t.is_empty() {
@@ -456,11 +551,17 @@ pub fn scan_source_ctx(text: &str, path_is_test: bool, specs: &[String], ctx: &B
         }
         let mut found = find_cites(line, specs);
         if !ctx.is_empty()
-            && let Some(at) = line.find("//") {
-                found.extend(context_cites(&line[at..], ctx));
-            }
+            && let Some(at) = line.find("//")
+        {
+            found.extend(context_cites(&line[at..], ctx));
+        }
         for (spec, items) in found {
-            cites.push(Cite { spec, items, line: ln + 1, tested: tested_here });
+            cites.push(Cite {
+                spec,
+                items,
+                line: ln + 1,
+                tested: tested_here,
+            });
             if is_comment {
                 block.push(cites.len() - 1);
             }
@@ -488,11 +589,24 @@ pub struct Unresolved {
 }
 
 /// Credit `cites` (one file) against `specs`.
-pub fn credit(file: &str, cites: &[Cite], specs: &BTreeMap<String, Spec>, counts: &mut BTreeMap<String, Counts>, bad: &mut Vec<Unresolved>) {
+pub fn credit(
+    file: &str,
+    cites: &[Cite],
+    specs: &BTreeMap<String, Spec>,
+    counts: &mut BTreeMap<String, Counts>,
+    bad: &mut Vec<Unresolved>,
+) {
     for c in cites {
-        let Some(sp) = specs.get(&c.spec) else { continue };
+        let Some(sp) = specs.get(&c.spec) else {
+            continue;
+        };
         if c.items.is_empty() {
-            bad.push(Unresolved { file: file.into(), line: c.line, spec: c.spec.clone(), why: "no-id" });
+            bad.push(Unresolved {
+                file: file.into(),
+                line: c.line,
+                spec: c.spec.clone(),
+                why: "no-id",
+            });
             continue;
         }
         let mut credited = false;
@@ -503,7 +617,12 @@ pub fn credit(file: &str, cites: &[Cite], specs: &BTreeMap<String, Spec>, counts
                 vec![key]
             } else if it.prefix.is_empty() {
                 let suffix = format!(" {}", it.num);
-                let m: Vec<String> = sp.rules.iter().filter(|r| r.ends_with(&suffix) && r.len() == 1 + suffix.len()).cloned().collect();
+                let m: Vec<String> = sp
+                    .rules
+                    .iter()
+                    .filter(|r| r.ends_with(&suffix) && r.len() == 1 + suffix.len())
+                    .cloned()
+                    .collect();
                 if m.len() > 1 {
                     why = "ambiguous";
                     Vec::new()
@@ -516,11 +635,20 @@ pub fn credit(file: &str, cites: &[Cite], specs: &BTreeMap<String, Spec>, counts
             for k in hit {
                 credited = true;
                 let e = counts.entry(c.spec.clone()).or_default();
-                if c.tested { e.tested.insert(k) } else { e.implemented.insert(k) };
+                if c.tested {
+                    e.tested.insert(k)
+                } else {
+                    e.implemented.insert(k)
+                };
             }
         }
         if !credited {
-            bad.push(Unresolved { file: file.into(), line: c.line, spec: c.spec.clone(), why });
+            bad.push(Unresolved {
+                file: file.into(),
+                line: c.line,
+                spec: c.spec.clone(),
+                why,
+            });
         }
     }
 }
@@ -531,15 +659,19 @@ pub fn parse_baseline(text: &str) -> BTreeMap<String, (usize, usize)> {
     for l in text.lines() {
         let f: Vec<&str> = l.split('\t').collect();
         if f.len() == 3
-            && let (Ok(a), Ok(b)) = (f[1].parse(), f[2].parse()) {
-                m.insert(f[0].to_string(), (a, b));
-            }
+            && let (Ok(a), Ok(b)) = (f[1].parse(), f[2].parse())
+        {
+            m.insert(f[0].to_string(), (a, b));
+        }
     }
     m
 }
 
 /// Every drop against the baseline, one line each.
-pub fn drops(base: &BTreeMap<String, (usize, usize)>, now: &BTreeMap<String, (usize, usize)>) -> Vec<String> {
+pub fn drops(
+    base: &BTreeMap<String, (usize, usize)>,
+    now: &BTreeMap<String, (usize, usize)>,
+) -> Vec<String> {
     let mut v = Vec::new();
     for (k, (bi, bt)) in base {
         let (ni, nt) = now.get(k).copied().unwrap_or((0, 0));
@@ -574,17 +706,40 @@ mod tests {
 
     #[test]
     fn bare_ids_credit_by_file_context() {
-        let mk = |n: &str, r: &[&str]| (n.to_string(), Spec { name: n.into(), rules: r.iter().map(|s| s.to_string()).collect() });
-        let m: BTreeMap<String, Spec> = [mk("vegetation-complete", &["R19", "R20", "R30", "R31", "MS1"]), mk("sound-complete", &["MS1", "MS2"])].into_iter().collect();
+        let mk = |n: &str, r: &[&str]| {
+            (
+                n.to_string(),
+                Spec {
+                    name: n.into(),
+                    rules: r.iter().map(|s| s.to_string()).collect(),
+                },
+            )
+        };
+        let m: BTreeMap<String, Spec> = [
+            mk("vegetation-complete", &["R19", "R20", "R30", "R31", "MS1"]),
+            mk("sound-complete", &["MS1", "MS2"]),
+        ]
+        .into_iter()
+        .collect();
         let src = "//! vegetation-complete\n// R19, R20 and R30-31; MS-1 is shared, MS-2 is sound; ZZ9\n\n#[test]\nfn t() {\n    // R30\n}\n";
         let names: Vec<String> = m.keys().cloned().collect();
         let cites = scan_source_ctx(src, false, &names, &m);
         let (mut counts, mut bad) = (BTreeMap::new(), Vec::new());
         credit("f.rs", &cites, &m, &mut counts, &mut bad);
         let v = &counts["vegetation-complete"];
-        assert_eq!(v.implemented.iter().cloned().collect::<Vec<_>>(), ["R19", "R20", "R30", "R31"]);
+        assert_eq!(
+            v.implemented.iter().cloned().collect::<Vec<_>>(),
+            ["R19", "R20", "R30", "R31"]
+        );
         assert_eq!(v.tested.iter().cloned().collect::<Vec<_>>(), ["R30"]);
-        assert_eq!(counts["sound-complete"].implemented.iter().cloned().collect::<Vec<_>>(), ["MS2"]);
+        assert_eq!(
+            counts["sound-complete"]
+                .implemented
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["MS2"]
+        );
     }
 
     #[test]
@@ -593,14 +748,16 @@ mod tests {
         assert_eq!(parse_refs("`: NGO-F1/F2")[0].key(), "NGOF1");
     }
 
-
     fn keys(s: &str) -> Vec<String> {
         parse_refs(s).iter().map(Item::key).collect()
     }
 
     #[test]
     fn status_first_line_wins() {
-        assert_eq!(spec_status("# t\nStatus: COMPLETE (x)\nStatus: INCOMPLETE"), Some(true));
+        assert_eq!(
+            spec_status("# t\nStatus: COMPLETE (x)\nStatus: INCOMPLETE"),
+            Some(true)
+        );
         assert_eq!(spec_status("- **Status: COMPLETE.**"), Some(true));
         assert_eq!(spec_status("| Status | INCOMPLETE: 3 open |"), Some(false));
         assert_eq!(spec_status("no status here"), None);
@@ -621,13 +778,19 @@ mod tests {
     fn headings_take_the_part_letter() {
         let t = "# A: Job offers\n## 4. Slots\n### 4.3 Fill\n# Economy part B: taking a job\n### 4.3 Other\n### [C 2.1] own\n";
         let r = parse_rules(t);
-        assert!(r.contains("A 4.3") && r.contains("B 4.3") && r.contains("C 2.1"), "{r:?}");
+        assert!(
+            r.contains("A 4.3") && r.contains("B 4.3") && r.contains("C 2.1"),
+            "{r:?}"
+        );
         assert!(!r.contains("4.3"));
     }
 
     #[test]
     fn refs_lists_and_ranges() {
-        assert_eq!(keys(".md 3.5, 9, 9.2, 9.3b, 9.3c"), ["3.5", "9", "9.2", "9.3b", "9.3c"]);
+        assert_eq!(
+            keys(".md 3.5, 9, 9.2, 9.3b, 9.3c"),
+            ["3.5", "9", "9.2", "9.3b", "9.3c"]
+        );
         assert_eq!(keys(" C 2.8 step 3"), ["C 2.8"]);
         assert_eq!(keys(" R18-R22: text"), ["R18", "R19", "R20", "R21", "R22"]);
         assert_eq!(keys(".md DJ-01-DJ-03)"), ["DJ1", "DJ2", "DJ3"]);
@@ -643,11 +806,22 @@ mod tests {
         let a = parse_item("DJ-01").unwrap().0;
         let b = parse_item("DJ-04").unwrap().0;
         assert_eq!(expand_range(&a, &b).len(), 4);
-        assert_eq!(expand_range(&b, &a).len(), 2, "backwards range keeps both ends");
+        assert_eq!(
+            expand_range(&b, &a).len(),
+            2,
+            "backwards range keeps both ends"
+        );
         let c = parse_item("3.5").unwrap().0;
         let d = parse_item("4.1").unwrap().0;
-        assert_eq!(expand_range(&c, &d).len(), 2, "different heads keep both ends");
-        assert_eq!(expand_range(&parse_item("5.1").unwrap().0, &parse_item("5.3").unwrap().0).len(), 3);
+        assert_eq!(
+            expand_range(&c, &d).len(),
+            2,
+            "different heads keep both ends"
+        );
+        assert_eq!(
+            expand_range(&parse_item("5.1").unwrap().0, &parse_item("5.3").unwrap().0).len(),
+            3
+        );
     }
 
     fn specs() -> Vec<String> {
@@ -665,7 +839,10 @@ mod tests {
         assert!(flag("5"), "inside test mod");
         assert!(flag("6"), "comment block above a #[test] fn");
         assert!(!flag("7"), "after the test region closed");
-        assert!(scan_source("// gps-complete 1", true, &specs())[0].tested, "tests/ file");
+        assert!(
+            scan_source("// gps-complete 1", true, &specs())[0].tested,
+            "tests/ file"
+        );
     }
 
     #[test]
@@ -677,7 +854,16 @@ mod tests {
     #[test]
     fn credit_and_baseline() {
         let mut m = BTreeMap::new();
-        m.insert("gps-complete".to_string(), Spec { name: "gps-complete".into(), rules: ["3.5", "A 4.3", "B 4.3", "9"].iter().map(|s| s.to_string()).collect() });
+        m.insert(
+            "gps-complete".to_string(),
+            Spec {
+                name: "gps-complete".into(),
+                rules: ["3.5", "A 4.3", "B 4.3", "9"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            },
+        );
         let src = "// gps-complete 3.5, 9\n// gps-complete 4.3\n// gps-complete 77\n// gps-complete nothing\n\n#[test]\nfn t() { // gps-complete 9\n}\n";
         let cites = scan_source(src, false, &specs());
         let (mut counts, mut bad) = (BTreeMap::new(), Vec::new());
@@ -688,7 +874,14 @@ mod tests {
         assert_eq!(whys, ["ambiguous", "unknown", "no-id"]);
         let base = parse_baseline("a\t5\t2\nb\t1\t1\n");
         let now = parse_baseline("a\t5\t1\n");
-        assert_eq!(drops(&base, &now), ["a: tested 2 -> 1", "b: implemented 1 -> 0", "b: tested 1 -> 0"]);
+        assert_eq!(
+            drops(&base, &now),
+            [
+                "a: tested 2 -> 1",
+                "b: implemented 1 -> 0",
+                "b: tested 1 -> 0"
+            ]
+        );
     }
 }
 
@@ -711,5 +904,13 @@ fn bullet_rule(line: &str) -> Option<Item> {
         return None;
     }
     let body = &t[n..];
-    if body.is_empty() || body.starts_with([' ', ':', '.', ')', ']', '`', '*', '|', '\u{2014}', '\u{2013}']) { Some(it) } else { None }
+    if body.is_empty()
+        || body.starts_with([
+            ' ', ':', '.', ')', ']', '`', '*', '|', '\u{2014}', '\u{2013}',
+        ])
+    {
+        Some(it)
+    } else {
+        None
+    }
 }
