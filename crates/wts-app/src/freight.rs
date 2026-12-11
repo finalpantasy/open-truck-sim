@@ -401,6 +401,7 @@ impl GpsStrip {
         let (tin, pos) = (self.truck_in(graph, truck), truck.position);
         let (item, prefab) = tin.under.map_or((0, false), |u| (u.uid, u.prefab));
         if let Some(start) = self.want.take() {
+            let start = start_at_truck(start, tin); // 17.1, 17.4, Y1
             let (gps, sites, scratch, avoid) = (self.gps.clone(), self.sites.clone(), self.scratch.clone(), self.avoid.clone());
             let req = GpsRequest { start, target: self.target };
             // 7.3: the request stores the item under the truck, a prefab's only (0 for none or a road).
@@ -2190,4 +2191,28 @@ pub(crate) fn route_points(c: &Common, city: &str, seed: u64, n: usize, step: f6
     }
     pool.shutdown();
     Ok(out)
+}
+
+/// gps-complete.md 17.1, 17.4, Y1: a search that starts "from the truck" starts at the truck's graph location (the map item under it,
+/// else the 200 m map-node snap), not at a bare 50 m snap. Other starts (a yard, a stored state or node) are kept.
+fn start_at_truck(start: GpsStart, tin: TruckIn) -> GpsStart {
+    match start {
+        GpsStart::Truck(_) => GpsStart::Located(tin),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// gps-complete.md 17.1, 17.4: only the bare-truck start becomes the located start.
+    #[test]
+    fn g_17_4_truck_start_becomes_located() {
+        let tin = TruckIn { pos: [1.0, 2.0, 3.0], ..Default::default() };
+        assert!(matches!(start_at_truck(GpsStart::Truck([0.0; 3]), tin), GpsStart::Located(t) if t.pos == [1.0, 2.0, 3.0]));
+        assert!(matches!(start_at_truck(GpsStart::Yard(0), tin), GpsStart::Yard(0)));
+        assert!(matches!(start_at_truck(GpsStart::State(4), tin), GpsStart::State(4)));
+        assert!(matches!(start_at_truck(GpsStart::Node(2), tin), GpsStart::Node(2)));
+    }
 }
