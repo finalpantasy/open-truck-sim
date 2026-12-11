@@ -174,7 +174,7 @@ fn origin_test(out: Option<&str>) {
         let o = sector.origin();
         let id = r.add_chunk(sector, make_chunk(sector, [2000.0, 0.0, 2000.0], 7)).expect("add chunk");
         r.flush_uploads().expect("flush");
-        let cam = Camera { position: [o.x + 2000.25, o.y + 9.5, o.z + 2045.75], yaw: 8.0, pitch: 14.0, fov_y: 55.0, near: 0.1 };
+        let cam = Camera { position: [o.x + 2000.25, o.y + 9.5, o.z + 2045.75], yaw: 8.0, pitch: 14.0, fov_y: 55.0, near: 0.1, roll: 0.0 };
         for _ in 0..4 {
             r.render(&cam).expect("render");
         }
@@ -216,7 +216,7 @@ fn stream_test() {
     let config = RenderConfig { reserve: Some(ArenaReserve::default()), ..RenderConfig::default() };
     let mut r = Renderer::with_config(Options { width: w, height: h, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 }, config).expect("renderer");
     r.set_sun(135.0, 40.0);
-    let cam = Camera { position: [4000.0, 45.0, 4190.0], yaw: 0.0, pitch: 16.0, fov_y: 55.0, near: 0.1 };
+    let cam = Camera { position: [4000.0, 45.0, 4190.0], yaw: 0.0, pitch: 16.0, fov_y: 55.0, near: 0.1, roll: 0.0 };
     // The chunk data is made before the frames: making it is the streamer's job, not the renderer's.
     let mut ready: Vec<(SectorId, Flat)> = (0..16u32)
         .map(|i| {
