@@ -548,6 +548,10 @@ pub struct TrailerLoadOut {
     pub n_per_wheel: Vec<f32>,
     pub out1: f32,
     pub out2: f32,
+    /// STUB flag, reader question TP-b6-2: a trailer behind with no front group; its load was not distributed.
+    pub no_front_group: bool,
+    /// STUB flag, reader question TP-b6-1: the two clamp placements of output 1 differ here.
+    pub clamp_placement_open: bool,
 }
 
 /// The trailer's static axle loads, steps 1 to 7 of paint-and-lift-axle 8.7 (`[code]`, oracle `paintlift-trailerload`).
@@ -592,27 +596,29 @@ pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
         swapped = true;
     }
     let p = if p2 > 0.0 { p2 } else if p3 > 0.0 { p3 } else { 0.0 };
-    // The stored front output is clamped to >= 0 before the load of a trailer behind is added (the oracle gives negative outputs with
-    // `P` from behind and 0 mass; the spec text clamps the sum).
-    let mut front_out = l_f.max(0.0);
+    let mut no_front_group = false;
+    let mut added_front = 0.0f32;
     if p > 0.0 {
         if c * b - a * d == 0.0 {
-            // No front group (reader question TP-b6-2): the step 4 rule for D = 0 is applied to the added load.
-            if a != 0.0 {
-                l_r += p / a;
-            }
+            // STUB (reader question TP-b6-2): spec 8.7 step 5 divides by zero with no front group; the branch is not
+            // chosen, the load of the trailer behind is left out and the result is flagged `no_front_group`.
+            no_front_group = true;
         } else {
-            front_out += (b - z_c * a) * p / (c * b - a * d);
-            l_f += (b - z_c * a) * p / (c * b - a * d);
+            added_front = (b - z_c * a) * p / (c * b - a * d);
+            l_f += added_front;
             l_r += (d - z_c * c) * p / (a * d - c * b);
         }
     }
+    // Output 1 clamp: spec 8.7 step 7 clamps after step 5 (built so). The oracle row clamps before the P term
+    // (reader question TP-b6-1, open); `clamp_placement_open` flags every case where the two placements differ.
+    let front_out = l_f.max(0.0);
+    let clamp_placement_open = (front_out - ((l_f - added_front).max(0.0) + added_front)).abs() > 1e-6;
     let n_per_wheel = (0..n).map(|k| w(k) * (if rear(k) { l_r } else { l_f }) * 4.905).collect();
     let (mut out1, mut out2) = if matches!(wd, 1 | 3 | 4) { (front_out, l_r) } else { (0.0, 0.0) };
     if swapped {
         std::mem::swap(&mut out1, &mut out2);
     }
-    TrailerLoadOut { n_per_wheel, out1, out2 }
+    TrailerLoadOut { n_per_wheel, out1, out2, no_front_group, clamp_placement_open }
 }
 
 #[cfg(test)]

@@ -3,9 +3,11 @@
 //! `phys_n7::force_handoff`. Parity: truck-physics-complete N8.1.
 //!
 //! Stubs: what an anchor does on a slope with the brakes released beyond the measured hold is `RUN TP-25`
-//! (nothing here consumes the anchors; the solver joint they feed is solver internals). Sector origin of the
-//! 512 m wrap (corner or centre) is not stated: [`wrap_sector`] uses `[0, 512)` and is flagged in
-//! `notes/reader-questions.md`. Write-mode angular velocity is also a stub (see its doc).
+//! (nothing here consumes the anchors; the solver joint they feed is solver internals). Open reader questions
+//! (notes/reader-questions.md, 2026-12-11 tp-b7 N8.1), no value chosen: (2) sector origin of the 512 m wrap
+//! (corner or centre): [`integrate_pose`] does not wrap (sector step 0); (4) the contact axis order of an
+//! anchor's stored offset: the slots follow the caller's order and carry no name. Write-mode angular velocity
+//! is also a stub (see its doc).
 
 /// N8.1: world-step length, `h` = 16 666 us.
 pub const WORLD_STEP_S: f32 = 16_666e-6;
@@ -53,7 +55,8 @@ pub struct AnchorInput {
     pub contact_vel_long: f32,
     pub contact_vel_lat: f32,
     pub contact_point: [f32; 3],
-    /// The contact's three axes (longitudinal, normal, lateral order of the caller), used for the stored offset.
+    /// The contact's three axes in the caller's order, used for the stored offset. STUB (reader question 2026-12-11
+    /// tp-b7 (4)): which (longitudinal, normal, lateral) order the stored offset uses is not stated; the slots are unnamed.
     pub axes: [[f32; 3]; 3],
 }
 
@@ -106,8 +109,10 @@ impl RestAnchor {
 /// `dq = (axis sin(|w| h / 2), cos(|w| h / 2))`; `|w|^2 <= 1e-5` keeps `q`. Quaternions are `[x, y, z, w]`.
 /// Returns the new position and the sector step (in sectors) the wrap moved x and z by.
 pub fn integrate_pose(p: [f32; 3], q: [f32; 4], v: [f32; 3], w: [f32; 3], h: f32) -> ([f32; 3], [i32; 2], [f32; 4]) {
-    let (px, sx) = wrap_sector(p[0] + v[0] * h);
-    let (pz, sz) = wrap_sector(p[2] + v[2] * h);
+    // STUB (reader question 2026-12-11 tp-b7 (2), N8.1): the 512 m sector wrap origin is not stated; no wrap is
+    // applied and the sector step is 0 until a reader answers.
+    let (px, sx) = (p[0] + v[0] * h, 0);
+    let (pz, sz) = (p[2] + v[2] * h, 0);
     let w2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
     let q2 = if w2 <= 1e-5 {
         q
@@ -120,10 +125,10 @@ pub fn integrate_pose(p: [f32; 3], q: [f32; 4], v: [f32; 3], w: [f32; 3], h: f32
     ([px, p[1] + v[1] * h, pz], [sx, sz], q2)
 }
 
-/// Wrap one coordinate into `[0, 512)`; returns the value and how many sectors it moved.
+/// STUB (reader question 2026-12-11 tp-b7 (2), N8.1): the sector origin of the 512 m wrap (corner or centre) is not
+/// stated, so no wrap is applied: the coordinate is returned unchanged with sector step 0.
 pub fn wrap_sector(x: f32) -> (f32, i32) {
-    let n = (x / PHYS_SECTOR_M).floor();
-    (x - n * PHYS_SECTOR_M, n as i32)
+    (x, 0)
 }
 
 /// Hamilton product `a * b`, quaternions `[x, y, z, w]`.
@@ -238,10 +243,11 @@ mod tests {
 
     // truck-physics-complete N8.1 pose integrator: p += v h with x, z wrapped; small |w| keeps q; rotation about y.
     #[test]
-    fn n8_1_pose_integrator_wraps_sectors_and_rotates() {
+    fn n8_1_pose_integrator_rotates_and_leaves_the_sector_wrap_open() {
         let id = [0.0, 0.0, 0.0, 1.0];
+        // The wrap origin is an open reader question (tp-b7 (2)): position integrates unwrapped, sector step 0.
         let (p, s, q) = integrate_pose([511.9, 3.0, 0.0], id, [6.0, 1.0, -6.0], [0.0; 3], 0.1);
-        assert!((p[0] - 0.5).abs() < 1e-3 && s == [1, -1] && (p[2] - 511.4).abs() < 1e-3 && (p[1] - 3.1).abs() < 1e-6);
+        assert!((p[0] - 512.5).abs() < 1e-3 && s == [0, 0] && (p[2] + 0.6).abs() < 1e-3 && (p[1] - 3.1).abs() < 1e-6);
         assert_eq!(q, id);
         let (_, _, q) = integrate_pose([0.0; 3], id, [0.0; 3], [0.0, 2.0, 0.0], 0.5);
         assert!((q[1] - (0.5f32).sin()).abs() < 1e-6 && (q[3] - (0.5f32).cos()).abs() < 1e-6);

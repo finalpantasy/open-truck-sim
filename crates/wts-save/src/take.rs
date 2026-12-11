@@ -272,6 +272,7 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
             f(0x05, "length"),
             f(0x01, "source_name"),
         ],
+        "gps_waypoint_storage" => vec![f(0x11, "nav_node_position"), f(0x37, "direction")],
         "trailer_utilization_log" => vec![f(0x3a, "entries"), f(0x27, "total_driven_distance_km"), f(0x27, "total_transported_cargoes"), f(0x05, "total_transported_weight")],
         "vehicle_drv_plate_accessory" => vec![f(0x01, "text"), f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_addon_accessory" => vec![f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],

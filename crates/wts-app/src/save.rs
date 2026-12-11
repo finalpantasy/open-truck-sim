@@ -73,6 +73,8 @@ pub struct StockJob {
     pub planned_km: u32,
     /// `time_upper_limit` less the save's game minute: negative when late, `None` without a limit.
     pub minutes_left: Option<i64>,
+    /// The save's route lists and kind (LR1, LR16): the first search after the load starts from them.
+    pub gps: Option<GpsSave>,
 }
 
 fn company_city(token: &str) -> (String, String) {
@@ -131,6 +133,32 @@ pub struct JobSave {
     /// The job in stock's terms and its trailer definition: a new career's first save writes them.
     #[serde(skip)]
     pub stock: Option<(wts_save::first::FirstJob, String)>,
+    /// The route lists: what a save writes (LR7).
+    #[serde(skip)]
+    pub gps: Option<GpsSave>,
+}
+
+
+/// The route state of a save (firstjob-complete.md LR1-LR4, LR7): the route kind and the four lists.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GpsSave {
+    pub kind: i32,
+    pub lists: wts_freight::route::SavedLists,
+}
+
+impl GpsSave {
+    /// The lists the save holds, with the words of `direction` read (a word the route state does not know drops its point).
+    pub fn from_game(game: &wts_save::game::GameSave) -> Option<GpsSave> {
+        use wts_freight::route::{SavedLists, Waypoint, WpDir};
+        let l = game.gps_lists().ok()?;
+        let map = |v: &[wts_save::game::GpsPoint]| v.iter().filter_map(|p| Some(Waypoint { pos: p.pos, dir: WpDir::parse(&p.direction)? })).collect::<Vec<_>>();
+        Some(GpsSave { kind: game.route_kind(), lists: SavedLists { behind: map(&l.behind), ahead: map(&l.ahead), avoid: map(&l.avoid), history: map(&l.history) } })
+    }
+
+    /// The points a save writes for `list` (LR7: direction `any`).
+    pub fn points(list: &[wts_freight::route::Waypoint]) -> Vec<wts_save::game::GpsPoint> {
+        list.iter().map(|w| wts_save::game::GpsPoint::any(w.pos)).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -395,6 +423,10 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
     }
     // firstjob-complete.md LR17-LR18: every save writes the route kind (1 with a job route, 0 with none) into registry key 2.
     game.set_route_kind().map_err(err)?;
+    // LR7: the route in stock's two arrays (the search start, the target); a state with no job route writes nothing.
+    if let Some(g) = state.job.as_ref().and_then(|j| j.gps.as_ref()) {
+        game.set_gps_route(&GpsSave::points(&g.lists.behind), &GpsSave::points(&g.lists.ahead)).map_err(err)?;
+    }
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
@@ -782,6 +814,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             cargo_kg: j.cargo_mass_kg,
             planned_km: j.planned_km,
             minutes_left: Some(j.time_upper_limit).filter(|&t| t > 0).map(|t| i64::from(t) - i64::from(s.game_time_min)),
+            gps: GpsSave::from_game(&game),
         }),
         real_s: 0.0,
         trailer_m: 0.0,
@@ -937,7 +970,7 @@ mod tests {
         // Delivering the save's own job (trailer left at the target) clears it in the written save.
         if let Some(sj) = state.stock_job.clone() {
             let mut done = state.clone();
-            done.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 0.0, stock: None });
+            done.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 0.0, stock: None, gps: None });
             if let Some(t) = done.trailer.as_mut() {
                 t.coupled = false;
             }
@@ -984,7 +1017,7 @@ mod tests {
         (driven.truck.odometer_m, driven.real_s, driven.trailer_m) = (2500.0, 130.0, 2500.0);
         println!("drive: {}", write_stock(&out, "autosave", &driven, StockSlot::Drive).unwrap().display());
         if let Some(sj) = state.stock_job.clone() {
-            driven.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 2500.0, stock: None });
+            driven.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 2500.0, stock: None, gps: None });
             if let Some(t) = driven.trailer.as_mut() { t.coupled = false; }
             note_delivery(wts_save::game::DeliveryResult { xp: 250, pay: 1320, pay_before: 1320, cargo_damage: 0.0, parking: 1, teleported: false });
             println!("delivered: {}", write_stock(&out, "autosave", &driven, StockSlot::Delivery).unwrap().display());
@@ -1037,7 +1070,7 @@ mod tests {
             ..TrailerState::default()
         };
         let job = (
-            JobSave { city: "barstow".into(), seed: 0, offer: 9, stage: "driving".into(), driven_m: 312.0, stock: None },
+            JobSave { city: "barstow".into(), seed: 0, offer: 9, stage: "driving".into(), driven_m: 312.0, stock: None, gps: None },
             DestinationSave { name: "American Lines".into(), city: Some("barstow".into()), company: Some("aml_rail_wrk".into()), position: [-95200.0, 23.0, 12100.0] },
         );
         let s1 = snapshot("usa", "kenworth.w900", &cur, &resume, 421.5, Some((12_000.0, &ts, false)), Some(18.5), 0.1, true, true, "rain", Some(job));
@@ -1227,7 +1260,7 @@ mod career_tests {
         let trailer_def = "scs.box.single_53_3.dryvan".to_string();
         let job = |stage: &str| {
             (
-                JobSave { city: "barstow".into(), seed: 7, offer: 2, stage: stage.into(), driven_m: 0.0, stock: Some((first.clone(), trailer_def.clone())) },
+                JobSave { city: "barstow".into(), seed: 7, offer: 2, stage: stage.into(), driven_m: 0.0, stock: Some((first.clone(), trailer_def.clone())), gps: None },
                 DestinationSave { name: "w".into(), city: Some("bakersfield".into()), company: Some("wal_mkt".into()), position: first.target_at },
             )
         };
