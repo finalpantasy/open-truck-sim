@@ -111,6 +111,33 @@ pub struct TruckSoundState {
     pub lights_stage: u8,
     pub high_beam: bool,
     pub flash_to_pass: bool,
+    /// sound-complete SC-2 sources of the engine-brake level. `Some`: the level is `engine_brake::brake_level` of them
+    /// (`engine_brake` is not read); `None`: the caller gives the finished level in `engine_brake`.
+    pub eb_inputs: Option<crate::engine_brake::EbInputs>,
+    /// sound-complete SC-2 retarder sources. `None`: no retarder value is fed.
+    pub retarder_inputs: Option<crate::engine_brake::RetarderInputs>,
+}
+
+impl TruckSoundState {
+    /// sound-complete SC-2: the engine-brake level B for this frame.
+    pub fn brake_level(&self) -> f32 {
+        match self.eb_inputs {
+            Some(e) => crate::engine_brake::brake_level(e.enabled, e.toggle, e.axis1, e.axis2),
+            None => self.engine_brake.clamp(0.0, 1.0),
+        }
+    }
+
+    /// sound-complete SC-2: the engine `brake` parameter, clamp((1 - throttle) x B, 0, 1).
+    pub fn brake_param(&self) -> f32 {
+        crate::engine_brake::brake_param(self.throttle.clamp(0.0, 1.0), self.brake_level())
+    }
+
+    /// sound-complete SC-2: the retarder value (0 without sources or without a retarder) and its rpm when not 0.
+    pub fn retarder(&self) -> (f32, Option<f32>) {
+        let Some(r) = self.retarder_inputs else { return (0.0, None) };
+        let v = crate::engine_brake::retarder_value(r.count, r.lever1, r.lever2);
+        (v, crate::engine_brake::retarder_rpm(v, r.shaft_omega))
+    }
 }
 
 impl Default for TruckSoundState {
@@ -121,6 +148,8 @@ impl Default for TruckSoundState {
             throttle: 0.0,
             engine_load: 0.0,
             engine_brake: 0.0,
+            eb_inputs: None,
+            retarder_inputs: None,
             turbo: -1.0,
             speed: 0.0,
             gear: 0,
@@ -178,5 +207,39 @@ pub trait TruckSound: Send {
     /// One line for the end-of-run log (what played from where). Not called per frame.
     fn report(&self) -> String {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod sc2_tests {
+    use super::*;
+    use crate::engine_brake::{EbInputs, RetarderInputs};
+
+    // sound-complete SC-2: the engine `brake` parameter the engine event gets is clamp((1 - throttle) x B, 0, 1), B from the sources.
+    #[test]
+    fn sc2_engine_event_brake_comes_from_the_sources() {
+        let on = EbInputs { enabled: true, toggle: false, axis1: 0.3, axis2: 0.6 };
+        let s = TruckSoundState { throttle: 0.25, eb_inputs: Some(on), ..TruckSoundState::default() };
+        assert!((s.brake_param() - 0.75 * 0.6).abs() < 1e-6);
+        let off = TruckSoundState { eb_inputs: Some(EbInputs { enabled: false, toggle: true, ..on }), ..s };
+        assert_eq!(off.brake_param(), 0.0);
+        let toggled = TruckSoundState { throttle: 0.0, eb_inputs: Some(EbInputs { toggle: true, ..on }), ..s };
+        assert_eq!(toggled.brake_param(), 1.0);
+        // No sources: the caller's finished level is used.
+        let plain = TruckSoundState { throttle: 0.5, engine_brake: 0.8, ..TruckSoundState::default() };
+        assert!((plain.brake_param() - 0.4).abs() < 1e-6);
+    }
+
+    // sound-complete SC-2: the retarder value is the larger lever when the transmission has a retarder; its rpm is the shaft omega x 9.549296.
+    #[test]
+    fn sc2_retarder_value_and_rpm_reach_the_state() {
+        let r = RetarderInputs { count: 1, lever1: 0.2, lever2: 0.5, shaft_omega: 100.0 };
+        let s = TruckSoundState { retarder_inputs: Some(r), ..TruckSoundState::default() };
+        let (v, rpm) = s.retarder();
+        assert_eq!(v, 0.5);
+        assert!((rpm.unwrap() - 954.9296).abs() < 1e-2);
+        let none = TruckSoundState { retarder_inputs: Some(RetarderInputs { count: 0, ..r }), ..s };
+        assert_eq!(none.retarder(), (0.0, None));
+        assert_eq!(TruckSoundState::default().retarder(), (0.0, None));
     }
 }
