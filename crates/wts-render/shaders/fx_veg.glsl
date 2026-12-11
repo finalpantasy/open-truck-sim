@@ -5,16 +5,35 @@
 // not measured from the stock frame).
 const float LEAF_LIFT = 4.0;
 
-// and our behaviour spec of the stock frame). Plants fade out over the last fifth of
-// their draw distance through a screen dither; the stock dither changes every frame
-// and is smoothed by its temporal pass, ours is fixed.
-void veg_fade(uint kind) {
+// Leaves fade per vertex (specs/vegetation-complete.md R59, R61 [code, shader]): only vertices with a fade
+// flag fade. fade_out vertices are collapsed beyond 308 m, fade_in vertices nearer than 232 m; the dither
+// factor is sat(d/60 - 4) against a per-pixel hash. Unflagged vertices never fade. The flags come from the
+// vertex colour (R59 packed mode: g and b >= 0.5, band = floor((255g - 128)/42), 1 = fade_in, 2 = fade_out;
+// plain mode: fade_in = g >= 0.5, fade_out = b >= 0.5). Other plants keep the fifth of their view range.
+// Open (the spec does not say): which side of the factor a fade_in vertex draws on; taken as the
+// complement of fade_out (visible with probability factor).
+void veg_fade(uint kind, bool extras) {
     float d = length(i_rel);
-    // eut2.leaves cards (trees, hi and sprite): fully drawn to 240 m, dithered out by 300 m, gone beyond
-    // (game_data leaves_lod_start/end class 0; specs/yard-rows-14-17.md 8.4). Other plants keep the fifth.
-    float fade = kind == FX_LEAVES ? clamp((300.0 - d) / 60.0, 0.0, 1.0) : clamp(5.0 - 5.0 * d / F.view.y, 0.0, 1.0);
     // Interleaved gradient noise (Jorge Jimenez, 2014).
-    if (fade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+    float h = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (kind == FX_LEAVES) {
+        if (!extras) return;
+        bool fade_in, fade_out;
+        if (i_col.g >= 0.5 && i_col.b >= 0.5) {
+            float band = floor((255.0 * i_col.g - 128.0) / 42.0);
+            fade_in = band == 1.0;
+            fade_out = band == 2.0;
+        } else {
+            fade_in = i_col.g >= 0.5;
+            fade_out = i_col.b >= 0.5;
+        }
+        float f = clamp(d / 60.0 - 4.0, 0.0, 1.0);
+        if (fade_out && (d > 308.0 || 1.0 - f <= h)) discard;
+        if (fade_in && (d < 232.0 || f <= h)) discard;
+        return;
+    }
+    float fade = clamp(5.0 - 5.0 * d / F.view.y, 0.0, 1.0);
+    if (fade <= h) discard;
 }
 
 void leaves_shading(Material M, vec3 L, float dist, inout vec3 n, inout vec3 spec_c, inout float add_amb, inout float graze) {
