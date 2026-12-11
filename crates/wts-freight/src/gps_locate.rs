@@ -25,7 +25,7 @@ pub const FERRY_BOX_M: f64 = 3.1;
 
 /// The map item under the truck (uid; road or prefab). The app reads it by gps-complete.md 15.1: the drive's downward
 /// ray against item-tagged ground, else the invisible-item fallback (wts-app `ground_item.rs`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Under {
     pub uid: u64,
     pub prefab: bool,

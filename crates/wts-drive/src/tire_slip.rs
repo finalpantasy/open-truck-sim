@@ -433,6 +433,7 @@ mod tests {
     // truck-physics-complete 5.2, 5.3, 5.5
     #[test]
     fn s_b_combined_slip_ratio_all_oracle_rows() {
+        // truck-physics-complete 5.1
         let t = rows(Q);
         assert_eq!(t.len(), 113);
         for r in &t {
@@ -480,6 +481,7 @@ mod tests {
 
     #[test]
     fn s4_rolling_resistance_all_oracle_rows() {
+        // truck-physics-complete TP13, 1.5, 8.2, 5, 8
         for text in [ROLL, ROLL_W900] {
             for r in &rows(text) {
                 assert!(close(rolling_coefficient(Some(r["rr"])), r["Ct"], 1e-6, 1e-5), "{r:?}");
@@ -492,6 +494,7 @@ mod tests {
 
     #[test]
     fn s5_aligning_torque_all_oracle_rows() {
+        // truck-physics-complete TP12
         let t = rows(ALIGN);
         assert_eq!(t.len(), 158);
         for r in &t {
@@ -523,6 +526,7 @@ mod tests {
 
     #[test]
     fn s_d2_steady_slide_curve_rows() {
+        // truck-physics-complete TP20
         // D2 table (4 digits): F_x / N at steady slip.
         for (s, want) in [(0.01, 0.9006), (0.1, 0.9063), (0.5, 0.9324), (1.0, 0.9668), (2.0, 1.0410), (4.0, 1.2052), (6.5, 1.4295), (10.0, 1.7623), (20.0, 2.7510)] {
             let f = steady_slide_force_ratio(s, 0.75, 0.9, 1.0);
@@ -550,6 +554,7 @@ mod tests {
 
     #[test]
     fn s_d1_single_recorded_row_and_steady_rows() {
+        // truck-physics-complete 5.4
         for text in [LONG1, STEADY] {
             for r in &rows(text) {
                 let o = longitudinal_step(&long_input(r), None);

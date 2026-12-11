@@ -285,6 +285,7 @@ impl GarageIntro {
 mod tests {
     use super::*;
 
+    /// firstjob-complete E35.
     #[test]
     fn texts_appear_at_2_7_13_20_29_seconds() {
         let delays: Vec<f64> = TEXTS.iter().map(|(_, d)| *d).collect();
@@ -298,6 +299,7 @@ mod tests {
         assert_eq!(m2.at, 4, "the last text stays up");
     }
 
+    /// firstjob-complete E35.
     #[test]
     fn continue_stops_the_clock_and_ends_on_the_last_text() {
         let mut m = Messages::new(&[0.0, 5.0, 6.0]);

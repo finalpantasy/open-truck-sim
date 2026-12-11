@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(fine(JobClass::Bus { fine: 900 }), 900);
     }
 
-    // economy-complete.md B83, B85, B86, B 4.1 steps 3 and 6, 8: money goes below 0 and starts the overdraft.
+    // economy-complete.md B 1.4, B 4, B 4.1, B82, B83, B85, B86, B 4.1 steps 3 and 6, 8 (the HQ transfer runs this same cancel): money goes below 0 and starts the overdraft.
     #[test]
     fn b83_cancel_charges_below_zero_and_starts_overdraft() {
         let mut bank = Bank::new(5000);
