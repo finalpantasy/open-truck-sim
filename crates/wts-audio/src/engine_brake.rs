@@ -3,6 +3,24 @@
 
 use crate::engine_feed::RPM_PER_RAD;
 
+/// The engine-brake sources a truck sound state can carry (SC-2): the enable flag, the toggle mode and the two key axes.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct EbInputs {
+    pub enabled: bool,
+    pub toggle: bool,
+    pub axis1: f32,
+    pub axis2: f32,
+}
+
+/// The retarder sources (SC-2): the transmission's retarder count, the two lever values, the second shaft speed (rad/s).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct RetarderInputs {
+    pub count: i32,
+    pub lever1: f32,
+    pub lever2: f32,
+    pub shaft_omega: f32,
+}
+
 /// sound-complete SC-2: the engine-brake level B without cruise. 0 when the truck's engine-brake enable flag is clear;
 /// 1 when the brake is in toggle mode; else the larger of the two key axes.
 pub fn brake_level(enabled: bool, toggle: bool, axis1: f32, axis2: f32) -> f32 {
