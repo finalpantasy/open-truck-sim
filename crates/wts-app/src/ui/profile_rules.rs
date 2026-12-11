@@ -223,6 +223,35 @@ pub fn avatar(face: &str) -> String {
     format!("/material/ui/driver/{}", if face.is_empty() { "unknown" } else { face })
 }
 
+/// A 2.4b "CAREER DETAILS" lines, in order, as (label, value). `tr` maps a locale key to its text; `ud(slot)` is
+/// `user_data[slot]` (None when absent or empty, shown as `@@na@@`). Line 7 (`stats_time_game`, `user_data[9]`) is not
+/// built: the spec marks it CONTRADICTED by a measurement (A6.9) and no other source field is identified.
+pub fn tooltip_lines(p: &Profile, mph: bool, tr: &dyn Fn(&str) -> String, ud: &dyn Fn(usize) -> Option<String>) -> Vec<(String, String)> {
+    let na = tr("na");
+    let or_na = |v: Option<String>| v.unwrap_or_else(|| na.clone());
+    let uint = |slot: usize| or_na(ud(slot).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.to_string()));
+    let roads = ud(4).and_then(|v| v.trim().parse::<f64>().ok()).map(|f| format!("{:.2}%", (f * 100.0).clamp(0.0, 100.0)));
+    let garages = match (ud(7).and_then(|v| v.trim().parse::<u32>().ok()), ud(8).and_then(|v| v.trim().parse::<u32>().ok())) {
+        (Some(s), Some(l)) => tr("owned_garages_value").replace("$SMALL$", &s.to_string()).replace("$LARGE$", &l.to_string()),
+        _ => na.clone(),
+    };
+    let time = ud(10).and_then(|v| v.trim().parse::<u64>().ok()).map(|m| if m >= 60 { format!("{}{} {}{}", m / 60, tr("hours_short"), m % 60, tr("minutes_short")) } else { format!("{m}{}", tr("minutes_short")) });
+    // State 4 (Steam cloud) never happens for a local profile, as on the title card (`profile_card` passes false).
+    let (online, cloud) = (!p.online_user_name.is_empty(), false);
+    vec![
+        (tr("profile_distance"), distance_text(p.distance_km, mph, &tr("dg"), &tr(if mph { "mi" } else { "km" }))),
+        (tr("stats_roads_explored"), or_na(roads)),
+        (tr("stats_jobs_done"), uint(5)),
+        (tr("owned_garages"), garages),
+        (tr("owned_trucks"), uint(6)),
+        (tr("owned_trailers"), uint(16)),
+        (tr("stats_time_real"), or_na(time)),
+        (tr("online_stat"), tr(if online { "conn" } else { "not_conn" })),
+        (tr("steam_cloud_synchronization"), tr(if cloud { "enabled" } else { "disabled" })),
+        (tr("mods_in_use"), p.active_mods.to_string()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +491,48 @@ mod invalid_tests {
         assert!(!invalid(&p), "one missing time is not invalid");
         p.creation_time = -1;
         assert!(invalid(&p));
+    }
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+
+    fn tr(k: &str) -> String {
+        match k {
+            "na" => "N / A".into(),
+            "dg" => ",".into(),
+            "mi" => "mi".into(),
+            "km" => "km".into(),
+            "owned_garages_value" => "$SMALL$ / $LARGE$".into(),
+            "hours_short" => "h".into(),
+            "minutes_short" => "min".into(),
+            "conn" => "Connected".into(),
+            "not_conn" => "Not Connected!".into(),
+            "enabled" => "Enabled".into(),
+            "disabled" => "Disabled".into(),
+            k => k.into(),
+        }
+    }
+
+    fn profile() -> Profile {
+        Profile { dir: PathBuf::from("4B6B"), name: "Kk".into(), company_name: String::new(), logo: String::new(), male: true, map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 100, save_time: 1, creation_time: 1, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0, cached_stats: [0; 20] }
+    }
+
+    /// firstjob-complete A 2.4b measured (profile Vc, A6.9): roads 12.35%, jobs 11, garages 3 / 33, trucks 22, trailers 66,
+    /// 55 minutes, Not Connected, cloud Disabled, mods 0; and the worked example P0 (missing slots show N / A).
+    #[test]
+    fn career_details_lines() {
+        let vc = |s: usize| Some(match s { 4 => "0.123456", 5 => "11", 6 => "22", 7 => "3", 8 => "33", 10 => "55", 16 => "66", _ => return None }.to_string());
+        let l = tooltip_lines(&profile(), true, &tr, &vc);
+        let v: Vec<&str> = l.iter().map(|x| x.1.as_str()).collect();
+        assert_eq!(v, ["62 mi", "12.35%", "11", "3 / 33", "22", "66", "55min", "Not Connected!", "Disabled", "0"]);
+        let none = tooltip_lines(&profile(), false, &tr, &|_| None);
+        assert_eq!(none[0].1, "100 km");
+        assert_eq!((none[1].1.as_str(), none[3].1.as_str(), none[6].1.as_str()), ("N / A", "N / A", "N / A"));
+        let hours = tooltip_lines(&profile(), true, &tr, &|s| (s == 10).then(|| "125".into()));
+        assert_eq!(hours[6].1, "2h 5min");
+        let big = tooltip_lines(&profile(), true, &tr, &|s| (s == 4).then(|| "7".into()));
+        assert_eq!(big[1].1, "100.00%");
     }
 }

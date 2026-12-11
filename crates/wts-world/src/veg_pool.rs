@@ -96,6 +96,36 @@ pub fn collider_size(colbox: [f64; 3], scale: f64) -> [f64; 3] {
     colbox.map(|c| c * scale)
 }
 
+/// vegetation-complete R29 kinds `[code]`, corrected 12-10 (RUN VEG-R29): the model flags in storage order are
+/// `use_collision`, `detail_vegetation`, `generic_model`, `follow_surface`. Kind 4 when `generic_model` is set (tested first,
+/// wins over everything), else kind 2 when `detail_vegetation` is set, else kind 1. `use_collision` never picks the kind; it
+/// only gates the colliders.
+pub fn batch_kind(detail_vegetation: bool, generic_model: bool) -> u32 {
+    if generic_model {
+        4
+    } else if detail_vegetation {
+        2
+    } else {
+        1
+    }
+}
+
+/// vegetation-complete R29 sign `[code]`: hi instance word 0 = `((min(trunc(scale x 127), 127) + 128 if normal.z < 0 strictly)
+/// << 24) | (colour & 0xffffff)`. The sign is bit 31 and comes from the plant normal's z component.
+pub fn hi_word0(scale: f64, normal_z: f64, colour: u32) -> u32 {
+    let mut s = ((scale * 127.0) as u32).min(127);
+    if normal_z < 0.0 {
+        s += 128;
+    }
+    s << 24 | (colour & 0x00ff_ffff)
+}
+
+/// vegetation-complete R29 sprite path `[code]`: the scale is negated when the normal's x component is negative, before the
+/// 16-bit pack.
+pub fn sprite_signed_scale(scale: f64, normal_x: f64) -> f64 {
+    if normal_x < 0.0 { -scale } else { scale }
+}
+
 /// vegetation-complete R31: sprite (low) instance words. `rand` is the C `rand()` value (0..=32767; any uniform value is
 /// stock-equivalent), `grey` the 24-bit colour. word0 = `(s + 128 if normal.z < 0) << 24 | grey` with
 /// `s = trunc(rand / 32767 x 127)` clamped to 127; word1 byte 1 = `round(scale x 0.5 x 255)`.
@@ -332,6 +362,18 @@ mod tests {
         assert_eq!(hi_scale_field(0.0), 1.0 / 1024.0 / 16.0);
         assert_eq!(hi_scale_field(2.0), 0.125);
         assert_eq!(collider_size([1.0, 2.0, 4.0], 0.5), [0.5, 1.0, 2.0]);
+    }
+
+    /// vegetation-complete R29 (corrected 12-10): kind order and sign.
+    #[test]
+    fn r29_kinds_and_sign() {
+        // (detail_vegetation, generic_model): generic wins, then detail, else plain; use_collision is not an input.
+        assert_eq!((batch_kind(false, false), batch_kind(true, false), batch_kind(false, true), batch_kind(true, true)), (1, 2, 4, 4));
+        assert_eq!(hi_word0(1.0, 0.5, 0xff_aabbcc) >> 24, 127);
+        assert_eq!(hi_word0(1.0, -0.5, 0x123456), 0xff00_0000 | 0x123456);
+        assert_eq!(hi_word0(0.5, 0.0, 0), 63 << 24, "z = 0 is not negative");
+        assert_eq!(hi_word0(9.0, -0.1, 0) >> 24, 255);
+        assert_eq!((sprite_signed_scale(2.0, -0.1), sprite_signed_scale(2.0, 0.1)), (-2.0, 2.0));
     }
 
     /// vegetation-complete R31: sprite words.
