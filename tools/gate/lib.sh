@@ -287,3 +287,49 @@ drops_check() {
     echo "REFUSED: this land drops code main added since the branch forked (files and counts below). Restore it, or put a line 'Drops-main: <reason>' in a commit message:"
     echo "$out"; return 1
 }
+
+no_build_path() { case "$1" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE|tools/gate/*) return 0 ;; esac; return 1; }
+
+# crates_disjoint "<meta lines: name dir deps>" "<branch files>" "<main files>": 0 when what main changed cannot affect
+# what the branch changed or the reverse (no shared crate, no dependency either way, no Cargo.toml or unowned path).
+crates_disjoint() {
+    local meta=$1 side f p d x set next deps sa="" sb="" ca cb; shift
+    case "$1 $2" in *Cargo.toml*|*Cargo.lock*|*.cargo/*) return 1 ;; esac
+    for side in 1 2; do
+        set=" "
+        for f in $([ "$side" = 1 ] && echo "$1" || echo "$2"); do
+            no_build_path "$f" && continue
+            p=$(echo "$meta" | awk -v f="$f" '{ if (index(f, $2 "/") == 1 && length($2) > best) { best = length($2); n = $1 } } END { print n }')
+            [ -n "$p" ] || return 1
+            case "$set" in *" $p "*) ;; *) set="$set$p " ;; esac
+        done
+        if [ $side = 1 ]; then sa="$set"; else sb="$set"; fi
+    done
+    for x in $sa; do case "$sb" in *" $x "*) return 1 ;; esac; done
+    for side in a b; do
+        if [ $side = a ]; then set="$sa"; else set="$sb"; fi
+        while :; do
+            next="$set"
+            while read -r p d deps; do
+                case "$set" in *" $p "*) for x in $deps; do case "$next" in *" $x "*) ;; *) next="$next$x " ;; esac; done ;; esac
+            done <<< "$meta"
+            [ "$next" = "$set" ] && break; set="$next"
+        done
+        if [ $side = a ]; then ca="$set"; else cb="$set"; fi
+    done
+    for x in $sb; do case "$ca" in *" $x "*) return 1 ;; esac; done
+    for x in $sa; do case "$cb" in *" $x "*) return 1 ;; esac; done
+    return 0
+}
+
+# Names of the #[test] fns a diff adds under one crate directory ($1 base, $2 dir), one per line.
+added_tests() {
+    git diff -U0 "$1" HEAD -- "$2" | awk '
+        /^\+\+\+/ { next }
+        /^\+/ { l = substr($0, 2)
+                if (l ~ /^[ \t]*#\[(tokio::)?test/) { t = 1; next }
+                if (t && l ~ /^[ \t]*#\[/) next
+                if (t && match(l, /fn[ \t]+[A-Za-z0-9_]+/)) { s = substr(l, RSTART, RLENGTH); sub(/fn[ \t]+/, "", s); print s }
+                t = 0; next }
+        { t = 0 }' | sort -u
+}

@@ -458,3 +458,4 @@ mod tests {
         assert!(check_builder_version(53, 53, 55).is_none());
     }
 }
+// Gate timing probe (gate-speed3): no code.
