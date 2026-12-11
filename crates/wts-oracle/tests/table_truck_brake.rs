@@ -150,9 +150,8 @@ fn bt6_speed_ratio() {
     check_table("brake-torque", "brake-rho", rho_row, 1e-4);
 }
 
-// The ABS cases use wheel radius 0.5 in the table; brake-torque.md does not state the radius those cases ran with.
+// The ABS cases ran with a stub tire radius of 0.5 for every wheel: a case input (brake-torque.md BK-Q1, RUN RQ-1210-BK1).
 #[test]
-#[ignore = "reader question 12-10: wheel radius of the brake-abs, brk-abs and snapphys-abs-yaw cases (0.5 was chosen to match)"]
 fn bt7_abs() {
     check_table("brake-torque", "brake-abs", abs_row, 1e-4);
     check_table("truck-drivetrain", "brk-abs", abs_row, 1e-4);
