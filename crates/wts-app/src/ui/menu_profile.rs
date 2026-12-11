@@ -729,7 +729,12 @@ impl Wizard {
                     let next = self.notice.2;
                     self.go(next);
                 }
-                Step::Hq => return Event::Cancel,
+                // firstjob-complete B R40: Back and Esc on HQ selection are not handled.
+                Step::Hq => {
+                    if super::menu_hq::back_acts() {
+                        return Event::Cancel;
+                    }
+                }
                 Step::Truck => self.go(Step::Hq),
                 Step::Ready => self.go(Step::Truck),
                 Step::Quit => {
