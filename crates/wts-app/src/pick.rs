@@ -165,6 +165,12 @@ pub fn pick(c: &Common, mut args: Vec<String>) -> Result<()> {
             let name = &scene.materials[d.material as usize];
             let kind = if d.mesh >= scene.first_generated_mesh { "generated" } else { "model" };
             println!("  {:.1} m at {:.1} {:.1} {:.1} | {kind} mesh {} submesh {} | {name}", hit.t, at.x, at.y, at.z, d.mesh, d.submesh);
+            // Owning road or prefab item (0: not one; terrain strips and other items carry none yet).
+            let class = d.mesh.checked_sub(scene.first_generated_mesh).and_then(|g| scene.generated_classes.get(g as usize));
+            match scene.instance_items.get(d.instance as usize).copied().unwrap_or(0) {
+                0 => println!("    item none (class {class:?})"),
+                uid => println!("    item {uid:016x} (class {class:?})"),
+            }
             let (path, _) = wts_world::terrain::split_tint(name);
             match Mat::load(&world.vfs, path) {
                 Ok(m) => {

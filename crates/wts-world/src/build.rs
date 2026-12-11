@@ -98,6 +98,8 @@ pub struct Scene {
     pub first_generated_mesh: u32,
     /// What each generated mesh is (index `mesh - first_generated_mesh`), as the sector package stores it.
     pub generated_classes: Vec<MeshClass>,
+    /// Uid of the road or prefab map item each instance belongs to (0: none), indexed like `instances`; `ots pick` prints it.
+    pub instance_items: Vec<u64>,
     pub stats: Stats,
 }
 
@@ -1972,6 +1974,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
         });
         let instance = scene.instances.len() as u32;
         scene.instances.push(w.instance);
+        scene.instance_items.push(w.item);
         let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
         let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
         // Debug (env WTS_MODEL_DEBUG=<path substring>): parts of a model, which are shown, and their materials.
@@ -2005,6 +2008,7 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
     for (b, (mesh, names)) in builds.iter().zip(cooked) {
         let instance = scene.instances.len() as u32;
         scene.instances.push(Instance { position: b.anchor.to_array(), basis: IDENTITY });
+        scene.instance_items.push(b.item);
         let mesh_id = scene.meshes.len() as u32;
         for (si, s) in mesh.submeshes.iter().enumerate() {
             let material = scene.material(&mut mat_ids, &names[s.material as usize]);
