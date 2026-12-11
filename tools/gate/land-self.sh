@@ -19,7 +19,7 @@
 # Locks (run/land.lock, the slots) carry PID and boot time; a dead or pre-reboot holder is taken over (lib.sh).
 set -euo pipefail
 mode=land
-case "${1:-}" in --dry-run) mode=dry; shift ;; --batch) mode=batch; shift ;; --batch-dry) mode=batchdry; shift ;; esac
+case "${1:-}" in --dry-run) mode=dry; shift ;; --batch) mode=batch; shift ;; --batch-dry) mode=batchdry; shift ;; --full-check) mode=full; shift ;; esac
 gate_start=$SECONDS; gate_last=$SECONDS
 gate_mark() { local now=$SECONDS; echo "GATE STEP $1: $((now - gate_last)) s"; gate_last=$now; }
 M=${OTS_MAIN:-A:/dev/world-truck-sim}
@@ -50,9 +50,29 @@ no_build_path() { case "$1" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|L
 # Scope: the crates the branch changes, every crate that depends on them, and always wts-app (the job
 # simulation runs in it). A change outside any crate that can reach the build (root Cargo.toml, Cargo.lock,
 # .cargo, tools) checks the whole workspace; docs, markdown, the justfile and run/ do not.
+land_meta() {
+    cargo metadata --no-deps --format-version 1 --offline | jq -r '.workspace_root as $r | .packages[] | "\(.name) \(.manifest_path | ltrimstr($r) | gsub("\\\\"; "/") | ltrimstr("/") | rtrimstr("/Cargo.toml")) \([.dependencies[] | select(.path != null) | .name] | join(" "))"' | tr -d '\r'
+}
+
+# crates a small landing touches, one per word; prints FULL when the change needs the whole gate: a path no crate
+# owns (root Cargo.toml, Cargo.lock, .cargo), any file of wts-app (callers, play.rs, truck_model.rs hooks: job
+# simulations and the window check), or any path the window check watches (DRAW_PATHS: its exe would be stale).
+touched_crates() {
+    local meta f p set=" "
+    meta=$(land_meta)
+    for f in $(git diff --name-only "$(git merge-base main HEAD)" HEAD); do
+        no_build_path "$f" && continue
+        echo "$f" | grep -qE "$DRAW_PATHS" && { echo FULL; return; }
+        p=$(echo "$meta" | awk -v f="$f" '{ if (index(f, $2 "/") == 1 && length($2) > best) { best = length($2); n = $1 } } END { print n }')
+        { [ -z "$p" ] || [ "$p" = wts-app ]; } && { echo FULL; return; }
+        case "$set" in *" $p "*) ;; *) set="$set$p " ;; esac
+    done
+    echo $set
+}
+
 land_scope() {
     local meta files f full=0 set next p deps d
-    meta=$(cargo metadata --no-deps --format-version 1 --offline | jq -r '.workspace_root as $r | .packages[] | "\(.name) \(.manifest_path | ltrimstr($r) | gsub("\\\\"; "/") | ltrimstr("/") | rtrimstr("/Cargo.toml")) \([.dependencies[] | select(.path != null) | .name] | join(" "))"' | tr -d '\r')
+    meta=$(land_meta)
     files=$(git diff --name-only "$(git merge-base main HEAD)" HEAD)
     set=" wts-app "
     for f in $files; do
@@ -125,6 +145,7 @@ gate_job() {
         echo "{ lim cargo test --profile land $scope --all-targets --no-run --color never && lim cargo test --profile land -p wts-app --no-run --color never --message-format=json-render-diagnostics > $L/tests.json && lim cargo build --profile land -p wts-app --color never; } > $L/build.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 90; }"
         fi
         echo "echo BUILD OK >> $L/build.log; date +%s > $L/t1"
+        [ -n "${GATE_RUN_TESTS:-}" ] && echo "lim cargo test --profile land $scope --color never > $L/crate-tests.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 92; }"
         if [ "$sims" = 1 ]; then
             echo "exe=\$(jq -r 'select(.reason==\"compiler-artifact\" and .target.name==\"ots\" and .profile.test==true) | .executable // empty' $L/tests.json | tail -n 1)"
             echo "test -n \"\$exe\" || { echo 'no wts-app test binary in the build output'; exit 91; }"
@@ -149,6 +170,7 @@ gate_job() {
         report_fail $rc "$L/build.log" "$name build"; return 1
     fi
     gate_mark build
+    if [ $rc -eq 92 ]; then fclass=failed; echo "GATE FAILED: crate tests"; grep -E "^test .*FAILED|^failures:|panicked|test result: FAILED" "$L/crate-tests.log" | head -n 20; return 1; fi
     [ "$sims" = 1 ] || return 0
     i=0
     for js in ${gate_jobs//,/ }; do
@@ -183,6 +205,13 @@ run_gate() {
     gclass=${cl%% *}; tcrates=${cl#$gclass}; tcrates=${tcrates# }
     echo "gate class: $gclass $tcrates"
     if [ "$gclass" != full ]; then run_gate_fast; return; fi
+    if [ "$gclass" = full ]; then
+        local tc; tc=$(touched_crates) || tc=FULL
+        if [ "$tc" != FULL ]; then
+            gclass=crate; tcrates=$(echo $tc); [ -n "$tcrates" ] || gclass=docs
+            echo "gate class: $gclass $tcrates (touched crates only: build and test, no job simulation)"
+        fi
+    fi
     step=scope; scope=$(land_scope) || return 1; echo "gate scope: $scope"
     step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
     gate_mark slot-checkout
@@ -200,7 +229,11 @@ run_gate_fast() {
     gate_mark slot-checkout
     step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
     gate_mark lint-bvcheck
-    if [ "$gclass" = tests ]; then
+    if git diff --name-only "$(git merge-base main HEAD)" HEAD | grep -q "^tools/gate/"; then
+        step=gate-test; bash "$S/tools/gate/test.sh" > "$L/gate-test.log" 2>&1 || { tail -n 20 "$L/gate-test.log"; echo "GATE FAILED: tools/gate/test.sh"; return 1; }
+        gate_mark gate-test
+    fi
+    if [ "$gclass" = tests ] || [ "$gclass" = crate ]; then
         scope=""; for p in $tcrates; do scope="$scope-p $p "; done
         step=crate-tests; gate_job land-gate-tests 2 || return 1
     fi
@@ -284,12 +317,41 @@ on_exit() {
     trap - EXIT
     if [ -n "$W" ]; then cd "$M"; git -C "$M" worktree remove --force "$W" >/dev/null 2>&1 || rm -rf "$W"; git -C "$M" worktree prune; fi
     release_land; release_slot
-    case "$mode" in dry|batchdry) gate_verdict "$M" "$rc" "$step" dry "${tips[@]+"${tips[@]}"}" || v=$? ;;
+    case "$mode" in dry|batchdry|full) gate_verdict "$M" "$rc" "$step" dry "${tips[@]+"${tips[@]}"}" || v=$? ;;
         *) gate_verdict "$M" "$rc" "$step" land "${tips[@]+"${tips[@]}"}" || v=$? ;; esac
     [ -n "${step:-}" ] && gate_log_final "$M/run/gate-log.jsonl" "$mode" "${b:-batch}" "$rc" "$v" "$fclass" "$step" "$((SECONDS - gate_start))"
     exit $v
 }
 trap on_exit EXIT
+
+# ---------------------------------------------------------------- full check (just full-check, called by just publish)
+# The whole suite on main HEAD in a gate slot: lint, every crate's tests (cargo test --workspace), both job simulations
+# and the window drive check. Lands nothing. A pass is stamped in run/full-check.ok with the main hash; a run on a hash
+# that is already stamped returns at once. Exit 0 pass, 1 failure, 3 the PC (killed or out of memory: run it again).
+if [ "$mode" = full ]; then
+    b=full-check; step=checks
+    h=$(git -C "$M" rev-parse main)
+    gate_log_start "$M/run/gate-log.jsonl" full "$b" $$
+    if [ "$(cat "$M/run/full-check.ok" 2>/dev/null)" = "$h" ]; then echo "FULL CHECK already passed on $h"; exit 0; fi
+    step=slot-wait; open_slot
+    step=slot-checkout; slot_checkout "$h" || exit 1
+    step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
+    gate_mark lint-bvcheck
+    scope=--workspace; step=tests-and-simulations
+    GATE_RUN_TESTS=1 gate_job full-check 1 || fail_exit
+    step=drive-check; shots="$M/run/watch-shots/full-$h"; mkdir -p "$shots"; rc=0
+    exe="$G/full-$h.exe"; cp "$CARGO_TARGET_DIR/land/ots.exe" "$exe" || { echo "no ots.exe to drive"; exit 1; }
+    release_slot
+    spira-tool heavy --gpu -n "wts-full-check-$h" -t 240 -- "$exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+    rm -f "$exe"
+    out=$(grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" "$shots/out.txt" "$shots/err.txt" || true); echo "$out"
+    if [ $rc -eq 124 ] && ! echo "$out" | grep -q "PLAY "; then infra=1; echo "GATE KILLED: drive check hit the 240 s queue cap: run just full-check again"; exit 3; fi
+    echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0" || { echo "GATE FAILED: window drive check"; tail -n 20 "$shots/err.txt"; exit 1; }
+    [ "$(git -C "$M" rev-parse main)" = "$h" ] || echo "note: main moved to $(git -C "$M" rev-parse --short main) during the check; $h is what passed"
+    echo "$h" > "$M/run/full-check.ok"
+    echo "FULL CHECK PASS on $h: $((SECONDS - gate_start)) s"
+    exit 0
+fi
 
 # ---------------------------------------------------------------- one branch (land-self, land-gate)
 if [ "$mode" = land ] || [ "$mode" = dry ]; then
@@ -326,15 +388,24 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
         catch_up land-catchup; gate_mark catch-up
     done
     take_land_lock
-    if ! git merge-base --is-ancestor main HEAD; then
-        step=recheck
-        echo "main moved again: merging it under the lock and re-running the build check only"
+    # Main moved under the lock (a direct commit to main, or a gate that predates the lock): merge it and run the
+    # small checks for the newly merged range, once more by itself if it moved again; a real conflict fails at once.
+    retries=0
+    while ! git merge-base --is-ancestor main HEAD; do
+        [ $retries -lt 2 ] || { echo "main keeps moving under the lock (2 retries): run just land-self again"; exit 1; }
+        retries=$((retries + 1)); step=recheck
+        echo "main moved again: merging it under the lock and re-running the checks for the newly merged range only (retry $retries)"
         catch_up land-recheck; gate_mark recheck
-    fi
+    done
     step=identity-scan
     identity_scan || exit 1
     step=spec
     spec_gate "$(spec_exe)" . main..HEAD "$nospec" "${specs[@]+"${specs[@]}"}" || exit 1
+    if ! git merge-base --is-ancestor main HEAD; then
+        step=recheck; echo "main moved during the scans: merging it and re-running the checks for the new range (retry)"
+        catch_up land-recheck; gate_mark recheck; identity_scan || exit 1
+        git merge-base --is-ancestor main HEAD || { echo "main moved again during the retry: run just land-self again"; exit 1; }
+    fi
     step=merge
     main_clean "$M" || exit 1
     git -C "$M" merge --no-ff "$b" -m "$msg" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
