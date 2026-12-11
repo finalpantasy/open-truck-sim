@@ -522,6 +522,7 @@ mod tests {
     use crate::fev::{Bus, BusKind, Guid, Routing};
 
     // sound-complete SC-23
+// sound-complete 9, SC-23: play 1 on start, 0 on stop (measured trace of the FMOD parameter writes).
     #[test]
     fn play_is_on_while_starting_and_running() {
         // `sound-rules` section 7 `[code]`: on in the states starting and running.
@@ -530,6 +531,7 @@ mod tests {
         assert_eq!(engine_play(false, false), 0.0);
     }
 
+// sound-complete 9, SC-23: the same instances restart.
     #[test]
     fn an_ended_engine_event_starts_again_on_the_next_start() {
         let idle = Life::default();

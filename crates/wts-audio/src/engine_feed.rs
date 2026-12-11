@@ -172,6 +172,7 @@ mod tests {
     }
 
     // sound-complete SC-21
+// sound-complete 3, 6, SC-21: load feed against the oracle rows (idle 0.05).
     #[test]
     fn s1_3_load_oracle_rows() {
         check("sound-feed-load", 17);
@@ -181,6 +182,7 @@ mod tests {
         check("ocv-snd5-phase", 17);
     }
     // sound-complete SC-20
+// sound-complete 3, 6, SC-20: rpm feed against the oracle rows (idle 598..611).
     #[test]
     fn s1_3_rpm_and_wobble_oracle_rows() {
         check("sound-feed-rpm", 17);
@@ -251,6 +253,7 @@ mod turbo_tests {
     use super::*;
 
     // sound-complete SC-22
+// sound-complete 3, 6, SC-22: turbo idle 0.075 and its half life.
     #[test]
     fn s1_3_turbo_idle_target_and_half_life() {
         // Idle: 600 rpm, rpm_limit 2000, torque fraction 0.025 gives 0.075.
