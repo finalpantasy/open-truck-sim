@@ -15,7 +15,7 @@
 //! without the install. Set `WTS_ORACLE_REQUIRED=1` to turn a skip into a failure.
 
 mod tables;
-pub use tables::{check_table, parse_tsv, tables_dir, TableRow};
+pub use tables::{check_table, check_table_in, parse_tsv, tables_dir, Cell, Table, TableRow};
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
