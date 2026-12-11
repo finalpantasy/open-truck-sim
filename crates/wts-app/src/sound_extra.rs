@@ -27,6 +27,8 @@ pub struct Engine {
     pub resistance: f32,
     /// Engine definition `rpm_limit`: the wobble value and the turbo rule's reference rpm (`sound-rules` 1.3).
     pub rpm_limit: f32,
+    /// The truck has engine-brake positions: stands in for the stock engine-brake enable flag (`[inferred]`, SC-2).
+    pub eb_enabled: bool,
 }
 
 /// The extra fields: normalized torque `x` and the zero-torque level `A` (`[inferred]` scale: 0 at the engine's own
@@ -37,7 +39,8 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
     let w = rpm.max(0.0) / 9.5493;
     let friction = (0.0015 * w + 0.66) * engine.resistance;
     let span = (engine.peak + friction).max(1.0);
-    let level = crate::brakes::retarder_level().0;
+    let (level, levels) = crate::brakes::retarder_level();
+    let (eb_inputs, retarder_inputs) = feeds(engine.eb_enabled, crate::brakes::engine_brake_level(), level, levels);
     TruckSoundState {
         torque_x: ((torque + friction) / span).clamp(0.0, 1.0),
         torque_zero: (friction / span).clamp(0.0, 1.0),
@@ -45,6 +48,8 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
         hazard_switch: lights.hazard,
         wiper_mode,
         retarder_level: level,
+        eb_inputs: Some(eb_inputs),
+        retarder_inputs: Some(retarder_inputs),
         rpm_limit: engine.rpm_limit, // sound-rules 1.3: the def value, not the 2500 default
         lights_stage: if !lights_on { 0 } else if crate::truck_lights::low_beam() > 0.0 { 2 } else { 1 },
         high_beam: lights.high_beam,
@@ -56,6 +61,33 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
     }
 }
 
+
+/// sound-complete SC-2 sources from the truck: the engine-brake key is axis 1 (no toggle mode, no second axis in `ots play`),
+/// the retarder lever is the level over the truck's level count (the drive model's own lever value). The retarder rpm
+/// (second shaft omega) is not fed: the synth does not read it and the shaft is unnamed in the spec (reader question RQ-SF-1).
+fn feeds(eb_enabled: bool, eb_key: f32, level: u8, levels: u8) -> (wts_audio::engine_brake::EbInputs, wts_audio::engine_brake::RetarderInputs) {
+    let lever = if levels == 0 { 0.0 } else { f32::from(level) / f32::from(levels) };
+    (
+        wts_audio::engine_brake::EbInputs { enabled: eb_enabled, toggle: false, axis1: eb_key, axis2: 0.0 },
+        wts_audio::engine_brake::RetarderInputs { count: i32::from(levels), lever1: lever, lever2: 0.0, shaft_omega: 0.0 },
+    )
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::feeds;
+    use wts_audio::engine_brake::{brake_level, retarder_value};
+
+    #[test]
+    fn sc2_feed_sources() {
+        let (e, r) = feeds(true, 1.0, 2, 3);
+        assert_eq!(brake_level(e.enabled, e.toggle, e.axis1, e.axis2), 1.0);
+        assert!((retarder_value(r.count, r.lever1, r.lever2) - 2.0 / 3.0).abs() < 1e-6);
+        let (e, r) = feeds(false, 1.0, 2, 0);
+        assert_eq!(brake_level(e.enabled, e.toggle, e.axis1, e.axis2), 0.0);
+        assert_eq!(retarder_value(r.count, r.lever1, r.lever2), 0.0);
+    }
+}
 
 // ---- Map sounds (sound-complete.md section 10, MS-1 to MS-11): items from the `.snd` files, playing through the session ----
 
@@ -286,7 +318,7 @@ mod tests {
     fn the_engine_def_rpm_limit_reaches_the_sound_state() {
         // sound-rules 1.3: wobble value and turbo reference are the def's rpm_limit, not the 2500 default.
         let frame = crate::truck_lights::Frame { signal: wts_audio::truck_sound::TurnSignal::Off, stalk: wts_audio::truck_sound::TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false };
-        let s = state(Engine { peak: 2000.0, resistance: 100.0, rpm_limit: 2100.0 }, 1000.0, 0.0, &frame, false, 0, 0.0);
+        let s = state(Engine { peak: 2000.0, resistance: 100.0, rpm_limit: 2100.0, eb_enabled: true }, 1000.0, 0.0, &frame, false, 0, 0.0);
         assert_eq!(s.rpm_limit, 2100.0);
     }
 }
