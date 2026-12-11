@@ -670,6 +670,9 @@ mod tests {
         assert_eq!(SideNoise::terrain(0x0200_0000, true).factor, 0.0);
     }
 
+    // terrain-complete.md 6.3a
+    // terrain-complete.md 6.3b
+    // terrain-complete.md 6.3c
     #[test]
     fn def_color_is_linear_and_defaults_to_white() {
         let c = def_color_linear(Some("(190, 186, 171)"));
@@ -721,6 +724,7 @@ mod tests {
         assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
     }
 
+    // terrain-complete.md 2.1
     #[test]
     fn quad_word_corners_and_colours() {
         // A = 1, B = 2, flags V0 (bit 9) and V3 (bit 10), colours V0 3, V2 4, V1 5, V3 6, bit 28 set.
@@ -736,6 +740,8 @@ mod tests {
         assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
     }
 
+    // terrain-complete.md 6.3a
+    // terrain-complete.md 6.3c
     #[test]
     fn def_colour_is_slot_tint_per_material_times_palette() {
         // terrain-complete.md 6.3d TC-R3d.1: A's colour at flag-clear corners, B's at flag-set; palette multiplies (6.3).
@@ -768,6 +774,10 @@ mod tests {
         assert_eq!(col[1][..3], [66, 63, 52]);
     }
 
+    // terrain-complete.md 6.2
+    // terrain-complete.md 6.4
+    // terrain-complete.md 7
+    // terrain-complete.md 6
     #[test]
     fn cell_paint_keys_and_corner_colours() {
         let mats = vec!["/m/a.mat".to_string(), "/m/b.mat".to_string()];

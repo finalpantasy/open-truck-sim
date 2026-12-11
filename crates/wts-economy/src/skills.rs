@@ -186,7 +186,7 @@ mod tests {
         SkillsScreen::open(level, vec![ladder(6), ladder(3), ladder(3), ladder(3), ladder(6)], Adr { max: 6, applied: 0, pending: 0 })
     }
 
-    /// economy-complete.md D 2, D24: one point per level, capped by the sum of max ranks, less applied ranks.
+    /// economy-complete.md D 2, D 2.1, D24: one point per level, capped by the sum of max ranks, less applied ranks.
     #[test]
     fn d2_1_points_are_derived() {
         assert_eq!(points_available(5, &[6, 3, 3, 3, 6, 6], &[1, 0, 0, 0, 0, 0]), 4);
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(points_available(1, &[6], &[3]), 0);
     }
 
-    /// economy-complete.md D29, D30, D31: a ladder click sets the rank and takes the pool down; a second click on the same
+    /// economy-complete.md D 2.2, D29, D30, D31: a ladder click sets the rank and takes the pool down; a second click on the same
     /// rank lowers it to `r - 1`; ranks above `pending + pool` and above max are refused.
     #[test]
     fn d2_2_ladder_clicks_move_the_pool() {

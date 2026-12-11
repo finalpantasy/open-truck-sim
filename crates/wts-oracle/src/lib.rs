@@ -14,6 +14,9 @@
 //! When any of them is missing the test prints why and passes, so the landing gate passes on machines
 //! without the install. Set `WTS_ORACLE_REQUIRED=1` to turn a skip into a failure.
 
+mod tables;
+pub use tables::{check_table, parse_tsv, tables_dir, TableRow};
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
