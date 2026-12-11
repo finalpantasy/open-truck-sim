@@ -5,6 +5,8 @@
 //! `value = clamp(mean + sd * (loading * z + sqrt(1 - loading^2) * e), min, max)` with e an independent
 //! N(0,1). Aggressive (z > 0) means higher v0_factor, a_max, b_comf and lower T, s0, politeness,
 //! gap_mult, reaction, yellow_t50. Profiles are data: a mod adds "elderly" or "rookie" with no code.
+//! ours: the driver mix shares, yellow-light stop time, reaction sigma and signal-time split are our own traffic
+//! model, not stock behavior and not a parity claim (reader-questions NG-11); preset values belong to the traffic mod presets.
 
 use crate::core::{DriverParams, Rng, VehClass};
 use serde::{Deserialize, Serialize};
