@@ -243,6 +243,7 @@ mod tests {
     use super::*;
 
     /// firstjob-complete E52.
+    /// firstjob-complete E 2.10.
     #[test]
     fn eight_stock_logos_in_listing_order_without_empty() {
         let files: Vec<String> = ["logo_0.mat", "logo_0.tobj", "logo_1.mat", "logo_empty.mat", "logo_2.mat"].iter().map(|s| s.to_string()).collect();
@@ -250,6 +251,7 @@ mod tests {
     }
 
     /// firstjob-complete E48.
+    /// firstjob-complete E 2.10.
     #[test]
     fn confirm_checks_the_logo_first_then_the_trimmed_name() {
         assert_eq!(confirm(None, ""), Err(Refusal::NoLogo));

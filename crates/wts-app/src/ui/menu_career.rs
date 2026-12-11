@@ -376,6 +376,7 @@ mod tests {
     use super::*;
 
     /// A 3.6, A47, A64, measured: 2 pages -> slots 9 and 10 of 19; the squares are 16 wide with 3 between.
+    /// firstjob-complete A 3.
     #[test]
     fn page_slots_are_centered() {
         assert_eq!(first_slot(2), 8);

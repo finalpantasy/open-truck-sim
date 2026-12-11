@@ -438,6 +438,7 @@ mod tests {
     }
 
     /// The same job with 1.2 % damage and 30 game minutes late: damage $30 / 10 XP, late $5 / 0 XP, Total $459 / 78 XP.
+    /// firstjob-complete E 4.3.
     #[test]
     fn bakersfield_damaged_and_late_is_459_dollars_and_78_xp() {
         let d = worked_defs();
@@ -493,6 +494,7 @@ mod tests {
 
     /// C 2.7 step 8: the skills screen opens when the level changed and not every skill is at its max rank.
     /// firstjob-complete E19, E 2.8, E29, E31.
+    /// firstjob-complete E 2.7.
     #[test]
     fn c2_continue_opens_the_skills_screen_on_a_level_change_unless_all_are_maxed() {
         use wts_economy::newgame::Start;
@@ -503,6 +505,7 @@ mod tests {
 
     /// C 2.7 step 7: the first delivery's route (Company Branding) takes over before the skills screen.
     /// firstjob-complete E19, E28, E 2.8.
+    /// firstjob-complete E 2.7.
     #[test]
     fn c2_the_first_delivery_continues_to_company_branding() {
         use wts_economy::newgame::Start;
