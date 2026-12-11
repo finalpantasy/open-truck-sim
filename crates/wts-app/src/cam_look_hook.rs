@@ -38,7 +38,7 @@ struct Body {
     last_pos: [f64; 3],
 }
 
-static BODY: Mutex<Body> = Mutex::new(Body { on: false, y: [0.0; 4], g: 0.0, a_filt: 0.0, last_tick: 0, last_vel: None, last_pos: [0.0; 3] });
+static BODY: Mutex<Body> = Mutex::new(Body { on: true, y: [0.0; 4], g: 0.0, a_filt: 0.0, last_tick: 0, last_vel: None, last_pos: [0.0; 3] });
 
 fn body() -> std::sync::MutexGuard<'static, Body> {
     BODY.lock().unwrap_or_else(|e| e.into_inner())
