@@ -235,6 +235,7 @@ mod snap_tests {
 
     #[test]
     fn s3_1_snap_box_sizes_and_empty_result() {
+        // gps-complete 3 (ends: snap boxes)
         // 200.125 m for an item end, 50 m for a bare position, 9,999 m for a pin; nothing in the box gives None.
         let g = two_roads(0);
         let p = [0.0, 0.0, -100.0];

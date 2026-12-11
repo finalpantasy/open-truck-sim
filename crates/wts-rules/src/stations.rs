@@ -61,6 +61,7 @@ pub const ACTIVATION_MAX: [f32; 3] = [1.648, 2.302, 1.699];
 
 /// Whether a point (the player vehicle's reference point, height at the middle of its box), given in the item node's local frame,
 /// is inside the activation box (R5-1).
+/// rules-complete.md F1 trigger-item area setup and F2 per-frame box test (R5-1).
 pub fn in_activation_box(local: [f32; 3]) -> bool {
     (0..3).all(|i| local[i] >= ACTIVATION_MIN[i] && local[i] <= ACTIVATION_MAX[i])
 }
