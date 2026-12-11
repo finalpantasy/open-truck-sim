@@ -306,9 +306,12 @@ impl Daylight {
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
             let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
-            std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
+            // sky-weather-complete K1a: `A + (B - A) x clamp(c)`, single precision.
+            std::array::from_fn(|i| mix_lin(x[i], y[i], clamp_t(w)))
         };
         let mix1 = |key: &str| mix3(key)[0];
+        // E4 and exposure.md X7: min_scale, max_scale and target_gray mix in log2 space.
+        let mix_exp = |key: &str| around.map_or(0.0, |(a, b, w)| mix_log(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
         let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
         // The light never comes from under 8 degrees: shadows there stretch without end.
         let light_dir = if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
@@ -324,11 +327,12 @@ impl Daylight {
         // inside the file's `min_scale`..`max_scale`, times `target_gray`. Using a 0.68 power
         // keeps 1:00 pm near 0.165 while avoiding slamming into `max_scale` at dawn/dusk
         // (08:00 ~0.45 vs 0.54, 18:00 ~0.61 vs 0.75). Once dark we move to `NIGHT_EXPOSURE`.
-        let (lo, hi) = (mix1("min_scale"), mix1("max_scale"));
+        let lo = mix_exp("min_scale");
+        let hi = mix_exp("max_scale").max(lo);
         let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
-        let gray = mix1("target_gray").max(0.01);
+        let gray = mix_exp("target_gray").max(0.01);
         let natural = adapted * gray;
         let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
@@ -718,6 +722,27 @@ impl Climate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sky-weather-complete K1a: the 43 plain fields of `oracle/tables/sky-weather-complete/clim-mix.tsv`
+    /// (9 fractions from -0.5 to 1.5) are `A + (B - A) x clamp(c)`; the colour triples are left out (SW-10).
+    #[test]
+    fn k1a_plain_keyframe_mix_oracle() {
+        let src = include_str!("../tests/data/clim-mix-plain.tsv");
+        let mut lines = src.lines();
+        let fs: Vec<f32> = lines.next().unwrap().split('\t').skip(3).map(|v| v.parse().unwrap()).collect();
+        assert_eq!(fs.len(), 9);
+        let mut n = 0;
+        for l in lines {
+            let v: Vec<f32> = l.split('\t').skip(1).map(|v| v.parse().unwrap()).collect();
+            for (i, f) in fs.iter().enumerate() {
+                let got = mix_lin(v[0], v[1], clamp_t(*f));
+                let want = v[2 + i];
+                assert!((got - want).abs() <= 1e-5 * want.abs().max(1.0), "field {n} f {f}: {got} vs {want}");
+            }
+            n += 1;
+        }
+        assert_eq!(n, 43);
+    }
 
     #[test]
     fn one_pm_is_the_measured_sun() {
