@@ -30,6 +30,7 @@ impl Default for Coinsurance {
 impl Coinsurance {
     /// `count` game midnights crossed since the last update: the first applies the day's severity and clears it,
     /// every boundary without severity eases the insurance.
+    /// rules-complete.md DMG-49 midnight coinsurance update; A8 severity 0.4 takes 1000/0.10 to 1200/0.12.
     pub fn midnights(&mut self, count: u32) {
         for _ in 0..count {
             let s = std::mem::take(&mut self.accident_severity);
@@ -48,6 +49,7 @@ impl Coinsurance {
     /// What the player pays for one confirmed repair of `cost`: the truck and trailer rows are added first and
     /// the rule applies once to the sum. There is no balance check, so it can take the account below zero.
     /// Stock writes no autosave after it (measured; `damage-effects.md` 5.2 step 5 says it does).
+    /// rules-complete.md DMG-43 coinsurance and F7 (round 5 coinsurance row).
     pub fn pays(&self, cost: i64) -> i64 {
         let pct = (self.ratio * 100.0) as i32;
         // R5-6: part = trunc(pct x 0.01 x C), 0.01 and C single precision (ratio 0.10 at C 1200 gives 119, not 120).
@@ -72,6 +74,7 @@ mod tests {
 
     #[test]
     fn a_midnight_after_hits_raises_the_insurance() {
+        // rules-complete.md A8 (severity 0.4: 1000/0.10 to 1200/0.12, severity 0), DMG-49 midnight coinsurance update
         // Measured check 13: severity 0.4 takes 1000 / 0.10 to 1200 / 0.12 and clears it.
         let mut c = Coinsurance { accident_severity: 0.4, ..Default::default() };
         c.midnights(1);
@@ -91,6 +94,7 @@ mod tests {
 
     #[test]
     fn r5_6_svc_coinsurance_oracle_rows() {
+        // rules-complete.md DMG-43 coinsurance (oracle table, 300 rows)
         let mut n = 0;
         for l in include_str!("../tests/data/svc_coinsurance.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
             let f: Vec<&str> = l.split('\t').collect();
@@ -104,6 +108,7 @@ mod tests {
 
     #[test]
     fn the_floor_applies_once_per_confirm() {
+        // rules-complete.md DMG-43 coinsurance floor
         // Measured check 14 (fixed 1200, ratio 0.12): engine 3795 and chassis 1173.
         let c = Coinsurance { fixed: 1200, ratio: 0.12, accident_severity: 0.0 };
         assert_eq!(c.pays(3795 + 1173), 1200);

@@ -175,6 +175,7 @@ pub fn discovered_cities(discovered: &[&str], visible: &[&str]) -> usize {
     discovered.iter().filter(|c| visible.contains(c)).count()
 }
 
+/// tolls-enforcement-complete.md B3 discovery statistics: distinct countries of discovered cities.
 pub fn discovered_countries(countries_of_discovered: &[Option<&str>]) -> usize {
     let mut seen: Vec<&str> = Vec::new();
     for c in countries_of_discovered.iter().flatten() {
@@ -270,6 +271,7 @@ mod tests {
 
     #[test]
     fn tbf_52_53_57_60_misc() {
+        // tolls-enforcement-complete.md B3 discovered countries are distinct
         // rules-complete.md TBF-52, TBF-53, TBF-57, TBF-60.
         assert_eq!(discovered_cities(&["a", "b", "z"], &["a", "b", "c"]), 2);
         assert_eq!(discovered_countries(&[Some("us"), Some("us"), None, Some("ca")]), 2);

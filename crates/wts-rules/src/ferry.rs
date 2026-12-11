@@ -49,6 +49,7 @@ pub struct FerryPrompt {
 
 impl FerryPrompt {
     /// One frame. `kind8_enabled` is the HUD's activation kind 8 flag.
+    /// rules-complete.md A18 ferry prompt on the node axis.
     pub fn frame(
         &mut self,
         node: [f32; 2],
@@ -118,6 +119,7 @@ mod tests {
     #[test]
     // tolls-enforcement-complete F2, A9
     fn the_prompt_starts_only_below_one_and_a_half_and_then_stays() {
+        // rules-complete.md A18 (starts below 1.5 m/s, not at 1.88 and above)
         let mut p = FerryPrompt::default();
         let t = at(NODE[0], NODE[1]);
         assert!(!p.frame(NODE, &t, &B, 1.5, true));
