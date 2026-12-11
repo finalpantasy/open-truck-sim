@@ -13,6 +13,7 @@ pub mod dealer;
 pub mod deadline;
 pub mod defs;
 pub mod delivery;
+pub mod garage;
 pub mod gates;
 pub mod utilization;
 pub mod drivers;
