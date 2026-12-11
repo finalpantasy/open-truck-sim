@@ -217,7 +217,7 @@ pub(super) fn slot_pose(slot: usize, (at, rot): (Vec3, Quat), plain: bool, eye: 
 
 /// Decodes the four floats of a save's `user_mirror_rot` entry. STUB (RUN MR27: the field order is not settled; reader-questions.md
 /// 2026-12-11 mirror-r27b): only the stock identity (1; 0, 0, 0) is accepted, anything else gives `None` and the caller keeps
-/// the identity rather than guess a layout.
+/// the identity until the layout is read (open: MR27).
 #[allow(dead_code)]
 pub(super) fn user_rotation_from_save(raw: [f32; 4]) -> Option<Quat> {
     (raw == [1.0, 0.0, 0.0, 0.0]).then_some(Quat::IDENTITY)
