@@ -45,6 +45,7 @@ wts-input = { path = "../wts-input" }
 wts-ui = { path = "../wts-ui" }
 wts-save = { path = "../wts-save" }
 wts-rules = { path = "../wts-rules" }
+wts-damage = { path = "../wts-damage" }
 winit = "0.30.13"
 backtrace = { version = "0.3", optional = true }
 dhat = { version = "0.3.3", optional = true }

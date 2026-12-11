@@ -13421,6 +13421,7 @@ dependencies = [
  "wts-bench",
  "wts-bus",
  "wts-cook",
+ "wts-damage",
  "wts-drive",
  "wts-economy",
  "wts-formats",
