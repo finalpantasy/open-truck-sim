@@ -605,6 +605,7 @@ impl App {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
         crate::controls::held(code, down);
         crate::cam_hook::key(code, down); // cam hook: look presets
+        crate::sound_extra::windows::key(code, down); // cab sound hook 1 of 3: window keys (sound_extra.rs)
         if down && !job_menu::key(code) {
             crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
@@ -652,6 +653,7 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(k) = event.physical_key {
                     crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
                     crate::cam_hook::key(k, event.state == ElementState::Pressed); // cam hook: look presets
+                    crate::sound_extra::windows::key(k, event.state == ElementState::Pressed); // cab sound hook 2 of 3
                 }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
@@ -1074,6 +1076,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
+    if flag(&mut args, "--cab-sounds") { crate::sound_extra::windows::enable(); } // cab sound hook (sound_extra.rs): window motor keys
     let cam_rules = flag(&mut args, "--cam-rules"); if cam_rules { crate::cam_hook::enable(); } // cam hook (cam_hook.rs): horizon lock of the cab view
     let mut toll_gates = crate::toll_hook::from_args(&mut args); // toll hook (toll_hook.rs): --toll-gate test gates
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
@@ -1234,6 +1237,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         (None, p, _) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), if route_loop.is_some() { 0 } else { wts_nav::eflag::MAIN }) /* test map loop hook: the loop is not the map's largest network */.context("no lane of the drivable network near the spot")?,
     };
+    teaser.resolve(|p| lane_pose(&graph, p, 0).map(|(p, h, _)| (p, h))); // still list hook: every listed stand on its lane
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
     }
@@ -1819,6 +1823,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         collide.frame(&mut f.renderer, last.position)?; // collision hook
         // Half a metre up: the truck settles onto the road.
         let mut reset = std::mem::take(&mut app.reset).then(|| lane_pose(&graph, last.position, 0)).flatten().map(|(p, h, _)| ([p[0], p[1] + 0.5, p[2]], h));
+        if let Some(j) = job.as_mut() { j.enable_autopark(); }
+        if let Some((p, h)) = job.as_mut().and_then(|j| j.take_autopark()) { reset = Some(([p[0], p[1] + 0.5, p[2]], h)); } // freight hook: autopark (trailer-parking.md 0.4)
         if let Some((p, h, sent, asked)) = settle {
             if !sent {
                 // The truck (and the camera with it) goes there at once and waits; the world streams in around it.
@@ -1952,7 +1958,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 horn: signal_lights.horn,
                 air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
-                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode)) // torque scale and stalk positions (sound_extra.rs)
+                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode), dt as f32) // cab sound hook 3 of 3: window motor; torque scale and stalk positions (sound_extra.rs)
             },
             app.window.as_ref().is_some_and(Window::has_focus),
             dt as f32,
@@ -2063,6 +2069,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
+        let cam = if cam_rules && view_mode == View::Interior { wts_render::Camera { roll: crate::cam_hook::roll_of(crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK)), ..cam } } else { cam }; // cam hook (cam_hook.rs): the horizon lock leaves its residual roll in the picture
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);

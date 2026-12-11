@@ -78,17 +78,22 @@ pub enum Walk {
 
 /// Crossing look-ahead for one rule with `c` > 0. `rest` = lane length - position; `next` yields the last successor of the
 /// current lane. The start lane's own item is never checked. traffic-complete 3.7 step 2.
+///
+/// Each step (RQ-T2): (a) the current lane's last successor, none: dead end (before the distance test); (b) d += the rest of
+/// the current lane; (c) d > c: clear; (d) enter the successor: a crossing gives c - d, d NOT including the entered lane's
+/// own length (the crossing sits at its start); (e) its length is the next rest.
 pub fn crossing_walk(c: f32, rest: f32, mut next: impl FnMut() -> Option<WalkLane>) -> Walk {
-    let mut d = rest;
+    let (mut d, mut remaining) = (0.0f32, rest);
     loop {
+        let Some(l) = next() else { return Walk::DeadEnd };
+        d += remaining;
         if d > c {
             return Walk::Clear;
         }
-        let Some(l) = next() else { return Walk::DeadEnd };
-        d += l.length;
         if l.crossing {
             return Walk::Crossing(c - d);
         }
+        remaining = l.length;
     }
 }
 
@@ -127,7 +132,8 @@ pub fn walks_behind(has_previous: bool, s: f32, v0: f32) -> bool {
 }
 
 /// Among a lane's previous lanes `(allows, preferred)`: keep the first that allows; a later allowed one replaces it only when
-/// it has a preference mark the kept one lacks; a second allowed lane sets "merge seen". Returns (kept, merge seen).
+/// it has a preference mark (the lane's "open" test) the kept one lacks; a later allowed lane that does not replace it sets
+/// "merge seen". Returns (kept, merge seen).
 /// traffic-complete 6.7.
 pub fn pick_previous(prev: &[(bool, bool)]) -> (Option<usize>, bool) {
     let mut kept: Option<usize> = None;
@@ -139,9 +145,11 @@ pub fn pick_previous(prev: &[(bool, bool)]) -> (Option<usize>, bool) {
         match kept {
             None => kept = Some(i),
             Some(k) => {
-                merge = true;
+                // Correction 2026-12-10 (RQ-T3): merge seen only when this lane does not replace the kept one.
                 if pref && !prev[k].1 {
                     kept = Some(i);
+                } else {
+                    merge = true;
                 }
             }
         }
@@ -260,10 +268,18 @@ mod tests {
     #[test]
     fn crossing_look_ahead_3_7() {
         // traffic-complete 3.7
-        let mut lanes = vec![WalkLane { length: 100.0, crossing: false }, WalkLane { length: 100.0, crossing: true }].into_iter();
-        assert_eq!(crossing_walk(450.0, 50.0, || lanes.next()), Walk::Crossing(450.0 - 250.0));
+        // The spec's worked example (RQ-T2): start lane 200 m at 50 (rest 150), A 250 m, B 300 m holding the crossing:
+        // d = 400 on entering B (B's own length not counted), shortfall 50.
+        let mut lanes = vec![WalkLane { length: 250.0, crossing: false }, WalkLane { length: 300.0, crossing: true }].into_iter();
+        assert_eq!(crossing_walk(450.0, 150.0, || lanes.next()), Walk::Crossing(50.0));
+        // d = c exactly is still checked: shortfall 0.
+        let mut eq = vec![WalkLane { length: 300.0, crossing: true }].into_iter();
+        assert_eq!(crossing_walk(450.0, 450.0, || eq.next()), Walk::Crossing(0.0));
         let mut none = std::iter::empty::<WalkLane>();
         assert_eq!(crossing_walk(450.0, 50.0, || none.next()), Walk::DeadEnd);
+        // A start lane longer than c with no successor ends unmarked (the successor test comes first).
+        let mut none = std::iter::empty::<WalkLane>();
+        assert_eq!(crossing_walk(450.0, 900.0, || none.next()), Walk::DeadEnd);
         let mut long = std::iter::repeat(WalkLane { length: 300.0, crossing: false });
         assert_eq!(crossing_walk(450.0, 50.0, || long.next()), Walk::Clear);
         // The point moves back across one predecessor, or clamps at 0 with none.
@@ -288,7 +304,7 @@ mod tests {
         // traffic-complete 6.7
         assert!(walks_behind(true, 29.0, 10.0) && !walks_behind(true, 30.0, 10.0) && !walks_behind(false, 1.0, 10.0));
         assert_eq!(pick_previous(&[(false, false), (true, false)]), (Some(1), false));
-        assert_eq!(pick_previous(&[(true, false), (true, true)]), (Some(1), true));
+        assert_eq!(pick_previous(&[(true, false), (true, true)]), (Some(1), false), "a replacement leaves merge seen as it was");
         assert_eq!(pick_previous(&[(true, true), (true, false)]), (Some(0), true));
         assert_eq!(pick_previous(&[(false, true)]), (None, false));
     }

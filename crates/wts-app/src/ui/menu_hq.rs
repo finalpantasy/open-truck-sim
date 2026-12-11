@@ -394,6 +394,7 @@ mod tests {
     use super::*;
 
     /// R36 / worked examples: the 8 measured careers, draw second -> default city, with the 24-candidate list.
+    /// firstjob-complete B 2.4, B51, B52.
     #[test]
     fn default_city_reproduces_the_measured_careers() {
         for (secs, city) in [
@@ -410,6 +411,7 @@ mod tests {
         }
     }
 
+    /// firstjob-complete B 2.4, B89.
     #[test]
     fn the_pin_order_is_stock() {
         assert_eq!(PIN_ORDER.len(), 24);
@@ -420,6 +422,7 @@ mod tests {
         }
     }
 
+    /// firstjob-complete B95, B52.
     #[test]
     fn the_draw_is_mt19937_over_sha1() {
         // R37 self-test: seed 5489 -> 3499211612.
@@ -432,6 +435,7 @@ mod tests {
     /// R52 worked examples at 1280 x 720 (Fit u 0.8, ox 64, oy 0): the five measured screen points, within 1 px.
     /// Reno and San Diego come from the pin rects (left, top in UI units) through the spec's own fit
     /// left = 0.013606 x + 1928.4, top = -0.013599 z + 487.4, which gives their world positions.
+    /// firstjob-complete B 2.4.
     #[test]
     fn world_to_screen_matches_the_worked_examples() {
         let fit = Fit::new((1280.0, 720.0));
@@ -457,6 +461,7 @@ mod tests {
     }
 
     /// R52: tile index = 2 x column + row (0 NW, 1 SW, 2 NE, 3 SE), split at the center `ui_map_center` (game metres, not scaled).
+    /// firstjob-complete B94.
     #[test]
     fn tiles_are_the_quarters_split_at_the_center() {
         let (cx, cz, half) = (MAP_CENTER[0], MAP_CENTER[1], MAP_SIZE_KM * 0.5 * M_PER_KM);
@@ -474,6 +479,7 @@ mod tests {
     }
 
     /// B-90 / R35 (b): the pin of a city is its visible item (flag bit 0 clear), not the largest area.
+    /// firstjob-complete B 2.4, B89.
     #[test]
     fn a_pin_takes_the_visible_item() {
         let items = vec![("denver".to_string(), 1, [1.0, 0.0, 1.0]), ("denver".to_string(), 0, [2.0, 0.0, 2.0]), ("denver".to_string(), 0, [3.0, 0.0, 3.0]), ("hidden".to_string(), 1, [4.0, 0.0, 4.0])];

@@ -275,7 +275,7 @@ impl Renderer {
             return;
         }
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
-        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, cam.forward().as_vec3(), Vec3::Y);
+        let view = cam.view();
         let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), w / h, cam.near);
         let planes = frustum_planes(proj * view);
         let eye = DVec3::from_array(cam.position);

@@ -1,7 +1,7 @@
-//! Time of day and sun position (spec sky-weather-complete.md rules T1-T5, T7, K1 fog mix).
+//! Time of day and sun position (spec sky-weather-complete 1, 6; rules T1-T7, F1 fog mix).
 //!
-//! Built from settled rules only. Open: the lat/lon of the camera (T6, RUN SW-2) is a caller
-//! input here, not computed; the lamp elevation (T8) belongs to the lamp system.
+//! Built from settled rules only. The camera lat/lon is T6 (`map_to_lat_lon`); map north is a caller
+//! input; the lamp elevation (T8) belongs to the lamp system.
 
 use std::f32::consts::PI;
 
@@ -74,22 +74,22 @@ pub fn sun_position(clock_h: f32, day: f32, zone_min: f32, lat: f32) -> Sun {
     Sun { solar_hour: s, hour_angle: h, declination: d, elevation: el, azimuth_a: a, setting: s >= 12.0 }
 }
 
-/// T7 sun disc visibility, 0 at -7.2 deg, 1 at -3.3 deg.
+/// T7 (sky-weather-complete 1) sun disc visibility, 0 at -7.2 deg, 1 at -3.3 deg.
 pub fn disc_visibility(el: f32) -> f32 {
     ((el + 7.2f32.to_radians()) * 14.691227).clamp(0.0, 1.0)
 }
 
-/// T7 horizon factor, 0 at -4 deg, 1 at 0 deg.
+/// T7 (sky-weather-complete 1) horizon factor, 0 at -4 deg, 1 at 0 deg.
 pub fn horizon_factor(el: f32) -> f32 {
     (el * 14.323945 + 1.0).clamp(0.0, 1.0)
 }
 
-/// T7 elevation used for the light and shadow direction.
+/// T7 (sky-weather-complete 1) elevation used for the light and shadow direction.
 pub fn light_elevation(el: f32) -> f32 {
     el.max(LIGHT_ELEVATION_FLOOR)
 }
 
-/// T7 cache gate: true when the cached sun direction must be refreshed.
+/// T7 (sky-weather-complete 1) cache gate: true when the cached sun direction must be refreshed.
 pub fn sun_cache_stale(cached_el_plus_az: f32, el: f32, az: f32) -> bool {
     ((el + az) - cached_el_plus_az).abs() >= SUN_CACHE_STEP
 }
@@ -104,7 +104,7 @@ pub struct FogKey {
     pub offset: f32,
 }
 
-/// K1 (sky-weather.md §2): bracket `el_deg` among keyframes of one direction (sorted by
+/// F1 (sky-weather-complete 6; mix as K1 of sky-weather.md §2): bracket `el_deg` among keyframes of one direction (sorted by
 /// elevation) and mix linearly with `p = (el - prev) / (next - prev)` clamped 0..1.
 /// Below the first or above the last keyframe the end keyframe is returned.
 pub fn mix_fog(keys: &[FogKey], el_deg: f32) -> Option<FogKey> {
@@ -126,6 +126,34 @@ pub fn mix_fog(keys: &[FogKey], el_deg: f32) -> Option<FogKey> {
         vgradient: m(a.vgradient, b.vgradient),
         offset: m(a.offset, b.offset),
     })
+}
+
+
+/// T6 (sky-weather-complete 1): the climate's Lambert conic projection, `climate.sii` values.
+pub const LAMBERT_PARALLELS_DEG: (f64, f64) = (33.0, 45.0);
+/// T6 `map_origin` (lat, lon) in degrees (data).
+pub const LAMBERT_ORIGIN_DEG: (f64, f64) = (39.0, -96.0);
+/// T6 `map_factor` (z, x) in degrees per map meter (data).
+pub const LAMBERT_FACTOR_DEG: (f64, f64) = (-1.7706234e-4, 1.76689948e-4);
+
+/// T6 (sky-weather-complete 1, settled by RUN SW-2): map position (x, z) to (lat, lon) in
+/// degrees. Spherical Lambert conic on a unit sphere with no offsets.
+pub fn map_to_lat_lon(x: f64, z: f64) -> (f64, f64) {
+    let (phi1, phi2) = (LAMBERT_PARALLELS_DEG.0.to_radians(), LAMBERT_PARALLELS_DEG.1.to_radians());
+    let (phi0, lon0) = (LAMBERT_ORIGIN_DEG.0.to_radians(), LAMBERT_ORIGIN_DEG.1.to_radians());
+    let t = |p: f64| (std::f64::consts::FRAC_PI_4 + p / 2.0).tan();
+    let n = (phi1.cos() / phi2.cos()).ln() / (t(phi2) / t(phi1)).ln();
+    let big_f = phi1.cos() * t(phi1).powf(n) / n;
+    let rho0 = big_f / t(phi0).powf(n);
+    let u = (z * LAMBERT_FACTOR_DEG.0).to_radians();
+    let v = (x * LAMBERT_FACTOR_DEG.1).to_radians();
+    let rho = n.signum() * ((rho0 - u).powi(2) + v * v).sqrt();
+    if rho == 0.0 {
+        return (90.0 * n.signum(), lon0.to_degrees());
+    }
+    let lat = 2.0 * (big_f / rho).powf(1.0 / n).atan() - std::f64::consts::FRAC_PI_2;
+    let lon = v.atan2(rho0 - u) / n + lon0;
+    (lat.to_degrees(), lon.to_degrees())
 }
 
 #[cfg(test)]
@@ -165,6 +193,30 @@ mod tests {
         assert_eq!(zone_term(Some((500.0, 0.0))), 720.0);
     }
 
+    // sky-weather-complete 1 T7: values between the end points, and the 0.025 deg cache step.
+    #[test]
+    fn t7_midpoints() {
+        let mid = disc_visibility(-5.25f32.to_radians());
+        assert!((mid - 0.5).abs() < 0.01, "{mid}");
+        assert!((horizon_factor(-2f32.to_radians()) - 0.5).abs() < 0.01);
+        assert_eq!(light_elevation(1.0), 1.0);
+        assert!((SUN_CACHE_STEP - 0.025f32.to_radians()).abs() < 1e-7);
+    }
+
+    // sky-weather-complete 6 F1: ends clamp to the end keyframe, empty gives None, bad entry 0 values.
+    #[test]
+    fn f1_fog_ends_and_bad_entry() {
+        assert!(mix_fog(&[], 10.0).is_none());
+        let keys = [
+            FogKey { elevation: 0.0, density: 0.00315, vgradient: 0.008, offset: 0.0 },
+            FogKey { elevation: 89.0, density: 0.00137, vgradient: 0.008, offset: 0.0 },
+        ];
+        assert_eq!(mix_fog(&keys, -5.0).unwrap().density, 0.00315);
+        assert_eq!(mix_fog(&keys, 89.0).unwrap().density, 0.00137);
+        let half = mix_fog(&keys, 44.5).unwrap();
+        assert!((half.density - 0.00226).abs() < 1e-6);
+    }
+
     #[test]
     fn t7_helpers() {
         assert_eq!(disc_visibility(-8f32.to_radians()), 0.0);
@@ -189,5 +241,15 @@ mod tests {
         assert_eq!(f.vgradient, 0.008);
         let mid = mix_fog(&keys, 70.0).unwrap();
         assert!((mid.density - 0.0009005).abs() < 1e-7);
+    }
+
+    // sky-weather-complete 1 T6 / SW-2: Barstow and LA HQ worked examples (measured).
+    #[test]
+    fn t6_barstow_lambert() {
+        let (lat, lon) = map_to_lat_lon(-95851.8, 12555.4);
+        assert!((lat - 34.8049).abs() < 0.002 && (lon + 116.8659).abs() < 0.002, "{lat} {lon}");
+        assert_eq!((format!("{lat:.2}"), format!("{lon:.2}")), ("34.80".into(), "-116.87".into()));
+        let (lat, lon) = map_to_lat_lon(-102952.0, 16883.0);
+        assert!((lat - 33.7639).abs() < 0.002 && (lon + 118.1272).abs() < 0.002, "{lat} {lon}");
     }
 }

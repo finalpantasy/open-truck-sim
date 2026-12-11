@@ -68,7 +68,7 @@ pub const MAX_PLACEMENTS: usize = 20_000;
 pub(crate) const MAX_SECTOR_PLACEMENTS: usize = 400_000;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
 const MAX_PER_BAND: usize = 20_000;
-/// Assumed distance from a road's centre line to its edge, metres.
+/// Distance from a road's centre line to its edge, metres (open: reader question NG-2).
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;
@@ -841,6 +841,11 @@ fn pull_in(mut c: [DVec3; 4], off: f64) -> [DVec3; 4] {
     c
 }
 
+/// R33: the centre strip lattice cell side in metres, `center_veg_density x 0.1`.
+fn centre_cell(density: f64) -> f64 {
+    density * 0.1
+}
+
 /// R35: the centre strip stream seed.
 fn centre_seed(item_seed: u32) -> u32 {
     item_seed.wrapping_add(673).wrapping_mul(333)
@@ -910,7 +915,7 @@ fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache
         // R32 v30 / v34 (ocv-csv): the y of the slot models' `minx_h` / `maxx_h` locators; stock templates and edges have neither,
         // so both heights are 0. The engine default for a missing locator was not read; taken as 0.
         let pts = strip_points(&frames, f64::from(sa), f64::from(sb), 0.0, 0.0);
-        let cell = f64::from(d.center_vegetation_density) * 0.1;
+        let cell = centre_cell(f64::from(d.center_vegetation_density));
         let (lo, hi) = SCALES[usize::from(d.center_vegetation_scale).min(8)];
         let mut mt = Mt19937::new(centre_seed(d.random_seed));
         for i in 0..steps {
@@ -1567,8 +1572,10 @@ mod tests {
         }
     }
 
+    /// vegetation-complete R33 (cell) and R35 (seed).
     #[test]
     fn centre_seed_follows_the_spec() {
+        assert_eq!(centre_cell(50.0), 5.0);
         assert_eq!(centre_seed(0), 673 * 333);
         assert_eq!(centre_seed(u32::MAX), 672u32.wrapping_mul(333));
     }

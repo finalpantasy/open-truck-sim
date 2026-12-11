@@ -63,6 +63,7 @@ fn sample() -> Document {
 
 // save-format-complete 4, S10, L4, D1: the BSII tree round-trips byte for byte.
 
+// save-format-complete 7.2: everything in the file as saved comes back after a load (lossless round trip).
 #[test]
 fn bsii_round_trip_is_exact() {
     let d = sample();
@@ -200,6 +201,7 @@ fn rotating_autosave_takes_unused_then_oldest() {
 
 /// Free roam with an odometer at .6: 12.5 km carry 13 whole km; 150 + 13 free-roam km cross 161
 /// once (80 XP, back to 0, then 2 more); the integrity odometer truncates (save-delivery.md 8).
+// save-format-complete 8, S13: per-km counters, odometer carry and free-roam pay.
 #[test]
 fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
     use wts_save::game::{Driven, DrivenResult};
@@ -240,6 +242,7 @@ fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
     assert_eq!(g.get(trl, "odometer").unwrap(), &Value::U32(43)); // 41 + 0.5 + 2 km: 2 whole km carried, 0.5 left
 }
 
+// save-format-complete 7.2, 8, 8.2, 8.3, S20, S21: results build, Continue and job teardown; no assigned vehicle after a delivered quick job.
 #[test]
 fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
@@ -377,6 +380,7 @@ fn delivered_job_with_the_trailer_coupled_empties_the_trailer() {
     assert!(g.first("player_job").is_err());
 }
 
+// save-format-complete 8, S22: cancel clears the job and pays the fine.
 #[test]
 fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
     let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });

@@ -47,7 +47,7 @@ pub fn lane_speed(l: &LaneLimits, rule: Option<f32>, vmax: f32, p: f32) -> f32 {
     if spread {
         top -= (kk - 1.0) * w;
         if l.k != 1 {
-            top -= (kk - 1.0) * gap * v;
+            top -= (kk - 2.0) * gap * v; // part B 2.2 step 5, correction 12-10: (k - 2), zero for lane 2
         }
     }
     let mut low = top - w;
@@ -262,11 +262,11 @@ mod tests {
 
     #[test]
     fn california_freeway_bands_match_the_spec_example() {
-        // Spec 5.2: cars 72.3..77.0 mph inner, 66.5..71.2 outer; trucks 60.5 inner, 55..60.5 outer.
+        // Part B 2.2 (correction 12-10, gap term (k - 2)): cars 72.3..77.0 mph inner, 67.6..72.3 outer; trucks 60.5 inner, 55..60.5 outer.
         let mph = |v: f32| v / MPH;
         let car = |k, p| mph(lane_speed(&ca_freeway(k, false), None, 60.0, p));
         assert!((car(1, 0.0) - 77.0).abs() < 0.05 && (car(1, 1.0) - 72.3).abs() < 0.05);
-        assert!((car(2, 0.0) - 71.2).abs() < 0.05 && (car(2, 1.0) - 66.5).abs() < 0.05);
+        assert!((car(2, 0.0) - 72.3).abs() < 0.05 && (car(2, 1.0) - 67.6).abs() < 0.05);
         let truck = |k, p| mph(lane_speed(&ca_freeway(k, true), None, 60.0, p));
         assert!((truck(1, 0.0) - 60.5).abs() < 0.05 && (truck(1, 1.0) - 60.5).abs() < 0.05);
         assert!((truck(2, 0.0) - 60.5).abs() < 0.05 && (truck(2, 1.0) - 55.0).abs() < 0.05);

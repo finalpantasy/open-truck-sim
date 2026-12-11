@@ -170,6 +170,8 @@ pub struct Prepared {
     pub rule: usize,
     pub ready: bool,
     pub age: f32,
+    /// Frame polls so far while not ready (6.2).
+    pub polls: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -180,7 +182,7 @@ pub struct PreparedCache {
 impl PreparedCache {
     /// 6.1 step 4: a new entry, not ready, age timer 5 s.
     pub fn prepare(&mut self, rule: usize) -> usize {
-        self.entries.push(Prepared { rule, ready: false, age: CACHE_LIFE });
+        self.entries.push(Prepared { rule, ready: false, age: CACHE_LIFE, polls: 0 });
         self.entries.len() - 1
     }
 
@@ -215,6 +217,20 @@ impl PreparedCache {
     }
 
     /// The vehicle leaves the cache when it is created (6.1 step 6).
+    /// The frame poll when every model resource is already resident (ours: the pool's models are loaded): the first poll
+    /// submits the background job and reports still loading, the next finishes every later stage inside that poll, so an
+    /// entry is ready on its second frame and never inside the attempt that prepared it. traffic-complete 6.2, 6.3.
+    pub fn frame_resident(&mut self, dt: f32) {
+        self.frame(dt, |_| Some(false));
+        // `frame` left every not-ready entry loading; advance the poll count and complete the stages after the job.
+        for e in &mut self.entries {
+            if !e.ready {
+                e.polls = e.polls.saturating_add(1);
+                e.ready = e.polls >= 2;
+            }
+        }
+    }
+
     pub fn take(&mut self, i: usize) -> Prepared {
         self.entries.remove(i)
     }
@@ -330,6 +346,24 @@ mod tests {
         c.frame(4.9, |_| Some(true));
         assert_eq!(c.entries.len(), 1);
         c.frame(0.1, |_| Some(true));
+        assert!(c.entries.is_empty());
+    }
+
+    #[test]
+    fn a_resident_model_is_ready_on_the_second_frame_poll() {
+        // traffic-complete 6.2: never ready inside the attempt that prepared it; the first poll submits the job, the next
+        // finishes every stage; the 5 s life starts once ready (6.3).
+        let mut c = PreparedCache::default();
+        c.prepare(0);
+        assert_eq!(c.find_ready(0, |_| true), None);
+        c.frame_resident(0.1);
+        assert_eq!(c.find_ready(0, |_| true), None);
+        c.frame_resident(0.1);
+        assert_eq!(c.find_ready(0, |_| true), Some(0));
+        assert_eq!(c.entries[0].age, CACHE_LIFE);
+        for _ in 0..51 {
+            c.frame_resident(0.1);
+        }
         assert!(c.entries.is_empty());
     }
 }
