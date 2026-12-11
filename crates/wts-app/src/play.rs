@@ -605,6 +605,7 @@ impl App {
         self.mapper.set_source(wts_input::SourceKind::Key, &format!("{code:?}"), f32::from(u8::from(down)));
         crate::controls::held(code, down);
         crate::cam_hook::key(code, down); // cam hook: look presets
+        crate::sound_extra::windows::key(code, down); // cab sound hook 1 of 3: window keys (sound_extra.rs)
         if down && !job_menu::key(code) {
             crate::controls::key(code).into_iter().for_each(|a| self.act(a));
         }
@@ -652,6 +653,7 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(k) = event.physical_key {
                     crate::controls::held(k, event.state == ElementState::Pressed); // controls hook: the horn key
                     crate::cam_hook::key(k, event.state == ElementState::Pressed); // cam hook: look presets
+                    crate::sound_extra::windows::key(k, event.state == ElementState::Pressed); // cab sound hook 2 of 3
                 }
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(k) = event.physical_key && !job_menu::key(k) {
@@ -1074,6 +1076,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
+    if flag(&mut args, "--cab-sounds") { crate::sound_extra::windows::enable(); } // cab sound hook (sound_extra.rs): window motor keys
     let cam_rules = flag(&mut args, "--cam-rules"); if cam_rules { crate::cam_hook::enable(); } // cam hook (cam_hook.rs): horizon lock of the cab view
     let mut toll_gates = crate::toll_hook::from_args(&mut args); // toll hook (toll_hook.rs): --toll-gate test gates
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
@@ -1955,7 +1958,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 horn: signal_lights.horn,
                 air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
-                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode)) // torque scale and stalk positions (sound_extra.rs)
+                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode), dt as f32) // cab sound hook 3 of 3: window motor; torque scale and stalk positions (sound_extra.rs)
             },
             app.window.as_ref().is_some_and(Window::has_focus),
             dt as f32,

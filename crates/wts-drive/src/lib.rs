@@ -34,7 +34,7 @@ pub mod phys_n7;
 pub mod truck_heat;
 mod trailer;
 pub mod truck;
-mod brake_torque;
+pub mod brake_torque;
 mod wheels;
 #[cfg(test)]
 mod drivetrain_tsv;
