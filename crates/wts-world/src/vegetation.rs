@@ -139,13 +139,30 @@ fn curve_item_path(a: &Node, d: &Node, item_flags: u32) -> CurveRec {
     if item_flags & CURVE_STRAIGHT != 0 { CurveRec::line(node_position(a), node_position(d)) } else { CurveRec::from_nodes(a, d) }
 }
 
+/// Frame axis A of a plant (vegetation-complete R44, RUN VEG-C2s, `[code]`): `(Tz, 0, -Tx) / hypot(Tx, Tz)` for the unit
+/// tangent T taken along increasing spline parameter; zero length gives yaw 0, so (1, 0, 0). Heading -Z gives A = -X, so
+/// positive lateral is the LEFT of travel.
+pub fn frame_axis(tan: DVec3) -> DVec3 {
+    DVec3::new(tan.z, 0.0, -tan.x).try_normalize().unwrap_or(DVec3::X)
+}
+
+/// Frame yaw in degrees (vegetation-complete R45a, RUN VEG-C2s, `[code]`): `atan2(Tx, Tz)` of the tangent, in (-180, 180];
+/// zero length gives 0.
+pub fn frame_yaw_deg(tan: DVec3) -> f64 {
+    if tan.x == 0.0 && tan.z == 0.0 { 0.0 } else { tan.x.atan2(tan.z).to_degrees() }
+}
+
+/// Rotation base of a plant in degrees (vegetation-complete R45 and R45a): yaw + 90, or yaw + 450 when yaw < -90.
+pub fn rotation_base_deg(yaw_deg: f64) -> f64 {
+    if yaw_deg < -90.0 { yaw_deg + 450.0 } else { yaw_deg + 90.0 }
+}
+
 /// Where a curve plant's sample lands (spec yard-rows-14-17 9.2 step 5 and 6, 9.3): the path at
-/// spline parameter `t` (not arc length), moved `lateral - off.0` along the path's horizontal right
-/// and `off.1` up.
+/// spline parameter `t` (not arc length), moved `lateral - off.0` along the frame axis [`frame_axis`] (positive lateral is
+/// the left of travel, vegetation-complete R44) and `off.1` up.
 fn curve_plant_sample(path: &CurveRec, t: f64, lateral: f64, off: (f64, f64)) -> DVec3 {
     let (p, tan) = path.at(t.clamp(0.0, 1.0));
-    let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
-    p + right * (lateral - off.0) + DVec3::Y * off.1
+    p + frame_axis(tan) * (lateral - off.0) + DVec3::Y * off.1
 }
 
 /// Curve sampled to a polyline with cumulative arc length.
@@ -610,8 +627,8 @@ fn offset_blend(start: [f64; 2], end: [f64; 2], t: f64) -> (f64, f64) {
 /// (weighted variation, then spacing times `stretch_coef`) until the item length is used, the spacings are rescaled to
 /// sum to the length, each plant sits mid-slot; a fresh stream then draws all laterals, then per plant rotation, scale
 /// and one spare draw. Height is the curve's with the start/end offset blend plus `height_offsets[i]`, no terrain
-/// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is the curve's +X, taken
-/// as right of travel (spec: inferred); the frame yaw is not added to the rotation (ours: uniform ranges only).
+/// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is [`frame_axis`] (R44, positive
+/// is the left of travel) and the rotation starts from the frame yaw of the tangent at the slot-end sample (R45, R45a).
 // V-10: curve items with vegetation-only models.
 fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Placement>, cap: usize) {
     wts_trace::zone!("world curve vegetation");
@@ -677,7 +694,7 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             }
             let shrink = spacing_rescale(length, remaining);
             // 9.3 and 9.4: the second stream.
-            // VEG-C2: the lateral sign and the frame-yaw base of R45 are open (RUN VEG-C2); the yaw base is left out, ranges only.
+            // R44, R45, R45a (RUN VEG-C2s): lateral axis and frame-yaw rotation base are settled; see frame_axis and rotation_base_deg.
             // R44: laterals drawn first for all plants from a stream re-seeded with random_seed (0 and no draw when l0 >= l1).
             let mut mt = Mt19937::new(sub.random_seed);
             let laterals: Vec<f64> = seq.iter().map(|(e, _)| if e.lateral.0 < e.lateral.1 { e.lateral.0 + mt.unit() * (e.lateral.1 - e.lateral.0) } else { 0.0 }).collect();
@@ -692,17 +709,18 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             let mut prev = 0.0;
             for (i, (e, sp)) in seq.iter().enumerate() {
                 let cum = prev + sp * shrink;
-                let mut turn = 0.0;
+                // R45a: base from the unit tangent at the slot-end sample (start toward end), then the r0..r1 draw when r0 < r1.
+                let last = i + 1 == seq.len();
+                let end = if last { length } else { cum };
+                let mut turn = rotation_base_deg(frame_yaw_deg(path.at((end / length).clamp(0.0, 1.0)).1));
                 if e.rot.0 < e.rot.1 {
-                    turn = e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
+                    turn += e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
                 }
                 turn = (turn % 360.0 / 360.0 * 255.0).trunc() / 255.0 * 360.0;
                 let mut scale = if e.scale.0 < e.scale.1 { e.scale.0 + mt.unit() * (e.scale.1 - e.scale.0) } else { e.scale.0 };
                 scale = (scale * f64::from(sub.scale) * 127.5).trunc().min(255.0) / 127.5;
                 let _spare = mt.unit();
                 let lat = laterals[i];
-                let last = i + 1 == seq.len();
-                let end = if last { length } else { cum };
                 let mut pos = (sample(prev, lat) + sample(end, lat)) * 0.5;
                 // R46: height = sampled curve y + height_offsets[i], 0 past the list end; no terrain snap, no spheres.
                 pos.y += sub.height_offsets.get(i).map_or(0.0, |h| f64::from(*h));
@@ -1322,11 +1340,56 @@ mod tests {
         let got = curve_plant_sample(&path, t, 0.0, (0.0, 0.0));
         assert!(got.distance(path.at(t).0) < 1e-9);
         assert!(got.distance(poly.at(t * poly.length()).0) > 0.5, "the arc-length point is not the rule");
-        // Lateral goes right of travel, the start/end offset's x the other way, its y up.
+        // R44: lateral goes left of travel (A = (Tz, 0, -Tx)), the start/end offset's x the other way, its y up.
         let (_, tan) = path.at(t);
-        let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
+        let right = DVec3::new(tan.z, 0.0, -tan.x).normalize();
         let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
         assert!((moved - got).distance(right * 1.5 + DVec3::Y) < 1e-9);
+    }
+
+    /// Rows of an oracle proof table (header skipped), or `None` when the file is absent (no oracle checkout).
+    fn proof_rows(name: &str) -> Option<Vec<Vec<f64>>> {
+        let text = std::fs::read_to_string(format!("A:/dev/wts-re/oracle/proof/{name}.tsv")).ok()?;
+        Some(text.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.split('\t').map(|c| c.trim().parse().unwrap()).collect()).collect())
+    }
+
+    /// vegetation-complete R45a, oracle `ocv-veg-dir2yaw`: heading of the frame built from D = -T is `atan2(Dx, Dz) + pi`
+    /// (0 for zero length); the yaw read back is that wrapped to (-pi, pi], which `frame_yaw_deg` reproduces from T.
+    #[test]
+    fn r45a_dir2yaw_table() {
+        let Some(rows) = proof_rows("ocv-veg-dir2yaw") else { return };
+        assert!(rows.len() >= 20);
+        for r in rows {
+            let (dx, dz, h) = (r[0], r[1], r[2]);
+            let tan = DVec3::new(-dx, 0.0, -dz);
+            let yaw = frame_yaw_deg(tan).to_radians();
+            let wrapped = if h > std::f64::consts::PI { h - std::f64::consts::TAU } else { h };
+            assert!((yaw - wrapped).abs() < 1e-5, "D=({dx},{dz}): heading {h}, yaw {yaw}");
+        }
+    }
+
+    /// vegetation-complete R44, oracle `ocv-veg-frameaxis`: the axis of yaw t is `(cos t, 0, -sin t)`, and `frame_axis` of a
+    /// tangent with yaw t is that axis.
+    #[test]
+    fn r44_frame_axis_table() {
+        let Some(rows) = proof_rows("ocv-veg-frameaxis") else { return };
+        assert!(rows.len() >= 6);
+        for r in rows {
+            let t = r[0];
+            let a = frame_axis(DVec3::new(t.sin(), 0.0, t.cos()));
+            assert!((a.x - r[1]).abs() < 1e-5 && (a.y - r[2]).abs() < 1e-9 && (a.z - r[3]).abs() < 1e-5, "yaw {t}: {a:?} vs {r:?}");
+        }
+    }
+
+    /// vegetation-complete R44, R45a: heading -Z gives A = -X (left of travel), and the rotation base steps.
+    #[test]
+    fn r44_r45a_axis_and_rotation_base() {
+        assert!((frame_axis(DVec3::new(0.0, 0.0, -1.0)) - DVec3::new(-1.0, 0.0, 0.0)).length() < 1e-12);
+        assert_eq!(frame_axis(DVec3::ZERO), DVec3::X);
+        assert_eq!([0.0, 90.0, 180.0, -45.0, -90.0, -90.5, -180.0].map(rotation_base_deg), [90.0, 180.0, 270.0, 45.0, 0.0, 359.5, 270.0]);
+        assert_eq!(frame_yaw_deg(DVec3::new(1.0, 0.0, 0.0)), 90.0);
+        assert_eq!(frame_yaw_deg(DVec3::new(-1.0, 0.0, 0.0)), -90.0);
+        assert_eq!(frame_yaw_deg(DVec3::ZERO), 0.0);
     }
 
     #[test]
