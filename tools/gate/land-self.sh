@@ -377,7 +377,7 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
     echo "gate jobs: $gate_jobs"
     step=slot-wait; open_slot
     run_gate || fail_exit
-    if [ "$mode" = dry ]; then echo "GATE PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
+    if [ "$mode" = dry ]; then drops_check . main HEAD "$msg" || exit 1; echo "GATE PASS (dry run, nothing landed): $((SECONDS - gate_start)) s"; exit 0; fi
     # Catch up with main before the lock (gate-speed 12-10: the locked recheck held run/land.lock for its queue
     # wait and build, so every landing waited on everyone else's rebuild). Up to 3 rounds outside the lock; the
     # locked recheck below then only runs when main moved again in the last round's few minutes.
@@ -397,6 +397,8 @@ if [ "$mode" = land ] || [ "$mode" = dry ]; then
         echo "main moved again: merging it under the lock and re-running the checks for the newly merged range only (retry $retries)"
         catch_up land-recheck; gate_mark recheck
     done
+    step=drops
+    drops_check . main HEAD "$msg" || exit 1
     step=identity-scan
     identity_scan || exit 1
     step=spec
