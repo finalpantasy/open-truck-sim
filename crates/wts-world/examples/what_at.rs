@@ -51,7 +51,7 @@ fn main() -> Result<()> {
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()));
+    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| wts_cook::all::default_cache()));
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let r: f32 = take(&mut args, "--r").and_then(|a| a.parse().ok()).unwrap_or(2.0);
     let h: f32 = take(&mut args, "--h").and_then(|a| a.parse().ok()).unwrap_or(3.0);

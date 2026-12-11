@@ -43,6 +43,9 @@ pub use texture::{CookedTexture, cook_texture};
 /// 3: materials and blobs of at most 4 KiB live in their own pack
 /// (`store::SMALL_PACK`); textures that are not block-compressed are stored
 /// as they are, no BC7; pack entries may use `store::CODEC_TEX`.
-pub const COOK_VERSION: u32 = 3;
+///
+/// 4: cooked materials carry the parse-time setter clamps (`material_clamps`, material-constants
+/// sections 2 to 4); a cache cooked at 3 holds the unclamped values.
+pub const COOK_VERSION: u32 = 4;
 
 

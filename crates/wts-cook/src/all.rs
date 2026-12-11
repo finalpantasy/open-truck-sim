@@ -41,8 +41,16 @@ fn still_valid(e: &IndexEntry) -> bool {
     e.status == STATUS_OK || e.key[0] == READER_REVISION
 }
 
-/// Development-PC default for examples; the runtime default is `wts_formats::cache_root::dir("wts-cook-3002")`.
-pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook-3002";
+/// The cooked store folder under the shared cache root: `wts-cook-<cache version>` (`store::CACHE_VERSION`), so
+/// a cooker bump moves every tool to a fresh folder instead of opening a store it cannot read.
+pub fn cache_dir() -> PathBuf {
+    wts_formats::cache_root::dir(&format!("wts-cook-{}", crate::store::CACHE_VERSION))
+}
+
+/// [`cache_dir`] as a string, for examples with a `--cache` flag.
+pub fn default_cache() -> String {
+    cache_dir().display().to_string()
+}
 
 /// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
 /// source (R16G16), which has no [`Format`] of its own.
@@ -80,7 +88,7 @@ impl Default for Options {
         // The fast setting: cold cook time counts for more than disk (owner
         // 2026-12-05). `small()` is the measured smaller one.
         Options {
-            cache: wts_formats::cache_root::dir("wts-cook-3002"),
+            cache: cache_dir(),
             budget: Duration::from_secs(540),
             level: 3,
             mesh_level: 3,
