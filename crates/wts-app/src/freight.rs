@@ -20,7 +20,7 @@ use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
 use wts_freight::route::{GpsRequest, GpsRoute, GpsStart, GpsTarget, Line, Route, Tracker};
-use wts_freight::gps_locate::TruckIn;
+use wts_freight::gps_locate::{TruckIn, Under};
 use wts_freight::sites::{self, Site, Spot};
 use wts_input::Controls;
 use wts_jobs::{Handle, Jobs};
@@ -354,6 +354,12 @@ impl GpsStrip {
         TruckIn { pos, heading: [f64::from(f.x), f64::from(f.y), f64::from(f.z)], speed: f64::from(truck.speed), under, on_ferry: false }
     }
 
+    /// The item under the truck as of the drive's last ground test (gps-complete.md 15.1; firstjob-complete.md LR19-LR21), for
+    /// the route searches the callers start from the truck ([`wts_freight::route::search_from_under`]).
+    pub fn under(&mut self, graph: &Graph, truck: &TruckState) -> Option<Under> {
+        self.ground.under(graph, truck)
+    }
+
     /// This frame's shown pair (game metres, seconds; 8.2), None until a route is in. A route the truck left
     /// (7.3) is dropped and searched again from the truck.
     pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, truck: &TruckState, lockstep: bool) -> Option<[f64; 2]> {
@@ -474,6 +480,8 @@ pub(super) struct Job {
     tail: [f64; 2],
     /// Frames the way out has waited for the trailer to be read (its tail is 0, 0 until it is).
     tail_wait: u16,
+    /// A route start after a load waits for the drive's first ground test: the frames waited so far.
+    load_wait: Option<u16>,
     nose: [f64; 2],
     /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
     yard_m: f64,
@@ -529,6 +537,9 @@ const LEAVE_AHEAD_M: f64 = 35.0;
 const LEAVE_CLEAR_M: f64 = 2.0;
 /// The same with less room, when no point has that much.
 const LEAVE_TIGHT_M: f64 = 1.5;
+/// Frames a route start after a load waits for the drive's first ground test (ours; stock tests at once on placement, 15.1).
+const LOAD_RAY_FRAMES: u16 = 120;
+
 /// Frames the scripted run waits for the drive ground before it leaves without it.
 const LEAVE_GROUND_WAIT: u32 = 120;
 /// The line is looked at from this far in front of the truck's position.
@@ -1199,6 +1210,7 @@ impl Job {
             dt: 0.016,
             tail: [0.0; 2],
             tail_wait: 0,
+            load_wait: None,
             nose: [0.0, -1.0],
             yard_m: 0.0,
             gps: GpsStrip::new(vfs, jobs, source, dest, GpsTarget::Site(1, true)),
@@ -1239,7 +1251,7 @@ impl Job {
             recovers: 0,
             back_plans: 0,
         };
-        job.search(jobs, Some(o.from), start.0);
+        job.search(jobs, Some(o.from), start.0, None);
         if let Some(g) = job.gps.as_mut() {
             g.search(GpsStart::Yard(0)); // 3.3, 7.1: the job starts in the source yard
         }
@@ -1247,13 +1259,20 @@ impl Job {
     }
 
     /// Starts a route search on a worker: from a lane position, or from the lane nearest to `position`.
-    fn search(&mut self, jobs: &Jobs, from: Option<Hit>, position: [f64; 3]) {
+    /// With no lane position the start is the item under the truck (`under`, LR21; none: LR22), never a lane picked by nearness.
+    fn search(&mut self, jobs: &Jobs, from: Option<Hit>, position: [f64; 3], under: Option<Under>) {
         let (graph, scratch, to) = (self.graph.clone(), self.scratch.clone(), self.to);
+        if from.is_none() {
+            match under {
+                Some(u) => println!("job: the route starts on the lane of the item under the truck ({} {:016x})", if u.prefab { "prefab" } else { "road" }, u.uid),
+                None => println!("job: no item under the truck; the route starts at the nearest map node (LR22)"),
+            }
+        }
         self.pending = Some(jobs.spawn(move || {
             let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
             match from {
                 Some(from) => wts_freight::route::search(&graph, from, to, &mut scratch),
-                None => wts_freight::route::search_from(&graph, position, to, &mut scratch),
+                None => wts_freight::route::search_from_under(&graph, position, under, to, &mut scratch),
             }
         }));
     }
@@ -1300,7 +1319,7 @@ impl Job {
     }
 
     /// Restores job progress & re-routes from a loaded save's truck position (`save` hook).
-    pub fn restore_from_save(&mut self, jobs: &Jobs, truck_pos: [f64; 3], saved: &crate::save::JobSave) {
+    pub fn restore_from_save(&mut self, _jobs: &Jobs, truck_pos: [f64; 3], saved: &crate::save::JobSave) {
         self.stage = match saved.stage.as_str() {
             "arrived" => Stage::Arrived,
             "parked" => Stage::Parked,
@@ -1313,7 +1332,8 @@ impl Job {
             if self.script {
                 self.leg = Leg::Road;
             }
-            self.search(jobs, None, truck_pos);
+            // The drive has not run yet: the route starts at its first ground test (`frame`), the stock order (LR21).
+            self.load_wait = Some(0);
         } else {
             self.pending = None;
             self.line = None;
@@ -1881,6 +1901,16 @@ impl Job {
     /// Returns the name of a picture the scripted run wants of this frame.
     pub fn frame(&mut self, jobs: &Jobs, truck: &TruckState, trailer: &TrailerState, coupled: bool, time_s: f64, dt: f64) -> Option<&'static str> {
         self.dt = dt;
+        if let Some(n) = self.load_wait {
+            // Ours: a drive with no ground view never tests; the start then takes no item (LR22) after LOAD_RAY_FRAMES.
+            if truck.ground_checks > 0 || n >= LOAD_RAY_FRAMES {
+                self.load_wait = None;
+                let under = self.gps.as_mut().and_then(|g| g.under(&self.graph, truck));
+                self.search(jobs, None, truck.position, under);
+            } else {
+                self.load_wait = Some(n + 1);
+            }
+        }
         // ---- a finished search
         if self.pending.as_ref().is_some_and(|h| self.lockstep || h.is_done()) {
             match self.pending.take().and_then(Handle::join) {
@@ -1947,7 +1977,8 @@ impl Job {
             }
         }
         if search_again {
-            self.search(jobs, None, truck.position);
+            let under = self.gps.as_mut().and_then(|g| g.under(&self.graph, truck));
+            self.search(jobs, None, truck.position, under);
         }
         // ---- the trailer against the unloading places
         let mut to_place = f64::MAX;
