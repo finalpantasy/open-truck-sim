@@ -248,11 +248,56 @@ pub fn time_scale_value(item_flags: u32, europe_node_case: bool, normal: f32) ->
     }
 }
 
-/// rules-complete.md FAT-24: the hud trigger switches the parking prompt by the vehicle-class mask.
-pub fn hud_activate(parameter: u32, class_mask: u32, vehicle_class_bit: u32) -> Option<bool> {
+/// rules-complete.md FAT-23 (RUN RQ-1211-RT4): true when the session object exists, its type byte is 8 or 9, its sub-object exists
+/// and that sub-object state byte is 5. `session` is `(type byte, sub-object state byte if the sub-object exists)`. What type
+/// 8/9 and state 5 mean by name was not read.
+pub fn mp_connected_test(session: Option<(u8, Option<u8>)>) -> bool {
+    matches!(session, Some((8 | 9, Some(5))))
+}
+
+/// rules-complete.md FAT-24 (RUN RQ-1211-RT4): the class bit of one list token: truck 0, bus 1, car 2, none matches no bit.
+/// `None` for an unrecognised token.
+pub fn hud_class_token_bit(token: &str) -> Option<u32> {
+    match token {
+        "truck" => Some(1),
+        "bus" => Some(2),
+        "car" => Some(4),
+        "none" => Some(0),
+        _ => None,
+    }
+}
+
+/// rules-complete.md FAT-24: the action mask from its class list: an empty list is bit 0 only; a non-empty list with no
+/// recognised token means the action is not registered (`None`).
+pub fn hud_action_mask(tokens: &[&str]) -> Option<u32> {
+    if tokens.is_empty() {
+        return Some(1);
+    }
+    let mut m = 0;
+    let mut any = false;
+    for t in tokens {
+        if let Some(b) = hud_class_token_bit(t) {
+            m |= b;
+            any = true;
+        }
+    }
+    any.then_some(m)
+}
+
+/// rules-complete.md FAT-24: the player mask is `1 << kind` for kinds 0 to 2 and 7 for kind 3 (none).
+pub fn hud_player_mask(kind: u32) -> u32 {
+    if kind == 3 { 7 } else { 1 << kind }
+}
+
+/// rules-complete.md FAT-24: parameter 0 deactivates the HUD activity; a non-zero parameter activates it only if the HUD
+/// accepts that activity (else a log line and no change, `None`). The action applies only when `action_mask & player_mask != 0`.
+pub fn hud_activate(parameter: u32, action_mask: u32, kind: u32, hud_accepts: bool) -> Option<bool> {
+    if action_mask & hud_player_mask(kind) == 0 {
+        return None;
+    }
     match parameter {
         0 => Some(false),
-        3 if class_mask & vehicle_class_bit != 0 => Some(true),
+        _ if hud_accepts => Some(true),
         _ => None,
     }
 }
@@ -472,9 +517,9 @@ mod tests {
         assert_eq!(time_scale_value(1 << 25, false, 20.0), 3.0);
         assert_eq!(time_scale_value(0, true, 20.0), 15.0);
         assert_eq!(time_scale_value(0, false, 20.0), 20.0);
-        assert_eq!(hud_activate(3, 0b01, 0b01), Some(true));
-        assert_eq!(hud_activate(0, 0, 1), Some(false));
-        assert_eq!(hud_activate(3, 0b10, 0b01), None);
+        assert_eq!(hud_activate(3, 0b01, 0, true), Some(true));
+        assert_eq!(hud_activate(0, 0b01, 0, true), Some(false));
+        assert_eq!(hud_activate(3, 0b10, 0, true), None);
         assert_eq!(adviser_break_readout(840, 780), (1, 0));
         assert_eq!(adviser_break_readout(840, 900), (0, 0));
         assert_eq!(rest_stop(840, 100), 740);

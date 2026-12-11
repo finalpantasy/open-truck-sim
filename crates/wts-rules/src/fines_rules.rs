@@ -264,6 +264,9 @@ pub fn break_offence(car_mode: bool, overdue: bool, country_flag: Option<bool>) 
     !car_mode && overdue && country_flag == Some(true)
 }
 
+/// rules-complete.md FINE-26 (RUN RQ-1211-RT2): the camera tolerance is the class default 0.1; no stock `speed_camera` unit sets one.
+pub const CAMERA_TOLERANCE: f32 = 0.1;
+
 /// rules-complete.md FINE-26: the hookup camera threshold `(1 + tolerance) * lane limit`; a missing limit never fires.
 pub fn camera_threshold(tolerance: f32, lane_limit: Option<f32>) -> Option<f32> {
     lane_limit.map(|l| (1.0 + tolerance) * l)
