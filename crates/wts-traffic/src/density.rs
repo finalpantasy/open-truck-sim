@@ -1,4 +1,4 @@
-//! Spawn density rules (spec `traffic.md` 3.3, 3.4, 18.16; part A 3, 4).
+//! Spawn density rules (spec `traffic.md` 3.3, 3.4, 18.16; part A 3, 4). traffic-complete 4 (4.1 to 4.3 all here).
 //!
 //! `def/world/traffic_rules_spawn.sui` holds `traffic_rule_data` units with
 //! `rule: "density"`, `str_params[]` (the vehicle type first) and
