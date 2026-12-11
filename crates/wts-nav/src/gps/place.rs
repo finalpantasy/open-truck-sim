@@ -21,7 +21,7 @@ fn cell_of(v: f32) -> i16 {
     if v >= 0.0 { (v * INV_512).trunc() as i32 as i16 } else { (-((v * -INV_512).trunc() as i32)) as i16 }
 }
 
-/// Cell split of a world vector (14.1).
+/// Cell split of a world vector (gps-complete 14.1, prefab vnode placement).
 pub fn split(v: [f32; 3]) -> Cp {
     let (cx, cz) = (cell_of(v[0]), cell_of(v[2]));
     Cp { x: v[0] - f32::from(cx) * 512.0, y: v[1], z: v[2] - f32::from(cz) * 512.0, cx, cz }

@@ -347,7 +347,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<GpsGraph> {
     Ok(build_from(&raw, &defs))
 }
 
-/// Builds the graph from loaded items and definitions.
+/// Builds the graph from loaded items and definitions (gps-complete 2, graph build; 14.4, a node stored twice is read from the first copy loaded).
 pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     // gps-complete 14.4: a node stored in both .base and .aux is read from the first copy loaded (the .base one).
     let mut raw_node: HashMap<u64, u32> = HashMap::with_capacity(raw.nodes.len());
