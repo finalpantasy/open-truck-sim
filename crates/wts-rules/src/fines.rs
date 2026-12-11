@@ -50,7 +50,8 @@ impl OffenceKind {
     }
 }
 
-/// The fine in whole dollars, in single precision end to end (tolls-enforcement-complete.md O4a, RUN RD-FINE-F32):
+/// The fine in whole dollars (tolls-enforcement-complete.md O4 amount).
+/// Single precision end to end (tolls-enforcement-complete.md O4a, RUN RD-FINE-F32):
 /// `k = min(f32(level) x step + base, limit)`, `a = (amount x k) x p`, the overspeed multiplier for ids 3 and 6,
 /// then `ceil(a / d) x d` with `d = max(rounding, 1)`, all f32, left to right.
 /// tolls-enforcement-complete.md A1 A2 A3 fine amounts by level, police near and stored overspeed.
