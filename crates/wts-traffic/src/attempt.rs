@@ -157,6 +157,50 @@ pub fn pick_previous(prev: &[(bool, bool)]) -> (Option<usize>, bool) {
     (kept, merge)
 }
 
+/// The preference mark of a previous lane (the lane's "open" test). traffic-complete 6.7 [code, RQ-T3]: bit 4 of its own lane
+/// flag word clear; a prefab lane also needs both curve masks to share a bit with the complement of the prefab's blocked-curve
+/// mask, and, with a controlled-node flag, its node entry in the node's active set. `prefab` is
+/// `(masks, blocked, controlled_node_active)`; `controlled_node_active` is None when the prefab has no controlled-node flag.
+pub fn lane_marked(flag_word: u32, prefab: Option<([u32; 2], u32, Option<bool>)>) -> bool {
+    if flag_word & 0x10 != 0 {
+        return false;
+    }
+    prefab.is_none_or(|(masks, blocked, node)| masks.iter().all(|m| m & !blocked != 0) && node.unwrap_or(true))
+}
+
+/// Junction-conflict-object ids used by the danger rules. traffic-complete 6.9 [code, RQ-T4].
+pub const KIND_ROAD_BLOCK: u32 = 0xf000;
+pub const KIND_JUNCTION_CONFLICT: u32 = 0x10000;
+pub const KIND_CURVE: u32 = 0x13000;
+pub const KIND_GATE: u32 = 0x14000;
+pub const KIND_SINGLE_TRACK: u32 = 0x1a000;
+
+/// The danger kind of a rule by type id (6.9, RQ-T4); `state` is the conflict object's mode, `v` a curve's curvature.
+/// `live_entry` = [`live_entry`]; `linked_lane_vehicle` only matters for mode 2 with no own occupant.
+pub fn danger_of(type_id: u32, state: u32, live_entry: bool, linked_lane_vehicle: bool, v: f32, has_trailer: bool) -> Danger {
+    match type_id {
+        KIND_ROAD_BLOCK => Danger::A,
+        KIND_JUNCTION_CONFLICT => Danger::Group { state, live_entry, linked_lane_vehicle },
+        KIND_CURVE => Danger::B { v, has_trailer },
+        KIND_GATE => Danger::C,
+        KIND_SINGLE_TRACK => Danger::D,
+        _ => Danger::Other,
+    }
+}
+
+/// "With a live entry" for the junction conflict object (6.9, RQ-T4): modes 0, 1, 3, 4, 5 count the object's own occupants plus
+/// every participant record's; mode 2 reads only its own count, and a nonzero own count gives the default 5 / 5 window.
+pub fn live_entry(mode: u32, own: u32, participants: u32) -> bool {
+    if mode == 2 { own != 0 } else { own + participants != 0 }
+}
+
+/// A prepared vehicle matches a spot (6.1 step 3): ready, prepared for this rule, the lane allows the combination (6.6 step 5),
+/// its region equals the spot's and its spawn conditions pass at the spot. The country is not compared.
+pub fn cache_matches(ready: bool, entry_rule: usize, rule: usize, lane_allows: bool, entry_region: u32, spot_region: u32, conditions_pass: bool) -> bool {
+    ready && entry_rule == rule && lane_allows && entry_region == spot_region && conditions_pass
+}
+
+
 /// Kind of a traffic rule for the danger window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Danger {
@@ -327,6 +371,21 @@ mod tests {
         assert!(convoy_too_close([8099.0, 1e9]) && !convoy_too_close([8100.0, 9000.0]));
     }
 
+
+    #[test]
+    fn marks_kinds_and_cache_match_6_7_6_9_6_1() {
+        // traffic-complete 6.7 (RQ-T3) preference mark.
+        assert!(lane_marked(0, None) && !lane_marked(0x10, None));
+        assert!(lane_marked(0, Some(([1, 2], 4, None))) && !lane_marked(0, Some(([1, 2], 3, None))));
+        assert!(!lane_marked(0, Some(([1, 2], 0, Some(false)))) && lane_marked(0, Some(([1, 2], 0, Some(true)))));
+        // traffic-complete 6.9 (RQ-T4).
+        assert_eq!(danger_of(KIND_ROAD_BLOCK, 0, false, false, 0.0, false), Danger::A);
+        assert_eq!(danger_of(KIND_SINGLE_TRACK, 0, false, false, 0.0, false), Danger::D);
+        assert_eq!(danger_of(0x6000, 0, false, false, 0.0, false), Danger::Other);
+        assert!(live_entry(3, 0, 1) && !live_entry(3, 0, 0) && !live_entry(2, 0, 4) && live_entry(2, 1, 0));
+        // traffic-complete 6.1 step 3: country is not an input.
+        assert!(cache_matches(true, 1, 1, true, 7, 7, true) && !cache_matches(true, 1, 1, true, 7, 8, true) && !cache_matches(false, 1, 1, true, 7, 7, true));
+    }
     #[test]
     fn removal_and_clear_10_1_10_4() {
         // traffic-complete 10.1: a removal fills the slot with the last vehicle, tested in the same visit.

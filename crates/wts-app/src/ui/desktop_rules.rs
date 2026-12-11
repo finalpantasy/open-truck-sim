@@ -118,15 +118,17 @@ pub struct CompanyFacts {
     pub city_group: u32,
 }
 
-/// desktop-jobs-complete.md R20, QJ-02, QJ-06, 3.2 (rules of `job-offers-answers.md` 1 step 2): is the company used?
-/// A picked company is the only one used, in any state. Otherwise it must be discovered and not in state 2; then
-/// no city pick uses it, and a city pick uses it when it is in that city or both cities share a non-empty group.
+/// desktop-jobs-complete.md R20, QJ-02, QJ-06, 3.2; economy-complete 5.1 `[code+measured]` (settled 12-10, the reader
+/// question in A:/dev/wts-re/notes/reader-questions.md; job-offers-answers 1 item 2 corrected): is the company used?
+/// A picked company is the only one used, in any state. Otherwise it must not be in state 2, and it must be discovered
+/// OR (a city is picked and the company is in that city or both cities share a non-empty group). With no city picked
+/// (the default, and the only mode on the Freight Market) only discovered companies show.
 /// `pick_city_group` is the picked city's group, 0 when it has none.
 pub fn company_listed(c: &CompanyFacts, pick: MapPick, pick_city_group: u32) -> bool {
     match pick {
         MapPick::Company(i) => c.index == i,
-        _ if !c.discovered || c.state == 2 => false,
-        MapPick::None => true,
+        _ if c.state == 2 => false,
+        MapPick::None => c.discovered,
         MapPick::City(city) => c.city == city || (c.city_group != 0 && c.city_group == pick_city_group),
     }
 }
@@ -227,8 +229,12 @@ mod tests {
         assert!(!company_listed(&other, MapPick::City(7), 0));
         assert!(company_listed(&twin, MapPick::City(6), 5));
         assert!(!company_listed(&other, MapPick::City(6), 0), "group 0 is empty, not a shared group");
-        // a picked undiscovered city lists nothing new
+        // a picked city also lists its undiscovered companies (economy-complete 5.1); state 2 stays out
         assert!(!company_listed(&hidden, MapPick::City(4), 0));
+        let unseen = co(4, false, 0, 4, 0);
+        assert!(company_listed(&unseen, MapPick::City(4), 0));
+        assert!(!company_listed(&unseen, MapPick::None, 0));
+        assert!(!company_listed(&unseen, MapPick::City(7), 0));
         // company pick: that company only, any state
         assert!(company_listed(&hidden, MapPick::Company(3), 0));
         assert!(!company_listed(&a, MapPick::Company(3), 0));
