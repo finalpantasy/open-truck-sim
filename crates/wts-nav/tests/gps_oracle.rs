@@ -40,6 +40,7 @@ fn same(got: f32, want: f32) -> bool {
 
 #[test]
 fn s4_tc_oracle() {
+    // gps-complete 16.7 (the oracle tables rerun byte for byte under the fixed oracle; this reads them)
     let r = rows(TC);
     assert_eq!(r.len(), 24);
     for c in &r {
@@ -158,6 +159,7 @@ fn prefab_cost(mode: u64, l: f32, ev: u64, pf: u64, dm: u64, st: u64, nf: u64) -
 
 #[test]
 fn s4_edge_cost_oracle() {
+    // gps-complete 16.7
     let r = rows(EDGE);
     assert_eq!(r.len(), 576);
     let mut bad = Vec::new();
