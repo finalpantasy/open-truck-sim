@@ -20,6 +20,7 @@ pub mod ferry;
 pub mod graph;
 pub mod length;
 pub mod load;
+pub mod mileage;
 #[cfg(test)]
 mod oracle16;
 pub mod navcache;
