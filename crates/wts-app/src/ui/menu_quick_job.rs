@@ -194,15 +194,38 @@ pub fn mass_text(kg: f64) -> String {
     format!("{} lb", grouped((kg * LB_PER_KG).floor().max(0.0) as u64))
 }
 
+/// The row mass by weight-unit setting (desktop-jobs-complete.md R22 mass table `[code]`): `None` when the mass is below 0. Setting 0
+/// (metric): under 1000 kg whole kg, else whole tonnes (kg x 0.001); 1 (`lb`): long tons (x 0.0009842064) from 1 up, else whole
+/// pounds (x 2.2046225); 2: the same with short tons (x 0.0011023113); 3 (`lb_only`): always pounds. Single precision, cut off.
+pub fn mass_in_setting(kg: f32, setting: u32) -> Option<(u64, &'static str)> {
+    if kg < 0.0 {
+        return None;
+    }
+    let pounds = (kg * 2.204_622_5) as u64;
+    let tons = |per_kg: f32| (kg * per_kg) as u64;
+    Some(match setting {
+        0 if kg < 1000.0 => (kg as u64, "kg"),
+        0 => (tons(0.001), "t"),
+        1 if tons(0.000_984_206_4) >= 1 => (tons(0.000_984_206_4), "t"),
+        2 if tons(0.001_102_311_3) >= 1 => (tons(0.001_102_311_3), "t"),
+        _ => (pounds, "lb"),
+    })
+}
+
 /// "$6,621".
 pub fn pay_text(pay: f64) -> String {
     format!("${}", grouped(pay.round().max(0.0) as u64))
 }
 
+/// ((pay - the row's fixed part) / km) / the unit factor, every step in single precision (R22).
+pub fn per_dist_value(pay: f64, fixed: f64, km: f64, dfac: f32) -> f32 {
+    (((pay - fixed) as f32) / (km as f32)) / dfac
+}
+
 /// "$26.49 / mi": ((pay - the row's fixed part) / km) / the unit factor, every step in single precision, a "-" sign when
 /// negative, then |x| + 0.005 cut to whole and cents (R22; oracle desktop-qjrow-perdist.tsv).
 pub fn per_dist_text(pay: f64, fixed: f64, km: f64, dfac: f32) -> String {
-    let x = (((pay - fixed) as f32) / (km as f32)) / dfac;
+    let x = per_dist_value(pay, fixed, km, dfac);
     let v = x.abs() + 0.005;
     let whole = v.trunc();
     let cents = (100.0 * (v - whole)).trunc();
@@ -216,6 +239,13 @@ pub fn per_mile_text(pay: f64, fixed: f64, km: f64) -> String {
 /// "236 mi": the miles cut off (381 km -> 236, R23).
 pub fn trip_miles_text(km: f64) -> String {
     format!("{} mi", (km / KM_PER_MI).floor() as u64)
+}
+
+/// The row builder's numbers for the validity line (R22 line 4): `v = expiration - now` as an unsigned 32-bit count (an expired
+/// offer wraps, no clamp in the builder); hours `Some(v / 60)` from 60 on, minutes `v % 60` (all of `v` below 60).
+pub fn validity_parts(expiry: u32, now: u32) -> (Option<u32>, u32) {
+    let v = expiry.wrapping_sub(now);
+    if v >= 60 { (Some(v / 60), v % 60) } else { (None, v) }
 }
 
 /// "4 h 21 min" (hours only from 60 minutes on, R22 line 4).
