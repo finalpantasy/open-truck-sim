@@ -275,6 +275,7 @@ mod tests {
     }
 
     /// C 2.6: 354 drivers (face 10 skipped), highest XP first, a different order for another time.
+    /// firstjob-complete C11, C61, C75.
     #[test]
     fn the_pool_is_sorted_by_xp_and_follows_the_time() {
         let names: Vec<u32> = (0..355).collect();
@@ -289,6 +290,7 @@ mod tests {
 
     /// HQ Confirm in `san_francisco` (13 characters) logged `bad unit id garage.san_francisco`: the stock garage unit is
     /// `garage.san_francisc` (12), owned (status 6), and the city fields keep the full name.
+    /// firstjob-complete C23, C24, C25, C79.
     #[test]
     fn hq_confirm_in_a_long_named_city_uses_the_12_character_garage_unit() {
         let (dir, c) = career("longhq");
@@ -304,6 +306,7 @@ mod tests {
     }
 
     /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
+    /// firstjob-complete C8, C45, C37.
     #[test]
     fn a_new_career_writes_bak_then_autosave_then_hq_then_yes_then_autosave_job() {
         let (dir, mut c) = career("timeline");
@@ -386,6 +389,7 @@ mod used_tests {
 
     /// C 2.8 (row 33): Truck Preference Yes writes the used-truck set into `autosave` and `autosave_job` (12 to 18 slots, the
     /// price in [0.8 V, 1.2 V], expiry in 2880..=4320 after minute 600, the preferred model first); the load-finish save held none.
+    /// firstjob-complete C31, C33, C34, C36.
     #[test]
     fn yes_writes_the_used_stock() {
         let Ok(vfs) = Vfs::open(Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };

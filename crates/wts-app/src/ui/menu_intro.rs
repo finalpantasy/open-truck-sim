@@ -161,6 +161,7 @@ mod tests {
     }
 
     /// C 2.1 15a: page 1 shows 2.0 s after the box is created, not before.
+    /// firstjob-complete C43.
     #[test]
     fn page_one_shows_at_two_seconds() {
         let mut p = Pager::new(4);
@@ -172,6 +173,7 @@ mod tests {
     }
 
     /// C 2.1 15b: no timer ever advances or closes the box (496 s measured with no input).
+    /// firstjob-complete C43.
     #[test]
     fn no_timer_advances_or_closes() {
         let mut p = up(4);
@@ -183,6 +185,7 @@ mod tests {
     }
 
     /// Pages 2, 3, 4 on Enter; after page 4 the next Enter closes; the repeat guard ignores a second Enter within 0.1 s.
+    /// firstjob-complete C43.
     #[test]
     fn enter_pages_through_four_and_closes() {
         let mut p = up(4);

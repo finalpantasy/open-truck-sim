@@ -339,6 +339,7 @@ mod tests {
     }
 
     /// Spec 4.2, expected first job: the skip choice shows the base row only.
+    /// firstjob-complete E2, E 2.5.
     #[test]
     fn skipped_parking_shows_the_base_row_only() {
         let d = defs();
@@ -352,6 +353,7 @@ mod tests {
     }
 
     /// Parked by hand on the medium spot: the maneuvering row adds its XP (spec 4.2, 4.3 note).
+    /// firstjob-complete E2, E 2.5.
     #[test]
     fn parking_adds_its_row_after_the_base() {
         let d = defs();
@@ -364,6 +366,7 @@ mod tests {
         assert_eq!(r.xp.gained(), 41 + 40);
     }
 
+    /// firstjob-complete E 2.4, E 2.5.
     #[test]
     fn damage_and_late_rows_are_negative_and_come_last() {
         let d = defs();
@@ -403,6 +406,7 @@ mod tests {
     /// first-job.md round 8 (check 11-2, measured in the game): a first job with parking skipped. Base reward
     /// 1,093 yd +$647 +1 XP; damage penalty 2.7 % -$83 -13 XP; Total $564 and 0 XP (gained XP clamps at 0).
     /// 647 = 350 + 297: the pay of a 1,093 yd (1 km driven) job with our own defs reaching it.
+    /// firstjob-complete E2, E 2.4, E 4.2.
     #[test]
     fn measured_first_job_shows_base_and_damage_rows_and_no_level_row() {
         let d = EconomyDefs { fixed_revenue: 350.0, revenue_coef_per_km: 1.0, ..defs() };
@@ -488,6 +492,7 @@ mod tests {
     }
 
     /// C 2.7 step 8: the skills screen opens when the level changed and not every skill is at its max rank.
+    /// firstjob-complete E19, E 2.8, E29, E31.
     #[test]
     fn c2_continue_opens_the_skills_screen_on_a_level_change_unless_all_are_maxed() {
         use wts_economy::newgame::Start;
@@ -497,6 +502,7 @@ mod tests {
     }
 
     /// C 2.7 step 7: the first delivery's route (Company Branding) takes over before the skills screen.
+    /// firstjob-complete E19, E28, E 2.8.
     #[test]
     fn c2_the_first_delivery_continues_to_company_branding() {
         use wts_economy::newgame::Start;
