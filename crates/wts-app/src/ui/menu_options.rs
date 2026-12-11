@@ -10,6 +10,7 @@ use wts_render::overlay::Overlay;
 
 use super::Assets;
 use super::screen::{Locale, Screen, Templates};
+use super::options_gfx::{AA_LABELS, SHADOWS};
 use super::settings_store::{SIZES, Settings};
 
 const APPLY: i32 = 1000;
@@ -19,6 +20,9 @@ const ROW0: i32 = 9920;
 const LABEL0: i32 = 9940;
 /// (script, locale key of the tab name, fallback)
 const TABS: [(&str, &str, &str); 4] = [("display", "graphics", "Graphics"), ("audio", "audio", "Audio"), ("gameplay", "gameplay", "Gameplay"), ("keyboard", "keyboard_ico", "Keys & Buttons")];
+/// `r_vsync` entries (options-complete 2.2); the quality row's "custom" is index 0 (`g_gfx_quality` -1).
+const VSYNC_LABELS: [&str; 3] = ["Off", "On", "Economic"];
+const PRESET_LABELS: [&str; 5] = ["Custom", "Low", "Medium", "High", "Ultra"];
 const TAB_LEFT: f32 = 300.0;
 const TAB_STEP: f32 = 210.0;
 
@@ -75,7 +79,10 @@ impl Options {
             0 => vec![
                 ("View distance".into(), format!("{} of 4", s.view)),
                 ("Window size".into(), format!("{} x {}", s.size.0, s.size.1)),
-                ("Vsync".into(), on(s.vsync)),
+                ("Vertical sync".into(), VSYNC_LABELS[s.vsync.clamp(0, 2) as usize].to_string()),
+                ("Quality preset".into(), PRESET_LABELS[(s.gfx.quality_now() + 1) as usize].to_string()),
+                ("Anti-aliasing".into(), AA_LABELS[s.gfx.looks.aa.clamp(0, 6) as usize].to_string()),
+                ("Shadows".into(), SHADOWS[s.gfx.looks.shadow.min(5)].0.to_string()),
             ],
             1 => vec![(locale.get("master_volume").unwrap_or("Master volume").to_string(), format!("{}% (not applied yet)", s.volume)), (locale.get("mute_player").unwrap_or("Mute").to_string(), on(s.mute))],
             2 => vec![("Units".into(), if s.metric { "Metric (not applied yet)" } else { "Imperial" }.to_string())],
@@ -105,16 +112,7 @@ impl Options {
 
     /// Steps the value of row `k` of the current tab.
     fn step(&mut self, k: usize) {
-        let s = &mut self.settings;
-        match (self.tab, k) {
-            (0, 0) => s.view = (s.view + 1) % 5,
-            (0, 1) => s.size = SIZES[(SIZES.iter().position(|&z| z == s.size).map_or(0, |i| i + 1)) % SIZES.len()],
-            (0, 2) => s.vsync = !s.vsync,
-            (1, 0) => s.volume = (s.volume + 10) % 110,
-            (1, 1) => s.mute = !s.mute,
-            (2, 0) => s.metric = !s.metric,
-            _ => {}
-        }
+        step_settings(&mut self.settings, self.tab, k);
     }
 
     pub fn act(&mut self, id: i32, locale: &Locale) -> Event {
@@ -127,5 +125,61 @@ impl Options {
         }
         self.sync(locale);
         Event::None
+    }
+}
+
+/// Steps the value of row `k` of tab `tab` (pure, so the wiring is testable).
+fn step_settings(s: &mut Settings, tab: usize, k: usize) {
+    match (tab, k) {
+        (0, 0) => s.view = (s.view + 1) % 5,
+        (0, 1) => s.size = SIZES[(SIZES.iter().position(|&z| z == s.size).map_or(0, |i| i + 1)) % SIZES.len()],
+        (0, 2) => s.vsync = (s.vsync + 1) % 3,
+        // options-complete 2.3 (OP-04): a preset stop writes the staged looks; 2.2 value lists for the rows below
+        (0, 3) => s.gfx.choose_preset((s.gfx.quality_now() + 1).rem_euclid(4) as usize),
+        (0, 4) => {
+            s.gfx.looks.aa = (s.gfx.looks.aa + 1) % AA_LABELS.len() as i32;
+            s.gfx.quality = s.gfx.quality_now();
+        }
+        (0, 5) => {
+            s.gfx.looks.shadow = (s.gfx.looks.shadow + 1) % SHADOWS.len();
+            s.gfx.quality = s.gfx.quality_now();
+        }
+        (1, 0) => s.volume = if s.volume >= 100 { 0 } else { (s.volume / 10 * 10 + 10).min(100) },
+        (1, 1) => s.mute = !s.mute,
+        (2, 0) => s.metric = !s.metric,
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_step_through_the_spec_lists() {
+        // options-complete 2.2 (vsync 0..2, aa 0..6, shadows 6 entries), 2.3 (preset stops), 3 (volume 0..100)
+        let mut s = Settings::default();
+        for want in [2, 0, 1] {
+            step_settings(&mut s, 0, 2);
+            assert_eq!(s.vsync, want);
+        }
+        s.gfx.looks.aa = 6;
+        step_settings(&mut s, 0, 4);
+        assert_eq!((s.gfx.looks.aa, s.gfx.quality), (0, -1));
+        step_settings(&mut s, 0, 3);
+        assert_eq!((s.gfx.quality, s.gfx.quality_now()), (0, 0));
+        step_settings(&mut s, 0, 4);
+        assert_eq!(s.gfx.quality, -1);
+        s.gfx.choose_preset(3);
+        step_settings(&mut s, 0, 3);
+        assert_eq!(s.gfx.quality, 0);
+        s.gfx.looks.shadow = 5;
+        step_settings(&mut s, 0, 5);
+        assert_eq!(s.gfx.looks.shadow, 0);
+        s.volume = 95;
+        step_settings(&mut s, 1, 0);
+        assert_eq!(s.volume, 100);
+        step_settings(&mut s, 1, 0);
+        assert_eq!(s.volume, 0);
     }
 }
