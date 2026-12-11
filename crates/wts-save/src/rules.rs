@@ -5,7 +5,7 @@
 //! (special-transport checkpoints beyond N8 are not built).
 
 /// Save format version stock writes and accepts without a reset (3, 4).
-// save-format-complete 9: version 105 in every slot we write.
+/// save-format-complete 9: version 105 in every slot we write.
 pub const SAVE_VERSION: u32 = 105;
 /// Real seconds of career time between `autosave_drive` writes (T1 `[code]` + `[measured]`).
 pub const DRIVE_PERIOD_S: f64 = 300.0;
@@ -18,7 +18,7 @@ pub const ROTATING_SLOTS: u32 = 10;
 
 /// Slot type (1.5): the number stock gives each folder family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// save-format-complete 1, S2: slot types and their folder names, rotation of ten.
+/// save-format-complete 1, S2: slot types and their folder names, rotation of ten.
 pub enum SlotType {
     Autosave = 0,
     /// Blocking type 1: the quit save (5, N6). Writes the plain `autosave` folder.
@@ -66,7 +66,7 @@ impl SlotType {
 }
 
 /// Reads a folder name under `save/` back into its type and index; `None` is a name stock skips (1.6).
-// save-format-complete 1, L1: a folder name that does not parse as a slot is skipped.
+/// save-format-complete 1, L1: a folder name that does not parse as a slot is skipped.
 pub fn parse_folder(name: &str) -> Option<(SlotType, u32)> {
     if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
         return name.parse().ok().map(|n| (SlotType::Manual, n));
@@ -92,7 +92,7 @@ fn r_plain(name: &str, base: &str, i: u32) -> bool {
 
 /// A trigger of section 5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// save-format-complete S4, S5, S7, S8: take writes autosave_job, the plain autosave callers, the quicksave key, the Save Game screen.
+/// save-format-complete S4, S5, S7, S8: take writes autosave_job, the plain autosave callers, the quicksave key, the Save Game screen.
 pub enum Trigger {
     /// T1 timer.
     DriveTimer,
@@ -135,7 +135,7 @@ pub const NO_WRITE: &[&str] = &["load any slot", "paid quick travel", "service-s
 
 /// Why a save request is refused with a log line and no file (5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// save-format-complete S1: a refused save writes no file.
+/// save-format-complete S1: a refused save writes no file.
 pub enum Refusal {
     NoProfile,
     NoEconomy,
@@ -168,7 +168,7 @@ pub fn refusal(c: SaveContext) -> Option<Refusal> {
 /// T1: real seconds accumulate while a career runs; at the period the timer asks for a write. A
 /// refused write retries 15 s later; no option or cvar changes it.
 #[derive(Clone, Copy, Debug, Default)]
-// save-format-complete S3: drive timer 300 s / 120 s, 15 s retry.
+/// save-format-complete S3: drive timer 300 s / 120 s, 15 s retry.
 pub struct DriveTimer {
     acc: f64,
     retry_at: Option<f64>,
@@ -203,7 +203,7 @@ impl DriveTimer {
 }
 
 /// How the slot list shows an `info.sii` version (3): only versions above 105 are incompatible.
-// save-format-complete 3, L1: only a version above 105 is incompatible.
+/// save-format-complete 3, L1: only a version above 105 is incompatible.
 pub fn info_compatible(version: u32) -> bool {
     version <= SAVE_VERSION
 }
@@ -219,7 +219,7 @@ pub enum VersionAction {
     Refuse,
 }
 
-// save-format-complete 7, 7.1: the load-time version step (equal skips, below upgrades then resets).
+/// save-format-complete 7, 7.1: the load-time version step (equal skips, below upgrades then resets).
 pub fn version_action(v: u32) -> VersionAction {
     match v.cmp(&SAVE_VERSION) {
         std::cmp::Ordering::Equal => VersionAction::None,
@@ -270,7 +270,7 @@ pub fn continue_pick(entries: &[Entry], ignore_autosave: bool) -> Option<&Entry>
 
 /// Which index of a rotating set the next write takes (1.7): an unused slot first (lowest index),
 /// else the one with the oldest `file_time`. `times[i]` is the slot's `file_time`, `None` unused.
-// save-format-complete S2: next rotating slot, unused first then oldest.
+/// save-format-complete S2: next rotating slot, unused first then oldest.
 pub fn next_index(times: &[Option<u64>]) -> u32 {
     if let Some(i) = times.iter().position(Option::is_none) {
         return i as u32;
@@ -280,14 +280,14 @@ pub fn next_index(times: &[Option<u64>]) -> u32 {
 
 /// `info_money_account`-style mirrors of `info.sii` `info_players_experience` (3): car and truck
 /// experience together.
-// save-format-complete 3, S11: info_players_experience = experience + bus experience.
+/// save-format-complete 3, S11: info_players_experience = experience + bus experience.
 pub fn info_experience(experience_points: i64, bus_experience_points: i64) -> i64 {
     experience_points + bus_experience_points
 }
 
 /// `profile.sii` `user_data[20]` (2): in-world play time in microseconds (155.6 s gives 155,437,234
 /// measured; the counter is the program's own, so callers pass the microseconds they counted).
-// save-format-complete 2, S12: profile mirror fields (user_data[20], customization, user_data[4]).
+/// save-format-complete 2, S12: profile mirror fields (user_data[20], customization, user_data[4]).
 pub fn play_time_field(micros: u64) -> String {
     micros.to_string()
 }
