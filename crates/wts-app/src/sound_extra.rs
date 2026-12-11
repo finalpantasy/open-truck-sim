@@ -31,7 +31,8 @@ pub struct Engine {
 
 /// The extra fields: normalized torque `x` and the zero-torque level `A` (`[inferred]` scale: 0 at the engine's own
 /// friction torque, 1 at the peak torque, so a free-running engine is at `A`), the stalk and switch positions.
-pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights::Frame, lights_on: bool, wiper_mode: u8) -> TruckSoundState {
+pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights::Frame, lights_on: bool, wiper_mode: u8, dt: f32) -> TruckSoundState {
+    let (wnd_left, wnd_right) = windows::step(dt);
     // The engine's friction torque at this speed, the term of the drive model's own friction line (a magnitude).
     let w = rpm.max(0.0) / 9.5493;
     let friction = (0.0015 * w + 0.66) * engine.resistance;
@@ -47,6 +48,8 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
         rpm_limit: engine.rpm_limit, // sound-rules 1.3: the def value, not the 2500 default
         lights_stage: if !lights_on { 0 } else if crate::truck_lights::low_beam() > 0.0 { 2 } else { 1 },
         high_beam: lights.high_beam,
+        wnd_left,
+        wnd_right,
         flash_to_pass: false, // no flash-to-pass key in `ots play` yet
         listener: LISTENER.get(),
         ..Default::default()
@@ -283,7 +286,62 @@ mod tests {
     fn the_engine_def_rpm_limit_reaches_the_sound_state() {
         // sound-rules 1.3: wobble value and turbo reference are the def's rpm_limit, not the 2500 default.
         let frame = crate::truck_lights::Frame { signal: wts_audio::truck_sound::TurnSignal::Off, stalk: wts_audio::truck_sound::TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false };
-        let s = state(Engine { peak: 2000.0, resistance: 100.0, rpm_limit: 2100.0 }, 1000.0, 0.0, &frame, false, 0);
+        let s = state(Engine { peak: 2000.0, resistance: 100.0, rpm_limit: 2100.0 }, 1000.0, 0.0, &frame, false, 0, 0.0);
         assert_eq!(s.rpm_limit, 2100.0);
+    }
+}
+
+/// Window motor hook (sound-complete SC-13, `[measured]`): `--cab-sounds` turns the keypad keys 7/1 (left window
+/// open/close) and 9/3 (right) into held motor keys; the opening rises 0.24 per second while held and feeds the global
+/// parameters `wnd_left` and `wnd_right`. Air brake (SC-24), horn (SC-26), blinker (SC-27) and wiper (SC-28) sounds are
+/// already fired by `truck_synth` through the slot events from the same state, so they need no hook here.
+/// `window_stop` and `aero_wnd` have no consumer in the audio crate yet (not written).
+pub mod windows {
+    use std::sync::Mutex;
+    use winit::keyboard::KeyCode;
+    use wts_audio::cab_triggers::window_motor_step;
+
+    struct W { on: bool, dir: [i8; 2], open: [f32; 2], stop: [f32; 2] }
+    static W: Mutex<W> = Mutex::new(W { on: false, dir: [0; 2], open: [0.0; 2], stop: [0.0; 2] });
+    fn w() -> std::sync::MutexGuard<'static, W> { W.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    /// `--cab-sounds` is on.
+    pub fn enable() { w().on = true; }
+
+    /// A key event: 7/1 open/close the left window, 9/3 the right while held.
+    pub fn key(code: KeyCode, down: bool) {
+        let (side, d) = match code { KeyCode::Numpad7 => (0, 1), KeyCode::Numpad1 => (0, -1), KeyCode::Numpad9 => (1, 1), KeyCode::Numpad3 => (1, -1), _ => return };
+        let mut s = w();
+        if s.on { s.dir[side] = if down { d } else if s.dir[side] == d { 0 } else { s.dir[side] }; }
+    }
+
+    /// One frame of both motors: the openings (left, right).
+    pub fn step(dt: f32) -> (f32, f32) {
+        let mut s = w();
+        for i in 0..2 {
+            let (o, st) = window_motor_step(s.open[i], s.dir[i], dt, s.stop[i]);
+            s.open[i] = o;
+            s.stop[i] = st;
+        }
+        (s.open[0], s.open[1])
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn held_key_opens_at_0_24_per_second_and_stops_at_one() {
+            enable();
+            key(KeyCode::Numpad7, true);
+            let mut o = (0.0, 0.0);
+            for _ in 0..100 { o = step(0.01); }
+            assert!((o.0 - 0.24).abs() < 1e-4 && o.1 == 0.0, "{o:?}");
+            for _ in 0..500 { o = step(0.01); }
+            assert_eq!(o.0, 1.0);
+            key(KeyCode::Numpad7, false);
+            key(KeyCode::Numpad1, true);
+            for _ in 0..100 { o = step(0.01); }
+            assert!((o.0 - 0.76).abs() < 1e-4, "{o:?}");
+        }
     }
 }
