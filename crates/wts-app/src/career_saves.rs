@@ -251,6 +251,20 @@ pub fn on_truck_yes(city: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// firstjob-complete C 2.7, C18, C19: the load-time refresh locks screens for a career owning no bus, car or trailer, never the two mode
+    /// screens (they come with the first desktop), and a second refresh changes nothing.
+    #[test]
+    fn the_load_refresh_locks_the_vehicle_screens_and_is_stable() {
+        let once = locked_after_load(&[]);
+        assert!(!once.is_empty());
+        assert!(!once.iter().any(|s| s == "screen.bus_mode" || s == "screen.car_mode"));
+        let mut again = locked_after_load(&once);
+        let mut first = once.clone();
+        again.sort();
+        first.sort();
+        assert_eq!(again, first);
+    }
     use wts_save::profile::NewProfile;
 
     const LEVEL_XP: [u32; 5] = [200, 500, 700, 900, 1100];
