@@ -9,6 +9,7 @@ use crate::tollgate::{GateType, RouteRecord, toll_amount};
 pub const TOLL_TAG_PRICE: i32 = 250;
 
 /// Map units to meters for a distance toll (tolls-enforcement-complete T6).
+/// tolls-enforcement-complete.md A6 KS distance toll: ceil(D x 0.066 / 1000) with D the route length in map units times 20.
 pub const MAP_SCALE: f32 = 20.0;
 
 /// Stored-start sentinel the game reports once the start is cleared (T6, measured).
@@ -142,6 +143,7 @@ pub enum JobContext {
     CompanyTruckJob,
 }
 
+/// tolls-enforcement-complete.md A5 toll 9 with its message and A7 employer-paid quick job toll.
 /// Result of the pay step (tolls-enforcement-complete T5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payment {
@@ -329,6 +331,7 @@ mod tests {
 
     #[test]
     fn activation_runs_by_type_and_an_unset_gate_charges_nothing() {
+        // tolls-enforcement-complete.md A6 KS distance toll: D = 50000 map meters charges 4
         // tolls-enforcement-complete T3, T4, T6: start stores, end pays from the stored start and clears it.
         let mut dt = DistanceToll::default();
         let unset = Gate::default();

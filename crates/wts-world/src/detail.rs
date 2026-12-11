@@ -25,7 +25,8 @@
 //!   centre (a still's camera);
 //! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
 //!   app draws the ones near the camera as one mesh that follows it ([`ring`]),
-//!   rebuilt as the camera moves so the sprites keep facing it;
+//!   rebuilt as the camera moves so the sprites keep facing it (R54: the squeezed quad corners expand along the
+//!   camera screen axes; the plant model placement is uniform scale and a yaw about the vertical);
 //! - a Road or Terrain item lets plants grow only between its per-side start
 //!   and end distance ([`Strip`]), and so does the ground of a prefab node
 //!   ([`Strip::along`]). A road's distances count from the edge of its
@@ -782,6 +783,9 @@ fn batch_key(material: &str) -> String {
     if tint_on() { format!("{material}{DETAIL_SUFFIX}") } else { material.to_string() }
 }
 
+/// vegetation-complete R54 (squeezed tuft quads, code, shader text): corner offsets expand along the camera screen
+/// axes (per-draw `leaves_data` row 3), never along model +x; the per-draw axis value is open (RUN VEG-LD3), so the
+/// previous value stays (level, square to the viewer line). Placement keeps uniform scale and yaw.
 /// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
 /// (level, square to the line from the viewer to the plant). Positions are
 /// stored from `anchor`.

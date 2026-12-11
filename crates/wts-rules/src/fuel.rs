@@ -114,6 +114,7 @@ pub fn gross_torque_nm(rpm: f32, drivetrain_torque_nm: f32, engine_friction: f32
 }
 
 /// The game time scale (spec 1.3: 20 on the open road, 3 in a city): fuel, like the game clock, runs this much faster than real time.
+/// rules-complete.md A15 time scale 20 on the open road, 3 standing or in a city item.
 pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
     if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city { 20.0 } else { 3.0 }
 }
@@ -337,6 +338,7 @@ accessory_addon_tank_data : long_chrome_240.x.tank {
 
     #[test]
     fn time_scale_is_19_on_the_open_road_else_3() {
+        // rules-complete.md A15 (open road scale, 3 standing or in a city item)
         assert_eq!(time_scale(20.0, false, true), 20.0);
         assert_eq!(time_scale(20.0, true, true), 3.0);
         assert_eq!(time_scale(0.0, false, true), 3.0);
