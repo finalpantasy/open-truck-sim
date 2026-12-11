@@ -19,7 +19,6 @@ pub mod rail;
 pub mod train_rng;
 pub mod road_events;
 mod road_posts;
-pub mod prefab_corner;
 pub mod road_look_parts;
 pub(crate) mod road_parts;
 pub mod road_rules;

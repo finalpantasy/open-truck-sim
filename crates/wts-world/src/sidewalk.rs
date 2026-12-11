@@ -759,15 +759,21 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mut qy = DQuat::from_rotation_arc(DVec3::new(cd0.x, 0.0, cd0.z).try_normalize().unwrap_or(DVec3::NEG_Z), arm.dir);
             let mut start = arm.pos + right_of(arm.dir) * arm.right;
             // Where the game puts it (spec item-collision-and-curves 4): the model's origin on the first point of this
-            // node's outline; the road-edge rule above is the fallback when the outline has fewer than two distinct points (roads-complete R8.1, prefab_corner.rs).
+            // node's outline, and its second node on the last point. Used when the corner's own chord is as long as the
+            // outline's (Barstow gore at -95937, 12855: `sh120crnrl` 4.29 m, outline 4.29 m); else the road-edge rule above.
             // Spec item-collision-and-curves, job 35:3 answer (overnight 2026-12-08): the corner model's origin (0, 0, 0) goes on
             // the first outline point and its local -z runs along the outline's chord, turned about up only, no lift. Which of
             // the corner's own nodes sits at the origin differs per model (the bridge corners have node 1 there), so the corner's
             // nodes are not used and no chord-length test gates it.
             let from_outline = desc.nodes.get(k).and_then(|n| n.terrain_points.get(variant).or(n.terrain_points.first())).filter(|pts| pts.len() >= 2).and_then(|pts| {
                 let (a, b) = (Vec3::from(pts[0].position).as_dvec3(), Vec3::from(pts[pts.len() - 1].position).as_dvec3());
-                // Spec roads-complete R8.1: origin on the first point, local -z along the outline chord, about up only, y 0 (no lift).
-                crate::prefab_corner::corner_origin(a, b)
+                let oc = DVec3::new(b.x - a.x, 0.0, b.z - a.z);
+                // The corner's chord runs from the node at its origin to the other node (node 0 for most models, node 1 for the
+                // bridge corners); the origin goes on the outline's first point and that chord onto the outline's chord, turned
+                // about up only. Taken when the two chords are as long as each other (spec); else the road-edge rule below.
+                let (o, t) = if cp0.length() <= cp1.length() { (cp0, cp1) } else { (cp1, cp0) };
+                let cc = DVec3::new(t.x - o.x, 0.0, t.z - o.z);
+                ((oc.length() - cc.length()).abs() < 0.25 && cc.length() > 0.5).then(|| (a, DQuat::from_rotation_y(oc.x.atan2(oc.z) - cc.x.atan2(cc.z))))
             });
             if let Some((a, q)) = from_outline {
                 qy = q;
