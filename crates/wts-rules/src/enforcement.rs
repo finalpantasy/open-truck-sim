@@ -187,23 +187,32 @@ impl RedLights {
     }
 }
 
-/// A `park_check` trigger (national parks, enforcement.md 9.7, 9.12): in truck mode, with a trailer coupled (that is
-/// the qualify test) and no special transport job, offence 13. A bobtail is never fined.
-pub fn park_check(truck_mode: bool, trailer_coupled: bool, special_transport: bool) -> Option<OffenceKind> {
-    (truck_mode && trailer_coupled && !special_transport).then_some(OffenceKind::IllegalTrailerAtScale)
+/// A `park_check` trigger (rules-complete.md TBF-27, RUN RQ-1211-RT3): in truck mode (vehicle kind 0 or none) a TRUE player-vehicle
+/// predicate returns at once; FALSE and a qualifying vehicle (the qualify test) reports offence 13, hold 0. The predicate
+/// is a 63-bit id read from the player job record being non-zero; its meaning (probably "special job present") is NOT
+/// confirmed, so callers pass it through unnamed (stub, RQ-1211-RT3).
+pub fn park_check(truck_mode: bool, predicate: bool, qualifies: bool) -> Option<OffenceKind> {
+    (truck_mode && !predicate && qualifies).then_some(OffenceKind::IllegalTrailerAtScale)
 }
 
 /// What a `park_toll` trigger does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParkToll {
+    /// Truck mode with the predicate TRUE: no message, no charge.
+    Nothing,
     /// `@@trucking_prohibited@@`, nothing paid.
     Prohibited,
-    /// Any other vehicle pays the toll (`trig_action.park_toll` number, 20).
+    /// Car or bus mode pays the toll (`trig_action.park_toll` number, 20).
     Pay(i64),
 }
 
-pub fn park_toll(truck_mode: bool, trailer_coupled: bool, toll: i64) -> ParkToll {
-    if truck_mode && trailer_coupled { ParkToll::Prohibited } else { ParkToll::Pay(toll) }
+/// rules-complete.md TBF-27 and the park_toll line (RUN RQ-1211-RT3). Truck mode: predicate TRUE returns, FALSE prohibits.
+pub fn park_toll(truck_mode: bool, predicate: bool, toll: i64) -> ParkToll {
+    match (truck_mode, predicate) {
+        (true, true) => ParkToll::Nothing,
+        (true, false) => ParkToll::Prohibited,
+        (false, _) => ParkToll::Pay(toll),
+    }
 }
 
 /// The agri-inspection booth (enforcement.md 9.11): its gate trigger adds the state `agri_check` when the player
@@ -462,11 +471,12 @@ mod tests {
     #[test]
     // tolls-enforcement-complete T9
     fn national_parks_fine_trucks_and_toll_the_rest() {
-        assert_eq!(park_check(true, true, false), Some(OffenceKind::IllegalTrailerAtScale));
+        assert_eq!(park_check(true, false, true), Some(OffenceKind::IllegalTrailerAtScale));
         assert_eq!(park_check(true, true, true), None);
         assert_eq!(park_check(true, false, false), None);
-        assert_eq!(park_toll(true, true, 20), ParkToll::Prohibited);
-        assert_eq!(park_toll(true, false, 20), ParkToll::Pay(20));
+        assert_eq!(park_toll(true, false, 20), ParkToll::Prohibited);
+        assert_eq!(park_toll(true, true, 20), ParkToll::Nothing);
+        assert_eq!(park_toll(false, false, 20), ParkToll::Pay(20));
     }
 
     #[test]
