@@ -267,6 +267,14 @@ impl SharedChunk {
         f.instances.len() as u32 - 1
     }
 
+    /// Gives instance `i` a plant grey tint `g` (vegetation-complete R30, hi word 0 colour): the shader multiplies the vertex red of
+    /// leaf and grass materials by `2 g / 255` (leaves-vertex-colour.md E). Stored in `c1.w`, which only a bent copy reads.
+    pub fn set_instance_grey(&mut self, i: u32, g: u8) {
+        if let Some(x) = self.flat_mut().instances.get_mut(i as usize) {
+            x.c1[3] = f32::from(g) / 255.0;
+        }
+    }
+
     /// Adds a draw of one submesh of mesh `mesh` (index into the meshes given
     /// to `new`) at an instance with a material (index into the materials).
     /// False when it is left out: hidden material, or a number out of range.

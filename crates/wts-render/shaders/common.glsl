@@ -619,6 +619,14 @@ vec4 bent_bounds(uint mesh, uint e0, uint e1, vec4 sphere) {
 // result is then colour 0.5 (times 2 = unchanged) and UV set 0 three times.
 // Bits 29..32 of b.w pick a packed form (1: colour only, 2: colour and UV set 1, 3: all):
 // the offset then counts from the draw's first vertex `base` (DrawItem.a.z) to its first
+// Plant grey (vegetation-complete R30, leaves-vertex-colour.md E): a plant instance carries g in c1.w; leaf and grass vertex red
+// (the term the pixel stage doubles) is multiplied by 2 g, so albedo = base x diffuse x 4 g V.r.
+vec4 plant_grey(Instance I, DrawItem d, vec4 col) {
+    uint k = mats[d.a.y & 0x7FFFFFFFu].k.x;
+    if (I.c1.w > 0.0 && (k == FX_LEAVES || k == FX_GRASS)) col.r *= 2.0 * I.c1.w;
+    return col;
+}
+
 // extra, and each vertex takes 1, 3 or 6 words. With 4 added the rows start with one word
 // per vertex, the word offset of its extra, so repeated pieces share one copy.
 void fetch_extra(uint i, uint base, uint bw, vec2 uv0, out vec4 col, out vec4 uv12) {
