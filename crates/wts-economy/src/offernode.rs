@@ -144,7 +144,8 @@ pub fn units_for(i: &UnitsIn, mut draw: impl FnMut(f32, f32) -> f32) -> (u32, f3
         let limit = i.limits.iter().filter_map(|l| country_mass_limit(l, axles)).reduce(f32::min);
         if let Some(limit) = limit {
             let avail = limit - (i.body_mass + i.chassis_mass + i.context_extra_mass);
-            let by_limit = if um > avail { 0.0 } else { (avail / um).trunc() };
+            // Divides by the raw cargo mass (owner correction 12-10, oracle table_econ2_jobs): a mass of 0 or less gives 0.
+            let by_limit = if i.unit_mass <= 0.0 || um > avail { 0.0 } else { (avail / um).trunc() };
             units = units.min(by_limit);
         }
     }
