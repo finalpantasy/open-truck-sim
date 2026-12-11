@@ -135,3 +135,10 @@ fn tbf_60_safe_places() {
     // rules-complete.md TBF-60: the player safe-place sampler stores up to 4 places.
     assert_eq!(SAFE_PLACES_MAX, 4);
 }
+
+#[test]
+fn tbf_27_truck_mode_is_kind_zero() {
+    // rules-complete.md TBF-27 and R5-3 (RUN RQ-1211-RT3): kinds 0 truck, 1 bus, 2 car, 3 none; truck mode is kind 0 or no vehicle.
+    assert!(is_truck_mode(Some(0)) && is_truck_mode(None));
+    assert!(!is_truck_mode(Some(1)) && !is_truck_mode(Some(2)));
+}
