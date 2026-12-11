@@ -578,11 +578,8 @@ pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
         a += 1.0;
         b += i.z_r;
     }
-    let (mut l_f, mut l_r) = if d == 0.0 {
-        (0.0, if a != 0.0 { i.mass / a } else { 0.0 })
-    } else {
-        ((b - a * i.z_com) * i.mass / (c * b - a * d), (d - c * i.z_com) * i.mass / (a * d - c * b))
-    };
+    // Step 5 adjustment, made BEFORE step 4's `D = 0` test and even with no load P (paint-and-lift-axle 8.7 step 5 note,
+    // RUN TA1-oracle `[measured]`): with `z_c < z_k`, `D += z_c - z_k`, `z_c = z_k`, and P2/P3 swap roles.
     let (mut p2, mut p3) = (i.p2, i.p3);
     let mut z_c = i.rear_coupling.unwrap_or(0.0);
     let mut swapped = false;
@@ -592,15 +589,19 @@ pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
         std::mem::swap(&mut p2, &mut p3);
         swapped = true;
     }
+    // Step 4. No guard on `A = 0` or on the lever denominator: stock gives inf/NaN loads there (RUN TA2-oracle `[measured]`:
+    // A = 0 with weight distribution 1 returns NaN wheel loads; not reachable in stock data).
+    let (mut l_f, mut l_r) = if d == 0.0 {
+        (0.0, i.mass / a)
+    } else {
+        ((b - a * i.z_com) * i.mass / (c * b - a * d), (d - c * i.z_com) * i.mass / (a * d - c * b))
+    };
     let p = if p2 > 0.0 { p2 } else if p3 > 0.0 { p3 } else { 0.0 };
     if p > 0.0 {
         // Step 5 with `D = 0` (paint-and-lift-axle 8.7 step 7 note, RUN TP-b6-2 `[code, measured]`): the rear-load term is
-        // `P / A` on `L_R` and 0 on `L_F`. The test is `D = 0` only, not `C = 0`. (Here `D` is the value after the swap
-        // adjustment; the swapped case has no oracle row.)
+        // `P / A` on `L_R` and 0 on `L_F`. The test is `D = 0` only, not `C = 0`. (`D` is the value after the swap adjustment.)
         if d == 0.0 {
-            if a != 0.0 {
-                l_r += p / a;
-            }
+            l_r += p / a;
         } else {
             l_f += (b - z_c * a) * p / (c * b - a * d);
             l_r += (d - z_c * c) * p / (a * d - c * b);
@@ -636,6 +637,51 @@ mod tests {
     fn full_trailer_rear_load_is_p_over_a() {
         let o = trailer_axle_loads(&load_in(&[5.5, 4.1, 2.8], &[false; 3], 2, true));
         assert!((o.n_per_wheel[0] - 8000.0 / 3.0 * 4.905).abs() < 1.0 && o.out1 == 0.0 && o.out2 == 0.0, "{o:?}");
+    }
+
+    fn lever_in<'a>(z: &'a [f32], wd: u8, z_com: f32, z_k: f32, rear: Option<f32>, p2: f32, p3: f32) -> TrailerLoadIn<'a> {
+        TrailerLoadIn { z_axles: z, lifted: &[false; 3], weight_distribution: wd, z_com, mass: 0.0, z_k, z_r: 0.0, rear_coupling: rear, p2, p3 }
+    }
+
+    // paint-and-lift-axle 8.7 step 5 note, TA1-oracle: the swap adjustment of D comes before the D = 0 test, even with P = 0.
+    // wd 1, z_k 0, z_com 0, axles behind, z_c = -2 < z_k: adjusted D = -2, so the lever form is used (unadjusted D = 0
+    // would give M / A on every axle).
+    #[test]
+    fn swap_adjustment_precedes_the_d_zero_test() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        let mut i = lever_in(&z, 1, 0.0, 0.0, Some(-2.0), 0.0, 0.0);
+        i.mass = 20000.0;
+        let o = trailer_axle_loads(&i);
+        let (a, b, c, d) = (3.0f32, z.iter().sum::<f32>(), 1.0f32, -2.0f32);
+        let l_r = d * 20000.0 / (a * d - c * b);
+        assert!((o.n_per_wheel[0] - l_r * 4.905).abs() < 0.5, "{o:?}");
+        assert!((o.n_per_wheel[0] - 20000.0 / 3.0 * 4.905).abs() > 1.0, "unadjusted D = 0 value used: {o:?}");
+    }
+
+    // The swap exchanges P2 and P3 (TA1: P2 8000, P3 5000 uses 5000).
+    #[test]
+    fn swapped_case_uses_p3() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        let swapped = trailer_axle_loads(&lever_in(&z, 2, 0.0, 0.0, Some(-2.0), 8000.0, 5000.0));
+        assert!((swapped.n_per_wheel[0] - 5000.0 / 3.0 * 4.905).abs() < 0.5, "{swapped:?}");
+    }
+
+    // TA2-oracle: A = 0 (every axle in the front group), wd 1: no guard, wheel loads are NaN with or without a load behind;
+    // output 2 is 0 for z_c >= z_k and NaN when swapped; output 1 is 0 when swapped.
+    #[test]
+    fn no_axle_behind_the_centre_of_mass_gives_nan() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        for rear in [None, Some(7.0), Some(-2.0)] {
+            let mut i = lever_in(&z, 1, 8.0, 0.0, rear, 0.0, 0.0);
+            i.mass = 20000.0;
+            let o = trailer_axle_loads(&i);
+            assert!(o.n_per_wheel.iter().all(|v| v.is_nan()), "{rear:?} {o:?}");
+            if rear == Some(-2.0) {
+                assert!(o.out1 == 0.0 && o.out2.is_nan(), "{o:?}");
+            } else {
+                assert!(o.out1.is_nan() && o.out2 == 0.0, "{o:?}");
+            }
+        }
     }
 
     // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
