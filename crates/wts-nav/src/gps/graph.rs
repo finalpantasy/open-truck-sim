@@ -545,6 +545,7 @@ mod tests {
 
     #[test]
     fn s2_1_hidden_and_secret_items_dropped() {
+        // gps-complete 1, 12 (graph-build role; item 2: drop hidden and secret items before the build)
         // gps-complete 2: hidden and secret items are dropped. gps-complete 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
         assert!(road_kept(0));
         assert!(!road_kept(ROAD_HIDDEN));
@@ -627,6 +628,7 @@ mod tests {
 
     #[test]
     fn s14_4_repeated_node_id_reads_the_first_copy() {
+        // gps-complete 14.7 (read only from the dump: first node copy)
         // gps-complete 14.4
         // .base copy flags 0x121205 (no slow), .aux copy 0x3121204 (slow + city); the first one is used.
         let mut raw = Raw::default();
@@ -654,6 +656,7 @@ mod tests {
     // gps-complete 14.2.
     #[test]
     fn s14_2_stored_length_is_the_file_value_and_cost_length_the_f32_chord() {
+        // gps-complete 14.5 (road file length and f32 chord rows of the full-dump check)
         // Log line 280037, road 0x5a8df9a11bb90001: file 48.238197, chord 53.542469 -> L = 53.54247.
         let a = place::to_fixed([2_913_651.0 / 256.0, 0.0, -3_546_212.0 / 256.0]);
         let b = place::to_fixed([2_900_022.0 / 256.0, 0.0, -3_547_671.0 / 256.0]);
@@ -939,6 +942,7 @@ mod mirrored_tests {
 
     #[test]
     fn s15_2_mirrored_is_bit_15_unless_the_look_overrides() {
+        // gps-complete 15 (data gaps closed: mirrored road)
         // gps-complete 15.2
         assert!(!road_mirrored(0, 0));
         assert!(road_mirrored(ROAD_LEFT_HAND, 0));
