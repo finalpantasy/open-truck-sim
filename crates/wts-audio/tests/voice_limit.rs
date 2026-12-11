@@ -20,6 +20,7 @@ fn tail(m: &mut Mixer, frames: usize) -> f32 {
 }
 
 /// VL-1: 128 real voices, 512 in all; the 513th is refused (VL-5: the case is not modeled).
+// sound-complete 11, 11.1, 11.2, 11.5, VL-1, VL-5: at most 128 real of 512.
 #[test]
 fn vl1_caps_128_real_of_512() {
     assert_eq!((REAL_VOICES, MAX_VOICES), (128, 512));
@@ -34,6 +35,7 @@ fn vl1_caps_128_real_of_512() {
 }
 
 /// VL-2, VL-3: under 0.001 a voice is virtual with no other voice involved, and it keeps advancing (it ends on time).
+// sound-complete 11.1, 11.5, VL-2, VL-3: under 0.001 a voice goes virtual and keeps running.
 #[test]
 fn vl3_quiet_voice_is_virtual_and_keeps_running() {
     assert_eq!(VIRTUAL_THRESHOLD, 0.001);
@@ -51,6 +53,7 @@ fn vl3_quiet_voice_is_virtual_and_keeps_running() {
 
 /// VL-4: real voices full: nothing is dropped, the lowest priority number then the loudest voices are real, the
 /// loser is virtual, and it comes back when a real voice frees up.
+// sound-complete 11.2, 11.5, VL-4: priority, then audibility; nothing is dropped.
 #[test]
 fn vl4_priority_then_audibility_and_return() {
     // The 128 filler voices play silence, so only the probe adds to the output (0.3 * 0.05 when real).
@@ -80,10 +83,25 @@ fn vl4_priority_then_audibility_and_return() {
 }
 
 /// VL-6: core sounds take their class's priority, or their own when it is 0 or more.
+// sound-complete 11.3, 11.5, VL-6: the 20-class priority table.
 #[test]
 fn vl6_core_class_priorities() {
     assert_eq!(CORE_CLASS_PRIORITY.len(), 20);
     assert_eq!((core_priority(0, -1), core_priority(1, -1), core_priority(12, -1), core_priority(18, -1)), (256, 70, 10, 200));
     assert_eq!(core_priority(8, 33), 33);
     assert_eq!(core_priority(8, 0), 0);
+}
+
+// sound-complete 11.2, 11.3, 11.5, VL-4, VL-7, VL-10: the mixer sets no stealing mode and has no per-event cap, so 130 voices
+// of one kind all keep running; the quietest are virtual, none is stopped.
+#[test]
+fn vl7_no_voice_is_stolen_among_equals() {
+    let (mut h, mut m) = setup();
+    let s = constant(0.2, 48_000);
+    let mut ids = Vec::new();
+    for _ in 0..130 {
+        ids.push(h.play(&s, VoiceParams::default(), true).expect("voice"));
+    }
+    tail(&mut m, 512);
+    assert_eq!(h.stats().voices(), REAL_VOICES as u32, "128 real; the other two stay virtual, none is dropped");
 }

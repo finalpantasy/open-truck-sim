@@ -28,6 +28,7 @@
 //! audio.collect();
 //! ```
 
+pub mod bindings;
 pub mod cab_eq;
 pub mod cab_triggers;
 pub mod decode;
