@@ -26,7 +26,7 @@ pub(crate) const LOW_DETAIL: u32 = 1 << 20;
 
 /// Whether a curve item with these header flags builds collision.
 pub(crate) fn solid(item_flags: u32) -> bool {
-    item_flags & (NO_COLLISION | LOW_DETAIL) == 0
+    builds_collision(Kind::Curve, item_flags)
 }
 
 /// The collision twin of each part of `m` that has one: part token to twin token.

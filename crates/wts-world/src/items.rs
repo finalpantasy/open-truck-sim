@@ -65,12 +65,13 @@ pub(crate) struct Items {
 /// Barstow rail yard gate, -96487, 11858).
 const STRAIGHT: u32 = 1 << 21;
 /// Sign item header flag "no collision" (spec world-content-2 22.4 item 6).
+#[cfg(test)]
 const SIGN_NO_COLLISION: u32 = 1 << 30;
 
 /// The body of a Sign item from its header flags and its `sign_model` unit's `dynamic` and `mass` (spec world-content-2
 /// 22.4 items 1 and 6): bit 30 means none; `dynamic: true` a free body; anything else static.
 fn sign_body(flags: u32, dynamic: Option<&str>, mass: Option<&str>) -> Body {
-    if flags & SIGN_NO_COLLISION != 0 {
+    if !crate::curve_coll::builds_collision(crate::curve_coll::Kind::Sign, flags) {
         Body::None
     } else if dynamic == Some("true") {
         Body::Free(mass.and_then(|m| m.trim().parse::<f32>().ok()).filter(|m| *m > 0.0).unwrap_or(SIGN_DEFAULT_MASS))
