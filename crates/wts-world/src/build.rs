@@ -1276,6 +1276,8 @@ pub(crate) struct ModelWant {
     pub(crate) instance: Instance,
     /// Uid of the prefab map item this model is, 0 for anything else (see [`Built::item`]).
     pub(crate) item: u64,
+    /// Plant grey tint byte (vegetation-complete R30, the colour of R29 hi word 0), 0 for a model that has none.
+    pub(crate) grey: u8,
 }
 
 /// Mass of a dynamic sign whose unit gives none (spec world-content-2 22.4 item 1.2).
@@ -1396,7 +1398,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             }
                         }
                     }
-                    wants.push(ModelWant { item: 0,
+                    wants.push(ModelWant { grey: 0, item: 0,
                         pmd: lods[0].1.clone(),
                         look: m.look.0,
                         variant: m.variant.0,
@@ -1518,7 +1520,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 }
                 None => Vec::new(),
             };
-            wants.push(ModelWant { item: *uid,
+            wants.push(ModelWant { grey: 0, item: *uid,
                 pmd: pmd.clone(),
                 look: *look,
                 variant: p.head.variant.0,
@@ -1543,7 +1545,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     if dynamic_gates() && profile.starts_with("crossing") {
                         continue;
                     }
-                    wants.push(ModelWant { item: 0,
+                    wants.push(ModelWant { grey: 0, item: 0,
                         pmd: sem.to_string(),
                         look: 0,
                         variant: 0,
@@ -1567,7 +1569,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         }
         for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
-            wants.push(ModelWant { item: 0,
+            wants.push(ModelWant { grey: crate::vegetation::plant_grey(v.position[0], v.position[2]), item: 0,
                 pmd: v.drawn_pmd().to_string(),
                 look: 0,
                 variant: 0,

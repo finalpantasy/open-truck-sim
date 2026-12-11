@@ -806,7 +806,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 }
                 None => Vec::new(),
             };
-            out.wants.push(ModelWant { item: 0,
+            out.wants.push(ModelWant { grey: 0, item: 0,
                 pmd: cpmd.to_string(),
                 look: c.look.0,
                 variant: c.variant.0,

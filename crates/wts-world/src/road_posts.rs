@@ -130,7 +130,7 @@ fn lay(a: &Node, b: &Node, post: &Post, pmd: &str, look: u64, area: &Region, wan
         if !area.holds(pos.to_array()) {
             continue;
         }
-        wants.push(ModelWant { item: 0, pmd: pmd.to_string(), look, variant: 0, parts: Vec::new(), tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) } });
+        wants.push(ModelWant { grey: 0, item: 0, pmd: pmd.to_string(), look, variant: 0, parts: Vec::new(), tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) } });
     }
 }
 
