@@ -1,8 +1,11 @@
 //! Lift-axle object rules as pure functions (spec `paint-and-lift-axle.md` 10.1 to 10.3, tags `[code, oracle]`).
-//! Parity: paint-and-lift-axle LA-AUTO, LA-STEP, LA-SET, LA-INIT.
+//! Parity: paint-and-lift-axle LA-AUTO, LA-STEP, LA-SET, LA-INIT; truck-physics-complete 6.8.
 //!
 //! Bit `i` of a mask is liftable axle `i`; `lambda[i]` is its raise fraction (0 down, 1 raised). States: 0 down,
 //! 1 lowering, 2 raising, 3 raised; any other state value does nothing in a step.
+
+// The trailer's static axle loads with lifted axles (8.7) live in `trailer.rs`; re-exported here for the tests and callers.
+pub use crate::trailer::{trailer_axle_loads, TrailerLoadIn, TrailerLoadOut};
 
 /// LA-AUTO (10.1): the "must lower" test of `g_axle_drop_auto`: the cvar is on and the coupled trailer's mass `m`
 /// (0 with no trailer) is above 21000 kg, or above 16000 kg while `|v| * 3.6` exceeds 20 km/h. Float32, strict `>`.
@@ -59,9 +62,26 @@ pub fn lift_init(wheels: u32, liftable: &[bool], pre_mask: u32) -> (u32, u32) {
     (axles, mask)
 }
 
+/// Probe origin of a lifted axle's wheel: linear from the lowered to the raised mount position with `lambda` (truck-physics-complete 6.8).
+pub fn probe_origin(lowered: [f32; 3], raised: [f32; 3], lambda: f32) -> [f32; 3] {
+    std::array::from_fn(|k| lowered[k] + (raised[k] - lowered[k]) * lambda)
+}
+
+/// Above `lambda` 0.9 the axle carries no spring or damper force and its wheels are not driven (truck-physics-complete 6.8).
+pub fn axle_carries_force(lambda: f32) -> bool {
+    !(lambda > 0.9)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // truck-physics-complete 6.8
+    #[test]
+    fn probe_origin_and_cutoff() {
+        assert_eq!(probe_origin([0.0, 0.0, 1.0], [0.0, 0.5, 1.0], 0.5), [0.0, 0.25, 1.0]);
+        assert!(axle_carries_force(0.9) && !axle_carries_force(0.91));
+    }
 
     #[test]
     fn spec_vectors() {
