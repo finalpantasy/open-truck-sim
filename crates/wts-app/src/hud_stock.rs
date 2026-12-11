@@ -1,3 +1,6 @@
+//! Rule cites (hud-complete.md): the driving HUD is the map block, job card, finances and damage sections, so this
+//! file implements hud-complete.md 4, 5 and 6 through the numbered rules cited on its functions, and the oracle-table
+//! corrections of hud-complete.md 8.
 //! What stock's driving HUD shows, as plain rules (behavior spec `wts-re/specs/hud-driving.md`, sections cited per
 //! function). `ui/adviser.rs` draws the units; this file decides their texts, colours and sizes. Nothing here
 //! allocates: every text goes into a caller's fixed buffer.
@@ -879,7 +882,7 @@ mod hud_complete_tests {
         assert_eq!(display_speed(-3.0, 1.0), 11); // |v|
     }
 
-    // 4.3 and 10.4: the speeding colour.
+    // hud-complete.md 4.3, 8, 10: the speeding colour (correction 1: the ramp reads the unrounded speed).
     #[test]
     fn s10_4_ramp_uses_the_unrounded_speed() {
         // N = 55 mph, warning 0, v_kmh = 94.31 (58.6 mph): t = 0.72, "|FF7D7DFC".
@@ -919,7 +922,7 @@ mod hud_complete_tests {
         assert_eq!(speed_colour(98.0 / 3.6, Some(89), 0, 1.0), RED);
     }
 
-    // 2 and 10.2: panel alpha.
+    // hud-complete.md 2, 8, 10: panel alpha (correction 7).
     #[test]
     fn s10_2_panel_alpha_0_8_text_opaque() {
         let bg = panel_colour(4001, [30, 30, 30, 255], 0.8);
@@ -936,7 +939,7 @@ mod hud_complete_tests {
         assert!((feed::adviser_alpha() - 0.8).abs() < 1e-6);
     }
 
-    // 4.6 and 10.5: the ETA strip.
+    // hud-complete.md 4.6, 8, 10: the ETA strip (correction 2).
     #[test]
     fn s10_5_strip_distance_km_first() {
         // m = 334 400: km_r 334 -> trunc(334 x 0.6213712) = 207 mi (converting first would give 208).
@@ -956,13 +959,14 @@ mod hud_complete_tests {
         assert_eq!(text(|b| write_strip(b, 814, 265.0 * 60.0, 334_400.0, false, false, None)), "Mon 5:59 pm; 4 h 25 min; 334 km");
     }
 
+    // hud-complete.md 4.6
     #[test]
     fn s4_6_strip_shown_needs_route_navigation_3_and_eta() {
         assert!(strip_shown(true, 3, 1) && strip_shown(true, 3, 2));
         assert!(!strip_shown(false, 3, 1) && !strip_shown(true, 2, 1) && !strip_shown(true, 3, 0));
     }
 
-    // 4.6 and 10.6: the map's bottom.
+    // hud-complete.md 4.6, 10: the map's bottom.
     #[test]
     fn s10_6_map_bottom_20_without_strip() {
         assert_eq!(map_bottom(None), 20.0);
@@ -1055,7 +1059,7 @@ mod hud_complete_tests {
         assert_eq!(text(|b| write_mass(b, 0.0, 3)), "");
     }
 
-    // 6.2 and 10.9: damage.
+    // hud-complete.md 6.2, 10: damage.
     #[test]
     fn s10_9_event_old_7_new_12() {
         let mut d = DamageBar::default();
@@ -1153,5 +1157,23 @@ mod hud_complete_tests {
         assert!(auto_prefix(0) && auto_prefix(3) && !auto_prefix(1) && !auto_prefix(2));
         assert_eq!(text(|b| write_gear(b, 1, None, 1, 0, 0, true)), "A1");
         assert_eq!(text(|b| write_gear(b, 0, None, 1, 0, 0, true)), "N");
+    }
+}
+
+/// Tests of rules whose code lives in other files; the cite sits on the test.
+#[cfg(test)]
+mod hud_complete_cross_tests {
+    // hud-complete.md 4.7: the route is drawn in `navigation_current_color`, code default FF0C42DF (ABGR), #DF420C.
+    #[test]
+    fn s4_7_route_colour_is_df420c() {
+        assert_eq!(crate::ui::route::COLOR, [0xDF, 0x42, 0x0C, 255]);
+    }
+
+    // hud-complete.md 4.8: the road width rule on the stock look `us_tmpla33` (4 lanes, median 4.5): 4 x 4.5 + 4.5 = 22.5;
+    // one lane: max(4.5 + s, 9) x 0.75 = 6.75.
+    #[test]
+    fn s4_8_road_width_rule() {
+        assert_eq!(crate::ui::map::road_half_width(4, Some(4.5), None), 22.5);
+        assert_eq!(crate::ui::map::road_half_width(1, Some(0.0), None), 6.75);
     }
 }

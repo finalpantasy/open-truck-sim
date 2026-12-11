@@ -121,7 +121,7 @@ fn merge(lists: &mut [Vec<REdge>], protected: &[bool], v: u32) {
     lists[v as usize] = out;
 }
 
-/// The two-run depth-first reduction of 9.3b on `lists` (in place), from the protected states in order.
+/// The two-run depth-first reduction (gps-complete 9.3) of 9.3b on `lists` (in place), from the protected states in order.
 pub fn reduce(lists: &mut [Vec<REdge>], protected: &[u32]) {
     let mut is_prot = vec![false; lists.len()];
     for &p in protected {
@@ -207,7 +207,7 @@ impl Scratch {
     }
 }
 
-/// km from the summed metres: the integer part of the f32 product (d - ferry) x 0.001, at least 1 (9).
+/// Offer km (gps-complete 9): the integer part of the f32 product (d - ferry) x 0.001, at least 1 (9).
 pub fn km(dist: f32, ferry: f32) -> u32 {
     (((dist - ferry) * 0.001f32).trunc() as u32).max(1)
 }
@@ -471,6 +471,7 @@ mod tests {
         assert_eq!(flood(&fg(l), 0, &[2], &mut sc), vec![Some(5)]);
     }
 
+    // gps-complete 5.
     #[test]
     fn s5_navcache_file_layout() {
         let mut b = b"NAVC".to_vec();
