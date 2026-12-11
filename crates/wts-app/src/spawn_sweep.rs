@@ -102,16 +102,11 @@ pub(super) fn first_hit(b: &Body, bodies: &[Body]) -> Option<usize> {
     bodies.iter().position(|o| swept_meets(b, o))
 }
 
-/// How far from the viewer a parked vehicle's actor exists, ground plane, metres: a hookup is in the active
-/// item list only while the camera is within `1.1 x 10 x b + 0.125` of its bounds (`world-items-complete.md` V2.3,
-/// V2.4: out of range, the hookup's content is removed), and `trailer-parking.md` B2: a parked object whose body
-/// is not made is invisible to the sweep. b is the item default 40 (V2.1); the stored byte of the stock hookups and
-/// the distance at which the body itself is made are open (RUN WI-7, `reader-questions.md` 12-10 take-job).
-pub(super) const PARKED_BODY_RANGE_M: f64 = 1.1 * 10.0 * 40.0 + 0.125;
-
-/// True when a parked vehicle at `p` has its body made for a viewer at `viewer`.
+/// True when a parked vehicle at `p` has its body made for a viewer at `viewer`: the hookup is in the active item list
+/// (`world-items-complete.md` V2.3, V2.4) at the default view byte 40 (V2.1; the stored byte and the body's own
+/// distance are open, RUN WI-7), and `trailer-parking.md` B2: a parked object whose body is not made is invisible to the sweep.
 pub(super) fn parked_body_made(viewer: [f64; 3], p: [f64; 3]) -> bool {
-    (p[0] - viewer[0]).hypot(p[2] - viewer[2]) <= PARKED_BODY_RANGE_M
+    crate::items_hook::in_range(p, p, viewer, crate::items_hook::DEFAULT_VIEW_BYTE)
 }
 
 /// A vehicle's own model (`vehicle/...`), not one of its wheels.
