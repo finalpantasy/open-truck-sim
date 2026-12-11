@@ -154,6 +154,31 @@ pub fn offer_listed(o: &OfferFacts, list_start_minute: u32) -> bool {
         && o.destination_state != Some(2)
 }
 
+/// What the "Feature unlocked" bubble `desktop_tut_job` reads (firstjob-complete.md E R37).
+#[derive(Clone, Copy, Debug)]
+pub struct JobBubbleFacts {
+    pub job_active: bool,
+    /// Truck + bus + car delivery logs.
+    pub deliveries: u32,
+    /// Profile flag bit 24.
+    pub flags: u32,
+    pub quick_jobs_locked: bool,
+    pub quick_jobs_visited: bool,
+    /// The target screen's runtime state check (not read: the caller answers).
+    pub target_state_ok: bool,
+}
+
+/// `player.flags` bit 24: the bubble was shown (R37).
+pub const BUBBLE_JOB_SHOWN: u32 = 1 << 24;
+
+/// R37: show the bubble linking `jobs.quick`. `Some(flags)` is the new flags (bit 24 set) when it shows. Where bit 24 is set
+/// (on show or when Quick Job opens) is not separated in the spec; shown here on show.
+#[allow(dead_code)] // the desktop bubble hook waits on FJ12-2
+pub fn job_bubble(f: &JobBubbleFacts) -> Option<u32> {
+    let show = !f.job_active && f.deliveries == 1 && f.flags & BUBBLE_JOB_SHOWN == 0 && !f.quick_jobs_locked && f.quick_jobs_visited && f.target_state_ok;
+    show.then_some(f.flags | BUBBLE_JOB_SHOWN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +263,19 @@ mod tests {
         // company pick: that company only, any state
         assert!(company_listed(&hidden, MapPick::Company(3), 0));
         assert!(!company_listed(&a, MapPick::Company(3), 0));
+    }
+
+    #[test]
+    fn e_r37_job_bubble() {
+        // firstjob-complete.md E R37: exactly one delivery, no job, bit 24 clear, Quick Jobs unlocked and not yet visited.
+        let ok = JobBubbleFacts { job_active: false, deliveries: 1, flags: 12, quick_jobs_locked: false, quick_jobs_visited: true, target_state_ok: true };
+        assert_eq!(job_bubble(&ok), Some(12 | (1 << 24)));
+        assert_eq!(job_bubble(&JobBubbleFacts { deliveries: 2, ..ok }), None);
+        assert_eq!(job_bubble(&JobBubbleFacts { job_active: true, ..ok }), None);
+        assert_eq!(job_bubble(&JobBubbleFacts { flags: 12 | (1 << 24), ..ok }), None);
+        assert_eq!(job_bubble(&JobBubbleFacts { quick_jobs_locked: true, ..ok }), None);
+        assert_eq!(job_bubble(&JobBubbleFacts { quick_jobs_visited: false, ..ok }), None);
+        assert_eq!(job_bubble(&JobBubbleFacts { target_state_ok: false, ..ok }), None);
     }
 
     #[test]
