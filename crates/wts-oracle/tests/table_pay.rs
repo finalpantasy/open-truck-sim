@@ -1,4 +1,4 @@
-//! Job pay parts against a stored stock table (spec `economy-complete.md` E rule 1): quick jobs at level 0 with
+//! Job pay parts against a stored stock table (spec `desktop-jobs-complete.md` R21 pay value): quick jobs at level 0 with
 //! long-distance and urgent rank 6. Table columns: inputs job_kind, level, units, distance_km,
 //! unit_reward_per_km, urgency, long_distance_rank, urgent_rank; outputs the seven parts and total_usd.
 
@@ -25,8 +25,8 @@ fn pay_parts_match_stored_table() {
         s.revenue = PCT.to_vec();
     }
     wts_oracle::check_table(
-        "economy-complete",
-        "E1",
+        "desktop-jobs-complete",
+        "pay",
         |r| {
             let job = JobInputs {
                 kind: JobKind::Quick,
