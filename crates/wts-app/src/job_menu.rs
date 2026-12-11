@@ -720,7 +720,7 @@ impl Menu {
             if self.career && let Some((fj, _)) = job.save_info().0.stock {
                 // save_quick.rs: the saves hold this take (the market offer is not in the save)
                 let offer = crate::save::stock_take::OfferIn { cargo: format!("cargo.{}", o.cargo), target: format!("{}.{}", l.sites[o.dest].company, l.sites[o.dest].city), units: o.units, km: o.map_km as u32, ferry: o.ferry_time, urgency: o.urgency, variant: String::new(), trailer_definition: l.defs.trailers[o.trailer].name.clone(), company_truck: self.slots.get(n).and_then(|s| s.3.clone()).unwrap_or_default(), expiration: self.slots.get(n).map_or(0, |s| s.2) };
-                let spot = |d: u8| l.sites[o.dest].unload_of(d).next().map(|s| s.position);
+                let spot = |d: u8| l.sites[o.dest].unload_of(d).next().map(|s| (s.position, s.heading));
                 crate::save_quick::record(c.vfs, company, *slot, super::econ_hook::minute(), &fj, offer, o.ferry_price, [spot(1), spot(2), spot(3)]);
             }
         }

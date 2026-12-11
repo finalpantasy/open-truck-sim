@@ -56,6 +56,8 @@ spec states it, stop and send the question to the coordinator.
   10 minutes max, at most four queued per worker, each run answering as much as it can (`--shots`,
   `--thread-report` and the check together). Compile and unit tests first. Never `--exclusive-gpu`:
   timing runs belong to the coordinator; name the two builds and the command in your report.
+- Stills (a truck stand and a camera, no driving): drop a request in `run/shot-requests/` (format: crates/wts-shots)
+  and run `just shots-batch`; one GPU run takes every pending request of a build.
 - Run queue jobs in the foreground (tool timeout 600000 ms) and read the result in the same turn:
   nothing wakes you if you end a turn while one is queued.
 - Real game: only through Roadwright's `rw-runner` (muted, own home under `run/`, never the owner's

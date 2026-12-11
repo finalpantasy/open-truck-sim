@@ -176,6 +176,7 @@ pub enum SleepKey {
 
 /// rules-complete.md FAT-08: the key works with the engine off. `|speed| <= 0.1 m/s` and `Z <= 1380`: single player starts the
 /// cutscene, connected multiplayer opens the fade screen with S minutes. Faster: "stop vehicle". `Z > 1380`: not allowed.
+/// rules-complete.md FAT-23 multiplayer connected test (the multiplayer flag).
 pub fn sleep_key(engine_on: bool, speed_mps: f32, z: u32, multiplayer: bool) -> SleepKey {
     if engine_on {
         SleepKey::NoEngineOff
@@ -406,6 +407,7 @@ mod tests {
 
     #[test]
     fn fat_03_tick() {
+        // rules-complete.md FAT-03 clock tick and replay skip, FAT-22 pausing screen skip, FAT-39 replay time
         assert_eq!(clock_tick(0.0, 1.0, 20.0), (20.0, 0));
         let (acc, m) = clock_tick(50.0, 1.0, 20.0);
         assert_eq!(m, 1);
@@ -416,6 +418,8 @@ mod tests {
 
     #[test]
     fn fat_04_05_06_messages() {
+        // rules-complete.md FAT-04 break message, FAT-05 tired and dozing levels, FAT-06 parking prompt, FAT-28 break message gate
+        // rules-complete.md FAT-42 initial timers, FAT-45 blink effect ids
         assert_eq!(break_message(true, false, 840, 730), Some(false));
         assert_eq!(break_message(true, false, 840, 900), Some(true));
         assert_eq!(break_message(true, false, 840, 100), None);
@@ -435,6 +439,8 @@ mod tests {
 
     #[test]
     fn fat_07_to_16_sleep_flows() {
+        // rules-complete.md FAT-08 sleep key, FAT-12 fade screen pass, FAT-13 kind 6 fade, FAT-14 kind 6 frame
+        // rules-complete.md FAT-15 special rest, FAT-18 oversize start, FAT-19 set time pass, FAT-44 cutscene start, FAT-41 refill cvar
         assert_eq!(sleep_key(true, 0.0, 0, false), SleepKey::NoEngineOff);
         assert_eq!(sleep_key(false, 1.0, 0, false), SleepKey::StopVehicle);
         assert_eq!(sleep_key(false, 0.0, 1381, false), SleepKey::NotAllowed);
@@ -457,6 +463,8 @@ mod tests {
 
     #[test]
     fn fat_19_to_25_scale_and_telemetry() {
+        // rules-complete.md FAT-20 time scale setter, FAT-21 time scale value, FAT-24 hud activate trigger
+        // rules-complete.md FAT-25 adviser readout, FAT-27 rest stop, FAT-28 mandatory break
         assert_eq!(time_scale_setter(true, false, true, 3.0, 20.0), 15.0);
         assert_eq!(time_scale_setter(false, true, true, 7.0, 20.0), 7.0);
         assert_eq!(time_scale_setter(false, false, true, 3.0, 20.0), 20.0);
@@ -475,6 +483,8 @@ mod tests {
 
     #[test]
     fn fat_29_to_34_options_and_defaults() {
+        // rules-complete.md FAT-29 offence counts, FAT-30 fatigue option, FAT-31 break applies, FAT-32 player mode
+        // rules-complete.md FAT-33 job timers default, FAT-34 cheat time, FAT-40 compiled economy defaults, FAT-43 new profile
         assert!(offence_counts(0) && offence_counts(5) && !offence_counts(1));
         assert_eq!(options(1, 1, false, false), (true, true));
         assert_eq!(options(1, 1, true, false), (false, false));
@@ -489,6 +499,8 @@ mod tests {
 
     #[test]
     fn fat_39_to_55_menu_and_prompts() {
+        // rules-complete.md FAT-46 menu maximum and default, FAT-47 FAT-48 step, FAT-49 FAT-50 text, FAT-51 FAT-52 timed pass
+        // rules-complete.md FAT-53 message keys, FAT-54 dozing ui, FAT-55 effects refresh, FAT-17 portal prompt
         assert_eq!(time_skip_maximum(0), 1440);
         assert_eq!(time_skip_maximum(1380), 60);
         assert_eq!(time_skip_maximum(1430), 60, "below 60 uses 60");
