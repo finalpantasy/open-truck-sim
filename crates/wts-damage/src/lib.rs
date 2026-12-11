@@ -267,9 +267,8 @@ pub fn truck_contact_damage(
     )
 }
 
-/// Hit timer at truck spawn: open (RUN DC-7, memwatch the timer after spawn). Stub: the spec only says it must be
-/// below 0 for a first hit to count, so the stub is just below 0 and is not a measured value.
-pub const HIT_TIMER_SPAWN_STUB: f32 = -0.1;
+/// Hit timer when the truck is created (DC-01 edge cases, RUN DC-7 settled [code]): -1.0 s, so the first hit counts.
+pub const HIT_TIMER_SPAWN: f32 = -1.0;
 
 /// DC-01 edge cases: the per-frame update subtracts real `dt` only while the timer is above 0 and never clamps.
 pub fn hit_timer_step(timer: f32, real_dt: f32) -> f32 {
@@ -714,13 +713,14 @@ mod tests {
         assert!(contact_skipped(false, -0.0, [1, 1], false));
         assert!(contact_skipped(false, 0.1, [1, 1], false));
         assert!(contact_skipped(false, 0.4, [1, 1], false));
-        assert!(!contact_skipped(false, HIT_TIMER_SPAWN_STUB, [1, 1], false));
+        assert!(!contact_skipped(false, HIT_TIMER_SPAWN, [1, 1], false));
         // counts down in real seconds only while above 0; never clamped
         near(hit_timer_step(0.4, 0.1), 0.3, 1e-6);
         let after = hit_timer_step(0.05, 0.1);
         near(after, -0.05, 1e-6);
         assert_eq!(hit_timer_step(after, 0.1), after);
         assert_eq!(hit_timer_step(0.0, 0.1), 0.0);
+        assert_eq!(HIT_TIMER_SPAWN, -1.0);
         assert_eq!((TRUCK_HIT_TIMER, TRAILER_HIT_TIMER), (0.4, 0.5));
     }
 
