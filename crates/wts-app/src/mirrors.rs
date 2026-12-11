@@ -205,13 +205,17 @@ pub(super) fn locator_for<T: Copy>(slot: usize, phys_mirrors: bool, screen_switc
 /// Slot 8's fixed turn: -90 degrees about the x axis, w = 0.70710678, x = -0.70710678 (cameras-mirrors-complete R27 step 1 [code]).
 pub(super) const SLOT_8_TURN: Quat = Quat::from_xyzw(-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2);
 
+/// Whether the R26 arc step turns a plain-locator camera. OFF: the live stock read of the stored camera pose (R27c [measured], RUN
+/// CM-1, W900 slots 0 and 2) equals the locator rotation, 20 degrees outward; the arc would give about 20 degrees inward.
+pub(super) const ARC_STEP_APPLIED: bool = false;
+
 /// The slot's pose (cameras-mirrors-complete R27 [code], RUN MR27): position = the locator position; rotation Q0 = the locator
-/// rotation (slot 8: [`SLOT_8_TURN`] instead, assigned), then for a plain `cam_X` locator the R26 arc step A * Q0
+/// rotation (slot 8: [`SLOT_8_TURN`] instead, assigned), then (only when [`ARC_STEP_APPLIED`], off per R27c [measured]) for a plain `cam_X` locator the R26 arc step A * Q0
 /// ([`plain_locator_rotation`], skipped for `cam_m_X`), then times the slot's user rotation on the right (camera * user: the user
 /// rotation acts in the camera's own axes). `eye` is the driver's eye in the chassis frame.
 pub(super) fn slot_pose(slot: usize, (at, rot): (Vec3, Quat), plain: bool, eye: Vec3, user: Quat) -> (Vec3, Quat) {
     let q0 = if slot == 8 { SLOT_8_TURN } else { rot };
-    let q1 = if plain { plain_locator_rotation(at, q0, eye) } else { q0 };
+    let q1 = if plain && ARC_STEP_APPLIED { plain_locator_rotation(at, q0, eye) } else { q0 };
     (at, (q1 * user).normalize())
 }
 
@@ -264,6 +268,7 @@ pub(super) fn search_locator<T: Copy>(slot: usize, phys_mirrors: bool, screen_sw
 /// read; picture check RUN CM-1): with f the locator's forward (0, 0, -1) turned by its rotation and d the unit vector from
 /// the locator to the driver's eye, the camera turns by the shortest arc from f to h = normalize(f + d), so its forward is h.
 /// A `cam_m_X` locator (mode 3) keeps its own rotation.
+#[allow(dead_code)]
 pub(super) fn plain_locator_rotation(at: Vec3, rot: Quat, eye: Vec3) -> Quat {
     let f = rot * -Vec3::Z;
     let Some(d) = (eye - at).try_normalize() else { return rot };
@@ -723,11 +728,12 @@ mod tests {
 
     #[test]
     // cameras-mirrors-complete R27
-    fn pose_is_locator_then_arc_then_user() {
+    fn pose_is_locator_then_user_without_arc() {
         let loc = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
         let eye = Vec3::new(-0.4, 2.0, 1.0);
-        // Identity user rotation: the arc step alone; non-plain: the locator rotation unchanged.
-        assert_eq!(slot_pose(0, loc, true, eye, Quat::IDENTITY), (loc.0, plain_locator_rotation(loc.0, loc.1, eye).normalize()));
+        // Identity user rotation: the locator rotation as stored (R27c [measured]: no arc step in the stock pose).
+        assert!(!ARC_STEP_APPLIED);
+        assert_eq!(slot_pose(0, loc, true, eye, Quat::IDENTITY), (loc.0, loc.1.normalize()));
         assert_eq!(slot_pose(0, loc, false, eye, Quat::IDENTITY), (loc.0, loc.1));
         // The user rotation multiplies on the right: it turns about the camera's own x axis.
         let u = Quat::from_rotation_x(0.3);
