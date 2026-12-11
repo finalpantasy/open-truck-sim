@@ -11,11 +11,6 @@ use std::sync::Mutex;
 use winit::event::{DeviceEvent, ElementState};
 
 
-/// `speed_fov_change_factor` for every truck unit (code default; no truck unit sets it).
-const SPEED_FACTOR: f64 = 1.2;
-/// `zoom_fov_factor` and `zoom_speed` (code defaults).
-const ZOOM_FACTOR: f64 = 0.5;
-const ZOOM_SPEED: f64 = 2.5;
 /// Largest horizontal field of view, degrees.
 const FOV_CAP: f64 = 120.0;
 /// `g_cam_fov_speed` default.
@@ -82,16 +77,7 @@ pub fn device_event(event: &DeviceEvent) {
 
 /// Vertical angle of a 4:3 picture whose horizontal angle is `h`, degrees.
 pub fn vertical(h: f64) -> f64 {
-    2.0 * ((h.to_radians() * 0.5).tan() * 0.75).atan().to_degrees()
-}
-
-/// Target multiplier at `speed` m/s (spec 3): fov = base + (factor - 1) * g * min(kmh / 200, 1) * 60 degrees.
-fn target(base: f64, speed: f64, zoom: bool) -> f64 {
-    if zoom {
-        return ZOOM_FACTOR;
-    }
-    let s = (speed.abs() * 3.6 * 0.005).min(1.0);
-    1.0 + (SPEED_FACTOR - 1.0) * G_FOV_SPEED * s * (60.0 / base)
+    crate::cam_look::vertical_fov(h)
 }
 
 /// One frame: moves the multiplier toward its target (at most `ZOOM_SPEED` a second) and returns the ratio of the
@@ -99,10 +85,9 @@ fn target(base: f64, speed: f64, zoom: bool) -> f64 {
 pub fn step(speed: f64, dt: f64) -> f64 {
     let mut s = state();
     let base = s.unit.fov;
-    let want = target(base, speed, s.zoom);
-    let d = ZOOM_SPEED * dt;
-    s.mult += (want - s.mult).clamp(-d, d);
-    let h = (s.mult * base).min(FOV_CAP);
+    // cameras-mirrors-complete R15 lives in cam_look::interior_fov (multiplier step, target, 120 degree cap).
+    let (mult, h) = crate::cam_look::interior_fov(s.mult, base, speed, G_FOV_SPEED, s.zoom, dt);
+    s.mult = mult;
     vertical(h) / vertical(base)
 }
 
