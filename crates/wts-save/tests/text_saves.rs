@@ -89,6 +89,7 @@ fn game_text_save_reads_prints_and_edits() {
 
 /// save-format-complete.md 6.5: `game.sii` is written first and `info.sii` last, so a slot whose write stops
 /// partway (here the profile refresh fails: profile.sii is gone) has the new game but no `info.sii`.
+// save-format-complete 6, S9, S14: write order, game.sii first and info.sii last.
 #[test]
 fn write_game_puts_game_first_and_info_last() {
     let dir = std::env::temp_dir().join(format!("wts-save-order-{}", std::process::id()));

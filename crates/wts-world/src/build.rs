@@ -640,6 +640,7 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 /// parts shown: every stock template spans exactly that, only `us_2_freeway`'s optional parts stick
 /// out (to 15.27 m). Neighbouring copies then share end vertices, so a decal strip is drawn once at
 /// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
+// roads-complete R3.1: the copy unit is this fixed 15 m times `template_repeat`, not the model box.
 pub(crate) const COPY_LENGTH: f32 = 15.0;
 
 /// Copies on a road piece of `length` metres: `max(1, ceil(length x 1/15 in f32) div repeat)` (spec road-template-joins correction 2026-12-10; `unit` = 15 m x `template_repeat`).
@@ -695,6 +696,7 @@ pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
+// roads-complete R3.4: the bending is done once on the CPU when the item builds.
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
     bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
 }
@@ -1232,10 +1234,9 @@ pub(crate) fn terrain_mat_tinted(defs: &WorldDefs, token: &str) -> String {
     terrain::tint_key(&terrain_mat(defs, token), [c[0], c[1], c[2]])
 }
 
-/// Keys of an item's materials: the first material's def colour applies to the whole item (6.3a).
+/// Keys of an item's materials, each with its own def colour (terrain-complete.md 6.3d TC-R3d.1: slot tint A / B).
 pub(crate) fn terrain_mats(defs: &WorldDefs, materials: &[wts_formats::map::common::QuadMaterial]) -> Vec<String> {
-    let c = materials.first().map_or([1.0, 1.0, 1.0, 0.0], |m| terrain::def_color_linear(defs.terrain_materials.get(&m.material.to_string()).and_then(|u| u.get("color"))));
-    materials.iter().map(|m| terrain::tint_key(&terrain_mat(defs, &m.material.to_string()), [c[0], c[1], c[2]])).collect()
+    materials.iter().map(|m| terrain_mat_tinted(defs, &m.material.to_string())).collect()
 }
 
 /// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn

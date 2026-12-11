@@ -42,6 +42,14 @@ mkdir "$T/s1.lock" "$T/s2.lock"; echo "$$ $(date +%s) $boot live" > "$T/s1.lock/
 got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/s' 2 tester" 2>/dev/null)
 check "slots: the stale slot 2 is taken" '[ "$got" = 2 ] && grep -q live "$T/s1.lock/owner"'
 
+# 6b. slots are served in arrival order: an older live waiter's ticket blocks a free slot; a dead waiter's does not
+rm -rf "$T"/q*; mkdir -p "$T/q.queue/0000000000000000001-1"; echo "$$ $(date +%s) $boot older" > "$T/q.queue/0000000000000000001-1/owner"
+timeout 5 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/q' 1 tester" >/dev/null 2>&1; rc=$?
+check "slot queue: an older live waiter goes first" '[ $rc -eq 124 ] && [ ! -d "$T/q1.lock" ]'
+echo "$dead $(date +%s) $boot older" > "$T/q.queue/0000000000000000001-1/owner"
+got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/q' 1 tester" 2>/dev/null)
+check "slot queue: a dead waiter's ticket is dropped, the slot taken" '[ "$got" = 1 ] && [ -z "$(ls "$T/q.queue")" ]'
+
 # 7. verdict: a run that "succeeded" but left the tip off main must fail (the GPS lane's silent exit 0)
 R="$T/repo"; git init -q -b main "$R"; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
 git -C "$R" checkout -q -b lane; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; tip=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q main

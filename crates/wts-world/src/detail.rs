@@ -25,7 +25,7 @@
 //!   centre (a still's camera);
 //! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
 //!   app draws the ones near the camera as one mesh that follows it ([`ring`]),
-//!   rebuilt as the camera moves so the sprites keep facing it;
+//!   rebuilt as the camera moves; each tuft keeps its own yaw (R54), it does not face the camera;
 //! - a Road or Terrain item lets plants grow only between its per-side start
 //!   and end distance ([`Strip`]), and so does the ground of a prefab node
 //!   ([`Strip::along`]). A road's distances count from the edge of its
@@ -102,7 +102,8 @@ impl DetailDefs {
             }
             if total > 0.0 {
                 by_name.insert(u.short_name().to_ascii_lowercase(), Def { models: models.clone(), map: map.clone(), total, density });
-                by_texture.insert(texture.to_ascii_lowercase(), Def { models, map, total, density });
+                // vegetation-complete R50 (VEG-L1): the first def with a texture wins (BTreeMap unit-name order stands in for load order).
+                by_texture.entry(texture.to_ascii_lowercase()).or_insert(Def { models, map, total, density });
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
@@ -606,7 +607,8 @@ fn place<'a>(
         let k = k.strip_prefix("share_").map_or_else(|| k.clone(), |r| format!("shr_{r}"));
         defs.by_name.get(&k)
     };
-    let texture_lookup = std::env::var("WTS_DETAIL_LOOKUP").is_ok_and(|v| v == "texture");
+    // Spec vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1, data): the def is found by TEXTURE match; `WTS_DETAIL_LOOKUP=token` keeps the old name rule to measure.
+    let texture_lookup = texture_rule(std::env::var("WTS_DETAIL_LOOKUP").ok().as_deref());
     let lookup_probe = std::env::var_os("WTS_PROBE_LOOKUP").is_some();
     'all: for (mesh, strip) in meshes {
         // The definitions of the materials each side of the strip mixes: by terrain material token (spec 10.2),
@@ -780,23 +782,38 @@ fn batch_key(material: &str) -> String {
     if tint_on() { format!("{material}{DETAIL_SUFFIX}") } else { material.to_string() }
 }
 
-/// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
-/// (level, square to the line from the viewer to the plant). Positions are
-/// stored from `anchor`.
-fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, color: [u8; 3], viewer: DVec3, anchor: DVec3) {
-    let away = DVec3::new(w.x - viewer.x, 0.0, w.z - viewer.z).normalize_or(DVec3::X);
-    let across = DVec3::new(-away.z, 0.0, away.x);
+/// The model axes of a tuft turned by `yaw` (radians) about `up`: model +x and model +z in the world
+/// (vegetation-complete R54: the model's up axis stays on `up`, which is vertical, or the surface normal
+/// when the model string carries the `true` flag, and only a yaw is applied; no camera facing).
+/// With `up` = +Y, +x maps to (cos, 0, -sin).
+fn tuft_axes(yaw: f64, up: DVec3) -> (DVec3, DVec3) {
+    let x0 = (DVec3::X - up * up.dot(DVec3::X)).normalize_or(DVec3::Z);
     let (sin, cos) = yaw.sin_cos();
-    // Half up, half toward the viewer: the renderer lights the side of a
-    // face that looks at the camera, and a plain up normal on a slope above
-    // the camera would be turned to face down and go dark.
-    let nrm = (DVec3::Y - away).normalize().as_vec3().to_array();
+    let ax = x0 * cos + up.cross(x0) * sin;
+    (ax, ax.cross(up))
+}
+
+/// One model point of a tuft at foot `w`: `across` metres along model x, `rise` along `up`, `depth` along model z,
+/// all times the one uniform scale `scale` (R54: no per-axis stretch).
+fn tuft_point(w: DVec3, axes: (DVec3, DVec3), up: DVec3, scale: f64, across: f64, rise: f64, depth: f64) -> DVec3 {
+    w + (axes.0 * across + up * rise + axes.1 * depth) * scale
+}
+
+/// Adds the sprites of one plant at `w` to `batch` as authored: the model quad's corners move by their
+/// second-UV-set offset along the plant's own model x axis (turned by `yaw` about the vertical), not toward
+/// `viewer`. Positions are stored from `anchor`. `viewer` only picks the lit side of the card.
+/// vegetation-complete R54 (tuft transform). The `true` flag (turn about the surface normal) is not wired:
+/// plants carry no ground normal yet, so up stays vertical.
+fn face(batch: &mut Batch, sprites: &[Sprite], w: DVec3, yaw: f64, scale: f64, color: [u8; 3], viewer: DVec3, anchor: DVec3) {
+    let up = DVec3::Y;
+    let axes = tuft_axes(yaw, up);
+    let toward = if axes.1.dot(viewer - w) >= 0.0 { 1.0 } else { -1.0 };
+    let nrm = (up + axes.1 * toward).normalize().as_vec3().to_array();
     for s in sprites {
-        let c = DVec3::new(f64::from(s.centre[0]), f64::from(s.centre[1]), f64::from(s.centre[2])) * scale;
-        let c = w + DVec3::new(c.x * cos + c.z * sin, c.y, c.z * cos - c.x * sin);
+        let (cx, cz) = (f64::from(s.centre[0]), f64::from(s.centre[2]));
         let base = batch.pos.len() as u32;
         for (n, k) in s.corners.into_iter().enumerate() {
-            let p = c + across * (f64::from(k[0]) * scale) + DVec3::Y * (f64::from(k[1]) * scale) - anchor;
+            let p = tuft_point(w, axes, up, scale, cx + f64::from(k[0]), f64::from(k[1]) + f64::from(s.centre[1]), cz) - anchor;
             batch.pos.push([p.x as f32, p.y as f32, p.z as f32]);
             batch.nrm.push(nrm);
             batch.uv.push([k[2], k[3]]);
@@ -980,5 +997,58 @@ mod tests {
         assert!(holds(99.0, 33.0));
         assert!(!holds(101.0, 20.0));
         assert!(!holds(-6.0, 20.0));
+    }
+}
+
+/// vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1): ground materials find their detail def by texture; only `token` selects the old name rule.
+fn texture_rule(env: Option<&str>) -> bool {
+    env != Some("token")
+}
+
+#[cfg(test)]
+mod lookup_rule_tests {
+    use super::texture_rule;
+
+    #[test]
+    fn detail_def_is_found_by_texture_by_default() {
+        // vegetation-complete R50: texture match, so share_37/share_40 gravel with no def grows nothing.
+        assert!(texture_rule(None));
+        assert!(!texture_rule(Some("token")));
+    }
+}
+
+#[cfg(test)]
+mod tuft_transform {
+    use super::*;
+
+    #[test]
+    // vegetation-complete R54 (tuft transform): yaw only about the vertical, one uniform scale, no camera facing.
+    fn a_tuft_is_yawed_and_uniformly_scaled() {
+        let up = DVec3::Y;
+        let near = |a: DVec3, b: DVec3| (a - b).length() < 1e-12;
+        // No yaw: model x stays world x, model z stays world z.
+        let a0 = tuft_axes(0.0, up);
+        assert!(near(a0.0, DVec3::X) && near(a0.1, DVec3::Z));
+        // A quarter turn: +x goes to -z, and the vertical stays vertical.
+        let a1 = tuft_axes(std::f64::consts::FRAC_PI_2, up);
+        assert!(near(a1.0, -DVec3::Z) && near(a1.1, DVec3::X));
+        // One factor on all three axes about the foot.
+        let w = DVec3::new(10.0, 2.0, -5.0);
+        let p = tuft_point(w, a0, up, 1.5, 0.2, 0.4, 0.1);
+        assert!(near(p, w + DVec3::new(0.3, 0.6, 0.15)));
+        // The footprint is independent of the viewer: two corners 0.64 m apart across stay 0.64 m * scale apart.
+        let (l, r) = (tuft_point(w, a1, up, 2.0, -0.32, 0.0, 0.0), tuft_point(w, a1, up, 2.0, 0.32, 0.0, 0.0));
+        assert!(((l - r).length() - 1.28).abs() < 1e-12 && (l - r).y.abs() < 1e-12);
+    }
+
+    #[test]
+    // vegetation-complete R54: with the `true` flag the model's up axis is the surface normal and the yaw turns about it.
+    fn the_true_flag_turns_about_the_surface_normal() {
+        let n = DVec3::new(0.3, 0.9, 0.1).normalize();
+        for yaw in [0.0, 0.7, 2.5] {
+            let (ax, az) = tuft_axes(yaw, n);
+            assert!(ax.dot(n).abs() < 1e-12 && az.dot(n).abs() < 1e-12 && ax.dot(az).abs() < 1e-12);
+            assert!((ax.length() - 1.0).abs() < 1e-12 && (az.length() - 1.0).abs() < 1e-12);
+        }
     }
 }
