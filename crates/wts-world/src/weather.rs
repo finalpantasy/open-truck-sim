@@ -138,12 +138,12 @@ impl WeatherTimer {
     }
 }
 
-/// S2: integer weight = trunc(keyframe weight x climate weight).
+/// sky-weather-complete S2: integer weight = trunc(keyframe weight x climate weight).
 pub fn sky_weight(keyframe_weight: f32, climate_weight: f32) -> u32 {
     (keyframe_weight * climate_weight).trunc().max(0.0) as u32
 }
 
-/// S3: draw a sky entry. `weights` are the S2 integers of all entries; `count` limits the sum
+/// sky-weather-complete S3: draw a sky entry. `weights` are the S2 integers of all entries; `count` limits the sum
 /// (all, or `clear_skyboxes_count` when clear-only and count > 0). `None` means keep the old
 /// entry (sum 0). The walk covers all entries, not only the first `count`.
 pub fn pick_sky_entry(weights: &[u32], count: usize, raw: u32) -> Option<usize> {
@@ -164,6 +164,29 @@ pub fn pick_sky_entry(weights: &[u32], count: usize, raw: u32) -> Option<usize> 
         }
     }
     Some(weights.len() - 1)
+}
+
+/// sky-weather-complete S1 [data]: keyframe elevations in degrees in stock weather files. The first and the
+/// last carry direction 0 (one keyframe each); every other elevation has a rising and a setting keyframe.
+pub const SKY_KEYFRAME_ELEVATIONS_DEG: [i16; 18] =
+    [-40, -30, -25, -20, -15, -10, -7, -4, 0, 6, 10, 20, 25, 40, 50, 65, 75, 89];
+/// sky-weather-complete S1 [data]: keyframes per weather file.
+pub const SKY_KEYFRAMES_PER_FILE: usize = 34;
+
+/// sky-weather-complete S4 [code]: the sky entry is redrawn at a climate change, and when a transition
+/// starts with the target index cleared. Whether the noon/midnight flip also redraws is open (RUN SW-4):
+/// the caller passes `target_cleared` as it stands, nothing here decides it.
+pub fn sky_redraw_needed(climate_changed: bool, transition_starts: bool, target_cleared: bool) -> bool {
+    climate_changed || (transition_starts && target_cleared)
+}
+
+/// sky-weather-complete C3 [code]: weather file of a climate, `/def/climate/<name>/nice.sii` or `bad.sii`.
+pub fn weather_file_path(climate: &str, state: Weather) -> String {
+    let leaf = match state {
+        Weather::Nice => "nice",
+        Weather::Bad => "bad",
+    };
+    format!("/def/climate/{climate}/{leaf}.sii")
 }
 
 /// C1 (sky-weather-complete 2): the climate timer re-arms at 60 s, same clock as W2.
@@ -222,7 +245,7 @@ pub fn initial_wetness(state: Weather) -> f32 {
     }
 }
 
-/// R2 (sky-weather-complete 5): one frame of wetness. `rain` and `max_wet` are the mixed keyframe
+/// sky-weather-complete R2, R3: one frame of wetness (R3 worked example in the tests). `rain` and `max_wet` are the mixed keyframe
 /// values; their field binding is sky-weather-complete SW-9 (open).
 pub fn step_wetness(wet: f32, wetting: f32, drying: f32, rain: f32, max_wet: f32, dt: f32) -> f32 {
     (wet + (wetting * rain - drying) * dt).clamp(0.0, max_wet.max(0.0))
@@ -384,7 +407,7 @@ mod tests {
         assert_eq!(climate_bad_weather_factor("black"), 0.0);
     }
 
-    // sky-weather-complete 5: R1, R2 and the R3 worked example (bad entry 2: rain 0.314, max 0.398).
+    // sky-weather-complete R1, R2, R3: the R3 worked example (bad entry 2: rain 0.314, max 0.398).
     #[test]
     fn r1_r2_r3_wetness() {
         assert_eq!(initial_wetness(Weather::Bad), 1.0);
@@ -423,7 +446,7 @@ mod tests {
         assert!((t.remaining - 168.0).abs() < 0.1);
     }
 
-    // sky-weather-complete 4: W7 wind. Draws of 16383 are about 0.5 (zero offset); applied angle
+    // sky-weather-complete W7 wind. Draws of 16383 are about 0.5 (zero offset); applied angle
     // moves at most 0.05 rad/s.
     #[test]
     fn w7_wind_rate_limit() {
@@ -439,6 +462,18 @@ mod tests {
             prev = w.angle;
         }
         assert!(w.base != 0.0 && w.angle != 0.0);
+    }
+
+    // sky-weather-complete S1, S4, C3: stock keyframe layout, redraw points, weather file names.
+    #[test]
+    fn s1_s4_c3_layout_redraw_files() {
+        assert_eq!((SKY_KEYFRAME_ELEVATIONS_DEG.len() - 2) * 2 + 2, SKY_KEYFRAMES_PER_FILE);
+        assert!(sky_redraw_needed(true, false, false));
+        assert!(sky_redraw_needed(false, true, true));
+        assert!(!sky_redraw_needed(false, true, false));
+        assert!(!sky_redraw_needed(false, false, true));
+        assert_eq!(weather_file_path("default", Weather::Nice), "/def/climate/default/nice.sii");
+        assert_eq!(weather_file_path("desert", Weather::Bad), "/def/climate/desert/bad.sii");
     }
 
     // sky-weather-complete SW-1, SW-3, SW-4, SW-9: open rules stay stubs; pin the stub inputs.
