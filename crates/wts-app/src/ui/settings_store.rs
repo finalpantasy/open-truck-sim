@@ -2,8 +2,9 @@
 //! `ots play` flags. The graphics, audio and unit values are saved under their cvar names (`r_aa`, `r_vsync`,
 //! `r_mode_width`, `s_master_volume`, `g_mph`, ...) as the apply and confirm steps of options-complete 2.1 write them
 //! (`options_gfx`, `options_values`); the older keys (`vsync`, `size`, `volume`, `metric`) still load. Applied to
-//! `ots play`: view distance (`--view`), vsync (`--vsync`), window size (`--size`), mute (`--mute`). Stored, not applied
-//! yet: master volume, units and the rest of the graphics rows (`play` has no flag for them).
+//! `ots play`: view distance (`--view`), vsync (`--vsync`), window size (`--size`), mute (`--mute`). The Units row also
+//! writes `g_mph` to the selected profile's `config.cfg` on Apply, where the HUD reads it. Master volume and the remaining
+//! graphics rows are stored but have no live consumer yet.
 
 use std::path::Path;
 
@@ -22,7 +23,7 @@ pub struct Settings {
     pub mute: bool,
     /// 0..100 percent (`s_master_volume` x 100). Not applied yet.
     pub volume: u32,
-    /// Metric units for speed and distance (`g_mph` 0). Not applied yet.
+    /// Metric units for speed and distance (`g_mph` 0).
     pub metric: bool,
     /// The Input Wizard choice (1 keyboard, 2 mouse, 3 controller); 0 until it has run.
     pub input_mode: u32,
@@ -33,7 +34,8 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    /// Code defaults of the cvar table: `r_vsync` 1, `s_master_volume` 0.75 (new-game-options-complete 4.1).
+    /// Code defaults of the cvar table: `r_vsync` 1, `s_master_volume` 0.75. New USA profiles default to miles
+    /// (`g_mph` 1, new-game-options-complete NGO-F1).
     fn default() -> Self {
         let mut gfx = Staged::from_cvars(&Cvars::default());
         (gfx.display.width, gfx.display.height, gfx.display.vsync) = (1920, 1080, Some(1));
@@ -48,6 +50,17 @@ const EXTRA: [&str; 5] = ["g_gfx_quality", "g_rain_reflect_cache", "g_rain_refle
 pub const SIZES: [(u32, u32); 5] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 
 impl Settings {
+    /// The profile's length-unit cvar, falling back to the code default (options-complete 5).
+    pub fn metric_from_g_mph(value: Option<&str>) -> bool {
+        let default = nopt::find("g_mph").map_or("0", |c| c.2);
+        value.unwrap_or(default) == "0"
+    }
+
+    /// Use the selected profile's units when the Options screen opens.
+    pub fn load_profile_units(&mut self, value: Option<&str>) {
+        self.metric = Self::metric_from_g_mph(value);
+    }
+
     /// The cvars these settings write: Apply step, confirm step, then audio volume and the length unit
     /// (options-complete 2.1, 3, 5). The window size and vsync rows override the staged display.
     pub fn to_cvars(&self) -> Cvars {
@@ -104,7 +117,7 @@ impl Settings {
             s.volume = (volume_load(v).clamp(0, 100)) as u32;
         }
         if let Some(v) = cv.get("g_mph") {
-            s.metric = v == "0";
+            s.load_profile_units(Some(v));
         }
         s
     }
@@ -196,7 +209,10 @@ mod tests {
     #[test]
     fn defaults_are_the_code_defaults_and_old_keys_load() {
         let d = Settings::default();
-        assert_eq!((d.vsync, d.volume, d.gfx.looks.aa, d.gfx.looks.ssao), (1, 75, 6, 2));
+        assert_eq!((d.vsync, d.volume, d.metric, d.gfx.looks.aa, d.gfx.looks.ssao), (1, 75, false, 6, 2));
+        assert!(Settings::metric_from_g_mph(None));
+        assert!(Settings::metric_from_g_mph(Some("0")));
+        assert!(!Settings::metric_from_g_mph(Some("1")));
         let p = std::env::temp_dir().join("ots_settings_old_test.txt");
         std::fs::write(&p, "view=1\nvsync=1\nsize=1280x720\nvolume=40\nmetric=1\nr_aa=99\n").unwrap();
         let s = Settings::load(&p);

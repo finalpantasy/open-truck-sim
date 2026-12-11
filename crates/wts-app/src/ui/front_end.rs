@@ -49,6 +49,12 @@ const NOTICE_PITCH: f32 = 17.753;
 /// A 2.4: the wrap width of the fit-to-text rule.
 const NOTICE_WRAP: f32 = 250.0;
 
+/// The USA profile default is miles (g_mph 1), even though the generic cvar default is 0.
+/// options-complete 5 and new-game-options-complete NGO-F1.
+fn profile_g_mph(profile: &Profile) -> Option<String> {
+    profile.cvar("g_mph").or_else(|| (profile.map == "usa").then(|| "1".to_string()))
+}
+
 /// Lines of `text` word-wrapped at `room` units (`width` measures a string); an empty text has none.
 fn wrap_lines(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -93,6 +99,19 @@ mod notice_tests {
         assert_eq!(notice_height(20.0, None), 34.0);
         assert_eq!(wrap_count("aa bb cc dd", 5.0, |s| s.len() as f32), 2);
         assert_eq!(wrap_count("", 5.0, |s| s.len() as f32), 0);
+    }
+
+    #[test]
+    fn fresh_usa_profile_keeps_the_stock_miles_default() {
+        let root = std::env::temp_dir().join(format!("ots-units-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = Profile::create(
+            &root,
+            &wts_save::profile::NewProfile { name: "USA Units".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() },
+            1_700_000_000,
+        ).unwrap();
+        assert_eq!(profile_g_mph(&p).as_deref(), Some("1"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -214,7 +233,11 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, tip: Vec::new(), open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut settings = Settings::load(&settings_path);
+        if let Some(profile) = &current {
+            settings.load_profile_units(profile_g_mph(profile).as_deref());
+        }
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, tip: Vec::new(), open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings, settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.backup();
         if let Some(p) = &fe.current { fe.log.push(format!("New profile selected: '{}'", p.name)); }
         fe.mods_label();
@@ -522,12 +545,30 @@ impl FrontEnd {
     }
 
     fn open_options(&mut self, o: &mut Overlay, r: &mut Renderer) {
-        match OptionsPage::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, self.settings.clone()) {
+        let mut settings = self.settings.clone();
+        let profile_units = self.current.as_ref().and_then(profile_g_mph);
+        if self.current.is_some() {
+            settings.load_profile_units(profile_units.as_deref());
+        }
+        match OptionsPage::new(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, settings) {
             Ok(op) => {
                 self.options = Some(op);
                 self.go(Page::Options);
             }
             Err(e) => self.log.push(format!("options: {e:#}")),
+        }
+    }
+
+    /// Profile units are stored in that profile's `config.cfg` and read before the HUD starts (options-complete 5).
+    fn save_profile_units(&mut self, profile: Option<&Profile>) {
+        let cvars = self.settings.to_cvars();
+        let value = cvars.get("g_mph").unwrap_or("0").to_owned();
+        let result = profile.and_then(|p| {
+            let default = wts_save::options::find("g_mph").map_or("0", |c| c.2);
+            (p.cvar("g_mph").as_deref().unwrap_or(default) != value).then(|| p.set_cvar("g_mph", &value))
+        });
+        if let Some(Err(e)) = result {
+            self.log.push(format!("profile units not saved: {e}"));
         }
     }
 
@@ -589,14 +630,19 @@ impl FrontEnd {
             }
             Page::Options => {
                 let ev = self.options.as_mut().map(|op| op.act(id, &self.locale)).unwrap_or(menu_options::Event::None);
-                if let menu_options::Event::Close(apply) = ev {
-                    if apply && let Some(op) = &self.options {
-                        self.settings = op.settings.clone();
-                        if let Err(e) = self.settings.save(&self.settings_path) {
-                            self.log.push(format!("settings not saved: {e}"));
+                match ev {
+                    menu_options::Event::Close(apply) => {
+                        if apply && let Some(op) = &self.options {
+                            self.settings = op.settings.clone();
+                            if let Err(e) = self.settings.save(&self.settings_path) {
+                                self.log.push(format!("settings not saved: {e}"));
+                            }
+                            let current = self.current.clone();
+                            self.save_profile_units(current.as_ref());
                         }
+                        self.go(Page::Main);
                     }
-                    self.go(Page::Main);
+                    menu_options::Event::None => {}
                 }
             }
             Page::Mods => {
@@ -637,6 +683,9 @@ impl FrontEnd {
             }
             menu_career::Event::Select(i) => {
                 self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
+                if let Some(profile) = &self.current {
+                    self.settings.load_profile_units(profile_g_mph(profile).as_deref());
+                }
                 self.remembered = None;
                 self.continue_label();
                 self.card_dirty = true;
@@ -667,6 +716,9 @@ impl FrontEnd {
             let mut l = Profile::list(&root);
             super::profile_rules::list_order(&mut l);
             self.current = super::profile_rules::startup_pick(&l, None).map(|k| l.swap_remove(k));
+            if let Some(profile) = &self.current {
+                self.settings.load_profile_units(profile_g_mph(profile).as_deref());
+            }
             self.continue_label();
             self.card_dirty = true;
         }
@@ -701,6 +753,9 @@ impl FrontEnd {
             menu_profile::Event::Created => {
                 if let Some(p) = self.wizard.created.clone() {
                     self.current = Some(p);
+                    if let Some(profile) = &self.current {
+                        self.settings.load_profile_units(profile_g_mph(profile).as_deref());
+                    }
                     self.continue_label();
                     self.card_dirty = true;
                     self.mods_label();
