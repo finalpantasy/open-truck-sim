@@ -12,6 +12,12 @@ use wts_freight::market::{self, CargoIn, CompanyIn};
 use wts_freight::{market_input, market_km, offers, sites};
 use wts_jobs::Jobs;
 
+/// Map account ranks to market ranks. Ladder ranks stop at six (skills.md section 2, [data]).
+pub(super) fn market_skills(skills: wts_economy::Skills) -> market::Skills {
+    let rank = |value: u32| value.min(6) as u8;
+    market::Skills { long_distance: rank(skills.long_distance), valuable: rank(skills.valuable), fragile: rank(skills.fragile), urgent: rank(skills.urgent), adr: skills.adr as u8 }
+}
+
 /// The picker takes its list from [`stock_offers`] (`OTS_STOCK_OFFERS=1`) instead of `offers::offers`.
 pub(super) fn stock_wanted() -> bool {
     std::env::var_os("OTS_STOCK_OFFERS").is_some_and(|v| v != "0")
@@ -45,6 +51,7 @@ pub(super) struct StockMarket<'d> {
     units: market_input::DefsUnits<'d>,
     fdefs: &'d Defs,
     econ: wts_economy::EconomyDefs,
+    skills: market::Skills,
 }
 
 impl<'d> StockMarket<'d> {
@@ -53,6 +60,12 @@ impl<'d> StockMarket<'d> {
     /// (job-offers.md 1.3). Destination km is the yard km table (`market_km`, the GPS offer flood).
     #[allow(clippy::too_many_arguments)]
     pub fn new_career(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &'d Defs, fsites: &[sites::Site], nav_path: &Path, seed: u64) -> anyhow::Result<Self> {
+        Self::new_career_with_skills(vfs, jobs, graph, fdefs, fsites, nav_path, seed, market::Skills::default())
+    }
+
+    /// Build the offer market with the player's applied skill ranks from the active save.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_career_with_skills(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &'d Defs, fsites: &[sites::Site], nav_path: &Path, seed: u64, skills: market::Skills) -> anyhow::Result<Self> {
         // gps-complete 12 item 17: km from the stock GPS item graph; the lane-graph table only when that graph fails.
         let table = match wts_freight::route::gps_graph(vfs, jobs) {
             Some(gps) => market_km::load_or_build_gps(&gps, fsites, jobs, &nav_path.with_extension("yardkmg"))?,
@@ -73,11 +86,11 @@ impl<'d> StockMarket<'d> {
             c.country = country.get(&c.city).cloned().unwrap_or_default();
         }
         let (trucks, units) = (market_input::trucks(vfs), market_input::DefsUnits::new(fdefs));
-        let world = market::World { companies: &companies, cargoes: &cargoes, trucks: trucks.clone(), units: &units, rules: market::Rules::default(), skills: market::Skills::default() };
+        let world = market::World { companies: &companies, cargoes: &cargoes, trucks: trucks.clone(), units: &units, rules: market::Rules::default(), skills };
         let mut m = market::Market::new(&world, seed as u32, 600);
         m.visited_cities = 1;
         m.start(&world);
-        Ok(StockMarket { companies, cargoes, market: m, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs) })
+        Ok(StockMarket { companies, cargoes, market: m, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs), skills })
     }
 
     /// A career under way: the slots taken so far (company id, slot, minute of the take), the number
@@ -95,12 +108,12 @@ impl<'d> StockMarket<'d> {
 
     /// The generator's view of the inputs.
     pub fn world(&self) -> market::World<'_> {
-        market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: market::Skills::default() }
+        market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: self.skills }
     }
 
     /// Run the economy to game minute `minute`: slot refills and road-works flips due by then.
     pub fn advance(&mut self, minute: u32) {
-        let world = market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: market::Skills::default() };
+        let world = market::World { companies: &self.companies, cargoes: &self.cargoes, trucks: self.trucks.clone(), units: &self.units, rules: market::Rules::default(), skills: self.skills };
         self.market.advance(&world, minute);
     }
 
@@ -175,4 +188,22 @@ impl<'d> StockMarket<'d> {
 pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &Defs, fsites: &[sites::Site], nav_path: &Path, city: &str, seed: u64) -> anyhow::Result<Vec<(offers::Offer, String, bool)>> {
     let s = StockMarket::new_career(vfs, jobs, graph, fdefs, fsites, nav_path, seed)?;
     Ok(s.quick_jobs(graph, fsites, &[city.to_string()]).into_iter().map(|r| (r.row, r.line, r.first_job)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_skill_ranks_and_adr_bits_reach_the_market() {
+        let saved = wts_economy::Skills { long_distance: 5, valuable: 1, fragile: 2, urgent: 3, adr: 0b10_0101 };
+        let market = market_skills(saved);
+        assert_eq!(market.long_distance, 5);
+        assert_eq!(market.valuable, 1);
+        assert_eq!(market.fragile, 2);
+        assert_eq!(market.urgent, 3);
+        assert_eq!(market.adr, 0b10_0101);
+        let excessive = market_skills(wts_economy::Skills { long_distance: 7, valuable: 7, fragile: 7, urgent: 7, adr: 0 });
+        assert_eq!((excessive.long_distance, excessive.valuable, excessive.fragile, excessive.urgent), (6, 6, 6, 6));
+    }
 }

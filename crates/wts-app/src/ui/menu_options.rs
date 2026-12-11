@@ -85,7 +85,7 @@ impl Options {
                 ("Shadows".into(), SHADOWS[s.gfx.looks.shadow.min(5)].0.to_string()),
             ],
             1 => vec![(locale.get("master_volume").unwrap_or("Master volume").to_string(), format!("{}% (not applied yet)", s.volume)), (locale.get("mute_player").unwrap_or("Mute").to_string(), on(s.mute))],
-            2 => vec![("Units".into(), if s.metric { "Metric (not applied yet)" } else { "Imperial" }.to_string())],
+            2 => vec![("Units".into(), if s.metric { "Metric" } else { "Imperial" }.to_string())],
             _ => self.bindings.iter().take(6).cloned().collect(),
         }
     }
@@ -146,7 +146,7 @@ fn step_settings(s: &mut Settings, tab: usize, k: usize) {
         }
         (1, 0) => s.volume = if s.volume >= 100 { 0 } else { (s.volume / 10 * 10 + 10).min(100) },
         (1, 1) => s.mute = !s.mute,
-        (2, 0) => s.metric = !s.metric,
+        (2, 0) => s.metric = !s.metric, // options-complete 5, 0.1: write the selected profile's g_mph on Apply
         _ => {}
     }
 }

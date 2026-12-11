@@ -115,6 +115,11 @@ pub fn minute() -> u32 {
     account().as_ref().map_or(wts_economy::newgame::START_MINUTE, |a| a.now.max(wts_economy::newgame::START_MINUTE))
 }
 
+/// Applied skill ranks used to generate the live Quick Jobs list.
+pub fn offer_skills() -> wts_freight::market::Skills {
+    account().as_ref().map_or_else(Default::default, |a| super::stock_jobs::market_skills(a.money.skills))
+}
+
 /// The driver level and the top bar's XP bar fill in px (menus-and-autosave.md 5 item 20): `192 x (XP - XP of the earlier levels) / level_xp[min(N, 29)]`.
 pub fn level_bar() -> Option<(u32, f32)> {
     account().as_ref().map(|a| crate::ui::desktop_topbar::level_bar(&a.defs.level_xp, a.money.xp))

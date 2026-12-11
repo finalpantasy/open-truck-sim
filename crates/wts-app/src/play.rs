@@ -573,7 +573,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
     if flag(&mut args, "--cab-sounds") { crate::sound_extra::windows::enable(); } // cab sound hook (sound_extra.rs): window motor keys
-    let cam_rules = flag(&mut args, "--cam-rules"); if cam_rules { crate::cam_hook::enable(); } // cam hook (cam_hook.rs): horizon lock of the cab view
+    if flag(&mut args, "--cam-rules") { crate::cam_hook::enable(); } // scripted presets
     if flag(&mut args, "--cam-physics") { crate::cam_look_hook::enable(); } // cam look hook (cam_look_hook.rs): driver-body head movement
     let mut toll_gates = crate::toll_hook::from_args(&mut args); // toll hook (toll_hook.rs): --toll-gate test gates
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
@@ -1565,21 +1565,18 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             trailer_view += (if near { f64::from(tr.reach) } else { 0.0 } - trailer_view) * (1.0 - (-2.0 * dt).exp());
         }
         // ---- the camera
-        let fwd = rot * Vec3::NEG_Z;
-        let truck_yaw = f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees();
         let cam_look = crate::cam_hook::look(view_mode == View::Interior, crate::controls::look(), interior_cam::limits(), crate::controls::look_stick() != (0.0, 0.0), (cur.gear as i32) < 0, f64::from(cur.speed), f64::from(dt)); // cam hook (cam_hook.rs): look presets, auto-center
         let cam = match view_mode {
             View::Chase => {
                 let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
-            View::Interior => { let fwd = if cam_rules { crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK) * Vec3::NEG_Z } else { fwd }; let truck_yaw = if cam_rules { f64::from(fwd.x).atan2(f64::from(-fwd.z)).to_degrees() } else { truck_yaw }; // cam hook (cam_hook.rs): horizon lock
+            View::Interior => { let (truck_yaw, down, roll) = crate::cam_hook::cab_angles(rot);
             let head = crate::cam_look_hook::frame(true, cur.tick, cur.position, cur.velocity, Quat::from_array(cur.orientation)); // cam look hook (cam_look_hook.rs): head displacement
-            camera((pos + (rot * (eye + head)).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0 + cam_look.0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1 - cam_look.1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32) } // controls hook: mouse look; interior_cam hook: speed and zoom fov
+            wts_render::Camera { roll, ..camera((pos + (rot * (eye + head)).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0 + cam_look.0, f64::from(down + eye_pitch) - crate::controls::look().1 - cam_look.1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32) } } // controls hook: mouse look; interior_cam hook: speed and zoom fov
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
-        let cam = if cam_rules && view_mode == View::Interior { wts_render::Camera { roll: crate::cam_hook::roll_of(crate::cam_hook::locked(rot, crate::cam_hook::HORIZON_LOCK)), ..cam } } else { cam }; // cam hook (cam_hook.rs): the horizon lock leaves its residual roll in the picture
         let cam = teaser.camera(pos, rot).unwrap_or(cam); // teaser hook: the scripted camera
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);

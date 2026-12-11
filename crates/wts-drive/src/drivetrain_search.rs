@@ -26,6 +26,8 @@ pub struct SearchIn<'a> {
     /// Look-ahead `T` of the speed prediction, seconds (the transmission value, 1.0 stock).
     pub shift_time: f32,
     pub kickdown: bool,
+    /// The speed-limiter upshift flag of GB-D2: while set, a low engine speed is never a downshift (GB-S2).
+    pub limiter_flag: bool,
     /// Lowest candidate of a downshift or kickdown search: `G_acc` (GB-S3), 1 in reverse.
     pub lowest: i32,
     /// Speed-prediction threshold `c`, m/s (GB-S4): see [`predict_threshold`].
@@ -60,7 +62,7 @@ pub fn speed_ratio(v: f32, a_v: f32, sin_grade: f32, t: f32, c: f32) -> f32 {
 /// truck-physics-complete 4.7.
 pub fn gear_search(i: &SearchIn, window: impl Fn(i32) -> (f32, f32), stop: impl Fn(i32) -> bool) -> i32 {
     let ratio = |j: i32| i.ratios.get(j as usize - 1).copied().unwrap_or(0.0);
-    let upshift = !i.kickdown && !(i.rpm_e < window(i.n).0);
+    let upshift = !i.kickdown && (i.limiter_flag || !(i.rpm_e < window(i.n).0));
     let (lo, hi, aim) = if i.kickdown {
         (i.lowest, i.highest, 0.7)
     } else if !upshift {
@@ -329,7 +331,7 @@ mod tests {
         let live = live_ratios();
         // The game keeps the clutch side speed in rad/s: rpm -> rad/s -> rpm in f32 before the ratio quotient (g_j / g_n) * rpm * z.
         let rpm_c = (rpm / 9.549296) * 9.549296;
-        let input = SearchIn { ratios: &live, n: gear, rpm_e: rpm, rpm_c, v, a_v: acc, sin_grade, shift_time: 1.0, kickdown: kick, lowest: 1, predict_c: predict_threshold(f108 != 0.0, true), highest: if reverse_style { 3 } else { 13 } };
+        let input = SearchIn { ratios: &live, n: gear, rpm_e: rpm, rpm_c, v, a_v: acc, sin_grade, shift_time: 1.0, kickdown: kick, limiter_flag: false, lowest: 1, predict_c: predict_threshold(f108 != 0.0, true), highest: if reverse_style { 3 } else { 13 } };
         // The production uphill stop (GB-S6), the same predicate for every Q: the live truck is adaptive with a trailer, or not adaptive, so the search always ends there.
         gear_search(&input, |j| w.get(&key(j)).copied().unwrap_or((f32::NAN, f32::NAN)), |j| uphill_stop(live[j as usize - 1] / live[gear as usize - 1], live[gear as usize - 1], 3.55, 0.5, 2237.0, thr, 26_096.0, sin_grade))
     }
@@ -428,7 +430,7 @@ mod tests {
                 window(&spec, &WindowIn { n: j, n_max: 13, q, f, grade_deg: grade, step: step.max(prev), load_accel: None })
             };
             let sin_grade = grade.to_radians().sin();
-            let input = SearchIn { ratios: &UPGRADE_RATIOS, n: gear, rpm_e: rpm, rpm_c: rpm, v, a_v: 0.0, sin_grade, shift_time: 1.0, kickdown: false, lowest: 1, predict_c: predict_threshold(true, true), highest: 13 };
+            let input = SearchIn { ratios: &UPGRADE_RATIOS, n: gear, rpm_e: rpm, rpm_c: rpm, v, a_v: 0.0, sin_grade, shift_time: 1.0, kickdown: false, limiter_flag: false, lowest: 1, predict_c: predict_threshold(true, true), highest: 13 };
             let g_n = UPGRADE_RATIOS[gear as usize - 1];
             let got = gear_search(&input, win, |j| uphill_stop(UPGRADE_RATIOS[j as usize - 1] / g_n, g_n, 3.55, 0.5, 2237.0, eff, 26_096.0, sin_grade));
             assert_eq!(got, want, "{r:?}");
