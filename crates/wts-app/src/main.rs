@@ -52,10 +52,11 @@ mod effect_cov;
 mod effect_flags;
 mod compare;
 mod brakes;
+mod cam_look_hook; // --cam-physics: driver-body head movement of the cab view (cameras-complete IC-P1)
 mod cam_hook; // --cam-rules: horizon lock in the cab view, look presets, auto-center
 mod toll_hook; // --toll-gate: toll gate activation and payment (wts-rules tollgate, tolls)
 mod hud_toll; // toll HUD message text (tolls-enforcement-complete T5)
-mod cam_look; // pure camera rules from cameras-complete (look clamp, range blend, auto-center, horizon lock), not yet wired
+mod cam_look; // pure camera rules from cameras-complete (look clamp, range blend, auto-center, horizon lock), wired by cam_hook.rs and cam_look_hook.rs where settled
 mod cameras;
 mod cab_start; // start camera slot rules (cameras-complete section 1)
 mod controls;

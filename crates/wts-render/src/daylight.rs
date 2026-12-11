@@ -282,12 +282,15 @@ pub struct Grade {
     pub adapt: [f32; 2],
     /// `color_saturation`.
     pub saturation: f32,
+    /// Mixed `min_scale`, `max_scale` (raised to the minimum), `scale_override` (the softness k): the
+    /// state slots 0..2 of the adaptation upload (exposure.md X4, X7). All zero: no state bound (X3).
+    pub scale: [f32; 3],
 }
 
 impl Default for Grade {
     /// No meter, colours as they are.
     fn default() -> Self {
-        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0 }
+        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0, scale: [0.0; 3] }
     }
 }
 
@@ -361,6 +364,7 @@ impl Daylight {
                 weight: if hi > lo { 1.0 - dark } else { 0.0 },
                 adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
                 saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
+                scale: [lo, hi, mix1("scale_override")],
             },
             tone: if mix1("shoulder_length") > 0.0 { crate::tone::ToneCurve::build(mix1("contrast"), mix1("shoulder_length")) } else { crate::tone::ToneCurve::day() },
             target_gray: gray,
