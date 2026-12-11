@@ -21,10 +21,10 @@ pub fn speed_factor(f: f32, v_kmh: f32) -> f32 {
     if f >= 1.0 { (0.4 * v_kmh).min(1.0) } else { (0.65 + 0.005 * v_kmh).min(1.0) }
 }
 
-/// N8.5: noise coordinate: world coordinate (sectors included) times the frequency, taken modulo 256.
-/// (Order of multiply and modulo as the spec's sentence reads; the noise helper's own table is open.)
-pub fn noise_coord(world: f64, freq: f32) -> f32 {
-    (world * f64::from(freq)).rem_euclid(256.0) as f32
+/// N8.5: noise coordinate. STUB (reader question 2026-12-11 tp-b7 (3)): the spec says "modulo 256" but not whether it
+/// applies after the frequency multiply or to the world coordinate before it, so no value is chosen: `None`.
+pub fn noise_coord(_world: f64, _freq: f32) -> Option<f32> {
+    None
 }
 
 /// N8.5: `B = (n1 + 0.25 n3) * clamp(0.5 n2 + 0.35, 0, 1) * a * s(v)`. `noise(freq_multiplier)` returns the 2-D
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(speed_factor(1.0, 3.0), 1.0);
         assert_eq!(speed_factor(0.5, 0.0), 0.65);
         assert_eq!(speed_factor(0.5, 100.0), 1.0);
-        assert_eq!(noise_coord(300.0, 1.0), 44.0);
-        assert_eq!(noise_coord(-1.0, 1.0), 255.0);
+        // Multiply-then-modulo order is an open reader question (tp-b7 (3)): the stub returns no value.
+        assert_eq!(noise_coord(300.0, 1.0), None);
     }
 }
