@@ -547,6 +547,27 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     }
 }
 
+/// vegetation-complete R28/R29 [code]: sort one item's kept points by (model index, hi flag) ascending and return the batch runs
+/// `(model, hi, start, len)`, one append per run. The model index is the model's first-seen position in `models` (the
+/// engine's table order is not read; the key order is the rule). The unstable-sort permutation among equal keys is not
+/// reproduced (spec: only byte-exact instance buffers need it).
+pub(crate) fn sort_item_points(points: &mut [Placement], models: &mut Vec<String>) -> Vec<(u32, u32, usize, usize)> {
+    let mut keyed: Vec<((u32, u32), Placement)> = Vec::with_capacity(points.len());
+    for p in points.iter() {
+        let m = models.iter().position(|n| *n == p.model_pmd).unwrap_or_else(|| {
+            models.push(p.model_pmd.clone());
+            models.len() - 1
+        });
+        keyed.push(((m as u32, u32::from(!p.low)), p.clone()));
+    }
+    veg_pool::sort_kept(&mut keyed, |k| k.0);
+    let keys: Vec<(u32, u32)> = keyed.iter().map(|k| k.0).collect();
+    for (slot, (_, p)) in points.iter_mut().zip(keyed) {
+        *slot = p;
+    }
+    veg_pool::batch_runs(&keys)
+}
+
 /// A vegetation set's models: each once (file order) with its occurrence weight (R19),
 /// and its distribution map file with the tile side in metres.
 #[derive(Clone, Default)]
@@ -1092,6 +1113,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
     let mut cache = HashMap::new();
     let mut dmaps: HashMap<String, Option<DistMap>> = HashMap::new();
     let mut out = Vec::new();
+    let mut model_index: Vec<String> = Vec::new();
     let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_VEG").ok().and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 3);
     for item in &map.items {
         if out.len() >= cap {
@@ -1149,6 +1171,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         for s in &mut spheres {
             s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
         }
+        let item_first = out.len();
         let curve = Curve::from_nodes(a, b);
         let near = match area.circle() {
             Some(c) => curve.pts.iter().any(|p| {
@@ -1224,6 +1247,8 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 }
             }
         }
+        // R28/R29: the item's kept points go to its batches in (model, hi) order.
+        sort_item_points(&mut out[item_first..], &mut model_index);
     }
     if CENTRE_STRIPS {
         centre_strips(vfs, defs, map, &area, &mut cache, &mut dmaps, &mut out, cap);
@@ -1440,6 +1465,16 @@ mod tests {
     }
 
     // vegetation-complete R1a: side 0 is the left side, side 1 the right.
+    #[test]
+    fn r28_r29_points_sort_by_model_then_hi_and_batch_in_runs() {
+        let pt = |m: &str, low: bool, x: f64| Placement { model_pmd: m.into(), sprite_pmd: None, low, position: [x, 0.0, 0.0], yaw: 0.0, scale: 1.0 };
+        let mut pts = vec![pt("/b.pmd", false, 0.0), pt("/a.pmd", false, 1.0), pt("/b.pmd", true, 2.0), pt("/a.pmd", true, 3.0), pt("/b.pmd", false, 4.0)];
+        let mut models = vec!["/a.pmd".to_string()];
+        let runs = sort_item_points(&mut pts, &mut models);
+        assert_eq!(runs, vec![(0, 0, 0, 1), (0, 1, 1, 1), (1, 0, 2, 1), (1, 1, 3, 2)]);
+        assert_eq!(pts.iter().map(|p| p.position[0]).take(3).collect::<Vec<_>>(), vec![3.0, 1.0, 2.0]);
+    }
+
     #[test]
     fn side_index_is_left_0_right_1() {
         assert_eq!(side_index(-1.0), 0);
