@@ -30,7 +30,7 @@ impl Kind {
     }
 }
 
-/// A map position: two 512 m tile numbers and offsets inside the tile, y plain (MS-3).
+/// sound-complete MS-3: a map position: two 512 m tile numbers and offsets inside the tile, y plain (MS-3).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pos {
     pub tile: [i32; 2],
@@ -39,17 +39,17 @@ pub struct Pos {
     pub y: f32,
 }
 
-/// MS-3: a fixed-point node coordinate (1/256 m) split into a 512 m tile and the offset in meters.
+/// sound-complete MS-3: a fixed-point node coordinate (1/256 m) split into a 512 m tile and the offset in meters.
 pub fn split_fixed(v: i32) -> (i32, f32) {
     (v >> 17, (v & 0x1FFFF) as f32 / 256.0)
 }
 
-/// MS-3: y is the plain fixed-point value / 256, no tile.
+/// sound-complete MS-3: y is the plain fixed-point value / 256, no tile.
 pub fn fixed_y(v: i32) -> f32 {
     v as f32 / 256.0
 }
 
-/// MS-4: yaw of a node quaternion (w, y component); only yaw matters.
+/// sound-complete MS-4: yaw of a node quaternion (w, y component); only yaw matters.
 pub fn yaw_of(w: f32, qy: f32) -> f32 {
     2.0 * qy.atan2(w)
 }
@@ -98,7 +98,8 @@ fn delta(item: &Item, l: &Pos) -> [f32; 3] {
 }
 
 /// MS-6: ambient weight A and reverb weight R of one item for the listener `l`.
-/// Point distance is the 3D squared compare against M squared, inclusive (MS-12).
+/// Point distance is the 3D squared compare against M squared, inclusive (MS-12). sound-complete 10.7: nothing here models
+/// distance attenuation (the bank event owns it; M is only the gate) or the one-shot position (unread).
 pub fn weights(item: &Item, l: &Pos) -> (f32, f32) {
     let [dx, dy, dz] = delta(item, l);
     let m = item.max_dist;
@@ -317,12 +318,12 @@ impl OneShotLayer {
 }
 
 /// sound-complete SC-29 (`daytime` = game hours; the ambient pair is MS-7).
-/// MS-11: the `daytime` global, hours, from the minute of day; `Some` only when it changed.
+/// sound-complete MS-11: the `daytime` global, hours, from the minute of day; `Some` only when it changed.
 pub fn daytime_hours(minute_of_day: u32, last: Option<u32>) -> Option<f32> {
     (last != Some(minute_of_day)).then(|| minute_of_day as f32 / 60.0)
 }
 
-/// MS-5: the fields of one `sound_item_data` unit the rules read.
+/// sound-complete MS-5: the fields of one `sound_item_data` unit the rules read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundUnit {
     /// Hash token of the unit name after its prefix (`ambient.plain_norm` -> `plain_norm`), made by the caller.
@@ -337,7 +338,7 @@ pub struct SoundUnit {
     pub max_dist: f32,
 }
 
-/// MS-5: one `sound_item_reverb` unit: the 13 numbers and the `ceiling` flag.
+/// sound-complete MS-5: one `sound_item_reverb` unit: the 13 numbers and the `ceiling` flag.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReverbUnit {
     pub token: u64,
@@ -346,13 +347,13 @@ pub struct ReverbUnit {
     pub ceiling: bool,
 }
 
-/// MS-5: the keys of a reverb unit, in the [`ReverbParams`] order.
+/// sound-complete MS-5: the keys of a reverb unit, in the [`ReverbParams`] order.
 pub const REVERB_KEYS: [&str; 13] = [
     "decay_time", "early_delay", "late_delay", "hf_reference", "hf_decay_ratio", "diffusion", "density",
     "low_shelf_frequency", "low_shelf_gain", "high_cut", "early_late_mix", "wet_level", "dry_level",
 ];
 
-/// MS-5: `"/sound/world/ambients/city.bank#ambient/city/entertainment"` to the archive path of the bank
+/// sound-complete MS-5: `"/sound/world/ambients/city.bank#ambient/city/entertainment"` to the archive path of the bank
 /// (`sound/world/ambients/city.bank`) and the event path (`event:/ambient/city/entertainment`). The `event:/` form
 /// is how [`crate::fev_play::load_event`] names events (public FMOD Studio convention).
 pub fn split_sound_path(s: &str) -> Option<(String, String)> {
