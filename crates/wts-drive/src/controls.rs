@@ -1,5 +1,5 @@
 //! Driver controls as rules: what the brake, parking-brake, trailer-brake, engine-brake, retarder, diff-lock,
-//! Parity: driving-controls-complete 2, 2.1, 2.2, 2.3, 3, 3.3, 5, 6, 7, 8, 8.2, 8.3, 8.4, 9, 9.2, 9.3; truck-physics-complete 4.9.4, 4.10.
+//! Parity: driving-controls-complete DRV1, DRV2, 2, 2.1, 2.2, 2.3, 3, 3.3, 5, 6, 7, 8, 8.2, 8.3, 8.4, 9, 9.2, 9.3; truck-physics-complete 4.9.4, 4.10.
 //! gearbox, lift-axle and coupling controls do to the truck state. Behavior spec
 //! the behavior spec for driving controls (ATS 1.62, status INCOMPLETE): only its settled rules (tagged code, data or
 //! measured) are built here, each cited by section. Open parts are stubs that name their stock-game check
@@ -231,7 +231,7 @@ pub fn reverses_allowed(n: i32, d: f32) -> i32 {
     (n - (n as f32 * (d - 0.1).clamp(0.0, 1.0)).floor() as i32).max(1)
 }
 
-/// How a sequential gear request is carried out each frame (clutch timing, throttle cut): open, **RUN DRV-01**.
+/// How a sequential gear request is carried out each frame: settled 12-10 (driving-controls-complete 8.3, DRV-01, code and measured); see [`seq_applied_target`] and `drivetrain_ctl`. Only the 1,400 rpm confirmation stays queued.
 /// Until it comes back the caller keeps its current shift sequence.
 pub const SEQUENTIAL_PER_FRAME: &str = "RUN DRV-01";
 
@@ -442,10 +442,10 @@ pub enum Shift {
 }
 
 /// Behavior 2, neutral to gear (spec 8.4 [code]): `n` input-shaft speed, `t` target speed of the requested gear (rpm),
-/// `k` clutch value, `q` clutch-open target (0 = no clutch input), `s` synchro timer.
-pub fn b2_neutral_to_gear(n: f32, t: f32, k: f32, q: f32, synchronized: bool, s: f32) -> Shift {
+/// `k` clutch value, `throttle` the truck's throttle value (corrected 12-10: not the clutch target), `s` synchro timer.
+pub fn b2_neutral_to_gear(n: f32, t: f32, k: f32, throttle: f32, synchronized: bool, s: f32) -> Shift {
     if n < 100.0 && t < 100.0 {
-        return if k >= 1.0 { Shift::Engage } else { Shift::Refuse(None) };
+        return if k >= 1.0 { Shift::Engage } else { Shift::Refuse(Some(if (n - t).abs() > 100.0 { 100.0 } else { 0.0 })) };
     }
     let grind = Shift::Refuse(Some((n - t).abs()));
     let within = |w: f32| n >= (1.0 - w) * t && n <= (1.0 + w) * t;
@@ -457,7 +457,7 @@ pub fn b2_neutral_to_gear(n: f32, t: f32, k: f32, q: f32, synchronized: bool, s:
         } else {
             Shift::Engage
         }
-    } else if q != 0.0 {
+    } else if throttle != 0.0 {
         grind
     } else if within(if synchronized { 0.05 } else { 0.03 }) {
         Shift::Engage
@@ -466,20 +466,20 @@ pub fn b2_neutral_to_gear(n: f32, t: f32, k: f32, q: f32, synchronized: bool, s:
     }
 }
 
-/// Behavior 2, gear to neutral (spec 8.4 [code]): allowed with no clutch input or the clutch fully open, not with
-/// the pedal partly down. On success the caller sets `S` ([`synchro_time`]) and `g0 = g`.
-pub fn b2_to_neutral(k: f32, q: f32) -> bool {
-    q == 0.0 || k >= 1.0
+/// Behavior 2, gear to neutral (spec 8.4 [code], corrected 12-10 to the truck throttle value): allowed with throttle 0 or the clutch fully open, not with
+/// a throttle on. On success the caller sets `S` ([`synchro_time`]) and `g0 = g`.
+pub fn b2_to_neutral(k: f32, throttle: f32) -> bool {
+    throttle == 0.0 || k >= 1.0
 }
 
 /// Behavior 2, gear to gear without neutral (spec 8.4 [code]): only a selector change inside the same slot, never when
 /// the layout kind field is 1 (stock kinds: **RUN DRV-03**). `g_hshifter_split` (default 3): bit value 2 allows it
-/// with no clutch input, bit value 1 with the clutch fully down.
-pub fn b2_gear_to_gear(selector_change_in_slot: bool, layout_kind: u8, split: u8, k: f32, q: f32) -> bool {
+/// with throttle 0, bit value 1 with the clutch fully down.
+pub fn b2_gear_to_gear(selector_change_in_slot: bool, layout_kind: u8, split: u8, k: f32, throttle: f32) -> bool {
     if !selector_change_in_slot || layout_kind == 1 {
         return false;
     }
-    (split & 2 != 0 && q == 0.0) || (split & 1 != 0 && k >= 1.0)
+    (split & 2 != 0 && throttle == 0.0) || (split & 1 != 0 && k >= 1.0)
 }
 
 /// H-shifter automatic clutch anti-stall (driving-controls-complete DRV-04, spec 8.4 [code], settled 12-10): the applied
@@ -487,6 +487,50 @@ pub fn b2_gear_to_gear(selector_change_in_slot: bool, layout_kind: u8, split: u8
 /// it becomes neutral (0) unless the converter lock-inhibit flag (truck-physics-complete 4.3) is set. No throttle term.
 pub fn auto_clutch_target(request: i32, engine_rpm: f32, service_brake: f32, lock_inhibit: bool) -> i32 {
     if engine_rpm.abs() < 900.0 && service_brake > 0.01 && !lock_inhibit { 0 } else { request }
+}
+
+/// Shaped clutch value (driving-controls-complete 5, [code]): `clamp((c - 0.2) / clamp(range, 0.1, 1) + 0.2, 0, 1)`.
+pub fn shaped_clutch(c: f32, pedal_clutch_range: f32) -> f32 {
+    ((c - 0.2) / pedal_clutch_range.clamp(0.1, 1.0) + 0.2).clamp(0.0, 1.0)
+}
+
+/// Engine-brake candidate test (driving-controls-complete 5, [code], read 12-10): the selected position's level counts
+/// only when the throttle (after the W/S exchange) is not above 0, the shaped clutch value is not above 0 and the gear is not 0.
+pub fn engine_brake_candidate(throttle: f32, clutch_input: f32, pedal_clutch_range: f32, gear: i32) -> bool {
+    throttle <= 0.0 && shaped_clutch(clutch_input, pedal_clutch_range) <= 0.0 && gear != 0
+}
+
+/// Hill-brake assist latch `H` (driving-controls-complete 2.2, [code], read 12-10). `hold`: the standstill-hold flag;
+/// `pitch_deg`: the body's Euler pitch. Set when on, hold, `H <= 0`, brake above 0.3 and pitch above 2.0 (all strict);
+/// off while `H > 0` gives -1; while `H > 0` and the brake is below 0.1 it falls by `dt`.
+pub fn hill_latch_step(h: f32, assist: bool, hold: bool, brake: f32, pitch_deg: f32, dt: f32) -> f32 {
+    let mut h = h;
+    if assist && hold && h <= 0.0 && brake > 0.3 && pitch_deg > 2.0 {
+        h = 1.0;
+    } else if !assist && h > 0.0 {
+        h = -1.0;
+    }
+    if h > 0.0 && brake < 0.1 {
+        h -= dt;
+    }
+    h
+}
+
+/// Standstill-hold flag (2.2): speed under 0.05 m/s and, with the assist on, throttle below 0.1; with it off, the larger
+/// of the two brake values below 0.8.
+pub fn standstill_hold(speed: f32, assist: bool, throttle: f32, brake_a: f32, brake_b: f32) -> bool {
+    speed.abs() < 0.05 && if assist { throttle < 0.1 } else { brake_a.max(brake_b) < 0.8 }
+}
+
+/// Level sent to the brakes with the latch applied (2.2 step 3): `max(brake, H * f)`, f 0.3 bobtail, 0.5 with a trailer.
+pub fn latched_service_level(brake: f32, h: f32, assist: bool, trailer: bool) -> f32 {
+    if assist && h > 0.0 { brake.max(h * if trailer { 0.5 } else { 0.3 }) } else { brake }
+}
+
+/// Sequential gearbox applied target (driving-controls-complete 8.3 step 1, DRV-01): `A = G`, but neutral when
+/// `|engine rpm| < idle_eff * (V + 0.8)` (strict, `V` the service brake level) unless the converter lock-inhibit flag is set.
+pub fn seq_applied_target(request: i32, engine_rpm: f32, idle_eff: f32, service_brake: f32, lock_inhibit: bool) -> i32 {
+    if engine_rpm.abs() < idle_eff * (service_brake + 0.8) && !lock_inhibit { 0 } else { request }
 }
 
 // ---- 9. Lift axles ---------------------------------------------------------------------------------------
@@ -728,6 +772,44 @@ mod tests {
         assert_eq!(auto_clutch_target(3, -850.0, 0.5, false), 0, "absolute engine speed");
         assert_eq!(auto_clutch_target(3, 850.0, 0.01, false), 3, "brake must exceed 0.01");
         assert_eq!(auto_clutch_target(-1, 850.0, 0.0, false), -1, "throttle plays no part");
+    }
+
+    // driving-controls-complete 5, 2.2, 8.3, DRV1
+    #[test]
+    fn engine_brake_test_hill_latch_and_sequential_target() {
+        assert!(engine_brake_candidate(0.0, 0.0, 1.0, 3));
+        assert!(!engine_brake_candidate(0.001, 0.0, 1.0, 3), "any positive throttle cancels");
+        assert!(!engine_brake_candidate(0.0, 0.3, 1.0, 3));
+        assert!(!engine_brake_candidate(0.0, 0.0, 1.0, 0));
+        assert_eq!(shaped_clutch(0.5, 1.0), 0.5);
+        assert!((shaped_clutch(0.5, 0.5) - 0.8).abs() < 1e-6);
+        assert_eq!(shaped_clutch(0.0, 1.0), 0.0);
+        // Hill latch: needs pitch above 2.0 and brake above 0.3, both strict.
+        assert_eq!(hill_latch_step(0.0, true, true, 0.31, 2.1, 0.0), 1.0);
+        assert_eq!(hill_latch_step(0.0, true, true, 0.3, 2.1, 0.0), 0.0);
+        assert_eq!(hill_latch_step(0.0, true, true, 0.5, 2.0, 0.0), 0.0);
+        assert_eq!(hill_latch_step(0.0, true, false, 0.5, 5.0, 0.0), 0.0);
+        assert_eq!(hill_latch_step(1.0, false, true, 0.5, 5.0, 0.0), -1.0);
+        // Decay 1 per s once the brake is below 0.1: a full latch lasts one second.
+        let mut h = 1.0;
+        for _ in 0..30 {
+            h = hill_latch_step(h, true, true, 0.05, 5.0, 1.0 / 60.0);
+        }
+        assert!((h - 0.5).abs() < 1e-4);
+        assert_eq!(latched_service_level(0.0, 1.0, true, false), 0.3);
+        assert_eq!(latched_service_level(0.2, 1.0, true, true), 0.5);
+        assert_eq!(latched_service_level(0.2, 1.0, false, true), 0.2);
+        assert!(standstill_hold(0.04, true, 0.09, 1.0, 1.0) && !standstill_hold(0.04, true, 0.1, 0.0, 0.0));
+        assert!(standstill_hold(0.0, false, 1.0, 0.79, 0.5) && !standstill_hold(0.0, false, 0.0, 0.8, 0.0));
+        // 8.3: below idle x (V + 0.8) the target drops to neutral, higher with the brake; the inhibit flag keeps it.
+        assert_eq!(seq_applied_target(3, 600.0, 800.0, 0.0, false), 0);
+        assert_eq!(seq_applied_target(3, 640.0, 800.0, 0.0, false), 3, "strict at 0.8 x idle");
+        assert_eq!(seq_applied_target(3, 1400.0, 800.0, 1.0, false), 0);
+        assert_eq!(seq_applied_target(3, 1400.0, 800.0, 1.0, true), 3);
+        // Behavior 2 reads the throttle value, not the clutch target; low-speed grind amount is 100 or 0.
+        assert_eq!(b2_neutral_to_gear(50.0, -80.0, 0.5, 0.0, true, 0.0), Shift::Refuse(Some(100.0)));
+        assert_eq!(b2_neutral_to_gear(50.0, 50.0, 0.5, 0.0, true, 0.0), Shift::Refuse(Some(0.0)));
+        assert!(!b2_to_neutral(0.5, 0.1) && b2_to_neutral(0.5, 0.0));
     }
 
     // driving-controls-complete 9, 9.2, 9.3
