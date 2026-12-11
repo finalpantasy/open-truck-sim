@@ -347,15 +347,17 @@ fn find_garage(vfs: &Vfs, jobs: &Jobs, map_name: &str, hq: &str, city_at: Option
 }
 
 /// `econ_hook::frame`: a delivery was booked. The first one opens the results screen.
-pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: (u32, u32), xp: u64, skills: Skills, minute: u32) {
+/// Returns true when the results screen will open (its XP is then credited by Continue, not by the caller).
+pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: (u32, u32), xp: u64, skills: Skills, minute: u32) -> bool {
     if !WANT.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
-    let Ok(mut s) = STATE.lock() else { return };
-    let Some(f) = s.as_mut() else { return };
+    let Ok(mut s) = STATE.lock() else { return false };
+    let Some(f) = s.as_mut() else { return false };
     if matches!(f.phase, Phase::Driving) && f.flags & access::FLAG_FIRST_JOB_PAST == 0 {
-        PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).ok();
+        return PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).is_ok();
     }
+    false
 }
 
 static PENDING: Mutex<Option<Booked>> = Mutex::new(None);
@@ -421,6 +423,7 @@ fn go(f: &mut Flow, phase: Phase) {
 /// Results Continue (spec 4.3, 9.7 steps 1-2): bit 3, then Company Branding when the profile still lacks a name or
 /// logo, else straight to the garage intro.
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
+    crate::fly::play::econ_hook::credit_xp(); // E R20: the screen's XP total is credited on Continue
     f.flags = f.access.continue_results(f.flags);
     f.level = levels.1;
     crate::first_gate::set_open(false); // bit 3 is set: the first job is past, taking another offer is allowed (D R25)
