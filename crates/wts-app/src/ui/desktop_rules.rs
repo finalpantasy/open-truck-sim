@@ -119,6 +119,8 @@ pub struct CompanyFacts {
 }
 
 /// desktop-jobs-complete.md R20, QJ-02, QJ-06, 3.2 (rules of `job-offers-answers.md` 1 step 2): is the company used?
+/// Open question (A:/dev/wts-re/notes/reader-questions.md, 12-10 coordinator 2): economy-complete 5.1 says a picked city lists
+/// undiscovered companies, job-offers-answers 1 says not; this keeps the R20 reading (job-offers-answers 1).
 /// A picked company is the only one used, in any state. Otherwise it must be discovered and not in state 2; then
 /// no city pick uses it, and a city pick uses it when it is in that city or both cities share a non-empty group.
 /// `pick_city_group` is the picked city's group, 0 when it has none.

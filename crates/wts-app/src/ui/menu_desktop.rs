@@ -246,6 +246,8 @@ pub struct Desktop {
     open: Option<usize>,
     boxed: Option<Box_>,
     pub quick: QuickJob,
+    /// Which desktop screen this is (desktop-jobs-complete.md R1, DJ-07); a loaded career always shows the full one.
+    pub kind: super::desktop_rules::DesktopScreen,
     access: Vec<String>,
     pub has_vehicle: bool,
     top: String,
@@ -306,7 +308,10 @@ impl Desktop {
     /// `access`: the profile's `screen_access_list`; `first`: the first desktop of this profile (the R5 hint).
     pub fn new(access: Vec<String>, first: bool, has_vehicle: bool, now: u32, bit3: bool, top: String) -> Desktop {
         qj::want_list();
-        Desktop { screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top, topbar: None, top_values: Default::default() }
+        // desktop-jobs-complete.md R1, R3, DJ-07, DJ-08: the career desktop is the full screen; stock logs the config switch.
+        let kind = super::desktop_rules::desktop_screen(true).unwrap_or(super::desktop_rules::DesktopScreen::Full);
+        eprintln!("{}", super::desktop_rules::DesktopConfig::switched_log_line());
+        Desktop { kind, screen: Screen::Index, open: None, boxed: first.then_some(Box_::Hint), quick: QuickJob::new(now, bit3, has_vehicle), access, has_vehicle, top, topbar: None, top_values: Default::default() }
     }
     pub fn on_quick_job(&self) -> bool {
         self.screen == Screen::QuickJob
