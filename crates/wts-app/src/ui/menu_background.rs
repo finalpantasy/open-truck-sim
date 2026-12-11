@@ -103,11 +103,11 @@ impl Background {
         Background { loaded: vec![None; n], index: 0, slide: Slide::new(n), names, last: Instant::now() }
     }
 
-    /// The next picture, from its fade-in (a refresh of the menu background: every refresh advances).
-    pub fn next(&mut self) {
-        if self.names.len() > 1 {
-            self.index = (self.index + 1) % self.names.len();
-        }
+    /// The next picture, from its fade-in (A 2.5 "Pick next"). Called only when a fade-out ends (A 2.5 "Tick" 2). Stock also picks
+    /// on a backdrop refresh, but the spec names no refresh point past the first show (reader-questions.md, fj-b2), so no page
+    /// change advances the picture.
+    fn pick_next(&mut self) {
+        self.index = next_index(self.index, self.names.len());
         self.slide = Slide::new(self.names.len());
     }
 
@@ -119,7 +119,7 @@ impl Background {
             return;
         }
         if self.slide.tick(dt) {
-            self.next();
+            self.pick_next();
         }
         let i = self.index;
         let fresh = self.loaded[i].is_none();
@@ -136,6 +136,11 @@ impl Background {
         let [x, y, rw, rh] = picture_rect(window, self.slide.size, o.atlas_size(atlas));
         o.image(atlas, x, y, rw, rh, PICTURE_UV,[255, 255, 255, (self.slide.opacity * 255.0) as u8]);
     }
+}
+
+/// A 2.5 "Pick next": index = (index + 1) mod n; one picture stays itself.
+fn next_index(index: usize, n: usize) -> usize {
+    if n > 1 { (index + 1) % n } else { index }
 }
 
 /// Only texels 0..3277 x 0..2048 of the 4096 x 2048 texture are drawn: `txt.launcher.image` has `right=p3277 bottom=p2048` (A 2.5 "Picture fit" 2).
@@ -238,6 +243,14 @@ mod tests {
         }
         let at = due.expect("the picture ends");
         assert!((19_900_000..=20_100_000).contains(&at), "{at}");
+    }
+
+    /// A 2.5 "Pick next": the index wraps at n, a lone picture stays.
+    #[test]
+    fn next_index_wraps() {
+        assert_eq!(next_index(13, 14), 0);
+        assert_eq!(next_index(3, 14), 4);
+        assert_eq!(next_index(0, 1), 0);
     }
 
     /// A 2.5, A55, A57: the zoom target is 1440 x 900 x 1.108 and a lone picture never ends.
