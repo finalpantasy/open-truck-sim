@@ -239,7 +239,7 @@ pub(crate) mod build_order {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Template placement rules (roads-complete R3.2, R4.3, R4.4, R4.7, R4.8, R5.1-R5.3, R5.6, R5.7), settled rules only.
+    // Template placement rules (roads-complete R3, R4, R3.2, R3.3, R3.4, R4.3, R4.4, R4.7, R4.8, R5.1-R5.3, R5.6, R5.7), settled rules only.
     // O3 (overhang: clamp along to 0..1 until RD-3), O4 (overlay scheme: none drawn) and O13 stay open.
     // ---------------------------------------------------------------------------------------------------------------
 
@@ -248,7 +248,7 @@ pub(crate) mod build_order {
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// R3.2 plus R3.5 interim: the road parameter t of a template vertex at model z in copy `k` of `n`. `unit` is 15 m x
+    /// roads-complete R3.2, R3.3 (copy ends coincide, so welded strips share vertices) plus R3.5 interim: the road parameter t of a template vertex at model z in copy `k` of `n`. `unit` is 15 m x
     /// `template_repeat`. `along` is clamped to 0..1 until RUN RD-3 answers (O3). `mirrored` reverses along (R4.7).
     pub(crate) fn copy_t(k: u32, n: u32, z: f64, unit: f64, mirrored: bool) -> f64 {
         let mut along = ((0.0 - z) / unit).clamp(0.0, 1.0);
@@ -258,9 +258,9 @@ pub(crate) mod build_order {
         (k as f64 + along) / n as f64
     }
 
-    /// R4.4: copy k spans t = k/n to (k+1)/n, the last end forced to exactly 1.
+    /// R4.4 and R2.5 (roads-complete): copy k spans t = k/n to (k+1)/n, the last end forced to exactly 1.
     pub(crate) fn copy_span(k: u32, n: u32) -> (f64, f64) {
-        (k as f64 / n as f64, if k + 1 >= n { 1.0 } else { (k + 1) as f64 / n as f64 })
+        (crate::road_rules::sample_t(k, n), crate::road_rules::sample_t(k + 1, n))
     }
 
     /// R4.8: width morph factor w(t) from the part's start width `w0` and end width `w1`; 1 unless both are > 0 and differ.
@@ -407,6 +407,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r3_2_copy_mapping() {
+            // roads-complete R3.1, R3.2, R3.3
             assert_eq!(copy_t(2, 5, 0.0, 15.0, false), 0.4);
             assert!((copy_t(2, 5, -15.0, 15.0, false) - 0.6).abs() < 1e-12);
             // Welds: last row of copy k equals first row of copy k+1.
@@ -449,6 +450,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r4_4_spans_last_end_forced() {
+            // roads-complete R2.5, R4.4
             assert_eq!(copy_span(0, 3), (0.0, 1.0 / 3.0));
             assert_eq!(copy_span(2, 3).1, 1.0);
         }
@@ -463,6 +465,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r4_3_lateral_and_blend() {
+            // roads-complete R4.3
             assert_eq!(lateral(2.0, Slot::RightTemplate, 1.0, 5.0, 0.5), 7.5);
             assert_eq!(lateral(2.0, Slot::LeftTemplate, 1.0, 5.0, 0.0), -7.0);
             assert_eq!(blend(1.0, 3.0, false, 0.5), 1.0);
@@ -506,6 +509,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r5_1_to_r5_3_drawn_parts() {
+            // roads-complete R5.1, R5.2, R5.3
             let col = |p: &str| p.starts_with("coll");
             assert_eq!(drawn_parts(&["vis", "coll"], &["rmb", "coll_rmb", "vis"], col), ["vis", "rmb"]);
         }
@@ -531,6 +535,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r1_3_template_copy_example() {
+            // roads-complete R1.3
             // 65.60 m template look, repeat 1: five copies (Barstow dump).
             assert_eq!(validate(&tmpl(65.60, 5)), Verdict::Build(5));
             // 45 m gives 4, not 3.
@@ -553,6 +558,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r1_1_length_cap_and_silent_bit() {
+            // roads-complete R1.1
             assert_eq!(validate(&tmpl(1000.5, 67)), Verdict::Reject { why: Rejection::LengthExceeded, silent: false });
             let mut c = tmpl(1000.5, 67);
             c.item_flags = SILENT;
@@ -562,6 +568,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r1_4_too_short() {
+            // roads-complete R1.4
             let mut c = tmpl(3.74, 0);
             c.has_template = false;
             assert_eq!(validate(&c), Verdict::Reject { why: Rejection::TooShort, silent: false });
@@ -575,6 +582,7 @@ pub(crate) mod build_order {
 
         #[test]
         fn r1_2_modes() {
+            // roads-complete R1.2
             let mut c = tmpl(0.39, 0);
             c.has_template = false;
             c.item_flags = crate::road_rules::FLAG_PER_METRE;

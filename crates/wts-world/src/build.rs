@@ -640,6 +640,7 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 /// parts shown: every stock template spans exactly that, only `us_2_freeway`'s optional parts stick
 /// out (to 15.27 m). Neighbouring copies then share end vertices, so a decal strip is drawn once at
 /// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
+// roads-complete R3.1: the copy unit is this fixed 15 m times `template_repeat`, not the model box.
 pub(crate) const COPY_LENGTH: f32 = 15.0;
 
 /// Copies on a road piece of `length` metres: `max(1, ceil(length x 1/15 in f32) div repeat)` (spec road-template-joins correction 2026-12-10; `unit` = 15 m x `template_repeat`).
@@ -695,6 +696,7 @@ pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
+// roads-complete R3.4: the bending is done once on the CPU when the item builds.
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
     bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
 }
