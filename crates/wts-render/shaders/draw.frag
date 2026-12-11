@@ -200,7 +200,7 @@ void ao_prepass(Material M, bool extras) {
         float env_strength;
         vec4 c = surface(M, extras, base_a, vc2, env_strength);
         if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
-        if ((M.m.y & MAT_VEG) != 0u) veg_fade(M.k.x);
+        if ((M.m.y & MAT_VEG) != 0u) veg_fade(M.k.x, extras);
         if ((M.k.x == FX_SIGN || M.k.x == FX_MSDF) && dot(i_nrm, i_rel) > 0.0) discard;
         glass_one_sided(M);
     }
@@ -235,7 +235,7 @@ void main() {
     if (PASS == 1u || PASS == 4u) {
         // Sign images are cut at half alpha: their soft edges would otherwise draw as a dark rim.
         if (c.a < (M.k.x == FX_SIGN ? 0.5 : 0.05)) discard;
-        if ((M.m.y & MAT_VEG) != 0u) veg_fade(M.k.x);
+        if ((M.m.y & MAT_VEG) != 0u) veg_fade(M.k.x, extras);
     }
     // Board sheets (text, images, frames) face the reader only; from behind the panel shows.
     if ((M.k.x == FX_SIGN || M.k.x == FX_MSDF) && dot(i_nrm, i_rel) > 0.0) discard;
