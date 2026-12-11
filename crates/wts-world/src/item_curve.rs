@@ -155,6 +155,64 @@ pub fn clears_pieces(length: f32) -> bool {
     length < 1.0
 }
 
+/// roads-complete R2.2 and R7.6: the curve's control offsets are `forward x L x factor`; the factor is 0.33333334,
+/// or 1.0 when item flag bit 21 ("linear path") is set. [code]
+pub fn tangent_factor(header_flags: u32) -> f32 {
+    if header_flags & STRAIGHT != 0 { 1.0 } else { 0.33333334 }
+}
+
+/// roads-complete R7.1: the start part is drawn when `first_part` is named and the item is not joined to the
+/// backward item; the end part likewise with `last_part` and the forward item. [code]
+pub fn end_part_drawn(part_named: bool, joined: bool) -> bool {
+    part_named && !joined
+}
+
+/// roads-complete R7.5: sub-curve flag bit 0 mirrors the layout: side factor -1.0, else +1.0 (winding swap and
+/// reflected normals follow the sign; collision pieces take the same factor). [code]
+pub fn side_factor(sub_flags: u32) -> f32 {
+    if sub_flags & 1 != 0 { -1.0 } else { 1.0 }
+}
+
+/// roads-complete R7.6: sub-curve flag bit 2 ("perlin noise") switches a material batch on, except for materials
+/// that carry their own flag bit 12; bits 1 and 3 are not read by the game build. [code]
+pub fn perlin_noise_on(sub_flags: u32, material_flags: u32) -> bool {
+    sub_flags & 4 != 0 && material_flags & (1 << 12) == 0
+}
+
+/// roads-complete R7.3: scale is uniform on x, y and z; `height_offsets`, `start_offset` and `end_offset` are not
+/// scaled, and there is no terrain clamp. [code]
+pub fn scale_vertex(v: V3, scale: f32) -> V3 {
+    [v[0] * scale, v[1] * scale, v[2] * scale]
+}
+
+#[cfg(test)]
+mod r7_tests {
+    use super::*;
+
+    #[test]
+    fn r2_2_tangent_factor() {
+        assert_eq!(tangent_factor(0), 0.33333334);
+        assert_eq!(tangent_factor(STRAIGHT), 1.0);
+        assert_eq!(tangent_factor(!STRAIGHT), 0.33333334);
+    }
+
+    #[test]
+    fn r7_ends_side_bits() {
+        assert!(end_part_drawn(true, false));
+        assert!(!end_part_drawn(true, true));
+        assert!(!end_part_drawn(false, false));
+        assert_eq!((side_factor(1), side_factor(0), side_factor(0b1010)), (-1.0, 1.0, 1.0));
+        assert!(perlin_noise_on(4, 0));
+        assert!(!perlin_noise_on(4, 1 << 12));
+        assert!(!perlin_noise_on(0b1010, 0));
+    }
+
+    #[test]
+    fn r7_3_scale_is_uniform() {
+        assert_eq!(scale_vertex([1.0, -2.0, 4.0], 1.5), [1.5, -3.0, 6.0]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
