@@ -27,6 +27,7 @@ fn mx_t_19_records() {
     assert_eq!(RECORDS[15].bus, 19);
 }
 
+// sound-complete 2: bus volumes multiply (category x master).
 #[test]
 fn mx_1_linear_gain_product() {
     assert!((fader_gain(0.5, 0.8, 0.25) - 0.1).abs() < 1e-7);
@@ -113,6 +114,7 @@ fn mx_4_fade_times() {
     assert!(m.buses[0].bus_muted());
 }
 
+// sound-complete 2, SC-10: mute masks for cab and window buses.
 #[test]
 fn mx_5_mask_bits() {
     assert_eq!((BIT_USER, BIT_SCENE, BIT_WINDOW, BIT_FOCUS), (0x1, 0x10, 0x20, 0x100));

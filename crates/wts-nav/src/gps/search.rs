@@ -245,6 +245,7 @@ mod tests {
 
     #[test]
     fn s5_heap_ties_pop_by_array_position() {
+        // gps-complete 13 (G5 heap ties)
         let key = vec![5.0f32; 8];
         let mut pos = vec![NONE; 8];
         let mut h = Heap::default();
@@ -339,6 +340,7 @@ mod avoid_tests {
 
     #[test]
     fn s5_avoid_pin_on_the_only_way_gives_no_route() {
+        // gps-complete 10 (edge cases: avoid pin on the only way is closed)
         let g = diamond();
         let mut sc = SearchScratch::new(g.states());
         assert!(g.search_avoid(&[0], &[6], &[2, 4], &mut sc).is_none());
@@ -346,6 +348,7 @@ mod avoid_tests {
 
     #[test]
     fn s3_2_avoid_pin_never_blocks_a_start_state_or_a_target() {
+        // gps-complete 10 (edge cases: an avoid pin at the start state is ignored)
         // gps-complete 3.2: "An avoid pin never blocks a start state"; route-advisor 11.2: pins equal to start or target are dropped.
         let g = diamond();
         let mut sc = SearchScratch::new(g.states());
