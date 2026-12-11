@@ -13633,6 +13633,7 @@ version = "0.0.1"
 dependencies = [
  "wts-economy",
  "wts-rules",
+ "wts-traffic",
 ]
 
 [[package]]
