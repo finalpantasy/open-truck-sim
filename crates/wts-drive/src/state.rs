@@ -54,6 +54,9 @@ pub struct TruckState {
     /// Whether the last ground-item ray hit anything ([`TruckState::ground_item`]). On a miss stock writes nothing and
     /// keeps the item it had (15.1 pass 15). Not in the replay hash.
     pub ground_hit: bool,
+    /// Transmission output (drive shaft) angular speed, rad/s, signed: final drive times the driven wheels' mean spin; the field the
+    /// gearbox rpm match and the retarder sound read (sound-complete RQ-SF-1). Not in the replay hash.
+    pub shaft_omega: f32,
 }
 
 impl TruckState {

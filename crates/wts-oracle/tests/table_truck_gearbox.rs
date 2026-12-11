@@ -111,7 +111,7 @@ fn start(r: &TableRow) -> Out {
     // The requested direction is the table's `rr` column (0 reverse, 4 drive); the table lists the gear number without its sign.
     let dir = if r.int("rr") == 0 { -1 } else { 1 };
     let gr = g_rpm(13, dir, r.get("wds") as f32, |j| FWD[j as usize - 1], |j| win(j, q, f, grade));
-    vec![("ret", start_gear(gr, ga, dir).abs() as f64)]
+    vec![("ret", start_gear(gr, ga) as f64)]
 }
 
 #[test]

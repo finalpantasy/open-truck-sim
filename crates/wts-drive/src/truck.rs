@@ -1348,7 +1348,7 @@ impl Truck {
         }
         let can_acc = self.can_accelerate(n, f, sin_grade);
         let expired = self.lockout < 0.0;
-        // GB-D4: what starts a search. (D2, the speed-limiter flag, waits on RUN GBX-1.)
+        // GB-D4: what starts a search (D2, the speed-limiter flag, is closed: truck-drivetrain GBX-1).
         let trigger = self.kickdown
             || (converter && adaptive && expired && n != hi && f < 0.4)
             || (rpm > up && can_acc)
@@ -1954,6 +1954,7 @@ impl Truck {
             ground_checks: self.ground_checks,
             ground_item: self.ground_item,
             ground_hit: self.ground_hit,
+            shaft_omega: self.c.final_drive * self.driven_omega(),
             ..TruckState::default()
         };
         for (i, w) in self.wheels[..self.wheel_count].iter().enumerate() {
