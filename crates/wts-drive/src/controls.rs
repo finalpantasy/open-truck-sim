@@ -572,7 +572,7 @@ mod tests {
     }
 
     // truck-physics-complete 4.9.4, 4.10
-    // driving-controls-complete 2, 2.1
+    // driving-controls-complete 2, 2.1, 0.3
     #[test]
     fn brake_key_ramp_acceptance() {
         // 0.3: keyboard brake from 0 on a diesel truck: 0.75 after 1 s, full after 1.33 s; release 1 to 0 in 0.05 s.
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(brake_pedal(1.3, 0.0), 1.0);
     }
 
-    // driving-controls-complete 2, 2.2, 2.3
+    // driving-controls-complete 2, 2.2, 2.3, 8.1, 0.2
     #[test]
     fn service_and_trailer_levels() {
         assert_eq!(pedal_inputs(0.2, 0.7, true), (0.7, 0.2));
@@ -747,6 +747,8 @@ mod tests {
 
     #[test]
     fn behavior2_windows() {
+        // driving-controls-complete 8.4, DRV2: the throttle value, not the clutch target, gates the three tests.
+        assert!(!b2_to_neutral(0.5, 0.3));
         // 0.3: no clutch, neutral to gear at a 1,000 rpm target, synchro on: engages only with 950..1,050 rpm.
         assert_eq!(b2_neutral_to_gear(950.0, 1000.0, 0.0, 0.0, true, 0.0), Shift::Engage);
         assert_eq!(b2_neutral_to_gear(1050.0, 1000.0, 0.0, 0.0, true, 0.0), Shift::Engage);
@@ -774,7 +776,7 @@ mod tests {
         assert_eq!(auto_clutch_target(-1, 850.0, 0.0, false), -1, "throttle plays no part");
     }
 
-    // driving-controls-complete 5, 2.2, 8.3, DRV1
+    // driving-controls-complete 5, 2.2, 8.3, DRV1, DRV6 (the pitch sign stays open: only "above 2.0" is built)
     #[test]
     fn engine_brake_test_hill_latch_and_sequential_target() {
         assert!(engine_brake_candidate(0.0, 0.0, 1.0, 3));
@@ -812,7 +814,7 @@ mod tests {
         assert!(!b2_to_neutral(0.5, 0.1) && b2_to_neutral(0.5, 0.0));
     }
 
-    // driving-controls-complete 9, 9.2, 9.3
+    // driving-controls-complete 9, 9.1, 9.2, 9.3, 0.2, 0.3
     #[test]
     fn lift_overload_acceptance() {
         // driving-controls-complete DRV-05: the mass argument is the first trailer's own body mass; thresholds as 9.2.
