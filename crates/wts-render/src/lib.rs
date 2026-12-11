@@ -36,6 +36,7 @@ mod cube;
 mod ssao;
 pub mod movers;
 pub mod present;
+pub mod rain_streaks;
 pub mod ctx;
 pub mod glass_drops;
 pub mod gpu_types;
@@ -401,6 +402,7 @@ pub struct Renderer {
     daylight: Option<daylight::Daylight>,
     /// Weather state (wetness, rain streaks, overcast shadow scale).
     weather: weather::WeatherState,
+    rain_streaks: rain_streaks::RainStreaks,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
@@ -783,6 +785,7 @@ impl Renderer {
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
             weather: weather::WeatherState::default(),
+            rain_streaks: rain_streaks::RainStreaks::default(),
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
@@ -2434,10 +2437,10 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
-            if self.weather.rain_intensity > 0.01 && self.weather.rain_tex != NO_TEXTURE {
+            if self.rain_streaks.count() > 0 && self.weather.rain_tex != NO_TEXTURE {
                 // Rain streaks before additive flares, depth tested against the scene.
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.rain);
-                d.cmd_draw(cb, 6, 2048, 0, 0);
+                d.cmd_draw(cb, 3, self.rain_streaks.count(), 0, 0); // one triangle per live particle (P2, P5)
                 binds.pipelines += 1;
                 binds.direct_draws += 1;
             }
@@ -2548,7 +2551,7 @@ impl Renderer {
             ],
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            cam_hi: [hx, hy, hz, 0.0],
+            cam_hi: [hx, hy, hz, self.rain_streaks.fall()],
             cam_lo: [lx, ly, lz, 0.0],
             planes,
             sun: [sun.x, sun.y, sun.z, day.night],
@@ -2669,6 +2672,9 @@ impl Renderer {
     /// Sets weather parameters (clear weather by default).
     pub fn set_weather(&mut self, w: weather::WeatherState) {
         self.weather = w;
+        // Sky batch 4 (sky-weather-complete P2, P4): live count and accumulated fall.
+        self.rain_streaks.accept(w.rain_intensity);
+        self.rain_streaks.step_clock(w.time_s);
     }
 
     /// Uploads windshield raindrops for the coming frame (zero allocation; empty hides them).
