@@ -167,14 +167,15 @@ replay-matrix *flags:
     CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
     A:/dev/wts-targets/replay/release/wts-replay.exe matrix {{flags}}
 
-# Parity scoreboard (crates/wts-parity): per COMPLETE spec, rules cited in code and in tests. Specs outside the repo
+# Parity scoreboard (crates/wts-parity): per spec, rules cited on item docs (impl), in asserting tests (tested), and
+# on items with a non-test caller (wired); stub/open cites credit nothing (rules in the crate doc). Specs outside the repo
 # (`$OTS_SPECS`, default A:/dev/wts-re/specs); a clone without them prints "specs not found, skipped".
-# Extra args pass through: `just parity --missing gps`, `just parity --update`, `just parity --unresolved`.
+# Extra args pass through: `just parity --missing gps`, `--update`, `--unresolved`, `--items gps`, `--rules gps`.
 [positional-arguments]
 parity *args:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- "$@"
 
-# Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
+# Same, failing when any implemented, tested or wired count fell below docs/parity-baseline.tsv.
 parity-check:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check
 
@@ -186,7 +187,9 @@ fmt-check *args:
 charts:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-charts -- .
 
-# Per rule of one spec: uncited / cited-not-tested / open stub, tag, title, top 3 source files by token hits.
+# Per rule of one spec (same rules as `just parity`): uncited / cited-not-tested / not-wired / open stub, tag, title,
+# top 3 source files by token hits. `set -f` and no positional arguments: a --files glob reaches the tool unexpanded
+# (Git Bash globs positional arguments that just hands it, even quoted ones):
 # `just parity-gaps traffic-complete --settled-only --files 'crates/wts-traffic*'`
 parity-gaps spec *args:
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --gaps {{spec}} {{args}}
+    set -f; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --gaps {{spec}} {{args}}
