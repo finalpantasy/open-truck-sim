@@ -46,6 +46,8 @@ shots-batch *args="":
 # (a sed script, never committed) removed from every justfile version. The rewrite is deterministic,
 # so each run extends the last push and needs no force (crates/wts-publish-filter: same hashes as git filter-branch, about 1 s instead of 17 min). Never `git push origin main` directly.
 publish:
+    bash tools/gate/land-self.sh --full-check || { echo "full check failed: nothing published"; exit 1; }
+    test "$(cat run/full-check.ok)" = "$(git rev-parse main)" || { echo "main moved after the full check: run just publish again"; exit 1; }
     test ! -f run/land.lock || { echo "run/land.lock is a file, not the lock directory: remove it"; exit 1; }
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
     test -s .git/info/pii-patterns && test -s .git/info/pii-strip || { echo "missing .git/info/pii-patterns or pii-strip"; exit 1; }
@@ -59,6 +61,16 @@ publish:
 inbox:
     @git for-each-ref --format='%(refname:short)' refs/heads/claude refs/heads/gemini refs/heads/ots-* | while read b; do n=$(git rev-list --count main..$b); [ "$n" = 0 ] && continue; if git merge-tree --write-tree main $b >/dev/null 2>&1; then c=clean; else c=CONFLICT; fi; echo "$(git log -1 --format='%cr' $b) | $b | $n commits | $c | $(git log -1 --format='%s' $b | cut -c1-60)"; done
     @ls -1 run/done 2>/dev/null | sed 's/^/done note: /' || true
+
+# Coordinator: for each run/done note, check its DONE hash is on main, delete untracked landed notes and drop the
+# backlog lines their branch still claims; BLOCKED and unlanded notes stay (tools/gate/inbox-land.sh).
+inbox-land:
+    bash tools/gate/inbox-land.sh
+
+# The whole suite on main HEAD (owner 12-10: landings gate only what they touch): lint, all crate tests, both job
+# simulations and the window drive check, in a gate slot. Stamps run/full-check.ok. Run it every few landings; publish runs it.
+full-check:
+    bash tools/gate/land-self.sh --full-check
 
 # Refresh the owner's desktop build (A:/dev/ots-play) from this checkout. Run after every landing.
 play-update:
