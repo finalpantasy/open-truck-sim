@@ -1033,7 +1033,7 @@ mod hud_complete_tests {
     // 5.2 to 5.4 and 10.8: the job card.
     #[test]
     fn s10_8_job_card_slot_4() {
-        // hud-complete.md 5 (job card), 1 (coverage: adviser widgets built from the type table)
+        // hud-complete.md 1, 5 (coverage table: adviser widgets; job card)
         assert_eq!(text(|b| write_mass(b, 18_869.5, 3)), "41,600 lb");
         // Deadline 1406, minute 814: "9 h 52 min" white; 791: "10 h 15 min"; 830: "9 h 36 min".
         let mut b = TextBuf::<96>::new();
@@ -1096,7 +1096,7 @@ mod hud_complete_tests {
 
     #[test]
     fn s6_2_r7_cache_sends_the_event_0_7_s_after_a_rise() {
-        // hud-complete.md 6 (finances and damage), 12 (R7 closed: countdown 699 999 us)
+        // hud-complete.md 6, 12 (finances and damage; R7 closed: countdown 699 999 us)
         let mut c = DamageCache::default();
         assert_eq!(c.frame(21, 0), None); // the loaded value starts the cache
         assert_eq!(c.frame(22, 16_000), None); // rise: countdown 699 999 µs, old 21

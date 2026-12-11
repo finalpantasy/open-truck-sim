@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn s2_1_hidden_and_secret_items_dropped() {
-        // gps-complete 12 item 2 (drop hidden and secret items before the build), 1 (graph-build role)
+        // gps-complete 1, 12 (graph-build role; item 2: drop hidden and secret items before the build)
         // gps-complete 2: hidden and secret items are dropped. gps-complete 15.3: the "hide in UI map" flag is road bit 25 and prefab bit 17, the same bits as 3.5 step 3.
         assert!(road_kept(0));
         assert!(!road_kept(ROAD_HIDDEN));

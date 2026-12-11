@@ -9,7 +9,7 @@ fn entry(own: [f64; 2], tc: f64) -> Entry {
 
 #[test]
 fn s3_4_trailer_in_the_yard_start_and_target_are_one_node_so_the_pair_is_arm_a_only() {
-    // gps-complete 3.4, 10 (trailer in the source yard), 11.3, 17.2 (G4 a_pickup): 85.40 m from node ...35AC, tc 3.
+    // gps-complete 3.4, 10, 11, 11.3, 17.2 (trailer in the source yard, G4 a_pickup): 85.40 m from node ...35AC, tc 3.
     let mut v = vec![entry([0.0, 0.0], 3.0)];
     fill_suffix(&mut v);
     let p = shown(&v, Arm::A { next: 0, d: 85.40 }, false);
@@ -23,7 +23,7 @@ fn s3_4_trailer_in_the_yard_start_and_target_are_one_node_so_the_pair_is_arm_a_o
 
 #[test]
 fn s11_4_short_checkpoint_leg_is_4_mi_and_9_min() {
-    // gps-complete 11.4: D 3,252.5 m / 333.3 s plus the offset 169.16 m x 20 = 3,383.1 m, 196.7 s.
+    // gps-complete 11, 11.4: D 3,252.5 m / 333.3 s plus the offset 169.16 m x 20 = 3,383.1 m, 196.7 s.
     let mut v = vec![entry([0.0, 0.0], 20.0), entry([3252.5, 333.3], 20.0)];
     fill_suffix(&mut v);
     let p = shown(&v, Arm::A { next: 0, d: 169.16 }, false);
@@ -35,7 +35,7 @@ fn s11_4_short_checkpoint_leg_is_4_mi_and_9_min() {
 
 #[test]
 fn s11_2_prefab_entry_distance_is_tc_times_the_nav_node_table_length() {
-    // gps-complete 11.2: the table lengths, not the nav-curve lengths, times tc.
+    // gps-complete 11, 11.2: the table lengths, not the nav-curve lengths, times tc.
     let node = |to, len| NavNode { kind: 0, index: 0, connections: vec![Connection { to, length: len, curves: vec![0] }] };
     let us138 = vec![node(2, 5.5), node(0, 0.0), node(1, 24.5)];
     // us_138 0 -> 2 is 5.5 (tc 3: 16.50); node 2 -> 1 is 24.5 (73.50).
