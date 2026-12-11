@@ -7,8 +7,8 @@
 //! runs; whether a running system picks up a change waits for RUN NGO-2, so nothing here pushes a change later.
 //! NGO-A10: the home `config.cfg` is read at program start (this file's `FILE`); a profile's own `config.cfg`
 //! (g_mph, g_pounds, g_engine_start_auto) is read by play at profile load (`hud_stock::feed::profile_units`), not here.
-//! Not built: the hardware default run once while `r_setup_done` is 0 (options-complete 15.2). It needs
-//! `SAFE_MODE_WRITES` from options_gfx.rs (batch 1); until that batch lands there is nothing to call.
+//! Hardware default (options-complete 15.2): built as `options_gfx::hardware_default` (batch 1: once while `r_setup_done` is 0, safe-mode
+//! set `SAFE_MODE_WRITES`). Not called from here yet: it needs the video adapter ids and memory and the def entry files, which play does not read.
 
 use super::settings_store::Settings;
 
