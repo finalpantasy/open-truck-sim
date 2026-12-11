@@ -87,11 +87,10 @@ fn game_text_save_reads_prints_and_edits() {
     assert!(after.game_time_min >= before.game_time_min);
 }
 
-/// save-format-complete.md 6.5: `game.sii` is written first and `info.sii` last, so a slot whose write stops
-/// partway (here the profile refresh fails: profile.sii is gone) has the new game but no `info.sii`.
-// save-format-complete 6, S9, S14: write order, game.sii first and info.sii last.
+/// firstjob-complete C 5.2 `[measured]` (save-format-complete 6.5 points here): stock writes info.sii, game.sii, then profile.sii.
+/// The profile refresh fails here (profile.sii is gone), so both slot files are already written.
 #[test]
-fn write_game_puts_game_first_and_info_last() {
+fn write_game_follows_stock_order_info_game_profile() {
     let dir = std::env::temp_dir().join(format!("wts-save-order-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("save/1")).unwrap();
@@ -108,5 +107,5 @@ fn write_game_puts_game_first_and_info_last() {
     let wrote_info = dir.join("save/2/info.sii").is_file();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(r.is_err(), "the profile refresh must fail in this setup");
-    assert!(wrote_game && !wrote_info, "game.sii first, info.sii last (6.5)");
+    assert!(wrote_game && wrote_info, "info.sii and game.sii are written before the profile refresh (firstjob-complete C 5.2)");
 }
