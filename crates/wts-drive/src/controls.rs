@@ -520,6 +520,7 @@ pub fn engine_brake_candidate(throttle: f32, clutch_input: f32, pedal_clutch_ran
 /// Hill-brake assist latch `H` (driving-controls-complete 2.2, [code], read 12-10). `hold`: the standstill-hold flag;
 /// `pitch_deg`: the body's Euler pitch. Set when on, hold, `H <= 0`, brake above 0.3 and pitch above 2.0 (all strict);
 /// off while `H > 0` gives -1; while `H > 0` and the brake is below 0.1 it falls by `dt`.
+/// DRV-06 [measured] 12-10: the pitch is positive nose up, so the latch fires on an uphill stop only; downhill the level goes straight to 0.
 pub fn hill_latch_step(h: f32, assist: bool, hold: bool, brake: f32, pitch_deg: f32, dt: f32) -> f32 {
     let mut h = h;
     if assist && hold && h <= 0.0 && brake > 0.3 && pitch_deg > 2.0 {
@@ -794,7 +795,7 @@ mod tests {
         assert_eq!(auto_clutch_target(-1, 850.0, 0.0, false), -1, "throttle plays no part");
     }
 
-    // driving-controls-complete 5, 2.2, 8.3, DRV1, DRV6 (the pitch sign stays open: only "above 2.0" is built)
+    // driving-controls-complete 5, 2.2, 8.3, DRV1, DRV6 (pitch sign settled by DRV-06: positive nose up)
     #[test]
     fn engine_brake_test_hill_latch_and_sequential_target() {
         assert!(engine_brake_candidate(0.0, 0.0, 1.0, 3));
@@ -830,6 +831,35 @@ mod tests {
         assert_eq!(b2_neutral_to_gear(50.0, -80.0, 0.5, 0.0, true, 0.0), Shift::Refuse(Some(100.0)));
         assert_eq!(b2_neutral_to_gear(50.0, 50.0, 0.5, 0.0, true, 0.0), Shift::Refuse(Some(0.0)));
         assert!(!b2_to_neutral(0.5, 0.1) && b2_to_neutral(0.5, 0.0));
+    }
+
+    // driving-controls-complete DRV-06 SETTLED [measured] (live-truck2 12-10, bobtail, 6.4 % grade, assist on, gear 0):
+    // uphill (nose up, positive pitch) brake 0.7 then release: level 0.70, then 0.3 held and falling 0.03 per 0.1 s to 0
+    // at about 1 s. Downhill (nose down, negative pitch): no latch, 0.70 straight to 0. The trailer value 0.5 was not run.
+    #[test]
+    fn drv06_hill_latch_fires_uphill_only_and_decays_to_zero_in_one_second() {
+        let dt = 1.0 / 60.0;
+        let run = |pitch: f32| -> Vec<f32> {
+            let mut h = 0.0;
+            let mut out = Vec::new();
+            for i in 0..170 {
+                let brake = if i < 90 { 0.7 } else { 0.0 };
+                h = hill_latch_step(h, true, true, brake, pitch, dt);
+                out.push(latched_service_level(brake, h, true, false));
+            }
+            out
+        };
+        let up = run(3.7); // 6.4 % is about 3.66 degrees, nose up
+        assert_eq!(up[89], 0.7);
+        assert!((up[90] - 0.3).abs() < 0.006, "latch held at f = 0.3 on release");
+        for w in up[90..].windows(2) {
+            assert!(w[1] <= w[0] + 1e-6);
+        }
+        assert!(((up[91] - up[97]) - 0.03).abs() < 1e-4, "0.03 per 0.1 s");
+        assert_eq!(up[90 + 61], 0.0);
+        let down = run(-3.7);
+        assert_eq!(down[89], 0.7);
+        assert!(down[90..].iter().all(|l| *l == 0.0), "downhill: straight to 0");
     }
 
     // driving-controls-complete 9, 9.1, 9.2, 9.3, 0.2, 0.3
