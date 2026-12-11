@@ -274,7 +274,7 @@ impl Histogram {
 ///   buffer plays for. The device certainly ran dry.
 /// - `late`: callbacks that started more than twice the previous buffer's
 ///   play time plus 5 ms after the previous one. The audio thread was kept
-///   from running; the device probably ran dry.
+///   from running; the device likely ran dry.
 #[derive(Debug, Default)]
 pub struct CallbackTiming {
     pub callbacks: AtomicU64,

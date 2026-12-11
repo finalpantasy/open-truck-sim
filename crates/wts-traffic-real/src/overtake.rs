@@ -241,7 +241,7 @@ pub fn mutcd_min_sight(v: f32) -> f32 {
 
 /// Sight and oncoming-gap test for a pass that takes `t` s and `d` m of our travel.
 fn clear_of_oncoming(cfg: &OvertakeParams, view: &PassView, t: f32, d: f32, margin_t: f32) -> bool {
-    // AASHTO d4: the opposing vehicle is assumed to drive during the pass even when unseen; unseen means
+    // AASHTO d4: the opposing vehicle drives during the pass even when unseen; unseen means
     // it could be at desired speed.
     let opp_v = if view.oncoming_v.is_finite() && view.oncoming_v > 0.0 && view.oncoming_dist.is_finite() {
         view.oncoming_v

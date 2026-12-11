@@ -1,6 +1,6 @@
 //! Yard approach, obstacle-grid pathing, and stall recovery around [`Backing`].
 //!
-//! [`Backing`] assumes the truck arrives near the unloading place's axis with
+//! [`Backing`] expects the truck arrives near the unloading place's axis with
 //! room to turn around. At yards where the entrance lane is offset or where
 //! yard buildings, fences, or piles lie between the gate and the dock,
 //! [`YardDriver`] uses a sampled [`YardGrid`] of static obstacles to:

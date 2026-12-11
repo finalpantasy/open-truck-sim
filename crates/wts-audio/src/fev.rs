@@ -499,7 +499,7 @@ pub struct Bank {
     /// Names from a `.bank.guids` file, when one was applied.
     pub names: BTreeMap<Guid, String>,
     /// Chunks that did not match the layout we know: `(chunk id, message)`.
-    /// Their content is ignored; nothing is guessed from them.
+    /// Their content is ignored; nothing is read from them.
     pub problems: Vec<(String, String)>,
     /// Count of chunk types the reader does not interpret at all.
     pub skipped: BTreeMap<String, u32>,

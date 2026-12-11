@@ -12,7 +12,7 @@
 //! Lookup order (which archive wins when several hold one path) follows how
 //! the game mounts them: DLC archives over the base ones, so DLC map sectors
 //! replace the base copies at state borders. Within each group, later names
-//! win. This is an assumption checked only by the pictures so far.
+//! win. This is unconfirmed (reader question NG-14) and checked only by the pictures so far.
 
 use std::collections::HashMap;
 use std::io::Read;

@@ -1091,7 +1091,7 @@ fn s5_r52_piece_seeds_and_mirror_half_first() {
     d.mirror_active = true;
     let p = Placement { offset: 0.0, lane: 1, forward: true };
     let g = generate(&d, p, &gin(), &mut Mt19937::new(5), false);
-    // Mirror half (10 layer pieces, assumption roadevt-mirror) then the event itself (10 pieces).
+    // Mirror half (10 layer pieces, rule roadevt-mirror) then the event itself (10 pieces).
     assert_eq!(g.pieces.len(), 20);
     let mut seeds: Vec<u32> = g.pieces.iter().map(|x| x.seed).collect();
     seeds.sort();
