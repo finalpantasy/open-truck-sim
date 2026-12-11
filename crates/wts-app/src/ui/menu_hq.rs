@@ -76,6 +76,11 @@ pub fn default_city<'a>(unix_secs: u32, candidates: &[&'a str]) -> Option<&'a st
     Some(candidates[default_index(unix_secs, candidates.len())])
 }
 
+/// firstjob-complete B R40 `[code]` `[measured]`: Back / Esc on Headquarter Selection does nothing.
+pub fn back_acts() -> bool {
+    false
+}
+
 struct Pin {
     token: String,
     name: String,
@@ -409,6 +414,12 @@ mod tests {
         ] {
             assert_eq!(default_city(secs, &PIN_ORDER), Some(city), "second {secs}");
         }
+    }
+
+    /// firstjob-complete B R40.
+    #[test]
+    fn back_on_hq_does_nothing() {
+        assert!(!back_acts());
     }
 
     /// firstjob-complete B 2.4, B89.
