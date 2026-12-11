@@ -286,3 +286,49 @@ mod tests {
         assert_eq!(x.long_distance, 125);
     }
 }
+
+#[cfg(test)]
+mod worked_examples {
+    use super::*;
+    use crate::defs::fixture::defs;
+    use crate::pay::{CargoPay, JobInputs, JobKind};
+
+    /// economy-complete.md C 6, C 6.1, 0.1: the San Diego first job (21 units, 24 km, driven 1.0 km, 2.7 % damage, parking
+    /// skipped). The reward per unit and km is chosen so the base is the spec's $647; the damage and XP steps then give
+    /// -$83 and -13 XP, a total of $564 and 0 XP.
+    #[test]
+    fn c6_1_san_diego_first_job() {
+        let r = Delivered {
+            job: JobInputs { kind: JobKind::Quick, units: 21, distance_km: 24, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.88, ..Default::default() } },
+            distance_xp_km: 1.0,
+            minutes_late: 0.0,
+            cargo_damage_pct: 2.7,
+            parked: None,
+            double_trailer: false,
+            parked_at_load: false,
+        };
+        let out = deliver(&defs(), &r, 0, &Skills::default());
+        assert_eq!(out.parts.total(), 647);
+        assert_eq!(out.damage_deduction, 83);
+        assert_eq!(out.payout, 564);
+        assert_eq!(out.xp.damage, 13);
+        assert_eq!(out.xp.gained(), 0);
+    }
+
+    /// economy-complete.md C 6.2: a first job's XP is the driven km plus the parking bonus: 48 km driven with medium
+    /// parking is 48 + 40 = 88 XP.
+    #[test]
+    fn c6_2_bakersfield_xp_is_driven_km_plus_parking() {
+        let r = Delivered {
+            job: JobInputs { kind: JobKind::Quick, units: 7, distance_km: 41, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.5, ..Default::default() } },
+            distance_xp_km: 48.0,
+            minutes_late: 0.0,
+            cargo_damage_pct: 0.0,
+            parked: Some(Parked::Medium),
+            double_trailer: false,
+            parked_at_load: false,
+        };
+        let out = deliver(&defs(), &r, 0, &Skills::default());
+        assert_eq!(out.xp.gained(), 88);
+    }
+}

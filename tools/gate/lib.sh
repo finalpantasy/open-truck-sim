@@ -48,26 +48,41 @@ take_lock() {
     done
 }
 
-# Take the first free lock among $1.lock..$N: prints the slot number. Same takeover rules.
+# Take the first free lock among $1.lock..$N: prints the slot number. Same takeover rules. Waiters are served in
+# arrival order (gate-speed 12-10: every waiter polled every 10 s and the luckiest won, so one landing waited
+# 35 min for a slot while later ones went first): each waiter leaves a ticket folder in $1.queue (named by its
+# start time, owner file as a lock's) and only the oldest live ticket may take a slot; tickets of dead or
+# pre-reboot waiters are removed by whoever meets them.
 take_any_lock() {
-    local base=$1 n=$2 who=$3 i why o
+    local base=$1 n=$2 who=$3 i why o q="$1.queue" t f first
+    mkdir -p "$q"; t="$q/$(date +%s%N)-$$"
+    mkdir "$t"; echo "$$ $(date +%s) $(boot_time) $who" > "$t/owner"
     while :; do
-        for i in $(seq 1 "$n"); do
-            if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; echo "$i"; return 0; fi
-            if why=$(lock_stale "$base$i.lock"); then
-                o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
-                if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
-                    if [ "$(cat "$base$i.lock.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
-                        rm -rf "$base$i.lock.stale.$$"
-                        echo "$(date '+%F %H:%M:%S') $who took over $base$i.lock: $why (owner was: $o)" >> "${LOCK_LOG:-/dev/null}"
-                        echo "gate slot $i: took over a stale lock: $why" >&2
-                    else
-                        mv "$base$i.lock.stale.$$" "$base$i.lock" 2>/dev/null || true
+        [ -d "$t" ] || return 1
+        first=""
+        for f in "$q"/*; do
+            [ -d "$f" ] || continue
+            if [ "$f" != "$t" ] && lock_stale "$f" >/dev/null; then rm -rf "$f"; continue; fi
+            first=$f; break
+        done
+        if [ "$first" = "$t" ]; then
+            for i in $(seq 1 "$n"); do
+                if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; rm -rf "$t"; echo "$i"; return 0; fi
+                if why=$(lock_stale "$base$i.lock"); then
+                    o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
+                    if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
+                        if [ "$(cat "$base$i.lock.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
+                            rm -rf "$base$i.lock.stale.$$"
+                            echo "$(date '+%F %H:%M:%S') $who took over $base$i.lock: $why (owner was: $o)" >> "${LOCK_LOG:-/dev/null}"
+                            echo "gate slot $i: took over a stale lock: $why" >&2
+                        else
+                            mv "$base$i.lock.stale.$$" "$base$i.lock" 2>/dev/null || true
+                        fi
                     fi
                 fi
-            fi
-        done
-        sleep 10
+            done
+        fi
+        sleep 2
     done
 }
 
