@@ -25,6 +25,7 @@ void main() {
         o_rel = origin_rel(inst[mesh]) + bp;
         o_nrm = bn;
     } else {
+        o_col = plant_grey(I, d, o_col);
         mat3 B = basis(I);
         o_rel = origin_rel(I) + B * pos;
         o_nrm = B * nrm;
