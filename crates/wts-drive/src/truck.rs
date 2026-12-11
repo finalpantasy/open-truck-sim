@@ -277,12 +277,6 @@ const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
 /// Electric engine-brake helper `X` of 3.8: open, stubbed (no invented value).
 const ELECTRIC_BRAKE_X: f32 = 0.0;
 
-/// Brake fade `P` (brake-torque.md BT-4, `ocv-brk-fade.tsv`): `1 - 0.5 T / T_max`, no clamp, so above 1 below 0 C.
-/// TODO(q-brakes): this is `brake_torque::fade_factor` (branch claude/q-brakes, not merged here).
-fn fade_bt4(temperature: f32, max_temperature: f32) -> f32 {
-    1.0 - 0.5 * temperature / max_temperature
-}
-
 /// `K_b` of brake-torque.md section 2: `max(0, g_brake_intensity)`.
 fn brake_k_b(intensity: f32) -> f32 {
     intensity.max(0.0)
@@ -482,40 +476,16 @@ pub struct Truck {
     slip_request: [f32; MAX_WHEELS],
     slip_extra: [f32; MAX_WHEELS],
     throttle_limit: f32,
+    /// truck-physics-complete N8.1 rest anchors, one per wheel; nothing consumes them yet (the solver joint is RUN TP-25).
+    anchors: [crate::rest_anchor::RestAnchor; MAX_WHEELS],
     torque_passed: f32,
     torque_sent: f32,
 }
 
-/// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear.
+/// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear: `drivetrain_engine::engine_torque`
+/// (`resistance` already carries `k_tv`).
 fn engine_torque(table: &[f32], t_max: f32, resistance: f32, u: f32, w: f32) -> f32 {
-    let rpm = (w * RPM).max(0.0);
-    let at = rpm / 100.0;
-    let i = (at as usize).min(table.len() - 1);
-    let j = (i + 1).min(table.len() - 1);
-    let t_full = t_max * (table[i] + (table[j] - table[i]) * (at - i as f32).min(1.0));
-    let t_f = -(0.0015 * w.max(0.0) + 0.66) * resistance;
-    let t_low = if t_full < t_f { t_f } else { (176.0 * t_max / (rpm + 0.1) + t_f).clamp(t_f, t_full) };
-    let mut t = if u <= 0.1 {
-        t_f + (t_low - t_f) * 10.0 * u
-    } else {
-        let x = (u - 0.1) / 0.9;
-        let s = 0.5 * (x + (std::f32::consts::FRAC_PI_2 * x).sin());
-        t_low + s * (t_full - t_low)
-    };
-    if w < 0.0 {
-        t += -0.01 * w * t_max;
-    }
-    t
-}
-
-/// The throttle in `[0.0001, 0.8]` at which the engine gives `load` at `w`, to 0.01 (3.5).
-fn holding_throttle(table: &[f32], t_max: f32, resistance: f32, w: f32, load: f32) -> f32 {
-    let (mut lo, mut hi) = (0.0001f32, 0.8f32);
-    while hi - lo > 0.01 {
-        let mid = 0.5 * (lo + hi);
-        if engine_torque(table, t_max, resistance, mid, w) < load { lo = mid } else { hi = mid }
-    }
-    0.5 * (lo + hi)
+    drivetrain_engine::engine_torque(table, t_max, resistance, 1.0, u, w, 0.0, false, 0.0)
 }
 
 /// The Tracy zone of a tick. Tracy builds a zone's source location on the heap
@@ -583,7 +553,7 @@ impl Truck {
         let load = drivetrain_engine::in_gear_load(idle, spec.gearbox.final_drive, g1, ph.wheel_viscosity_factor, wheels_all, 5.5, spec.mass_kg, rolling);
         let k_gear = drivetrain_engine::holding_throttle_gear(&torque_table, e.torque_nm, e.resistance_torque, ktv, e.rpm_idle, load, g1);
         let range_mean = 0.25 * (e.rpm_range_low_gear.0 + e.rpm_range_low_gear.1 + e.rpm_range_high_gear.0 + e.rpm_range_high_gear.1);
-        let hold_throttle = holding_throttle(&torque_table, e.torque_nm, resistance, range_mean / RPM, 0.0);
+        let hold_throttle = drivetrain_engine::holding_throttle_neutral(&torque_table, e.torque_nm, resistance, 1.0, range_mean);
 
         // Weather factor, 5.2 (tire state value X = 0).
         let kappa = 0.5 - 0.4 * ((spec.tires.wet_grip - 0.6) / 0.7).clamp(0.0, 1.0);
@@ -684,25 +654,17 @@ impl Truck {
             }
         }
 
-        // Ackermann tables, 7.6: each steered wheel's angle at every whole
-        // degree of the centerline angle. Right is positive here.
-        let fixed: Vec<f32> = spec.axles.iter().filter(|x| !x.steered).map(|x| x.z).collect();
-        let steered: Vec<f32> = spec.axles.iter().filter(|x| x.steered).map(|x| x.z).collect();
-        let z_ref = if fixed.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { fixed.iter().sum::<f32>() / fixed.len() as f32 };
-        let base_len = z_ref - steered.iter().copied().fold(f32::MAX, f32::min);
+        // Ackermann tables, truck-physics-complete 7.6 steps 3 to 6 `[code]`: each steered wheel's angle at every whole
+        // degree of the centerline angle, built by `steering::build_truck_tables`. Right is positive here, so the
+        // wheel's x enters with its sign flipped (the wheel-position source and `neg` are `[RUN TP-18]`: stub).
         let mut steer_table = [[0.0f32; STEER_TABLE]; MAX_WHEELS];
-        for (w, row) in wheels[..n].iter().zip(steer_table.iter_mut()) {
-            if !w.steered {
-                continue;
-            }
-            let d = z_ref - w.mount.z;
-            for (k, out) in row.iter_mut().enumerate().take(2 * table_n + 1) {
-                let delta = (k as f32 - table_n as f32).to_radians();
-                if k == table_n {
-                    continue;
+        let positions: Vec<crate::steering::WheelPos> = wheels[..n].iter().map(|w| crate::steering::WheelPos { x: -w.mount.x, z: w.mount.z, steered: w.steered }).collect();
+        if let Some(tables) = crate::steering::build_truck_tables(table_n as u32, &positions) {
+            let rows = wheels[..n].iter().zip(steer_table.iter_mut()).filter(|(w, _)| w.steered);
+            for ((_, row), table) in rows.zip(tables) {
+                for (out, deg) in row.iter_mut().zip(table) {
+                    *out = deg.to_radians();
                 }
-                let radius = base_len / delta.tan();
-                *out = if radius.abs() <= w.mount.x.abs() { sign(d) * sign(delta) * lock_deg.to_radians() } else { (d / (radius - w.mount.x)).atan() };
             }
         }
 
@@ -733,6 +695,7 @@ impl Truck {
             slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
             throttle_limit: 1.0,
+            anchors: [crate::rest_anchor::RestAnchor::default(); MAX_WHEELS],
             torque_passed: 0.0,
             torque_sent: 0.0,
             spec,
@@ -1079,7 +1042,7 @@ impl Truck {
     /// degrees per 1000 m above 250 m of real height. The map's height unit is 1/19 of that.
     fn ambient(&self) -> f32 {
         let y = (self.frame_origin[1] + f64::from(self.pos.y)) as f32;
-        self.tuning.ambient_c - ((19.0 * y - 250.0) * 0.006).max(0.0)
+        crate::brake_torque::ambient_temperature(self.tuning.ambient_c, y)
     }
 
     /// The hash of every state produced so far.
@@ -1539,12 +1502,13 @@ impl Truck {
         self.pedal = if at_once || kind.electric { asked } else { self.pedal + self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal) };
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs);
+        self.rest_anchors(&pose);
         let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
         if let Some(t) = self.trailer.as_mut() {
             t.begin_step(&self.frame_origin, view, self.tuning.abs);
         }
         // Anti-slip, one evaluation a step (5.7).
-        if self.tuning.anti_slip {
+        if self.tuning.anti_slip && !self.diff_lock {
             let n = self.wheel_count;
             let mut driven_spin = false;
             for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
@@ -1560,7 +1524,7 @@ impl Truck {
                 self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
             }
             // truck-physics-complete N1: target 1 without a spinning driven wheel; 1 at m >= 0.99.
-            let target = if self.torque_sent > 1.0 { crate::phys_partial::antislip_target(true, false, driven_spin, self.torque_passed, self.torque_sent) } else { 1.0 };
+            let target = if self.torque_sent > 1.0 { crate::phys_partial::antislip_target(true, self.diff_lock, driven_spin, self.torque_passed, self.torque_sent) } else { 1.0 };
             self.throttle_limit = crate::phys_partial::antislip_step(self.throttle_limit, target);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
@@ -1587,8 +1551,7 @@ impl Truck {
         // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
         let ph = &self.spec.physics;
         let ambient = self.ambient();
-        let warming = self.linvel.length() * self.brake_now.clamp(0.0, 1.0) * ph.brake_friction_warming_rate;
-        self.brake_temp = (self.brake_temp + DT * (warming - (self.brake_temp - ambient) * ph.brake_cooling_rate)).clamp(ambient, ph.max_brake_temperature.max(ambient));
+        self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
         let t = self.pos;
@@ -1630,6 +1593,34 @@ impl Truck {
         let hit = view.cast(start, [-up.x, -up.y, -up.z], GROUND_RAY_M);
         self.ground_hit = hit.is_some();
         self.ground_item = hit.map_or(0, |h| h.item);
+    }
+
+    /// truck-physics-complete N8.1 (world step, vehicle pre-step, 2.2 step 1): every wheel steps its rest anchor. The vehicle flag that
+    /// drops all anchors at once is not read (`false`), and the order of the contact axes in the stored offset is open (reader
+    /// question tp-b7 N8.1 (4)): forward, up, right as given.
+    fn rest_anchors(&mut self, pose: &Pose) {
+        for (w, a) in self.wheels[..self.wheel_count].iter().zip(self.anchors.iter_mut()) {
+            let point = pose.pos + pose.rot * w.mount - pose.up * w.radius;
+            let v = pose.vel_at(point);
+            let (long, lat) = (pose.fwd * w.angle.cos() + pose.right * w.angle.sin(), pose.right * w.angle.cos() - pose.fwd * w.angle.sin());
+            a.step(
+                &crate::rest_anchor::AnchorInput {
+                    in_contact: w.contact,
+                    spin_speed: w.omega * w.radius,
+                    contact_vel_long: v.dot(long),
+                    contact_vel_lat: v.dot(lat),
+                    contact_point: point.to_array(),
+                    axes: [long.to_array(), pose.up.to_array(), lat.to_array()],
+                },
+                DT,
+                false,
+            );
+        }
+    }
+
+    /// The rest anchor of wheel `i` (N8.1), `None` while it is not set.
+    pub fn rest_anchor(&self, i: usize) -> Option<crate::rest_anchor::Anchor> {
+        self.anchors.get(i).and_then(|a| a.anchor)
     }
 
     /// Spec 3.3: the fifth wheel is a hard lock solved once a step, after the sub-steps.
@@ -1711,7 +1702,7 @@ impl Truck {
         let p = self.clutch;
         let rpm_e = self.engine_omega * RPM;
         let idle_eff = crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, self.heat.engine_temp);
-        let asked = if self.tuning.anti_slip { self.pedal.min(self.throttle_limit) } else { self.pedal };
+        let asked = self.pedal;
         // truck-physics-complete 3.5: the six steps in order, `drivetrain_engine::effective_throttle`. AdBlue is not
         // modelled (tank full, limit 1: stub, RUN TP-04). A stalled engine does not run, so the governor adds nothing.
         let (throttle_eff, cut) = drivetrain_engine::effective_throttle(
@@ -1746,6 +1737,11 @@ impl Truck {
         // Automatic clutch: the lookup speed never drops under idle (3.7).
         let mut t_engine = engine_torque(&self.torque_table, c.t_max, c.resistance, self.throttle_eff, self.engine_omega.max(c.idle));
         t_engine *= (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
+        // truck-physics-complete N1 `[code]` (3.6 "one more multiplier"): the engine torque is multiplied by the anti-slip limit `m`
+        // (1 when anti-slip is off, the lock is engaged or no driven wheel spins). `t_free` is what it would send without it.
+        let m_limit = if self.tuning.anti_slip && !self.diff_lock { self.throttle_limit } else { 1.0 };
+        let t_free = t_engine;
+        t_engine *= m_limit;
         if self.stalled {
             t_engine = 0.0;
         }
@@ -1767,7 +1763,7 @@ impl Truck {
             (
                 g * fd * engage * t_drive / c.driven,
                 (engage * c.i_engine * g * g + c.i_trans) * fd * fd / c.driven,
-                fd * fd / c.driven * (c.c_trans + c.c_retarder * self.retarder_level.powf(1.3)),
+                fd * fd / c.driven * (c.c_trans + air_brake::retarder_coefficient(self.spec.physics.transmission_viscosity_retarder_factor, self.retarder_level)),
             )
         } else {
             (0.0, 0.0, 0.0)
@@ -1778,10 +1774,11 @@ impl Truck {
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
         // TODO(q-brakes): replace with `brake_torque::fade_factor` once crates/wts-drive/src/brake_torque.rs is merged.
-        let fade = fade_bt4(self.brake_temp, self.spec.physics.max_brake_temperature);
+        let fade = crate::brake_torque::fade_factor(self.brake_temp, self.spec.physics.max_brake_temperature);
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
-        self.torque_sent = t_wheel * c.driven;
+        let t_drive_free = if self.w_c < self.engine_omega - 10.0 { (t_free - t_brake).max(0.0) } else { t_free - t_brake };
+        self.torque_sent = if c.driven > 0.0 { g * fd * engage * t_drive_free } else { 0.0 };
 
         // Differential (4.5): locked, every driven wheel takes the mean speed;
         // open, the guard.
@@ -2278,7 +2275,7 @@ mod tests {
     fn bt4_fade_rows_unclamped() {
         // ocv-brk-fade rows with T_max 200: 37 -> 0.9075, 152 -> 0.62, 200 -> 0.5, -10 -> 1.025 (above 1 below 0 C).
         for (t, p) in [(37.0, 0.9075), (152.0, 0.62), (200.0, 0.5), (-10.0, 1.025)] {
-            assert!((fade_bt4(t, 200.0) - p).abs() < 1e-5, "T {t}");
+            assert!((crate::brake_torque::fade_factor(t, 200.0) - p).abs() < 1e-5, "T {t}");
         }
     }
 
@@ -2336,5 +2333,94 @@ mod batch9_tests {
             top = top.max(t.tick(Controls { throttle: 1.0, ..Controls::default() }, &view).rpm);
         }
         assert!(top < limit + 200.0, "peak {top} limit {limit}");
+    }
+
+    /// truck-physics-complete 7.6: the steered wheels' tables are `steering::build_truck_tables` (x sign flipped for
+    /// right-positive), in radians. Entry at the centerline 0 is 0; a right turn turns the inner (right) wheel more.
+    #[test]
+    fn s7_6_steer_tables_come_from_the_batch_builder() {
+        let t = truck();
+        let n = t.wheel_count;
+        let pos: Vec<crate::steering::WheelPos> = t.wheels[..n].iter().map(|w| crate::steering::WheelPos { x: -w.mount.x, z: w.mount.z, steered: w.steered }).collect();
+        let built = crate::steering::build_truck_tables(t.c.table_n as u32, &pos).expect("the sample truck steers its first axle");
+        let steered: Vec<usize> = (0..n).filter(|&i| t.wheels[i].steered).collect();
+        assert_eq!(built.len(), steered.len());
+        for (row, table) in steered.iter().zip(&built) {
+            for (k, deg) in table.iter().enumerate() {
+                assert!((t.steer_table[*row][k] - deg.to_radians()).abs() < 1e-7, "wheel {row} entry {k}");
+            }
+        }
+        let mid = t.c.table_n;
+        assert_eq!(t.steer_table[steered[0]][mid], 0.0);
+        let right = steered.iter().copied().max_by(|&a, &b| t.wheels[a].mount.x.total_cmp(&t.wheels[b].mount.x)).unwrap();
+        let left = steered.iter().copied().min_by(|&a, &b| t.wheels[a].mount.x.total_cmp(&t.wheels[b].mount.x)).unwrap();
+        assert!(t.steer_table[right][mid + 10] > t.steer_table[left][mid + 10], "inner wheel of a right turn turns more");
+    }
+
+    fn drive_torque_after_one_tick(m: f32, lock: bool) -> f32 {
+        let view = flat_view();
+        let mut t = Truck::new(sample_spec(), Tuning { anti_slip: true, ..Tuning::default() }, [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        for _ in 0..60 {
+            t.tick(Controls::default(), &view);
+        }
+        t.set_diff_lock(lock);
+        t.gear = 1;
+        t.target_gear = 1;
+        t.clutch = 0.0;
+        t.throttle_limit = m;
+        t.tick(Controls { throttle: 1.0, ..Controls::default() }, &view);
+        t.drive_torque
+    }
+
+    /// truck-physics-complete N1 (3.6 "one more multiplier"): the engine torque is scaled by the limit `m`, and not
+    /// while the differential lock is engaged.
+    #[test]
+    fn n1_the_limit_scales_engine_torque_and_the_lock_skips_it() {
+        let free = drive_torque_after_one_tick(1.0, false);
+        let limited = drive_torque_after_one_tick(0.3, false);
+        let locked = drive_torque_after_one_tick(0.3, true);
+        assert!(free.abs() > 1.0, "the free torque {free} is a real number");
+        assert!(limited.abs() < 0.6 * free.abs(), "limited {limited} against free {free}");
+        assert!((locked - free).abs() <= 1e-3 * free.abs().max(1.0), "locked {locked} against free {free}");
+    }
+
+    /// truck-physics-complete 4.5: with the lock engaged every driven wheel takes the mean speed after the wheel solve.
+    #[test]
+    fn s4_5_locked_differential_gives_the_driven_wheels_one_speed() {
+        let view = flat_view();
+        let mut t = truck();
+        t.set_diff_lock(true);
+        for _ in 0..90 {
+            t.tick(Controls { throttle: 0.5, steer: 0.3, ..Controls::default() }, &view);
+        }
+        let n = t.wheel_count;
+        let speeds: Vec<f32> = t.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega).collect();
+        assert!(speeds.len() >= 2);
+        assert!(speeds.iter().all(|w| (w - speeds[0]).abs() < 1e-4), "{speeds:?}");
+    }
+
+    /// truck-physics-complete 2.1, 2.3: a world step is 16666 us and the vehicle runs 3 sub-steps of a third of it.
+    #[test]
+    fn s2_3_three_substeps_of_a_third_of_the_world_step() {
+        assert_eq!(STEP_US, 16_666);
+        assert_eq!(SUBSTEPS, 3);
+        assert!((H * SUBSTEPS as f32 - DT).abs() < 1e-7);
+    }
+
+    /// truck-physics-complete N8.1: a wheel in contact and at rest for 1 s sets its anchor; before that there is none.
+    #[test]
+    fn n8_1_a_resting_wheel_sets_its_anchor_after_one_second() {
+        let view = flat_view();
+        let mut t = truck();
+        t.set_engine(false);
+        for _ in 0..20 {
+            t.tick(Controls { parking_brake: true, ..Controls::default() }, &view);
+        }
+        assert!((0..t.wheel_count).all(|i| t.rest_anchor(i).is_none()), "no anchor in the first second");
+        for _ in 0..150 {
+            t.tick(Controls { parking_brake: true, ..Controls::default() }, &view);
+        }
+        let set = (0..t.wheel_count).filter_map(|i| t.rest_anchor(i)).count();
+        assert!(set > 0, "after 2.8 s of rest no wheel has an anchor");
     }
 }
