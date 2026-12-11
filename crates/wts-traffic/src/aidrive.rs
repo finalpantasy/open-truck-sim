@@ -403,6 +403,7 @@ mod tests {
 
     #[test]
     fn follow_anchor_of_21_4_and_22_1() {
+        // traffic-complete 22.1 (no leader: the largest float at the start); traffic-complete 21.7 (follow text corrections).
         // traffic-complete 21.4 example: v 5, v_l 0.5, d 6, s 0 -> gap_e 5.0, t 1.1111, request vt 0.5 over x + gap_e.
         let i = FollowIn { v: 5.0, a_o: 0.0, s: 0.0, e: 0.0, d: 6.0, len_lead: 0.6, v_lead: 0.5, a_lead: 0.0, side: -1, nibble: 0, bit35: false, ts: 30.0, acc: 5.0 };
         let o = follow_leader(&i, Closest::new());

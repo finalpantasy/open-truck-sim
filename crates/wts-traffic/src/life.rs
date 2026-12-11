@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn tokens_and_count_9_1() {
-        // traffic-complete 9.1
+        // traffic-complete 9.1; traffic-complete 9 (life of a vehicle)
         assert_eq!([class_token(0), class_token(4), class_token(6), class_token(8), class_token(11), class_token(14)], ["car", "car", "truck", "bus", "?", "police"]);
         assert_eq!(global_count(50), 50);
     }
