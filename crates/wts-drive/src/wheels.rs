@@ -483,6 +483,7 @@ mod tests {
     // truck-physics-complete 5.7, 6.3
     #[test]
     fn upright_roof_ignores_a_slab_overhead() {
+        // truck-physics-complete 5.8
         let (view, origin) = view();
         let ground = body_ground(&corners(), &origin, Vec3::ZERO, Quat::IDENTITY, &view);
         assert!(ground[..4].iter().all(|g| g.is_some_and(|(p, _)| p.y.abs() < 1e-3)));
