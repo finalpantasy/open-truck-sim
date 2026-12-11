@@ -327,12 +327,7 @@ impl World<'_> {
 
     /// 3.3 step 4: one draw, the soft distance cap.
     fn soft_cap(&self, u: f32) -> Option<f32> {
-        let n = u32::from(self.skills.long_distance);
-        let v = u.powf(self.rules.job_distance.max(0.0001));
-        let i = (v * (n + 1) as f32) as u32;
-        let cap = if i < n { self.rules.max_distance_per_rank.get(i as usize).copied() } else { None };
-        let limit = self.rules.job_distance_limit;
-        if limit > 0.0 && cap.is_none_or(|c| c > limit) { Some(limit) } else { cap }
+        soft_cap_of(u, self.rules.job_distance, self.rules.job_distance_limit, u32::from(self.skills.long_distance), &self.rules.max_distance_per_rank)
     }
 
     /// A 4.3 step 8: weighted cargo draw from `list` (each with its weight); `None` if empty.
@@ -1332,4 +1327,14 @@ mod tests {
         assert_eq!(flip_at(&m, 0), Some(600 + mt::pick(probe.next(), 2 * roadworks::ON)));
         assert_eq!(m.events().count(), 160);
     }
+}
+
+/// The soft distance draw (job-offers.md 3.3 step 4, oracle `ocv-jobs-softdraw`): `v = u ^ max(exponent, 0.0001)`,
+/// `i = floor(v x (n + 1))`; with `i < n` the cap is `caps[i]`, else none; a limit above 0 replaces a cap above it or no cap.
+/// `n` is the skill's rank count (0 never caps); `u` is `(r >> 9) x 2^-23`.
+pub fn soft_cap_of(u: f32, exponent: f32, limit: f32, n: u32, caps: &[f32]) -> Option<f32> {
+    let v = u.powf(exponent.max(0.0001));
+    let i = (v * (n + 1) as f32) as u32;
+    let cap = if i < n { caps.get(i as usize).copied() } else { None };
+    if limit > 0.0 && cap.is_none_or(|c| c > limit) { Some(limit) } else { cap }
 }
