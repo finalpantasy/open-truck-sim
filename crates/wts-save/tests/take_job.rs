@@ -32,6 +32,7 @@ fn reads_def_units_with_append_arrays_and_comments() {
     assert_eq!(u[2].get("slot").unwrap(), &["x".to_string(), "y".to_string()]);
 }
 
+// save-format-complete 8, 8.1, S17, S19: take creates the job units and copies the fields (stock-save gated).
 #[test]
 fn take_matches_the_stock_take() {
     let (Ok(dir), Ok(def)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_TEST_TRUCK_DEF")) else { return };

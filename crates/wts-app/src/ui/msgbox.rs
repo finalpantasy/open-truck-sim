@@ -1,4 +1,4 @@
-//! The message box of the title screen (firstjob spec A 3.6, 2.3): `/ui/message_box.sii` with a title, a text and the
+//! The message box of the title screen (firstjob-complete.md A 3.6, 2.3): `/ui/message_box.sii` with a title, a text and the
 //! buttons Yes (210) and No (220); X is 20. The returning-player box uses it as it is; Career Selection's delete box
 //! stretches it (`menu_career.rs`).
 
