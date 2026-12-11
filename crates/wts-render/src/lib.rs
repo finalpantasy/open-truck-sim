@@ -166,9 +166,26 @@ pub struct Camera {
     /// Vertical field of view, degrees.
     pub fov_y: f32,
     pub near: f32,
+    /// Degrees about the view direction; positive tilts the top of the picture toward the viewer's right (cameras-complete 4.7
+    /// horizon lock leaves a residual roll). 0 keeps the horizon level.
+    pub roll: f64,
 }
 
 impl Camera {
+    /// Up vector of the view: world up, rolled about the view direction by `roll`.
+    pub fn up(&self) -> DVec3 {
+        let f = self.forward();
+        let y = self.yaw.to_radians();
+        let right = DVec3::new(y.cos(), 0.0, y.sin());
+        let up = right.cross(f).normalize_or(DVec3::Y);
+        if self.roll == 0.0 { return up; }
+        let r = self.roll.to_radians();
+        up * r.cos() + right * r.sin()
+    }
+    /// View matrix at the origin (positions are made camera-relative by the caller).
+    pub fn view(&self) -> glam::Mat4 {
+        glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward().as_vec3(), self.up().as_vec3())
+    }
     pub fn forward(&self) -> DVec3 {
         let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
         DVec3::new(y.sin() * p.cos(), -p.sin(), -y.cos() * p.cos())
@@ -2468,10 +2485,9 @@ impl Renderer {
 
     fn frame_data(&self, cam: &Camera, cascade_mask: u32) -> Frame {
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
-        let fwd = cam.forward().as_vec3();
         // glam 0.34 camera module: right-handed Y-up view; the Vulkan projection
         // is reverse-Z (near -> 1, infinity -> 0) and already flips Y down.
-        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, fwd, Vec3::Y);
+        let view = cam.view();
         let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), w / h, cam.near);
         let vp = proj * view;
         let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
@@ -3235,4 +3251,29 @@ fn far_shadow_override() -> Option<bool> {
 fn cascade_override() -> Option<u32> {
     static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("WTS_CASCADES").ok().and_then(|v| v.parse().ok()))
+}
+
+#[cfg(test)]
+mod camera_roll_tests {
+    use super::*;
+    fn cam(yaw: f64, pitch: f64, roll: f64) -> Camera {
+        Camera { position: [0.0; 3], yaw, pitch, fov_y: 55.0, near: 0.1, roll }
+    }
+    #[test]
+    fn zero_roll_matches_the_world_up_view() {
+        let c = cam(35.0, 12.0, 0.0);
+        let old = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, c.forward().as_vec3(), Vec3::Y);
+        assert!(c.view().abs_diff_eq(old, 1e-6));
+    }
+    #[test]
+    fn roll_tilts_up_about_the_view_direction() {
+        let c = cam(0.0, 0.0, 30.0);
+        let (up, f) = (c.up(), c.forward());
+        assert!(up.dot(f).abs() < 1e-9 && (up.length() - 1.0).abs() < 1e-9);
+        // yaw 0 faces -Z, right is +X: positive roll leans the top toward +X.
+        assert!((up.x - 0.5).abs() < 1e-9 && (up.y - 30f64.to_radians().cos()).abs() < 1e-9);
+        // A world point to the viewer's right-up lands lower in the picture as the view rolls clockwise.
+        let p = c.view().transform_point3(Vec3::new(0.0, 1.0, -5.0));
+        assert!(p.x < 0.0, "{p:?}");
+    }
 }

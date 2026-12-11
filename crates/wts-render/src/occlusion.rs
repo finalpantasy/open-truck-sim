@@ -259,8 +259,7 @@ impl Renderer {
         let started = Instant::now();
         let slots = self.arenas[A_DRAW].ranges.cap().max(1);
         // Must match `Renderer::frame_data`.
-        let fwd = cam.forward().as_vec3();
-        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, fwd, Vec3::Y);
+        let view = cam.view();
         let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), self.opts.width as f32 / self.opts.height as f32, cam.near);
         let o = self.occl.as_mut().unwrap();
         o.mask_on = was_masked;
