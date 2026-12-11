@@ -1084,9 +1084,11 @@ mod batch5_tests {
         // Rolling in D 3 with W returns to drive without a latch.
         let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: false }, &inp(0.5, 0.0, 3.0, 0));
         assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
-        // Rule 5: latch with D 3, both pressed: S wins and the latch clears.
+        // W and S both pressed: drive in D 2 and 3 (rule 3 first), reverse only in D 1 (RQ-TPB5-5).
         let o = simple_direction(DirState { d: DIR_FWD_NEUTRAL, latch: true }, &inp(0.5, 0.5, 0.0, 0));
-        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, false, Some(-1)));
+        assert_eq!((o.state.d, o.target), (DIR_DRIVE, Some(2)));
+        let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: true }, &inp(0.5, 0.5, 0.0, 0));
+        assert_eq!((o.state.d, o.state.latch, o.target), (DIR_REVERSE, true, Some(-1)));
         // From reverse (D 1) W alone goes forward only through the latch.
         let o = simple_direction(DirState { d: DIR_REV_NEUTRAL, latch: false }, &inp(0.5, 0.0, 0.0, 0));
         assert_eq!((o.state.d, o.target), (DIR_REV_NEUTRAL, None));
