@@ -259,6 +259,7 @@ mod tests {
         v
     }
 
+    // gps-complete 6.
     #[test]
     fn s6_suffix_is_the_sum_after_each_entry() {
         let v = barstow();
@@ -267,6 +268,7 @@ mod tests {
         assert_eq!(v[2].suffix, [0.0, 0.0]);
     }
 
+    // gps-complete 6.
     #[test]
     fn s6_no_ferry_pair_skips_ferry_entries() {
         let mut v = vec![entry([0.0, 0.0], 20.0), Entry { ferry: true, ..entry([20_000.0, 2100.0], 20.0) }, entry([500.0, 30.0], 20.0)];
@@ -276,6 +278,7 @@ mod tests {
         assert_eq!(shown(&v, Arm::A { next: 0, d: 0.0 }, true), [500.0, 30.0]);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_arm_a_at_the_start_is_the_sum_of_entries() {
         // 8.4 row 1: truck on the start node, 333,627.0 m / 15,837.7 s.
@@ -283,6 +286,7 @@ mod tests {
         assert!((p[0] - 333_627.3).abs() < 0.5 && (p[1] - 15_837.7).abs() < 0.05, "{p:?}");
     }
 
+    // gps-complete 6.
     #[test]
     fn s6_entry_0_is_the_start_state() {
         // 6 / 8.2: entry 0 has own values 0 and suffix 333,627.31 / 15,837.74; the start shows suffix(0).
@@ -292,6 +296,7 @@ mod tests {
         assert_eq!(shown(&v, Arm::A { next: 0, d: 0.0 }, false), v[0].suffix);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_arm_a_from_entry_1_after_a_teleport() {
         // 8.2 arm A = suffix(entry) + tc x d, own values not added; 8.4: 15,684.84 + 3,383.2 / 17.2 = 15,881.54 s.
@@ -314,6 +319,7 @@ mod tests {
         assert_eq!(shown_truck_tc(&v, Arm::B { prev: 0, f: 0.5 }, false, Some(3.0)), shown(&v, Arm::B { prev: 0, f: 0.5 }, false));
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_arm_a_rises_by_tc_per_metre_driving_away() {
         // gps-complete 8.4: distance rises about 20 x the distance driven away from the first entry, time by that / 17.2.
@@ -322,6 +328,7 @@ mod tests {
         assert!((b[0] - a[0] - 200.0).abs() < 1e-9 && (b[1] - a[1] - 200.0 / 17.2).abs() < 1e-9);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_arm_b_interpolates_both_with_one_fraction() {
         // gps-complete 8.4: along edge 1 (D 3,383.44, time 152.90) distance fell 185.75 and time 8.40 at f = 0.0549 travelled.
@@ -333,12 +340,14 @@ mod tests {
         assert_eq!(shown(&v, Arm::B { prev: 0, f: 0.0 }, false), v[1].suffix);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_arm_c_previous_only() {
         let v = barstow();
         assert_eq!(shown(&v, Arm::C { prev: 2, d: 3.0 }, false), [60.0, 60.0 / 17.2]);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_invalid_and_empty() {
         assert_eq!(shown(&barstow(), Arm::Invalid, false), [-1.0, -1.0]);
@@ -346,6 +355,7 @@ mod tests {
         assert_eq!(shown(&[], Arm::A { next: 0, d: 5.0 }, false), [0.0, 0.0]);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_fractions() {
         assert!((fraction(3.0, 1.0) - 0.25).abs() < 1e-12);
@@ -353,6 +363,7 @@ mod tests {
         assert!((road_fraction(0.25, true) - 0.75).abs() < 1e-12 && (road_fraction(0.25, false) - 0.25).abs() < 1e-12);
     }
 
+    // gps-complete 8.2.
     #[test]
     fn s8_2_checkpoint_pair() {
         // 8.4: one waypoint; checkpoint 8,037.7 m = the shown trip 336,701.7 minus the suffix at the checkpoint.
@@ -365,6 +376,7 @@ mod tests {
         assert_eq!(checkpoint(&v, [-1.0, -1.0], 1, false), [-1.0, -1.0]);
     }
 
+    // gps-complete 8.3.
     #[test]
     fn s8_3_strip_rounding() {
         // gps-complete 8.4: 333,627 m -> 334 km -> 207.54 -> 207 mi; 15,837.7 s -> 264 min.
@@ -378,6 +390,7 @@ mod tests {
         assert_eq!(minutes(30.0), 1);
     }
 
+    // gps-complete 8.3.
     #[test]
     fn s8_3_panel_rounding() {
         // gps-complete 8.4, 16.1: floor 333,627 -> 207.30 -> 207 mi; with a waypoint 335,702 -> 208.6 -> 208.
@@ -393,12 +406,14 @@ mod tests {
         assert_eq!(panel_distance(1500.0, false), (1, PanelUnit::Km));
     }
 
+    // gps-complete 8.5.
     #[test]
     fn s8_5_telemetry_clamps_at_zero() {
         assert_eq!(telemetry([333_627.0, 15_837.7]), [333_627.0, 15_837.7]);
         assert_eq!(telemetry([-1.0, -1.0]), [0.0, 0.0]);
     }
 
+    // gps-complete 7.
     #[test]
     fn s7_3_rematch_window_is_5_back_10_ahead() {
         let items = |i: usize| i as u32 * 10;
@@ -409,6 +424,7 @@ mod tests {
         assert_eq!(rematch(items, 0, 0, 0), None);
     }
 
+    // gps-complete 7.
     #[test]
     fn s7_3_drop_beyond_50_m_without_a_match() {
         // 12 item 19: 60 m from the first entry with no match drops the route; at 40 m it stays.
