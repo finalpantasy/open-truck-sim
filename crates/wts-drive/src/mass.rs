@@ -1,5 +1,5 @@
 //! Mass and centre of mass rules of the behavior spec `mass-and-centre` (section 11, settled
-//! Parity: truck-physics-complete 6.7, 8.4.
+//! Parity: truck-physics-complete 6.7, 6.8, 8.4.
 //! rules only). Pure functions: the truck and trailer set-up call them.
 //!
 //! Open: section 10 items 1, 3 to 6 (RUN lines not queued); the W900 axle z values and the
@@ -143,6 +143,45 @@ pub fn chassis_inertia(mass_kg: f32, length: f32, a: f32, z_cg: f32) -> [f32; 3]
         mass_kg / 12.0 * (length * length + 6.25) + mass_kg * z_cg * z_cg,
         mass_kg / 12.0 * 7.25 + mass_kg * a * a,
     ]
+}
+
+/// Static axle loads of the truck in kg per axle (paint-and-lift-axle 8.6, `[code]`, table `paintlift-truckload`):
+/// the design loads `kerb`, a coupled trailer's kingpin load `p` shared by every axle behind the first (`z[0]` is the
+/// first axle, `zp` the fifth wheel), then every axle from the second on with a lift fraction above 0 (`lifted`)
+/// hands its load to the other axles behind the first by the lever rule, the first axle taking the rest; an axle that
+/// was zeroed earlier can still receive a share from a later one (the loop quirk of 8.6). Multiply by 4.905 for N per wheel.
+/// Parity: truck-physics-complete 6.7, 6.8.
+pub fn truck_axle_loads(kerb: &[f32], z: &[f32], p: f32, zp: f32, lifted: &[bool]) -> Vec<f32> {
+    let n = kerb.len().min(z.len());
+    let mut l: Vec<f32> = kerb[..n].to_vec();
+    if n < 2 {
+        return l;
+    }
+    let z0 = z[0];
+    if p != 0.0 {
+        let denom: f32 = z[1..n].iter().map(|za| z0 - za).sum();
+        let share = p * (z0 - zp) / denom;
+        for a in l[1..].iter_mut() {
+            *a += share;
+        }
+        l[0] += p - (n - 1) as f32 * share;
+    }
+    let rear_z: f32 = z[1..n].iter().sum();
+    for a in 1..n {
+        if !lifted.get(a).copied().unwrap_or(false) {
+            continue;
+        }
+        let ld = l[a];
+        let q = ld * (z0 - z[a]) / ((n as f32 - 2.0) * z0 - (rear_z - z[a]));
+        for b in 1..n {
+            if b != a {
+                l[b] += q;
+            }
+        }
+        l[0] += ld - (n as f32 - 2.0) * q;
+        l[a] = 0.0;
+    }
+    l
 }
 
 #[cfg(test)]
