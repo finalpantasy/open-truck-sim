@@ -233,28 +233,17 @@ pub const SEEDS: usize = 10;
 
 /// A 4.9: the node takes a trailer of `length` metres (length code + 14 m; 29 is any).
 fn length_ok(node: u32, length: f32) -> bool {
-    let code = (node >> 4) & 0xF;
-    code == 15 || length <= 14.0 + code as f32
+    wts_economy::offernode::length_fits(node, length)
 }
 
 /// A 4.9: the node's trailer type is the whole high half of its flag word.
 fn node_type(node: u32) -> u32 {
-    node >> 16
+    wts_economy::offernode::node_trailer_type(node)
 }
 
 /// A 4.9: whether a node of this trailer type takes a trailer of this `body_type`.
 pub fn accepts(node_type: u32, body: &str) -> bool {
-    let list: &[&str] = match node_type {
-        0 => return true,
-        1 => &["curtainside", "dryvan", "insulated", "refrigerated"],
-        2 => &["chemtank", "foodtank", "fueltank", "gastank"],
-        3 => &["bulkfeed", "dumper", "chipvan", "hopper", "silo"],
-        4 => &["flatbed", "flatbed_brck", "flatbed_cont", "dropdeck", "inloader", "lowboy", "lowbed", "log", "container"],
-        5 => &["livestock"],
-        6 => &["log"],
-        _ => &[],
-    };
-    list.contains(&body)
+    wts_economy::offernode::type_accepts_body(node_type, body)
 }
 
 /// Urgency (3.5): one draw of an MT19937 seeded with the low 32 bits of the cargo's token plus
@@ -379,20 +368,9 @@ impl World<'_> {
     /// (the freight fill skips the source yard).
     pub fn country_valid(&self, t: &TrailerOpt, source: usize, dest: usize, skip_source: bool) -> bool {
         let (from, to) = (&self.companies[source], &self.companies[dest]);
-        if !t.countries.is_empty() {
-            let (a, b) = (from.country.as_str(), to.country.as_str());
-            let both_or_neither = |set: &[&str]| set.contains(&a) == set.contains(&b);
-            let nordic = a == "germany" || b == "germany" || both_or_neither(&["denmark", "finland", "norway", "sweden"]);
-            let listed = |c: &str| t.countries.iter().any(|x| x == c);
-            if !(listed(a) && listed(b) && both_or_neither(&["spain", "portugal"]) && nordic && both_or_neither(&["oklahoma"])) {
-                return false;
-            }
-        }
-        if t.length <= 0.0 {
-            return true;
-        }
-        let fits = |c: &CompanyIn, load: bool| c.nodes.iter().any(|&n| (n & crate::sites::spot::LOAD != 0) == load && length_ok(n, t.length));
-        (skip_source || fits(from, true)) && fits(to, false)
+        let list: Vec<&str> = t.countries.iter().map(String::as_str).collect();
+        let nodes = |c: &CompanyIn, load: bool| c.nodes.iter().copied().filter(|&n| (n & crate::sites::spot::LOAD != 0) == load).collect::<Vec<u32>>();
+        wts_economy::offernode::def_valid(&list, &from.country, &to.country, t.length, &nodes(from, true), &nodes(to, false), skip_source)
     }
 
     /// A 4.3 step 13: the heavy, double, root or long list, one draw.
