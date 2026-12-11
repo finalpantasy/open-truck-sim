@@ -2191,4 +2191,7 @@ mod tests {
         assert_eq!(brake_k_b(1.0), 1.0);
         assert_eq!(brake_k_b(1.5), 1.5);
     }
+
+    #[path = "../../truck_sweep_tests.rs"]
+    mod sweep;
 }
