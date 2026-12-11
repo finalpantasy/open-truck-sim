@@ -259,3 +259,31 @@ gate_classify() {
     [ $n -gt 0 ] || { echo full; return 0; }
     if [ $tests -eq 1 ]; then echo "tests${crates% }"; else echo docs; fi
 }
+
+# Drops gate (owner 12-11, roads-b6 653a184b): a land whose tree lacks lines main added since the branch forked.
+# drops_base <repo> <main> <head>: where the branch's first-parent line left main (empty when it has no own commits).
+drops_base() {
+    local c; c=$(git -C "$1" rev-list --first-parent "$2..$3" | tail -n 1); [ -n "$c" ] || return 0
+    git -C "$1" merge-base "$2" "$c^" 2>/dev/null || git -C "$1" merge-base "$2" "$3"
+}
+# drops_check <repo> <main> <head> [message text]: prints "file: n line(s)" per file and returns 1 when main-added
+# lines (not blank/brace-only) are gone from <head>; returns 0
+# when a "Drops-main: <reason>" line is in the branch's commit messages or the given text.
+drops_check() {
+    local repo=$1 mn=$2 hd=$3 extra=${4:-} base out
+    base=$(drops_base "$repo" "$mn" "$hd"); [ -n "$base" ] || return 0
+    out=$( {
+        git -C "$repo" diff --no-renames -U0 --no-color "$base" "$mn" | awk '/^diff --git /{f=substr($3,3);next} /^(\+\+\+|---) /{next} /^\+/{print "A\t" f "\t" substr($0,2)}'
+        git -C "$repo" diff --no-renames -U0 --no-color "$mn" "$hd" | awk '/^diff --git /{f=substr($3,3);next} /^(\+\+\+|---) /{next} /^-/{print "R\t" f "\t" substr($0,2)}'
+    } | tr -d '\r' | awk -F'\t' '
+        { t=$3; for (i=4;i<=NF;i++) t=t "\t" $i; k=$2 SUBSEP t }
+        $1=="A"{a[k]=1; next}  $1=="R"{r[k]=1; next} 
+        END { for (k in a) if ((k in r)) { split(k, p, SUBSEP); s=p[2]; gsub(/[ \t{}();,]/, "", s); if (length(s) >= 3) n[p[1]]++ }
+              for (f in n) print f ": " n[f] " line(s)" }' | sort)
+    [ -n "$out" ] || return 0
+    if { git -C "$repo" log --format=%B "$mn..$hd"; printf '%s\n' "$extra"; } | tr -d '\r' | grep -q '^Drops-main:[[:space:]]*[^[:space:]]'; then
+        echo "drops-main: accepted by a Drops-main line ($(echo "$out" | wc -l) file(s))"; return 0
+    fi
+    echo "REFUSED: this land drops code main added since the branch forked (files and counts below). Restore it, or put a line 'Drops-main: <reason>' in a commit message:"
+    echo "$out"; return 1
+}

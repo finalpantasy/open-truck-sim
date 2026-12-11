@@ -178,5 +178,19 @@ check "class: a .rs outside tests is full" '[ "$(cls crates/wts-x/src/other.rs)"
 check "class: Cargo.toml, lock, shader, asset, tools, justfile, nothing are full" '[ "$(cls crates/wts-x/Cargo.toml)" = full ] && [ "$(cls Cargo.lock)" = full ] && [ "$(cls crates/wts-x/shaders/a.glsl)" = full ] && [ "$(cls assets/a.png)" = full ] && [ "$(cls tools/gate/lib.sh)" = full ] && [ "$(cls justfile)" = full ] && [ "$(cls)" = full ]'
 check "class: a deleted test-looking file is full" '[ "$(cls crates/wts-x/src/gone.rs)" = full ]'
 
+# 15. drops gate: a land that loses lines main added since the fork fails unless a Drops-main line says why
+D="$T/drops"; git init -q -b main "$D"; g() { git -C "$D" -c user.name=t -c user.email=t@t "$@"; }
+seq 1 30 | sed 's/^/let own_line_/' > "$D/a.rs"; printf 'let keep_me = 1;\n' > "$D/b.rs"; g add -A; g commit -q -m base
+g checkout -q -b lane; printf 'let lane_work = 2;\n' >> "$D/b.rs"; g commit -q -am lane1
+g checkout -q main; { cat "$D/a.rs"; printf 'fn main_added_one() {}\nlet main_added_two = 7;\n'; } > "$D/a2" && mv "$D/a2" "$D/a.rs"; g commit -q -am main-adds
+g checkout -q lane; g merge -q --no-edit main
+check "drops: a normal merge (branch edits only its own lines) passes" 'drops_check "$D" main lane >/dev/null'
+sed -i '/main_added/d' "$D/a.rs"; g commit -q -am "stale copy of a.rs"
+out=$(drops_check "$D" main lane); rc=$?
+check "drops: a branch that loses main's lines fails, naming the file" '[ $rc -ne 0 ] && echo "$out" | grep -q "^a.rs: 2 line(s)" && ! echo "$out" | grep -q "b.rs"'
+check "drops: a Drops-main line in the land message accepts it" 'drops_check "$D" main lane "Drops-main: replaced by lane code" >/dev/null'
+g commit -q --allow-empty -m "why" -m "Drops-main: rewritten in lane"
+check "drops: a Drops-main line in a commit accepts it" 'drops_check "$D" main lane >/dev/null'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1
