@@ -63,6 +63,7 @@ mod controls;
 mod assists;
 mod cruise;
 mod sound_extra;
+mod items_hook; // live callers of the world-items rules (V2 range; C7 and C1/T14 pinned by tests)
 mod lamp_hook; // brake and reverse lamp inputs (lamp-wiring 3)
 mod truck_lights;
 mod lamp_wiring; // specs/lamp-wiring.md settled rules
