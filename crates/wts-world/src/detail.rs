@@ -102,7 +102,8 @@ impl DetailDefs {
             }
             if total > 0.0 {
                 by_name.insert(u.short_name().to_ascii_lowercase(), Def { models: models.clone(), map: map.clone(), total, density });
-                by_texture.insert(texture.to_ascii_lowercase(), Def { models, map, total, density });
+                // vegetation-complete R50 (VEG-L1): the first def with a texture wins (BTreeMap unit-name order stands in for load order).
+                by_texture.entry(texture.to_ascii_lowercase()).or_insert(Def { models, map, total, density });
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
@@ -606,7 +607,8 @@ fn place<'a>(
         let k = k.strip_prefix("share_").map_or_else(|| k.clone(), |r| format!("shr_{r}"));
         defs.by_name.get(&k)
     };
-    let texture_lookup = std::env::var("WTS_DETAIL_LOOKUP").is_ok_and(|v| v == "texture");
+    // Spec vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1, data): the def is found by TEXTURE match; `WTS_DETAIL_LOOKUP=token` keeps the old name rule to measure.
+    let texture_lookup = texture_rule(std::env::var("WTS_DETAIL_LOOKUP").ok().as_deref());
     let lookup_probe = std::env::var_os("WTS_PROBE_LOOKUP").is_some();
     'all: for (mesh, strip) in meshes {
         // The definitions of the materials each side of the strip mixes: by terrain material token (spec 10.2),
@@ -980,5 +982,22 @@ mod tests {
         assert!(holds(99.0, 33.0));
         assert!(!holds(101.0, 20.0));
         assert!(!holds(-6.0, 20.0));
+    }
+}
+
+/// vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1): ground materials find their detail def by texture; only `token` selects the old name rule.
+fn texture_rule(env: Option<&str>) -> bool {
+    env != Some("token")
+}
+
+#[cfg(test)]
+mod lookup_rule_tests {
+    use super::texture_rule;
+
+    #[test]
+    fn detail_def_is_found_by_texture_by_default() {
+        // vegetation-complete R50: texture match, so share_37/share_40 gravel with no def grows nothing.
+        assert!(texture_rule(None));
+        assert!(!texture_rule(Some("token")));
     }
 }
