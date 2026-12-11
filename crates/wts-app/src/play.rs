@@ -1430,7 +1430,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
             }
         }
-        if rules_hook.is_none() { damage_hook.frame(cur.orientation, dt as f32); } // damage hook (damage_hook.rs)
+        if rules_hook.is_none() { damage_hook.frame(cur.orientation, dt as f32, if step < 50.0 { step as f32 } else { 0.0 }, cur.speed); } // damage hook (damage_hook.rs)
         if let Some(h) = rules_hook.as_mut() { h.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
