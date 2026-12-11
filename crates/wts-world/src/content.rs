@@ -775,6 +775,8 @@ struct Zone {
     poly: Vec<[f64; 2]>,
     range: f64,
     tags: Vec<String>,
+    /// The map item rule (`company_area`, `industry`, ...): the depot gate reads it; the local-area tags come from it.
+    rule: String,
 }
 
 /// The Traffic Area items of the map with the local-area tags their rule carries
@@ -792,7 +794,7 @@ fn traffic_zones(reg: &Registry, map: &Loaded) -> Vec<Zone> {
         if let Some(c) = reg.context.get(&t.rule.to_string()) {
             tags.extend(c.iter().cloned());
         }
-        out.push(Zone { poly, range: f64::from(t.range), tags });
+        out.push(Zone { poly, range: f64::from(t.range), tags, rule: t.rule.to_string() });
     }
     out
 }
