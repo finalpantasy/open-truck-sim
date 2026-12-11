@@ -355,6 +355,11 @@ pub fn company_node(gps: &GpsGraph, site: &Site, unloading: bool) -> Option<(u32
 pub enum GpsStart {
     /// A bare position (the truck on the road): snapped with the 50 m box, both directions.
     Truck([f64; 3]),
+    /// The truck at a pose with the map item under it: its graph location by gps-complete 17.1, 17.4 and RUN Y1 (17.3):
+    /// a prefab curve within reach, else the exit point nearest the TRUCK snapped to a map node in 200 m, never the
+    /// company rule of 3.3. A map node starts in both directions, a prefab-internal node in direction 0; no node, no
+    /// route (17.1 step 5).
+    Located(TruckIn),
     /// A company yard the truck stands in: the company rule node, both directions.
     Yard(usize),
     /// One state: a checkpoint segment starts from the route's next entry.
@@ -457,6 +462,13 @@ pub fn gps_search_avoid(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, avoid:
     let t = std::time::Instant::now();
     let (starts, start_item): (Vec<u32>, u32) = match req.start {
         GpsStart::Truck(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::Located(t) => {
+            let gps_locate::Loc::Node { node, .. } = gps_locate::locate(gps, &t) else { return None };
+            let (states, n) = wts_nav::gps::yardstart::start_states(node, gps.map_nodes);
+            let states = states[..n].to_vec();
+            let item = gps.edges_from(states[0]).first().map_or(wts_nav::gps::NONE, |e| e.item);
+            (states, item)
+        }
         GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
         GpsStart::State(s) => (vec![s], gps.edges_from(s).first().map_or(wts_nav::gps::NONE, |e| e.item)),
     };
