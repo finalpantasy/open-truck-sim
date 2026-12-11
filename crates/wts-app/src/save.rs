@@ -289,7 +289,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         // The first job is picked in the HQ city.
         hq_city: job.city.clone(),
         money,
-        locked_screens: crate::career_saves::locked_after_load(&locked_screens),
+        locked_screens: crate::career_hook::access().unwrap_or_else(|| crate::career_saves::locked_after_load(&locked_screens)), // C 2.7: 36 until the first desktop, then 38
         game_time: 600,
         truck: state.truck.name.clone(),
         truck_at: place(state.truck.position, state.truck.orientation),
@@ -311,10 +311,15 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
 /// Writes `state` into the profile slot `kind` names: the source slot's save with the truck,
 /// trailer, bank and clock moved to where `ots` left them. Everything else stays as read.
 pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: StockSlot) -> Result<PathBuf> {
+    write_stock_in(dir, source_slot, state, kind, crate::career_hook::cinematic())
+}
+
+/// [`write_stock`] with the cinematic-cutscene refusal (firstjob-complete E R41) decided by the caller at request time.
+fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockSlot, cutscene: bool) -> Result<PathBuf> {
     use wts_save::game::Placement;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
     // save-format-complete.md 5: a refused request writes no file, only a log line.
-    if let Some(r) = wts_save::rules::refusal(wts_save::rules::SaveContext { profile_selected: true, economy_exists: true, cutscene_playing: crate::career_hook::cinematic(), bus_stop_transition: false }) {
+    if let Some(r) = wts_save::rules::refusal(wts_save::rules::SaveContext { profile_selected: true, economy_exists: true, cutscene_playing: cutscene, bus_stop_transition: false }) {
         anyhow::bail!("save refused: {r:?}");
     }
     let mut game = source_game(&profile, dir, source_slot, state)?;
@@ -521,12 +526,21 @@ impl SaveHook {
     }
 
     /// Writes an autosave (`kind` Drive or Delivery) on a background thread.
-    pub fn spawn_autosave(&self, mut state: SaveState, kind: StockSlot) {
+    pub fn spawn_autosave(&self, state: SaveState, kind: StockSlot) {
+        self.spawn_autosave_at(state, kind, crate::career_hook::cinematic());
+    }
+
+    /// Results Continue (firstjob-complete E R46): requested before the garage intro starts, so not refused (R41 asks at request time).
+    pub fn spawn_continue_autosave(&self, state: SaveState) {
+        self.spawn_autosave_at(state, StockSlot::Delivery, false);
+    }
+
+    fn spawn_autosave_at(&self, mut state: SaveState, kind: StockSlot, cutscene: bool) {
         (state.real_s, state.trailer_m) = (self.real_s(), self.trailer_m);
         let Some((dir, slot)) = self.stock.clone() else { return };
         // A new career's first write is the plain `autosave`.
         let kind = if dir.join("save").join(&slot).join("game.sii").is_file() { kind } else { StockSlot::Exit };
-        queue_write("play-autosave", move || match write_stock(&dir, &slot, &state, kind) {
+        queue_write("play-autosave", move || match write_stock_in(&dir, &slot, &state, kind, cutscene) {
             Ok(p) => println!("save: autosaved stock {}", p.display()),
             Err(e) => eprintln!("save: stock autosave failed: {e:#}"),
         });
@@ -646,6 +660,18 @@ pub fn want_job_save() {
 /// True once after [`want_job_save`]: the caller then hands a state with no job to [`SaveHook::spawn_autosave`] with [`StockSlot::Job`].
 pub fn take_job_save() -> bool {
     JOB_SAVE_DUE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// firstjob-complete E R46: Results Continue requests one plain `autosave` in the same frame, on every delivery.
+static CONTINUE_SAVE_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn want_continue_save() {
+    CONTINUE_SAVE_DUE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True once after [`want_continue_save`]: the caller hands a snapshot to [`SaveHook::spawn_continue_autosave`].
+pub fn take_continue_save() -> bool {
+    CONTINUE_SAVE_DUE.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The profile's brand when a loaded save had no truck of its own (DELTA row 33), set by [`load_stock`], taken once.
