@@ -77,7 +77,7 @@ mod tests {
         assert_eq!(conv("heightmap_feather_size", &[0.0, 0.5]), [0.01, 0.5]);
         assert_eq!(conv("heightmap_height_range", &[100.0, 200.0]), [1.0, 2.0]);
         assert_eq!(conv("heightmap_transition_shape_type", &[2.0, 4.0]), [2.0, 0.0]);
-        // ASSUMPTION: the spec settles only "above 3 stores 0"; negatives are left as given.
+        // OPEN (reader question NG-13): the spec settles only "above 3 stores 0"; negatives are left as given.
     }
     #[test]
     fn unlisted_inputs_stay_raw() {

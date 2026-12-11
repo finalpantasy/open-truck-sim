@@ -11,7 +11,7 @@
 //! the density frequency 0.015 with a count limit of one live train per vehicle type, the locomotive's
 //! `max_speed`, the stop seconds of `train_stop_v/s/l/f`, the crossing distances.
 //!
-//! What is not known and is ours or a guess (each constant below says "waiting on RE"): the acceleration and
+//! What is not known and is ours (open: reader question NG-5) (each constant below says "waiting on RE"): the acceleration and
 //! braking of a train, where exactly a train stops in a stop area, the two global factors of the spawn timer,
 //! where a train starts to sound its horn before a crossing, and the order in which the four crossing
 //! distances apply (the spec's reading is used, see [`next_gate`]).
