@@ -11,6 +11,8 @@ use super::options_gfx::fmt_g;
 pub fn toggle_text(cvar: &str, checked: bool) -> &'static str {
     match (cvar, checked) {
         ("g_throttle_double_tap", true) => "2",
+        // Fade chat completely is inverted: checked writes 0 (new-game-options-complete NGO-R2, measured RUN NGO-4).
+        ("g_chat_partial_fade_out", c) => if c { "0" } else { "1" },
         (_, true) => "1",
         _ => "0",
     }
@@ -88,6 +90,24 @@ pub fn weight_entry(text: &str) -> usize {
 /// The other unit rows write the list index as integer text (12.3, 5): `g_mph`, `g_fahrenheit`, `g_psi`, `g_gallon`, `g_mpg`, `g_clock_24`.
 pub fn unit_text(index: usize) -> String {
     index.to_string()
+}
+
+/// Shifter Toggles use Switch Mode (options-complete 15.4, row 2110) is a binding style, not a cvar: checked = 2 (switch, the input drives the
+/// on/off pair), unchecked = 1 (toggle, the input drives `...tgl`). It never touches `g_hshifter_synchronized`.
+pub fn shifter_style(checked: bool) -> u8 {
+    if checked { 2 } else { 1 }
+}
+/// The `controls.sii` mixes of Shifter Toggle 1 (row 2070) and 2 (row 2080): (on, off, tgl).
+pub const SHIFTER_MIXES: [[&str; 3]; 2] = [["gearsel1on", "gearsel1off", "gearsel1tgl"], ["gearsel2on", "gearsel2off", "gearsel2tgl"]];
+/// Row change (15.4): each toggle that has a binding of the switchable kind (`Some(style)`) with the old style takes the new one; others are left.
+/// A keyboard-only profile (both `None`) is left unchanged.
+pub fn shifter_rewrite(styles: [Option<u8>; 2], checked: bool) -> [Option<u8>; 2] {
+    let (new, old) = (shifter_style(checked), shifter_style(!checked));
+    styles.map(|s| s.map(|v| if v == old { new } else { v }))
+}
+/// Box state on load comes from Shifter Toggle 1's binding only (15.4); no switchable binding gives `None`.
+pub fn shifter_box_load(toggle1: Option<u8>) -> Option<bool> {
+    toggle1.map(|v| v == 2)
 }
 
 /// Audio (options-complete 3, 11.1, 14.3): a volume slider is whole percent 0..100 and writes `s x 0.01`.
@@ -314,6 +334,18 @@ mod tests {
         assert_eq!(CURSOR_SPEED, (200, 1000));
         assert_eq!((gray_offset_text(0), gray_offset_text(50), gray_offset_text(100), gray_offset_text(150), gray_offset_text(-20)), ("-4".into(), "0".into(), "4".into(), "4".into(), "-4".into()));
         assert_eq!(gray_offset_cvar(true), "r_hdr_display_gray_offset");
+    }
+
+    #[test]
+    fn chat_fade_inverted_and_shifter_switch_style() {
+        assert_eq!((toggle_text("g_chat_partial_fade_out", true), toggle_text("g_chat_partial_fade_out", false)), ("0", "1"));
+        assert_eq!(toggle_text("g_chat_close_automatic", true), "1");
+        assert_eq!((shifter_style(true), shifter_style(false)), (2, 1));
+        assert_eq!(shifter_rewrite([Some(1), Some(2)], true), [Some(2), Some(2)]);
+        assert_eq!(shifter_rewrite([Some(2), None], false), [Some(1), None]);
+        assert_eq!(shifter_rewrite([None, None], true), [None, None]);
+        assert_eq!((shifter_box_load(Some(2)), shifter_box_load(None)), (Some(true), None));
+        assert_eq!(SHIFTER_MIXES[1][2], "gearsel2tgl");
     }
 
     #[test]
