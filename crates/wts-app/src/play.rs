@@ -970,6 +970,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // ---- the window
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
+    let mut damage_hook = crate::damage_hook::Hook::default(); // damage hook
     let mut rules_hook = rules_on.then(|| rules_hook::Hook::new(&vfs, &spec)); // rules hook
     if let (Some(h), Some((dir, slot))) = (rules_hook.as_mut(), save_hook.stock.as_ref()) { h.load_save(dir, slot); } // rules hook
     if let Some(s) = &save_hook.loaded {
@@ -1429,6 +1430,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
             }
         }
+        if rules_hook.is_none() { damage_hook.frame(cur.orientation, dt as f32); } // damage hook (damage_hook.rs)
         if let Some(h) = rules_hook.as_mut() { h.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
