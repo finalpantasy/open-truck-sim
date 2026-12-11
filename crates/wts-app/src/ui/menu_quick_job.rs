@@ -257,8 +257,8 @@ pub fn take_guard(row_selected: bool, bit3: bool, job_held: bool) -> Guard {
 /// The box text of a refused take.
 pub fn guard_text(g: Guard) -> &'static str {
     match g {
-        Guard::NoCancelFirstJob => "You cannot cancel the first job.",
-        Guard::JobHeld => "You have got a delivery pending! You must finish it before starting another one.",
+        Guard::NoCancelFirstJob => crate::first_gate::NO_CANCEL_TEXT, // D R25 [data], first_gate.rs
+        Guard::JobHeld => crate::first_gate::FINISH_FIRST_TEXT,
         _ => "",
     }
 }
