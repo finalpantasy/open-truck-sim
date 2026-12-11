@@ -1,5 +1,5 @@
 //! The semi-trailer and its fifth-wheel coupling (spec 6.7, 8.3, 8.4).
-//! Parity: truck-physics-complete 8.3, 8.4.
+//! Parity: truck-physics-complete 6.7, 8.3, 8.4.
 //!
 //! The trailer is one rigid body in the truck's physics frame. Its wheels run
 //! the same suspension and tire code as the truck's rear axles ([`crate::wheels`];
@@ -519,6 +519,100 @@ fn lever_loads(zs: &[f32], unloaded: &[bool], z_k: f32, wd: u8, z_com: f32, mass
         out[k] = if unloaded[k] { 0.0 } else if rear[k] { l_r } else { l_f }.max(0.0);
     }
     (out, if matches!(wd, 1 | 3 | 4) { l_f.clamp(0.0, mass) } else { 0.0 })
+}
+
+/// Inputs of the trailer's static-load routine (paint-and-lift-axle 8.7).
+pub struct TrailerLoadIn<'a> {
+    /// Axle positions z (trailer space, +z toward the rear).
+    pub z_axles: &'a [f32],
+    /// Lift fraction not exactly 0 (the axle then carries nothing).
+    pub lifted: &'a [bool],
+    /// `weight_distribution`: 0 truck, 1 semitrailer, 2 trailer, 3 spreader, 4 perimeter.
+    pub weight_distribution: u8,
+    pub z_com: f32,
+    pub mass: f32,
+    /// Front support (kingpin) z.
+    pub z_k: f32,
+    /// Rear coupling point z, used for a perimeter trailer's rear support (step 3).
+    pub z_r: f32,
+    /// z of the rear coupling point when a trailer is coupled behind (step 5), else `None` (the load then acts at z 0).
+    pub rear_coupling: Option<f32>,
+    /// The two stored outputs of the trailer behind (step 5): `P2` first.
+    pub p2: f32,
+    pub p3: f32,
+}
+
+/// Result: load per axle in N per wheel (4.905 per kg of the axle) and the two stored kingpin outputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrailerLoadOut {
+    pub n_per_wheel: Vec<f32>,
+    pub out1: f32,
+    pub out2: f32,
+}
+
+/// The trailer's static axle loads, steps 1 to 7 of paint-and-lift-axle 8.7 (`[code]`, oracle `paintlift-trailerload`).
+/// Rear group: axles at or behind `z_com` (all of them for `weight_distribution` 2); the supports that are not wheels
+/// join the sums; each group gets a two-support lever about `z_com`; a trailer behind adds its load `P`.
+/// Parity: truck-physics-complete 6.7, 8.3.
+pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
+    let n = i.z_axles.len();
+    let wd = i.weight_distribution;
+    let w = |k: usize| if i.lifted.get(k).copied().unwrap_or(false) { 0.0f32 } else { 1.0 };
+    let (mut a, mut b, mut c, mut d) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let rear = |k: usize| i.z_axles[k] >= i.z_com || wd == 2;
+    for k in 0..n {
+        if rear(k) {
+            a += w(k);
+            b += w(k) * i.z_axles[k];
+        } else {
+            c += w(k);
+            d += w(k) * i.z_axles[k];
+        }
+    }
+    if matches!(wd, 1 | 3 | 4) {
+        c += 1.0;
+        d += i.z_k;
+    }
+    if wd == 4 {
+        a += 1.0;
+        b += i.z_r;
+    }
+    let (mut l_f, mut l_r) = if d == 0.0 {
+        (0.0, if a != 0.0 { i.mass / a } else { 0.0 })
+    } else {
+        ((b - a * i.z_com) * i.mass / (c * b - a * d), (d - c * i.z_com) * i.mass / (a * d - c * b))
+    };
+    let (mut p2, mut p3) = (i.p2, i.p3);
+    let mut z_c = i.rear_coupling.unwrap_or(0.0);
+    let mut swapped = false;
+    if z_c < i.z_k {
+        d += z_c - i.z_k;
+        z_c = i.z_k;
+        std::mem::swap(&mut p2, &mut p3);
+        swapped = true;
+    }
+    let p = if p2 > 0.0 { p2 } else if p3 > 0.0 { p3 } else { 0.0 };
+    // The stored front output is clamped to >= 0 before the load of a trailer behind is added (the oracle gives negative outputs with
+    // `P` from behind and 0 mass; the spec text clamps the sum).
+    let mut front_out = l_f.max(0.0);
+    if p > 0.0 {
+        if c * b - a * d == 0.0 {
+            // No front group (reader question TP-b6-2): the step 4 rule for D = 0 is applied to the added load.
+            if a != 0.0 {
+                l_r += p / a;
+            }
+        } else {
+            front_out += (b - z_c * a) * p / (c * b - a * d);
+            l_f += (b - z_c * a) * p / (c * b - a * d);
+            l_r += (d - z_c * c) * p / (a * d - c * b);
+        }
+    }
+    let n_per_wheel = (0..n).map(|k| w(k) * (if rear(k) { l_r } else { l_f }) * 4.905).collect();
+    let (mut out1, mut out2) = if matches!(wd, 1 | 3 | 4) { (front_out, l_r) } else { (0.0, 0.0) };
+    if swapped {
+        std::mem::swap(&mut out1, &mut out2);
+    }
+    TrailerLoadOut { n_per_wheel, out1, out2 }
 }
 
 #[cfg(test)]
