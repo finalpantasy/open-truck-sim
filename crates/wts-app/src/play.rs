@@ -1234,6 +1234,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         (None, p, _) => lane_pose(&graph, p.unwrap_or(SPOT_BARSTOW), if route_loop.is_some() { 0 } else { wts_nav::eflag::MAIN }) /* test map loop hook: the loop is not the map's largest network */.context("no lane of the drivable network near the spot")?,
     };
+    teaser.resolve(|p| lane_pose(&graph, p, 0).map(|(p, h, _)| (p, h))); // still list hook: every listed stand on its lane
     if let Some((p, h)) = teaser.start_pose(lane, heading) {
         (lane, heading) = (p, h);
     }
