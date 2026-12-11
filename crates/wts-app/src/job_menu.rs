@@ -703,16 +703,18 @@ impl Menu {
         })?);
         // The way ends where a truck bound for the yard leaves the road (the offer's own start is the lane out of it).
         let to = wts_freight::offers::arrive(c.graph, &l.sites[o.source]).map_or(o.from, |(hit, _)| hit);
-        let (graph, scratch, at) = (c.graph.clone(), self.scratch.clone(), c.truck.position);
-        self.pending = Some(c.jobs.spawn(move || {
-            let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
-            wts_freight::route::search_from(&graph, at, to, &mut scratch)
-        }));
         // 3.4: a trailer in a company yard is that company, without its unloading spot; the truck is a bare position.
         self.gps = freight::GpsStrip::new(c.vfs, c.jobs, &l.sites[o.source], &l.sites[o.dest], wts_freight::route::GpsTarget::Site(0, false));
         if let Some(g) = self.gps.as_mut() {
             g.search(wts_freight::route::GpsStart::Truck(c.truck.position));
         }
+        let under = self.gps.as_mut().and_then(|g| g.under(c.graph, c.truck)); // LR19-LR21: the drive's ray item
+        println!("job menu: the route starts from the item under the truck: {}", under.map_or("none (LR22: nearest map node)".to_string(), |u| format!("{} {:016x}", if u.prefab { "prefab" } else { "road" }, u.uid)));
+        let (graph, scratch, at) = (c.graph.clone(), self.scratch.clone(), c.truck.position);
+        self.pending = Some(c.jobs.spawn(move || {
+            let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
+            wts_freight::route::search_from_under(&graph, at, under, to, &mut scratch)
+        }));
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
         if let Some((company, slot, _, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
@@ -951,10 +953,11 @@ impl Menu {
         if again {
             self.off_s = 0.0;
             if let Some(to) = self.pickup {
+                let under = self.gps.as_mut().and_then(|g| g.under(c.graph, c.truck));
                 let (graph, scratch, at) = (c.graph.clone(), self.scratch.clone(), c.truck.position);
                 self.pending = Some(c.jobs.spawn(move || {
                     let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
-                    wts_freight::route::search_from(&graph, at, to, &mut scratch)
+                    wts_freight::route::search_from_under(&graph, at, under, to, &mut scratch)
                 }));
             }
         }
