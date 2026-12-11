@@ -266,7 +266,7 @@ pub fn contact_energy(v: f32, light_object: bool, soft_vehicles: u32) -> f32 {
     e
 }
 
-/// DC-01 step 3 and 8: `Some(d)` for a truck body contact with closing speed `v` (strict above 1.38 m/s).
+/// damage-complete DMG-5, DC-01 step 3 and 8: `Some(d)` for a truck body contact with closing speed `v` (strict above 1.38 m/s).
 pub fn truck_contact_damage(
     data: &Data,
     v: f32,
@@ -485,7 +485,7 @@ pub fn weigh_scale(core: f32, wheels: f32) -> (bool, bool) {
     (core > 0.1, core > 0.2 || wheels > 0.6)
 }
 
-/// HUD truck bar `min(trunc(100 core), 100)`; the trailer bar is the mean trailer core, truncated.
+/// damage-complete HUD-17: HUD truck bar `min(trunc(100 core), 100)`; the trailer bar is the mean trailer core, truncated.
 pub fn hud_bar(core: f32) -> u32 {
     ((100.0 * core) as u32).min(100)
 }
@@ -537,12 +537,12 @@ pub fn coinsured(c: i64, insurance: Option<(i64, f32)>) -> i64 {
     }
 }
 
-/// DC-12: restoration is offered when `max(s_W, core) >= 0.01` or `km * 1e-6 >= 0.00999999`.
+/// damage-complete DC-12: restoration is offered when `max(s_W, core) >= 0.01` or `km * 1e-6 >= 0.00999999`.
 pub fn restoration_offered(core: f32, s_w: f32, integrity_km: f32) -> bool {
     s_w.max(core) >= 0.01 || integrity_km * 1e-6 >= 0.00999999
 }
 
-/// DC-12: price of one vehicle `sum(trunc(1.1 P) + 1000)` over its accessories.
+/// damage-complete DC-12: price of one vehicle `sum(trunc(1.1 P) + 1000)` over its accessories.
 pub fn restoration_price(accessory_prices: &[f64]) -> i64 {
     accessory_prices
         .iter()
@@ -550,7 +550,7 @@ pub fn restoration_price(accessory_prices: &[f64]) -> i64 {
         .sum()
 }
 
-/// DC-12 refusal: money strictly below the price.
+/// damage-complete DC-12 refusal: money strictly below the price.
 pub fn restoration_refused(money: i64, price: i64) -> bool {
     money < price
 }
@@ -689,7 +689,7 @@ mod tests {
         near(torque_factor(t.engine.value()), 0.91264, 1e-4);
     }
 
-    // damage-complete DC-01 steps 1 to 8, section 3
+    // damage-complete DC-01 steps 1 to 8, DMG-5, HUD-17, section 3
     #[test]
     fn dc01_gates_and_factors() {
         let data = Data::default();
