@@ -225,6 +225,8 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
                 missing.push(format!("road edge {t}"));
                 continue;
             };
+            // R4.8c item 1: anchor flag A; with A on the table needs E (ROAD-R48d, open), so the part builds unmorphed.
+            let w = if u.get("trans_type").and_then(|v| v.trim().parse::<i64>().ok()) == Some(1) { (0.0, 0.0) } else { w };
             let Some(m) = get(u.get("model")) else {
                 missing.push(format!("road edge model {}", u.get("model").unwrap_or("?")));
                 continue;
@@ -270,6 +272,21 @@ fn edge_widths(edge_defs: &BTreeMap<String, wts_formats::sii::Unit>, roads: &Has
     std::array::from_fn(|i| (width(tokens[i]), next_tokens.map_or(0.0, |n| width(n[i]))))
 }
 
+/// roads-complete.md R4.8b item 4: x after the morph for a vertex whose model piece has gate flag `p`, in a part with anchor flag `a`
+/// (R4.8c item 1: `road_edge.trans_type == 1`), `w` = w(t) and `e` the per-slot width value E. Rows: A off, p 0: x * w; A off, p set: x;
+/// A on, p 0: 0 when x <= 0.0001, else w * E - (E - x); A on, p set: x + (w - 1) * E. Height is not morphed.
+/// ROAD-R48d (open): the source of E and the per-piece flag p of the model; the caller passes p = false and no anchor part is built
+/// until E is read. Override copies never morph (item 1: w0 = the override def width, w1 = 0) and slots 6 and 7 never take def
+/// widths (R4.8c item 3: they build with w = 1).
+pub(crate) fn morph_x(x: f64, w: f64, a: bool, p: bool, e: f64) -> f64 {
+    match (a, p) {
+        (false, false) => x * w,
+        (false, true) => x,
+        (true, false) => if x <= 0.0001 { 0.0 } else { w * e - (e - x) },
+        (true, true) => x + (w - 1.0) * e,
+    }
+}
+
 /// [`crate::build::bend_template_sel`] for a road edge, with the R4.8a width morph: x is scaled by
 /// w(t) = (w1/w0 - 1) x (3t^2 - 2t^3) + 1 on the item-wide t of each vertex (R4.3 lateral, R4.8 morph).
 /// `width` = (w0, w1); (0, 0) or equal widths give w = 1 and the same vertices as the plain bend.
@@ -300,7 +317,7 @@ fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, varia
             for (i, v) in piece.positions.iter().enumerate() {
                 let n = piece.normals[i];
                 let t = copy_t(k as u32, copies as u32, f64::from(v[2]), f64::from(unit), slot.mirror() < 0.0);
-                let x = lateral(f64::from(v[0]), slot, width_morph(width.0, width.1, t), f64::from(offset), 0.0);
+                let x = lateral(morph_x(f64::from(v[0]), width_morph(width.0, width.1, t), false, false, 0.0), slot, 1.0, f64::from(offset), 0.0);
                 let [nx, _, nz] = mirror_dir([f64::from(n[0]), 0.0, f64::from(n[2])], slot);
                 let (p, right, up, fwd) = crate::build::frame(a, b, t);
                 let world = p + right * x + up * f64::from(v[1]);
@@ -907,6 +924,25 @@ mod tests {
         // No forward item, or the item itself: w1 unset, no morph (R4.8a 1).
         assert_eq!(edge_widths(&defs, &roads, 0, 1, [a; 4]), [(2.0, 0.0); 4]);
         assert_eq!(edge_widths(&defs, &roads, 7, 7, [a; 4]), [(2.0, 0.0); 4]);
+    }
+
+    #[test]
+    fn r48b_four_row_widen_table() {
+        // roads-complete.md R4.8b item 4 rows, E = 4, w = 1.5.
+        assert_eq!(morph_x(2.0, 1.5, false, false, 4.0), 3.0);
+        assert_eq!(morph_x(2.0, 1.5, false, true, 4.0), 2.0);
+        assert_eq!(morph_x(0.0001, 1.5, true, false, 4.0), 0.0);
+        assert_eq!(morph_x(3.0, 1.5, true, false, 4.0), 1.5 * 4.0 - (4.0 - 3.0));
+        assert_eq!(morph_x(3.0, 1.5, true, true, 4.0), 3.0 + 0.5 * 4.0);
+        assert_eq!(morph_x(3.0, 1.0, true, false, 4.0), 3.0);
+    }
+
+    #[test]
+    fn r48b_override_copies_and_hand_over_slots_do_not_morph() {
+        // R4.8b item 1: override w1 = 0 gives no morph; R4.8c item 3: only slots 1, 2, 4, 5 take def widths (edge_widths has four slots).
+        use crate::legacy_road::build_order::width_morph;
+        assert_eq!(width_morph(2.0, 0.0, 0.7), 1.0);
+        assert_eq!(edge_widths(&BTreeMap::new(), &HashMap::new(), 0, 1, [Token(0); 4]).len(), 4);
     }
 
     #[test]
