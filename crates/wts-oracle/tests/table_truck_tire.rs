@@ -154,3 +154,12 @@ fn tire_latchlow_first_layout() {
 fn tire_nw_zero_force_gate() {
     check_table("tire-slip", "tire4-nw", lateral_nw, 1.0);
 }
+
+// These two tables have no `mask` column; the spec does not say which side-average group they ran with (0 = all wheels
+// passes, but that choice is not stated).
+#[test]
+#[ignore = "reader question 12-10: side-average mask of tireslip-lat and tire-w900-lat"]
+fn tire_lateral_without_mask_column() {
+    check_table("tire-slip", "tireslip-lat", lateral_nomask, 1.0);
+    check_table("tire-slip", "tire-w900-lat", lateral_nomask, 1.0);
+}
