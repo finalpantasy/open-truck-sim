@@ -347,6 +347,7 @@ mod tests {
 #[cfg(test)]
 mod avoid_tests {
     use super::super::toy::toy;
+    use super::super::{GItem, GNode, ikind};
     use super::*;
 
     /// Diamond: 0 -> 1 -> 3 (cost 20 + 20), 0 -> 2 -> 3 (cost 50 + 50). States are node * 2.
@@ -434,5 +435,25 @@ mod avoid_tests {
         assert_eq!(g.search_avoid(&[0], &[6], &[], &mut sc).unwrap().cost, 60.0);
         g.nodes[0].flags = 6 << 5; // closed to bus and car only
         assert!(!g.search_starts_marked(&[0]));
+    }
+
+    #[test]
+    fn s10_3_prefab_internal_start_reads_its_items_first_node_side_by_forward_item() {
+        // RQ-1211-MARKEDSTART-VNODE (route-advisor 10.3 [code]): vnode start -> item node 0, bits 5-7 if its forward item is the item.
+        let mut g = diamond();
+        let item_uid = 77u64;
+        g.items.push(GItem { uid: item_uid, kind: ikind::PREFAB, raw: 0, node0: 0, node1: NONE });
+        g.nodes.push(GNode { pos: [0.0; 3], uid: item_uid, vnode: 3, flags: 0, fwd: 0, back: 0, rot: [1.0, 0.0, 0.0, 0.0] });
+        let v = (g.nodes.len() - 1) as u32 * 2;
+        assert!(!g.search_starts_marked(&[v]));
+        g.nodes[0].fwd = item_uid;
+        g.nodes[0].flags = 1 << 28; // closed on the backward side only: not read
+        assert!(!g.search_starts_marked(&[v]));
+        g.nodes[0].flags = 1 << 5;
+        assert!(g.search_starts_marked(&[v]));
+        g.nodes[0].fwd = 5; // the item is the backward item: bits 28-30 are read
+        assert!(!g.search_starts_marked(&[v]));
+        g.nodes[0].flags = 1 << 28;
+        assert!(g.search_starts_marked(&[v]));
     }
 }
