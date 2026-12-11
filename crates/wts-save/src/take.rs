@@ -676,7 +676,8 @@ impl GameSave {
         // Unload spots straight from the poses (text would round them to f32).
         let jb = self.block_of(&job_id)?;
         for (f, p) in ["target_placement", "target_placement_medium", "target_placement_hard"].into_iter().zip(&t.targets) {
-            if let Some(p) = p {
+            // A job struct from an older first-job save may lack the field: skip it.
+            if let (Some(p), true) = (p, self.has(jb, f)) {
                 self.set(jb, f, Value::Place(self.encode_place(p.pos, p.rot)))?;
             }
         }
