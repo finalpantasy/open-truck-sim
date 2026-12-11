@@ -351,7 +351,7 @@ pub fn company_node(gps: &GpsGraph, site: &Site, unloading: bool) -> Option<(u32
 }
 
 /// Where a search starts (3.2).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum GpsStart {
     /// A bare position (the truck on the road): snapped with the 50 m box, both directions.
     Truck([f64; 3]),
@@ -521,7 +521,7 @@ pub struct RouteLists {
 }
 
 /// Where the first search after a load starts (LR11).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum LoadStart {
     /// Route kind 0: the route is cleared and no search runs (LR4).
     None,
@@ -532,7 +532,7 @@ pub enum LoadStart {
 }
 
 /// What a save load does to the route state (LR1 to LR4, LR11).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Restored {
     pub lists: RouteLists,
     /// The lists were applied: the route revision goes up by 1, "arrived" is cleared, the request time stamp is renewed
@@ -770,7 +770,7 @@ mod tests {
     fn lr4_kind_zero_clears_the_route() {
         let saved = SavedLists { behind: vec![wp(10, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], avoid: vec![wp(30, WpDir::Any)], ..SavedLists::default() };
         let r0 = restore_with(known, 0, &saved);
-        assert_eq!((r0.lists, r0.applied, r0.start), (RouteLists::default(), false, LoadStart::None));
+        assert!(r0.lists == RouteLists::default() && !r0.applied && matches!(r0.start, LoadStart::None));
         let r1 = restore_with(known, 1, &saved);
         assert!(r1.applied);
         assert_eq!((r1.lists.behind.len(), r1.lists.ahead.len(), r1.lists.avoid.len(), r1.lists.history.len()), (1, 1, 1, 0));
@@ -786,8 +786,8 @@ mod tests {
         let back = SavedLists { behind: vec![wp(30, WpDir::Backward)], ..SavedLists::default() };
         assert!(matches!(restore_with(known, 1, &back).start, LoadStart::Stored(GpsStart::State(7))));
         let dropped = SavedLists { behind: vec![wp(15, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], ..SavedLists::default() };
-        assert_eq!(restore_with(known, 1, &dropped).start, LoadStart::Truck);
-        assert_eq!(restore_with(known, 1, &SavedLists::default()).start, LoadStart::Truck);
+        assert!(matches!(restore_with(known, 1, &dropped).start, LoadStart::Truck));
+        assert!(matches!(restore_with(known, 1, &SavedLists::default()).start, LoadStart::Truck));
     }
 
     /// LR3, LR7 on the real map: a node's saved point (1/256 m) finds that node again, and a point beside it finds none.
