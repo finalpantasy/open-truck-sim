@@ -476,6 +476,7 @@ pub fn load_event(bank_bytes: &[u8], guids: &str, path: &str) -> Result<(Bank, E
     Ok((bank, instance))
 }
 
+/// sound-complete SC-31: the interior/noise event is silence 100 %.
 /// The `sounds` index a multi instrument plays for a draw `u` in 0..1 (`sound-rules` 4, "Interior noise playback
 /// rule"): each playlist entry's f32 is its play percentage, so an entry at 0 is never picked and one at 100 always
 /// is. Entries that play nothing (silence, a sample not loaded) give `usize::MAX`, which plays no voice. A playlist
@@ -503,6 +504,7 @@ fn pick_entry(pick: &[(f32, Option<usize>)], u: f32) -> usize {
 mod pick_tests {
     use super::pick_entry;
 
+    // sound-complete SC-31
     #[test]
     fn playlist_percentages_decide_the_entry() {
         // interior/noise: silence 100 %, three waves 0 % each: always silence, at any draw.

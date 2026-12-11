@@ -12,12 +12,12 @@ new-game-options-complete	8	0
 options-complete	6	0
 roads-complete	25	13
 rules-complete	154	83
-save-format-complete	15	0
+save-format-complete	41	37
 sky-weather-complete	5	0
 sound-complete	13	14
-terrain-complete	13	5
-tolls-enforcement-complete	50	56
-traffic-complete	46	31
+terrain-complete	15	5
+tolls-enforcement-complete	51	57
+traffic-complete	56	38
 truck-dealer-complete	9	0
 truck-physics-complete	48	39
 vegetation-complete	23	18
