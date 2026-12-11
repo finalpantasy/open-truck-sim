@@ -761,7 +761,7 @@ impl GameSave {
     }
 
     /// What a save writes into `profile.sii` (spec `save-format.md` 9.2). Needs the units a career has from
-    /// its first load; a missing one is an error, not a guess.
+    /// its first load; a missing one is an error, not a default.
     pub fn profile_mirror(&self) -> Result<ProfileMirror, Error> {
         let econ = self.first("economy")?;
         let player = self.first("player")?;

@@ -18,7 +18,7 @@
 //! `fade_distance`, `fade_span`, `light_type`, and for a vehicle lamp's light
 //! the candela, hue, saturation, range and cone angles.
 //!
-//! Ours (fitted or guessed, listed in docs/day-night.md): how
+//! Ours (fitted or open (reader question NG-9), listed in docs/day-night.md): how
 //! `luminance_night` maps to brightness on screen ([`GAIN_NIGHT`],
 //! [`GAIN_DAY`]), how size follows distance, what `wide` and `narrow` mean
 //! in degrees, and the falloff of a lamp's light (inverse square, in the
@@ -231,7 +231,7 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
     }
     let cos = |deg: f32| deg.to_radians().cos();
     // `angle` gives both angles (taken as full angles across the axis). `wide` and `narrow`
-    // give at most the inner one; their outer edges are our guess: the front half-space
+    // give at most the inner one; their outer edges are ours (open: reader question NG-9): the front half-space
     // for `wide`, 70 degrees off the axis for `narrow`.
     let inner = num(u, "flare_inner_angle").unwrap_or(0.0) * 0.5;
     let (cos_inner, cos_outer) = match text(u, "dir_type") {

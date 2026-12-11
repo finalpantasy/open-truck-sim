@@ -252,13 +252,13 @@ pub fn game_text(s: &CareerStart) -> String {
         let spot = place(&Placement { pos: j.target_at, rot: [1.0, 0.0, 0.0, 0.0] });
         // The deadline is ours (a day): `ots` jobs have none yet.
         let body = format!(
-            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n is_trailer_loaded: true\n autoload_used: true\n cargo_model_index: 0\n is_articulated: true\n is_cargo_market_job: false\n start_time: {}\n time_lower_limit: {}\n time_upper_limit: {}\n planned_distance_km: {}\n ferry_time: 0\n ferry_price: 0\n urgency: 0\n units_count: 1\n fill_ratio: 1\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n",
+            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n target_placement_medium: (0, 1e20, 0) (1; 0, 0, 0)\n target_placement_hard: (0, 1e20, 0) (1; 0, 0, 0)\n target_placement_rigid: (0, 1e20, 0) (1; 0, 0, 0)\n source_placement: (0, 0, 0) (1; 0, 0, 0)\n selected_target: nil\n time_lower_limit: {}\n time_upper_limit: {}\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n is_trailer_loaded: true\n online_job_id: nil\n autoload_used: true\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n cargo_model_index: 0\n is_articulated: true\n is_cargo_market_job: false\n start_time: {}\n planned_distance_km: {}\n ferry_time: 0\n ferry_price: 0\n urgency: 0\n units_count: 1\n fill_ratio: 1\n",
+            s.game_time.saturating_sub(61), // first-job.md 2.3: 539 at minute 600
+            s.game_time + 1440,
             j.cargo,
             company(&j.source),
             company(&j.target),
             s.game_time,
-            s.game_time.saturating_sub(61), // first-job.md 2.3: 539 at minute 600
-            s.game_time + 1440,
             j.planned_km,
         );
         t.push_str(&unit("player_job", &job, &body));
@@ -507,5 +507,45 @@ mod tests {
         assert!(!econ.contains("hq_city") && !econ.contains("driver_flags"));
         assert!(player.contains("hq_city: bakersfield") && player.contains("drivers[0]: driver.10") && player.contains("driver_undrivable_truck_timers[0]: 0"));
         assert!(!player.contains("visited_cities") && !player.contains("last_visited_city"));
+    }
+
+    /// A desktop job taken on a first-job save (backlog 12-10, save-recheck): the save's short
+    /// `player_job` struct once made the take fail ("no field target_placement_medium") and the
+    /// first job came back on load. save-job-take.md 2 and 5.1; save-format-complete the job schema.
+    #[test]
+    fn desktop_take_on_a_first_job_save_returns_the_taken_job() {
+        use crate::game::{GameSave, RuntimeOffer, Take, TextUnit};
+        let at = Placement { pos: [10.0, 0.0, 20.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let job = FirstJob { cargo: "big_tyres".into(), source: ("bit_rd_wrk".into(), "bakersfield".into()), target: ("ai_car_whs".into(), "bakersfield".into()), cargo_kg: 1000.0, planned_km: 1, target_at: [5.0, 0.0, 5.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("lodeking.renow_drop".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let mut g = game(&start).unwrap();
+        assert!(g.finish_delivered_job(false).is_ok());
+        let mut trailer = TextUnit { kind: "trailer".into(), name: "t".into(), fields: vec![] };
+        trailer.set("trailer_definition", "trailer_def.lodeking.renow_drop");
+        let take = Take {
+            company: "company.volatile.re_train.bakersfield".into(),
+            slot: 0,
+            now: 700,
+            time_lower_limit: 100,
+            time_upper_limit: 400,
+            cargo_model_index: 3,
+            is_articulated: true,
+            truck: None,
+            trailer: vec![trailer],
+            last_reported_fuel: 100.0,
+            targets: [Some(at), Some(at), None],
+            truck_pose: None,
+            trailer_pose: at,
+            trailer_attached: true,
+        };
+        let offer = RuntimeOffer { cargo: "cargo.jet_inlet_cowl".into(), target: "re_train.bakersfield".into(), shortest_distance_km: 2, ferry_time: 0, ferry_price: 0, urgency: 1, units_count: 4, fill_ratio: 1.0 };
+        g.take_job_offer(&take, &offer).expect("the take");
+        let bytes = crate::text::to_text(&g.doc);
+        let back = GameSave::from_text(crate::from_text::to_document(&bytes).unwrap());
+        let player = back.first("player").unwrap();
+        let jid = back.id(player, "current_job").unwrap().unwrap();
+        let jb = back.block_of(&jid).unwrap();
+        assert_eq!(back.text(jb, "cargo").unwrap(), "cargo.jet_inlet_cowl");
+        assert_eq!(back.text(jb, "target_company").unwrap(), "company.volatile.re_train.bakersfield");
     }
 }
