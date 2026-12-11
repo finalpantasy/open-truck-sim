@@ -1461,7 +1461,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 horn: signal_lights.horn,
                 air_horn: signal_lights.air_horn,
                 trailer_coupled: coupled,
-                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode), dt as f32) // cab sound hook 3 of 3: window motor; torque scale and stalk positions (sound_extra.rs)
+                ..crate::sound_extra::state(sound_engine, cur.rpm, cur.clutch_torque, cur.shaft_omega, &signal_lights, app.lights, wipers.as_ref().map_or(0, wipers::Wipers::stalk_mode), dt as f32) // cab sound hook 3 of 3: window motor; torque scale and stalk positions (sound_extra.rs)
             },
             app.window.as_ref().is_some_and(Window::has_focus),
             dt as f32,
