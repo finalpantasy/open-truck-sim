@@ -1,6 +1,6 @@
 //! Collision damage on the live truck: the obstacle contact step's closing speed goes through the landed
 //! `wts-damage` rules and the HUD truck damage value follows (damage-complete DC-01 steps 1, 3, 7, 8 and DC-03).
-//! Not wired yet: wear (DC-07, needs the integrity odometer), trailer and cargo (DC-02, DC-06). Stubs: the light-object
+//! Wear (DC-07) runs on driven distance times the game time scale. Not wired yet: trailer and cargo (DC-02, DC-06). Stubs: the light-object
 //! flag and the soft-vehicle count (DC-04, DC-05: the contact report carries no body class), the integrity odometer
 //! (`g` = 1, no odometer in play). Runs only without `--rules`, whose own damage state feeds the HUD instead.
 
@@ -21,11 +21,13 @@ pub struct Hook {
     damage: TruckDamage,
     data: Data,
     timer: f32,
+    /// Game km driven since the last whole km was applied as wear.
+    game_km: f64,
 }
 
 impl Default for Hook {
     fn default() -> Hook {
-        Hook { damage: TruckDamage::default(), data: Data::default(), timer: wts_damage::HIT_TIMER_SPAWN }
+        Hook { damage: TruckDamage::default(), data: Data::default(), timer: wts_damage::HIT_TIMER_SPAWN, game_km: 0.0 }
     }
 }
 
@@ -41,8 +43,21 @@ impl Hook {
         Some(d)
     }
 
-    /// Per frame: `orientation` is the truck's quaternion (x, y, z, w), `real_dt` real seconds.
-    pub fn frame(&mut self, orientation: [f32; 4], real_dt: f32) {
+    /// DC-07: `step_m` driven this frame at `speed` m/s. The odometer counts game km (driven km times the game time scale,
+    /// 20 moving on the open road, wts-rules time_scale; stub: never in a city, see reader-questions DC-wear-city); each
+    /// whole km is one wear call. Stubs: `g` = 1 (no integrity odometer in play), no lifted wheel (worn fraction 1).
+    fn drive(&mut self, step_m: f32, speed: f32) {
+        self.game_km += f64::from(step_m) / 1000.0 * f64::from(wts_rules::fuel::time_scale(speed, false, true));
+        let n = self.game_km.floor();
+        if n >= 1.0 {
+            self.game_km -= n;
+            self.damage.wear_with(n as f32, 1.0, 1.0, &self.data);
+        }
+    }
+
+    /// Per frame:`orientation` is the truck's quaternion (x, y, z, w), `real_dt` real seconds.
+    pub fn frame(&mut self, orientation: [f32; 4], real_dt: f32, step_m: f32, speed: f32) {
+        self.drive(step_m, speed);
         self.timer = wts_damage::hit_timer_step(self.timer, real_dt);
         let v = f32::from_bits(PENDING.swap(0, Relaxed));
         let [x, _, z, _] = orientation;
@@ -67,5 +82,16 @@ mod tests {
         assert!(h.hit(10.0, 0.0).is_none(), "inside the 0.4 s timer");
         h.timer = -1.0;
         assert!(h.hit(1.0, 0.0).is_none(), "under 1.38 m/s");
+    }
+
+    /// DC-07: wear applies whole game km at g 1; 1,200 game km give 1200 x 2e-6 on engine and wheel.
+    #[test]
+    fn wear_applies_whole_game_km_at_the_open_road_scale() {
+        let mut h = Hook::default();
+        h.drive(40.0, 20.0); // 0.8 game km: not yet a whole km
+        assert_eq!(h.damage.engine.damage, 0.0);
+        for _ in 0..24 { h.drive(2500.0, 20.0); } // 24 x 50 game km
+        assert!((h.damage.engine.damage - 1200.0 * 2e-6).abs() < 1e-5, "{}", h.damage.engine.damage);
+        assert!((h.damage.wheels.damage - h.damage.engine.damage).abs() < 1e-6);
     }
 }
