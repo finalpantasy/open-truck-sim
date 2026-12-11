@@ -16,7 +16,7 @@ pub const FLAG_PER_5M: u32 = 1 << 24;
 pub const MAX_LENGTH: f32 = 1000.0;
 
 /// The engine's Euler split of a node quaternion (w, x, y, z; not normalized): yaw about Y, then pitch about X, then
-/// roll about Z, in radians (spec road-node-roll 3.1). Roll is 0 when `|pitch| >= 1.569051`.
+/// roll about Z, in radians (spec road-node-roll 3.1; roads-complete R2.1). Roll is 0 when `|pitch| >= 1.569051`.
 pub fn node_euler(q: [f32; 4]) -> [f64; 3] {
     let [w, x, y, z] = q.map(f64::from);
     let r10 = 2.0 * (x * y + w * z);
@@ -82,7 +82,7 @@ pub fn too_long(len: f32) -> bool {
     len > MAX_LENGTH
 }
 
-/// A road curve with the two node rolls (road-node-roll 3.2): cubic through `p0`, `p0 + f0 L/3`, `p1 - f1 L/3`, `p1`
+/// A road curve with the two node rolls (road-node-roll 3.2; roads-complete R2.2, R2.3, R2.4, R2.6: curve, roll blend, frame, no cap on the roll): cubic through `p0`, `p0 + f0 L/3`, `p1 - f1 L/3`, `p1`
 /// with `L` the item's stored length, and roll blended by smoothstep on the angle.
 #[derive(Clone, Copy, Debug)]
 pub struct RoadCurve {
@@ -198,4 +198,10 @@ pub fn lane_check(road_offset: f32, offsets: &[f32]) -> LaneCheck {
         prev = x;
     }
     LaneCheck { ok: true, rejected: None, warned }
+}
+
+/// Road parameter of sample `i` of `n` (roads-complete R2.5): `t = i / n`, the last step forced to exactly 1. `t` is the
+/// Bezier parameter, not arc length.
+pub fn sample_t(i: u32, n: u32) -> f64 {
+    if n == 0 || i >= n { 1.0 } else { f64::from(i) / f64::from(n) }
 }
