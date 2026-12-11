@@ -168,6 +168,7 @@ fn shuffle(names: &mut [String]) {
 mod tests {
     use super::*;
 
+    /// A 2.5, A56, A60: the MT19937 seed 1953781 and the swap shuffle give the stock order of the 14 pictures.
     #[test]
     fn shuffled_order_is_the_specs() {
         let mut names: Vec<String> = (1..=14).map(|i| i.to_string()).collect();
@@ -176,7 +177,7 @@ mod tests {
         assert_eq!(got, [12, 8, 7, 10, 1, 9, 11, 4, 5, 13, 3, 14, 2, 6]);
     }
 
-    /// A 2.5 picture fit 3-4: at the start box the image is 1152 x 720 px at 1280 x 720 (columns 0..63 black); at s = 1.047 the
+    /// A 2.5 picture fit 3-4, A57: at the start box the image is 1152 x 720 px at 1280 x 720 (columns 0..63 black); at s = 1.047 the
     /// left edge is 67 px (stock: columns 0..66 exactly 0, 67 onward not).
     #[test]
     fn picture_fit_leaves_the_black_band() {
@@ -200,7 +201,7 @@ mod tests {
         }
     }
 
-    /// A 5 worked example 9: opacity 0.5 at 1.5 s, 1 at 3 s.
+    /// A 2.5, A57, A 5 worked example 9: opacity 0.5 at 1.5 s, 1 at 3 s.
     #[test]
     fn fade_in_follows_the_worked_example() {
         let mut s = Slide::new(14);
@@ -210,7 +211,7 @@ mod tests {
         assert_eq!(s.opacity, 1.0);
     }
 
-    /// A 5 worked example 9: the box at t = 10 s is p = 10/21, size 1514.1 x 946.3, y = -23.1.
+    /// A 2.5, A57, A 5 worked example 9: the box at t = 10 s is p = 10/21, size 1514.1 x 946.3, y = -23.1.
     #[test]
     fn box_at_ten_seconds_is_the_specs() {
         let mut s = Slide::new(14);
@@ -219,7 +220,7 @@ mod tests {
         assert!((s.box_y() + 23.1).abs() < 0.2, "{}", s.box_y());
     }
 
-    /// A 5 worked example 9: the fade-out starts just over 17 s, 0.5 at 18.5 s, and the next picture is due at about 20 s.
+    /// A 2.5, A57, A58, A 5 worked example 9: the fade-out starts just over 17 s, 0.5 at 18.5 s, and the next picture is due at about 20 s.
     #[test]
     fn fade_out_and_advance_at_the_fade_end() {
         let mut s = Slide::new(14);
@@ -239,7 +240,7 @@ mod tests {
         assert!((19_900_000..=20_100_000).contains(&at), "{at}");
     }
 
-    /// The zoom target is 1440 x 900 x 1.108 and a lone picture never ends.
+    /// A 2.5, A55, A57: the zoom target is 1440 x 900 x 1.108 and a lone picture never ends.
     #[test]
     fn zoom_target_and_endless_single_picture() {
         assert!((GROWN[0] - 1440.0 * 1.108).abs() < 0.01 && (GROWN[1] - 900.0 * 1.108).abs() < 0.01);

@@ -375,7 +375,7 @@ impl Careers {
 mod tests {
     use super::*;
 
-    /// A 3.6, measured: 2 pages -> slots 9 and 10 of 19; the squares are 16 wide with 3 between.
+    /// A 3.6, A47, A64, measured: 2 pages -> slots 9 and 10 of 19; the squares are 16 wide with 3 between.
     #[test]
     fn page_slots_are_centered() {
         assert_eq!(first_slot(2), 8);
@@ -422,7 +422,7 @@ fn recolor(markup: &str, color: &str) -> String {
 mod page_color_tests {
     use super::*;
 
-    /// A 3.6: the square's picture takes the measured color, with or without one in the data.
+    /// A 3.6, A47: the square's picture takes the measured color, with or without one in the data.
     #[test]
     fn recolor_sets_or_adds_the_picture_color() {
         assert_eq!(recolor("<img src=/a.mat color=@@clr_page_n@@ xscale=stretch>", "FF2F2F2F"), "<img src=/a.mat color=FF2F2F2F xscale=stretch>");

@@ -1,4 +1,4 @@
-//! The stock main menu ("launchpad"): the game's `/ui/launchpad.sii`, its button ids and what each opens.
+//! The stock main menu ("launchpad", firstjob-complete.md A 2.3): the game's `/ui/launchpad.sii`, its button ids and what each opens.
 //!
 //! Ids and strings are the script's own (`launchpad.sii`: 1002 continue / start career, 1004 change
 //! career, 1003 load game, academy, DLC browser, mod manager, 1090 extras, 1045 options, 20 quit).
