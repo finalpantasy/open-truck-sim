@@ -938,7 +938,7 @@ fn parse_size(s: &str) -> (u32, u32) {
 
 fn clear_frame(r: &mut Renderer) -> Result<()> {
     // No world: the frame is the sky-less clear colour, which the overlay's first rectangle covers.
-    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1 })?;
+    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1, roll: 0.0 })?;
     Ok(())
 }
 

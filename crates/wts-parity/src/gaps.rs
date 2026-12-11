@@ -1,5 +1,6 @@
 //! `wts-parity --gaps SPEC`: per rule of one spec, what is left to do and where to look.
-//! Status: `uncited` (no source cites the rule), `cited-not-tested` (cited outside tests only), `open-stub` (the rule is
+//! Status: `uncited` (no source cites the rule), `cited-not-tested` (cited outside tests only), `not-wired` (tested, but
+//! no cited item has a non-test caller), `open-stub` (the rule is
 //! tagged `[open`). Candidates: source files ranked by hits of the rule's key tokens (identifiers, numbers, long words)
 //! from its spec lines, weighted by how rare the token is across the files (an inverted index built in one pass).
 
@@ -223,6 +224,8 @@ pub fn report(
             "uncited"
         } else if !counts.tested.contains(&r.key) {
             "cited-not-tested"
+        } else if !counts.wired.contains(&r.key) {
+            "not-wired"
         } else {
             continue;
         };
@@ -268,7 +271,7 @@ pub fn report(
 mod tests {
     use super::*;
 
-    const SPEC: &str = "# Fixture\n\n### 2.1 Zones [code]\nThe spawn_min distance is 80 and remove_max is 800.\n\n### 2.2 Lanes [open] C-P1-3\nlane width unknown\n\n| R3 | Despawn timer [data] |\n| R4 | Tolerance [measured] |\n";
+    const SPEC: &str = "# Fixture\n\n### 2.1 Zones [code]\nThe spawn_min distance is 80 and remove_max is 800.\n\n### 2.2 Lanes [open] C-P1-3\nlane width unknown\n\n## Rows\n| R3 | Despawn timer [data] |\n| R4 | Tolerance [measured] |\n";
 
     #[test]
     fn rules_get_tag_title_terms() {
@@ -314,6 +317,16 @@ mod tests {
         c.implemented.insert("2.1".into());
         c.implemented.insert("R3".into());
         c.tested.insert("R3".into());
+        let mut nw = c.clone();
+        nw.wired.clear();
+        c.wired.insert("R3".into());
+        let lines = report("fx", &rules, &nw, &Index::default(), false, None);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("R3") && l.contains("not-wired")),
+            "{lines:?}"
+        );
         let ix = Index::default();
         let all = report("fx", &rules, &c, &ix, false, None);
         assert_eq!(all.len(), 4, "{all:?}");
