@@ -257,10 +257,13 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     for i in 0..n {
         let w = &mut wheels[i];
         if w.contact {
-            // SP-3: the boost reads "the wheel point's body-frame vertical velocity". STUB (reader question 12-10
-            // tp-b1: which point, the wheel mount, the contact point or the wheel centre): no point is chosen, the read
-            // is 0 and the boost never fires until a reader answers. The force still acts at the mount.
+            // SP-3 (truck-physics-complete SP-3, RUN SP-3-pt `[code]`): the boost point is the wheel mount (chassis wheel
+            // position) relative to the centre of mass, read through the body's velocity-at-point; its y component < 0 gates
+            // the boost. STUB (RUN SP-3-pt, open): whether that method returns the body-frame or the world-frame velocity was
+            // not verified, so the vertical read stays 0 and the boost does not fire. The per-wheel offsets of the
+            // wheel-position helper are not in the spec's numbers; the mount is used as given. The force still acts at the mount.
             let mount = pos + rot * w.mount;
+            let _point_velocity = p.vel_at(mount);
             let vertical = 0.0f32;
             // A lifted axle has its spring and damper zeroed by its owner, so the lift cut (fraction above 0.9) is 0 here.
             let f = phys_rules::wheel_force(spring_f[i], damper_f[i], hit_d[i], vertical, 0.0, p.tilt_deg);
