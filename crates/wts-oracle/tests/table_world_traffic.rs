@@ -47,3 +47,34 @@ fn yield_room() {
         vec![("yield", ok as u8 as f64)]
     }, 0.0);
 }
+
+/// parts-traffic-b-speed 2.2: lane word (bits 4 to 7 = k, 8 to 11 = N, bit 20 = urban: the one other bit the table sweeps;
+/// traffic-complete 24: "lane flag bits 4 to 7" and "count nibble bits 8 to 11"), Pdef/Xdef/Pown/Xown limits, R rule limit
+/// (0 = none), Vmax, p -> ls.
+fn lane_speed_row(r: &wts_oracle::TableRow) -> Vec<(&'static str, f64)> {
+    use wts_traffic::speed::{lane_speed, LaneLimits};
+    let w = r.int("word") as u32;
+    let l = LaneLimits {
+        posted_default: r.get("Pdef") as f32,
+        cap_default: r.get("Xdef") as f32,
+        posted_own: r.get("Pown") as f32,
+        cap_own: r.get("Xown") as f32,
+        urban: w & 0x10_0000 != 0,
+        k: ((w >> 4) & 0xf) as u8,
+        n: ((w >> 8) & 0xf) as u8,
+        no_speed_class: false,
+    };
+    let rule = if r.get("R") > 0.0 { Some(r.get("R") as f32) } else { None };
+    vec![("ls", lane_speed(&l, rule, r.get("Vmax") as f32, r.get("p") as f32) as f64)]
+}
+
+#[test]
+fn lane_speed_band() {
+    wts_oracle::check_table("parts-traffic-b-speed", "junc-ls", lane_speed_row, 1e-4);
+    wts_oracle::check_table("train-spawning", "junc-ls", lane_speed_row, 1e-4);
+}
+
+#[test]
+fn lane_speed_band_with_rule() {
+    wts_oracle::check_table("parts-traffic-b-speed", "junc-ls-r", lane_speed_row, 1e-4);
+}

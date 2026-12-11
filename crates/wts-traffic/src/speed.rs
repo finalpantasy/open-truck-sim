@@ -47,7 +47,7 @@ pub fn lane_speed(l: &LaneLimits, rule: Option<f32>, vmax: f32, p: f32) -> f32 {
     if spread {
         top -= (kk - 1.0) * w;
         if l.k != 1 {
-            top -= (kk - 1.0) * gap * v;
+            top -= (kk - 2.0) * gap * v; // part B 2.2 step 5, correction 12-10: (k - 2), zero for lane 2
         }
     }
     let mut low = top - w;
