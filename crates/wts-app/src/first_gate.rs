@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The text key and text of the refusal box (D R25).
 pub const NO_CANCEL_KEY: &str = "no_cancel_first_job";
 pub const NO_CANCEL_TEXT: &str = "You cannot cancel your first job. Nobody would respect you after that.";
+/// D R26 `[data]`: the box when a truck, bus or car job is pending (it also has a "View Current Job" button).
+pub const FINISH_FIRST_TEXT: &str = "You have got a delivery pending! You must finish it before starting another one.";
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 static MENU: AtomicBool = AtomicBool::new(false);
@@ -144,6 +146,15 @@ pub fn take_guard(offer_selected: bool, bit3_set: bool, job_exists: bool) -> Tak
         Take::FinishCurrentFirst
     } else {
         Take::Go
+    }
+}
+
+/// The text of the box a refused take shows (D R25 `no_cancel_first_job`, D R26 pending delivery), empty for the two silent outcomes.
+pub const fn guard_text(t: Take) -> &'static str {
+    match t {
+        Take::NoCancelFirstJob => NO_CANCEL_TEXT,
+        Take::FinishCurrentFirst => FINISH_FIRST_TEXT,
+        Take::Nothing | Take::Go => "",
     }
 }
 
@@ -302,6 +313,9 @@ mod tests {
         assert!(refuses_cancel(false));
         assert!(!refuses_cancel(true));
         assert_eq!(NO_CANCEL_KEY, "no_cancel_first_job");
+        assert_eq!(guard_text(Take::NoCancelFirstJob), "You cannot cancel your first job. Nobody would respect you after that.");
+        assert_eq!(guard_text(Take::FinishCurrentFirst), "You have got a delivery pending! You must finish it before starting another one.");
+        assert_eq!(guard_text(Take::Go), "");
     }
 
     /// D R36, measured on h1, h4, M0: gap 6.67 / 8.96 / 8.76 m, same heading. Outside 6.7-9 m or a turned truck fails.

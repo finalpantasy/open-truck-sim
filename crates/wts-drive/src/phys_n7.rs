@@ -1,6 +1,6 @@
 //! Settled rules of `truck-physics-complete.md` N5, N7.2, N7.6, N8.1 and N8.6 as pure functions with tests
 //! (partial build: only `[code]` rules; open ones stay out, each cited by its RUN id below).
-//! Parity: truck-physics-complete N5, N7, N8, 3.5, 6.8, 4.9.5.
+//! Parity: truck-physics-complete N5, N7, N8, 3.5, 6.8, 4.9.5, N7.3.
 //!
 //! Every number that comes from a definition file or a setting is an argument; nothing here copies stock data.
 //! N7.1 (simplified drive) is not built: the player truck never sets it, `RUN TP-07`. N7.4 air pressure is in
@@ -109,9 +109,40 @@ pub fn force_handoff(
     (v2, w2)
 }
 
+/// N7.3: full-throttle torque at `rpm`: from the secondary map (`secondary` = its table and `T_max`) while the
+/// secondary torque exists and the current gear ratio satisfies `0 < g <= secondary_torque_gear_ratio` (inclusive),
+/// else from the main map. Both tables already carry the drivetrain-loss scale (3.1).
+/// Parity: truck-physics-complete N7.3.
+pub fn full_throttle_torque(
+    main: (&[f32], f32),
+    secondary: Option<(&[f32], f32)>,
+    g: f32,
+    secondary_gear_ratio: f32,
+    rpm: f32,
+) -> f32 {
+    let (table, t_max) = match secondary {
+        Some(s) if crate::drivetrain_engine::secondary_active(g, secondary_gear_ratio) => s,
+        _ => main,
+    };
+    t_max * crate::drivetrain_engine::table_fraction(table, rpm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // truck-physics-complete N7.3: the secondary map while 0 < g <= its gear ratio (inclusive), else the main map.
+    #[test]
+    fn n7_3_full_throttle_torque_map_choice() {
+        let main = [0.0, 1.0, 1.0];
+        let sec = [0.0, 0.5, 0.5];
+        let at = |g: f32| full_throttle_torque((&main, 2000.0), Some((&sec, 3000.0)), g, 3.74, 150.0);
+        assert_eq!(at(3.74), 3000.0 * 0.5);
+        assert_eq!(at(3.75), 2000.0);
+        assert_eq!(at(0.0), 2000.0);
+        assert_eq!(at(-1.0), 2000.0);
+        assert_eq!(full_throttle_torque((&main, 2000.0), None, 1.0, 3.74, 150.0), 2000.0);
+    }
 
     // truck-physics-complete N5, N7, N8, 3.5, 6.8, 4.9.5
     #[test]

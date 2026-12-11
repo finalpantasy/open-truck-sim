@@ -407,9 +407,6 @@ impl FrontEnd {
     }
 
     fn go(&mut self, page: Page) {
-        if self.page != page {
-            self.background.next();
-        }
         self.page = page;
         self.selected = None;
     }

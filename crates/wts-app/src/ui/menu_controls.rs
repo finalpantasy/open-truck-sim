@@ -1,8 +1,10 @@
 //! The Input Wizard (`/ui/options/input_wizard.sii`): the control-method page, the controller type and gearbox
 //! pages and the closing page, as `specs/new-game.md` section 3.2 lists them. It opens by itself the first time a
 //! career starts (the saved input mode is still 0) and records the player's choice in the settings.
-//! Not built: the axes pages behind "Advanced" (Advanced finishes like Finish), the key summary page of
-//! Keyboard and Mouse, and device detection (Controls always asks for the controller type).
+//! Built from `specs/firstjob-complete.md` section B 2.3 (R24-R33): the page stack, the gearbox page after every method, the
+//! summary page 100000 for Keyboard and Mouse, Skip only on the method page, Esc and Back as R32 states.
+//! Not built (stubs, reader questions FJ-5 to FJ-7): the axes and bind pages 60000-90000 (R48, R49), the Steam page 110000,
+//! device detection (R50, R51; Controls always asks for the controller type) and the template-ready test (R29).
 
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
@@ -28,6 +30,7 @@ const LAYOUT_SPLITTER: i32 = 40110;
 const LAYOUT_RANGE_SPLITTER: i32 = 40120;
 const ADVANCED: i32 = 50110;
 const FINISH: i32 = 50100;
+const SUMMARY_FINISH: i32 = 100100;
 const ESCAPE: i32 = 9001;
 const YES: i32 = 9101;
 const NO: i32 = 9102;
@@ -40,21 +43,21 @@ pub const MODE_MOUSE: u32 = 2;
 pub const MODE_CONTROLLER: u32 = 3;
 
 /// The groups of the script, one per page.
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 6] = [
     "_nameless._.control.method.selection",
     "_nameless._.controller.type.selection",
     "_nameless._.gearbox.selection",
     "_nameless._.hshifter.layout.selection",
     "_nameless._.auto.cfg.done",
+    "_nameless._.cfg.done",
 ];
 
 /// Groups of pages that are not built here (the axes pages, the per-gearbox key setup, the controller API page).
-const HIDDEN: [&str; 6] = [
+const HIDDEN: [&str; 5] = [
     "_nameless._.axes.setup",
     "_nameless._.hshifter.gb.setup",
     "_nameless._.automatic.gb.setup",
     "_nameless._.sequential.gb.setup",
-    "_nameless._.cfg.done",
     "_nameless._.controller.api.selection",
 ];
 
@@ -70,25 +73,50 @@ fn layout_name(id: i32) -> &'static str {
     }
 }
 
-/// R26, R28: the page a method button or the gearbox choice leads to (a keyboard career: method, gearbox, summary).
+/// The wizard's pages, in the order of `GROUPS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    /// 10000
+    Method,
+    /// 20000
+    Type,
+    /// 30000
+    Gearbox,
+    /// 40000
+    Layout,
+    /// 50000 (controller template ready)
+    Template,
+    /// 100000 (summary)
+    Summary,
+}
+
+/// R26, R27: the steering method numbers (0 keyboard, 1 mouse, 2 wheel, 3 gamepad or joystick).
+const METHOD_KEYBOARD: u32 = 0;
+const METHOD_MOUSE: u32 = 1;
+const METHOD_WHEEL: u32 = 2;
+const METHOD_GAMEPAD: u32 = 3;
+
+/// R28: the page after the gearbox choice (and, for the H-shifter, after the layout page: the spec states the route only
+/// for gearbox 0, 1 and 3; reader question FJ-5). Methods 2, 3 and 4 go to 50000 when the template is ready and to the
+/// axes page 60000 when not; 60000 is not built and R29's readiness needs the stock config files, so those methods
+/// stop at 50000 (stub, FJ-6). Every other method goes to the summary 100000.
+fn after_gearbox(method: u32) -> Page {
+    if matches!(method, 2..=4) { Page::Template } else { Page::Summary }
+}
+
+/// R26: the page a method button leads to. `CONTROLLER` is detection-dependent (R26, R50, R51; not built, FJ-7): the
+/// controller type is asked on page 20000.
 #[cfg_attr(not(test), allow(dead_code))]
-fn page_after(page: Page, id: i32) -> Option<Page> {
+fn page_after(page: Page, id: i32, method: u32) -> Option<Page> {
     match (page, id) {
         (Page::Method, KEYBOARD | MOUSE) => Some(Page::Gearbox),
         (Page::Method, CONTROLLER) => Some(Page::Type),
-        (Page::Gearbox, SIMPLE | AUTOMATIC | SEQUENTIAL) => Some(Page::Done),
+        (Page::Type, WHEEL | GAMEPAD) => Some(Page::Gearbox),
+        (Page::Gearbox, SIMPLE | AUTOMATIC | SEQUENTIAL) => Some(after_gearbox(method)),
         (Page::Gearbox, HSHIFTER) => Some(Page::Layout),
+        (Page::Layout, LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER) => Some(after_gearbox(method)),
         _ => None,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
-    Method,
-    Type,
-    Gearbox,
-    Layout,
-    Done,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +132,12 @@ pub struct Controls {
     pub screen: Screen,
     boxes: Screen,
     page: Page,
+    /// R32: the pages left behind, newest last.
+    stack: Vec<Page>,
+    /// R23: opened over the launchpad with the input-configured cvar 0; the only way `front_end` opens it today.
+    forced: bool,
     asking: bool,
+    method: u32,
     mode: u32,
     gearbox: u32,
     layout: &'static str,
@@ -124,14 +157,17 @@ impl Controls {
         boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
         boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
-        let mut c = Controls { screen, boxes, page: Page::Method, asking: false, mode: MODE_KEYBOARD, gearbox: 3, layout: DEFAULT_LAYOUT, locale };
+        let mut c = Controls { screen, boxes, page: Page::Method, stack: Vec::new(), forced: true, asking: false, method: METHOD_KEYBOARD, mode: MODE_KEYBOARD, gearbox: 3, layout: DEFAULT_LAYOUT, locale };
         c.begin();
         Ok(c)
     }
 
-    /// Starts over on the first page.
+    /// R24: starts over on the first page, gearbox 3 (automatic), forced (R23: opened over the launchpad).
     pub fn begin(&mut self) {
         self.asking = false;
+        self.forced = true;
+        self.stack.clear();
+        self.method = METHOD_KEYBOARD;
         self.mode = MODE_KEYBOARD;
         self.gearbox = 3;
         self.layout = DEFAULT_LAYOUT;
@@ -152,6 +188,12 @@ impl Controls {
         self.asking.then_some(&self.screen)
     }
 
+    /// Moves forward: the page left is pushed on the stack (R32).
+    fn go(&mut self, page: Page) {
+        self.stack.push(self.page);
+        self.show(page);
+    }
+
     fn show(&mut self, page: Page) {
         self.page = page;
         for g in HIDDEN {
@@ -160,7 +202,8 @@ impl Controls {
         for (n, g) in GROUPS.iter().enumerate() {
             self.screen.show_under(g, n == page as usize);
         }
-        self.screen.show_under("_nameless._.picture", page == Page::Done);
+        // The `picture` group hangs under the H-shifter key page (90000, not built) in the script, not under a page built here.
+        self.screen.show_under("_nameless._.picture", false);
         // The hand-shifter row of the gearbox page keeps a status line the wizard fills only with a device.
         if page == Page::Gearbox {
             self.screen.show(30500, false);
@@ -171,7 +214,8 @@ impl Controls {
         self.screen.show(10500, false);
         self.screen.show(10501, false);
         self.screen.show(BACK, true); // B6.2: stock page 10000 lists Back and Skip wizard
-        self.screen.show(SKIP, page != Page::Done);
+        // 10010 is a child of the method group in the script: Skip exists on page 10000 only.
+        self.screen.show(SKIP, page == Page::Method);
         let text = |k: &str, d: &str| self.locale.get(k).unwrap_or(d).to_string();
         let (title, body) = (text("cancel_wizard_t", "CONFIRMATION"), text("cancel_wizard", "Do you want to cancel the input wizard?"));
         self.boxes.set_label(BOX_TITLE, &title);
@@ -180,6 +224,23 @@ impl Controls {
 
     fn finish(&self) -> Event {
         Event::Finish { mode: self.mode, gearbox: self.gearbox }
+    }
+
+    /// R32 Back (widget 20 or the back action): pops the page stack; on page 10000 with an empty stack a forced wizard hands
+    /// over to the shared screen handler (`Cancel`: back to the title, reader question NG-6) and a wizard opened from
+    /// Options asks `@@cancel_wizard@@` first.
+    fn back(&mut self) -> Event {
+        match self.stack.pop() {
+            Some(p) => {
+                self.show(p);
+                Event::None
+            }
+            None if self.forced => Event::Cancel,
+            None => {
+                self.asking = true;
+                Event::None
+            }
+        }
     }
 
     pub fn act(&mut self, id: i32) -> Event {
@@ -195,53 +256,49 @@ impl Controls {
             return Event::None;
         }
         match (self.page, id) {
-            (_, ESCAPE) => self.asking = true,
-            // Skip logs "Wizard skipped.", sets the method to Keyboard and applies.
-            (_, SKIP) => {
-                // R26: method 0 (keyboard), gearbox 0 (simple).
+            // R32 measured (B6.2): Esc on page 10000 of the forced wizard does nothing. Elsewhere it is the back action.
+            (Page::Method, ESCAPE) if self.forced => {}
+            (_, ESCAPE | BACK) => return self.back(),
+            // R26 Skip: log "Wizard skipped.", method 0 (keyboard), gearbox 0 (simple), apply, close.
+            (Page::Method, SKIP) => {
+                self.method = METHOD_KEYBOARD;
                 self.mode = MODE_KEYBOARD;
                 self.gearbox = 0;
                 return self.finish();
             }
-            (Page::Method, KEYBOARD) => {
-                self.mode = MODE_KEYBOARD;
-                self.show(Page::Gearbox); // R26: Keyboard and Mouse go to the gearbox page (30000)
-            }
-            (Page::Method, MOUSE) => {
-                self.mode = MODE_MOUSE;
-                self.show(Page::Gearbox);
+            (Page::Method, KEYBOARD | MOUSE) => {
+                (self.method, self.mode) = if id == KEYBOARD { (METHOD_KEYBOARD, MODE_KEYBOARD) } else { (METHOD_MOUSE, MODE_MOUSE) };
+                self.go(Page::Gearbox); // R26: Keyboard and Mouse go to the gearbox page (30000)
             }
             (Page::Method, CONTROLLER) => {
                 self.mode = MODE_CONTROLLER;
-                self.show(Page::Type);
+                self.go(Page::Type);
             }
-            (Page::Type, WHEEL | GAMEPAD) => self.show(Page::Gearbox),
+            // R27: wheel is method 2, gamepad or joystick method 3.
+            (Page::Type, WHEEL | GAMEPAD) => {
+                self.method = if id == WHEEL { METHOD_WHEEL } else { METHOD_GAMEPAD };
+                self.go(Page::Gearbox);
+            }
+            // R28: 0 simple, 3 automatic, 1 sequential.
             (Page::Gearbox, SIMPLE | AUTOMATIC | SEQUENTIAL) => {
                 self.gearbox = match id {
                     SIMPLE => 0,
                     SEQUENTIAL => 1,
                     _ => 3,
                 };
-                self.show(Page::Done);
+                self.go(after_gearbox(self.method));
             }
             (Page::Gearbox, HSHIFTER) => {
                 self.gearbox = 2;
-                self.show(Page::Layout);
+                self.go(Page::Layout);
             }
-            (Page::Layout, id @ (LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER)) => {
+            (Page::Layout, LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER) => {
                 self.layout = layout_name(id);
-                self.show(Page::Done);
+                self.go(after_gearbox(self.method));
             }
-            (Page::Done, FINISH | ADVANCED) => return self.finish(),
-            (_, BACK) => match self.page {
-                Page::Done if self.mode == MODE_CONTROLLER => self.show(Page::Gearbox),
-                Page::Done if self.mode != MODE_CONTROLLER => self.show(Page::Gearbox),
-                Page::Type | Page::Done => self.show(Page::Method),
-                Page::Gearbox if self.mode != MODE_CONTROLLER => self.show(Page::Method),
-                Page::Gearbox => self.show(Page::Type),
-                Page::Layout => self.show(Page::Gearbox),
-                Page::Method => return Event::Cancel, // R32: forced wizard, the shared screen handler (back to the title is open: reader question NG-6)
-            },
+            // R30: 50100 and 100100 Finish apply and close; 50110 Advanced would open the axes page 60000 (not built: finishes).
+            (Page::Template, FINISH | ADVANCED) | (Page::Summary, SUMMARY_FINISH) => return self.finish(),
+            // R30: 100110 opens the Steam overlay (no Steam here): nothing.
             _ => {}
         }
         Event::None
@@ -252,13 +309,23 @@ impl Controls {
 mod tests {
     use super::*;
 
-    /// firstjob-complete B 2.3.
+    /// firstjob-complete B 2.3 R26, R28.
     #[test]
     fn keyboard_goes_method_gearbox_summary() {
-        assert_eq!(page_after(Page::Method, KEYBOARD), Some(Page::Gearbox));
-        assert_eq!(page_after(Page::Method, MOUSE), Some(Page::Gearbox));
-        assert_eq!(page_after(Page::Gearbox, AUTOMATIC), Some(Page::Done));
-        assert_eq!(page_after(Page::Gearbox, HSHIFTER), Some(Page::Layout));
-        assert_eq!(page_after(Page::Method, CONTROLLER), Some(Page::Type));
+        assert_eq!(page_after(Page::Method, KEYBOARD, 0), Some(Page::Gearbox));
+        assert_eq!(page_after(Page::Method, MOUSE, 1), Some(Page::Gearbox));
+        assert_eq!(page_after(Page::Gearbox, AUTOMATIC, 0), Some(Page::Summary));
+        assert_eq!(page_after(Page::Gearbox, SEQUENTIAL, 1), Some(Page::Summary));
+        assert_eq!(page_after(Page::Gearbox, HSHIFTER, 0), Some(Page::Layout));
+        assert_eq!(page_after(Page::Method, CONTROLLER, 0), Some(Page::Type));
+    }
+
+    /// R28: methods 2, 3 and 4 do not go to the summary; R27: wheel is method 2, gamepad 3.
+    #[test]
+    fn controller_methods_leave_the_summary_route() {
+        assert_eq!(after_gearbox(METHOD_WHEEL), Page::Template);
+        assert_eq!(after_gearbox(METHOD_GAMEPAD), Page::Template);
+        assert_eq!(after_gearbox(METHOD_KEYBOARD), Page::Summary);
+        assert_eq!(after_gearbox(METHOD_MOUSE), Page::Summary);
     }
 }

@@ -653,8 +653,8 @@ impl Menu {
     /// Takes offer `n` (0-based): the job, its trailer's files on a thread, the way to the pick-up on a worker.
     fn take(&mut self, row: usize, c: &mut Ctx<'_>) -> Result<()> {
         // first job hook (first_gate.rs, D R25-R26): while the first job is open, taking another offer is refused.
-        if crate::first_gate::open() && crate::first_gate::take_guard(true, false, false) == crate::first_gate::Take::NoCancelFirstJob {
-            crate::hud::notice(crate::first_gate::NO_CANCEL_TEXT);
+        if crate::first_gate::take_guard(true, !crate::first_gate::open(), false) == crate::first_gate::Take::NoCancelFirstJob {
+            crate::hud::notice(crate::first_gate::guard_text(crate::first_gate::Take::NoCancelFirstJob));
             return Ok(());
         }
         let Some(l) = self.loaded.as_ref() else { return Ok(()) };
