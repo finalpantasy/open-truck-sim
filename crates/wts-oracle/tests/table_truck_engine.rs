@@ -69,6 +69,8 @@ fn engvalidate(r: &TableRow) -> Out {
         ("rpm_idle", e.rpm_idle as f64),
         ("rpm_limit_neutral", e.rpm_limit_neutral as f64),
         ("hyst_n", e.hysteresis_neutral as f64),
+        ("hyst#2", e.hysteresis as f64),
+        ("loss#2", e.drivetrain_loss as f64),
         ("low_down", e.low_gear_down as f64),
         ("power_up", e.power_up as f64),
         ("positions", e.engine_brake_positions as f64),

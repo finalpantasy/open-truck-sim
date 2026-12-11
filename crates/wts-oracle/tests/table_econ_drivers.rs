@@ -1,9 +1,10 @@
 //! Hired drivers and garages against stored stock tables (drivers-garages.md 3 to 6, economy.md 9 and 10;
 //! stock functions run in the emulator, tables `ocv-drv-*`, `ocv-garage-*`, D-* rules).
 
+
 mod econ_common;
 
-use econ_common::{install_level_xp, rows};
+use econ_common::install_level_xp;
 use wts_economy::drivers::*;
 use wts_economy::garage;
 
@@ -105,35 +106,43 @@ fn drivers_quit() {
     wts_oracle::check_table("economy", "drv-quit", quit_row, 0.0);
 }
 
-/// `drivers-quit-first`: every event cell is `-` (no quit or dismissal fires on a first step); non-numeric cells.
+/// `drivers-quit-first`: every event cell is `-` (no quit or dismissal fires on a first step). An event output is the cell's
+/// own value when the event matches whether the cell holds one, else a value no cell holds (a mismatch).
 #[test]
 fn drivers_quit_first() {
-    let Some(rs) = rows("drivers-garages", "drivers-quit-first") else { return };
-    assert!(!rs.is_empty());
-    for r in rs {
-        let mut t = QuitTimers { no_truck: r.n("ready") as u32, undrivable: r.n("undr") as u32, flags: r.n("flags") as u8 };
-        let e = quit_step(&mut t, r.n("has_truck") == 1, r.f("wear") as f32, r.n("m") as u32, &DriverDefs::default());
-        assert_eq!((t.no_truck as i64, t.undrivable as i64, t.flags as i64), (r.n("ready_after"), r.n("undr_after"), r.n("flags_after")));
-        assert_eq!(e.quit_no_truck, r.has("quit_notruck.arg2"));
-        assert_eq!(e.quit_truck, r.has("quit_truck.arg2"));
-        assert_eq!(e.dismissed(), r.has("dismiss.arg2"));
-    }
+    wts_oracle::check_table(
+        "drivers-garages",
+        "drivers-quit-first",
+        |r| {
+            let mut t = QuitTimers { no_truck: r.int("ready") as u32, undrivable: r.int("undr") as u32, flags: r.int("flags") as u8 };
+            let e = quit_step(&mut t, r.int("has_truck") == 1, r.get("wear") as f32, r.int("m") as u32, &DriverDefs::default());
+            let ev = |fired: bool, col: &str| if fired == r.has(col) { r.get(col) } else if fired { f64::INFINITY } else { f64::NAN };
+            vec![
+                ("ready_after", t.no_truck as f64),
+                ("undr_after", t.undrivable as f64),
+                ("flags_after", t.flags as f64),
+                ("quit_notruck.arg2", ev(e.quit_no_truck, "quit_notruck.arg2")),
+                ("quit_truck.arg2", ev(e.quit_truck, "quit_truck.arg2")),
+                ("dismiss.arg2", ev(e.dismissed(), "dismiss.arg2")),
+            ]
+        },
+        0.0,
+    );
 }
 
 /// `drv-scrap`: a scrapped driver goes back into the pool before the first entry with strictly more XP, else last; policy 0.
+fn scrap_row(r: &wts_oracle::TableRow) -> Vec<(&'static str, f64)> {
+    let mut pool: Vec<Driver> = (0..r.int("cnt") as u32).map(|i| Driver::new(i, r.int(&format!("p{i}")) as u64)).collect();
+    let mut d = Driver::new(99, r.int("x") as u64);
+    d.training_policy = 5;
+    pool_insert(&mut pool, d);
+    vec![("n_after", pool.len() as f64), ("setpoln.arg2", pool.iter().find(|p| p.id == 99).unwrap().training_policy as f64)]
+}
+
 #[test]
 fn drv_scrap() {
-    for (spec, rule) in [("drivers-garages", "drv-scrap"), ("economy", "drv-scrap")] {
-        let Some(rs) = rows(spec, rule) else { continue };
-        for r in rs {
-            let mut pool: Vec<Driver> = (0..r.n("cnt") as u32).map(|i| Driver::new(i, r.n(&format!("p{i}")) as u64)).collect();
-            let mut d = Driver::new(99, r.n("x") as u64);
-            d.training_policy = 5;
-            pool_insert(&mut pool, d);
-            assert_eq!(pool.len() as i64, r.n("n_after"), "{rule}");
-            assert_eq!(pool.iter().find(|p| p.id == 99).unwrap().training_policy as i64, r.n("setpoln.arg2"));
-        }
-    }
+    wts_oracle::check_table("drivers-garages", "drv-scrap", scrap_row, 0.0);
+    wts_oracle::check_table("economy", "drv-scrap", scrap_row, 0.0);
 }
 
 /// `drv-pick-nolevel`: no level gained, so XP rises and the six rank words stay (adr | long_dist << 32, heavy | fragile << 32,
@@ -141,20 +150,26 @@ fn drv_scrap() {
 #[test]
 fn drv_pick_nolevel() {
     let Some(t) = install_level_xp() else { return };
-    let Some(rs) = rows("drivers-garages", "drv-pick-nolevel") else { return };
-    for r in rs {
-        let mut d = Driver::new(1, r.n("xp") as u64);
-        d.training_policy = r.n("policy") as u8;
-        for (i, s) in SKILL_ORDER.iter().enumerate() {
-            d.ranks.0[*s as usize] = r.n(&format!("r{i}")) as u32;
-        }
-        d.add_xp(r.n("add") as u64, &t, &DriverDefs::default(), &mut Seq(r.n("word") as u32));
-        assert_eq!(d.xp as i64, r.n("xp_after"));
-        let g = |s: Skill| d.ranks.get(s) as u64;
-        assert_eq!(r.hex("f3"), g(Skill::Adr) | g(Skill::LongDist) << 32);
-        assert_eq!(r.hex("f4"), g(Skill::Heavy) | g(Skill::Fragile) << 32);
-        assert_eq!(r.hex("f5"), g(Skill::Urgent) | g(Skill::Mechanical) << 32);
-    }
+    wts_oracle::check_table(
+        "drivers-garages",
+        "drv-pick-nolevel",
+        |r| {
+            let mut d = Driver::new(1, r.int("xp") as u64);
+            d.training_policy = r.int("policy") as u8;
+            for (i, s) in SKILL_ORDER.iter().enumerate() {
+                d.ranks.0[*s as usize] = r.int(&format!("r{i}")) as u32;
+            }
+            d.add_xp(r.int("add") as u64, &t, &DriverDefs::default(), &mut Seq(r.int("word") as u32));
+            let g = |s: Skill| d.ranks.get(s) as u64;
+            vec![
+                ("xp_after", d.xp as f64),
+                ("f3", (g(Skill::Adr) | g(Skill::LongDist) << 32) as f64),
+                ("f4", (g(Skill::Heavy) | g(Skill::Fragile) << 32) as f64),
+                ("f5", (g(Skill::Urgent) | g(Skill::Mechanical) << 32) as f64),
+            ]
+        },
+        0.0,
+    );
 }
 
 fn cap_row(r: &wts_oracle::TableRow) -> Vec<(&'static str, f64)> {
