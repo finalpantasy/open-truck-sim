@@ -1,4 +1,4 @@
-//! The New Career form's top bar and its faces scroll bar (firstjob spec R20a). Positions are the spec's numbers
+//! The New Career form's top bar and its faces scroll bar (firstjob-complete.md R20a). Positions are the spec's numbers
 //! (`ui/launchpad_top_bar.sii`, `ui/profile_create.sii` slider 1301); nothing here is tuned to a picture.
 
 /// Background `txt.window.bcg_rect4`, design units (left, right, top, bottom; y up).

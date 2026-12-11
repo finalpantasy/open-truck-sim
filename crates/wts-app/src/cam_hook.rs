@@ -195,3 +195,33 @@ mod look_tests {
         assert_eq!(look(true, (-30.0, 0.0), LIM, false, false, 10.0, 1.0), (30.0, 0.0)); // 2.5 s > 2: fires, total 0
     }
 }
+
+/// Roll (degrees, `wts_render::Camera::roll` sign: top of the picture toward the viewer's right) of a camera whose rotation is
+/// `q`, measured against the level up vector of its own view direction. With the horizon lock (HL-4) about half of the body's
+/// roll stays; the picture carries it instead of dropping it (cameras-complete 4.7).
+pub fn roll_of(q: Quat) -> f64 {
+    let f = q * glam::Vec3::NEG_Z;
+    let right = f.cross(glam::Vec3::Y).normalize_or_zero();
+    if right == glam::Vec3::ZERO {
+        return 0.0;
+    }
+    let level_up = right.cross(f);
+    let up = q * glam::Vec3::Y;
+    f64::from(up.dot(right).atan2(up.dot(level_up)).to_degrees())
+}
+
+#[cfg(test)]
+mod roll_tests {
+    use super::*;
+    #[test]
+    // HL-2: c(a) = L * 90 * (x - x^3), x = a / 90, so a 30 deg body roll with lock 0.5 loses 0.5 * 90 * (1/3 - 1/27) = 13.33 deg.
+    fn level_has_no_roll_and_lock_leaves_the_remainder() {
+        assert!(roll_of(Quat::from_rotation_y(1.0)).abs() < 1e-4);
+        assert!(roll_of(Quat::from_rotation_x(0.4)).abs() < 1e-3);
+        // Right side down (Rz negative about +Z toward the viewer's right) is positive roll.
+        let body = Quat::from_rotation_z(-30f32.to_radians());
+        assert!((roll_of(body) - 30.0).abs() < 1e-3, "{}", roll_of(body));
+        let kept = roll_of(locked(body, 0.5));
+        assert!((kept - (30.0 - 13.333)).abs() < 0.1, "{kept}");
+    }
+}

@@ -355,6 +355,7 @@ mod tests {
 
     #[test]
     fn s9_km_is_trunc_of_f32_product_at_least_1() {
+        // gps-complete 11.5 (offers: km is the truncated f32 sum of section 9), 9.3
         // 9 worked rows: Glendive 389,165.01 -> 389, Barstow 328,926.19 -> 328.
         assert_eq!(km(389_165.01, 0.0), 389);
         assert_eq!(km(328_926.2, 0.0), 328);
@@ -377,6 +378,7 @@ mod tests {
 
     #[test]
     fn s9_3b_chain_merges_into_one_edge_with_the_last_edges_closed_byte() {
+        // gps-complete 9.3 (offer-km gaps closed: chain merge)
         let mut l = chain();
         reduce(&mut l, &[0, 1, 6, 7]);
         assert_eq!(l[0], vec![e(6, 6.0, 60.0, 1)], "cost and entry distance summed, byte of the X -> Y edge");

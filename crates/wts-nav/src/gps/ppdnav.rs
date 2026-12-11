@@ -134,6 +134,7 @@ mod tests {
 
     #[test]
     fn s2_5_nav_table_pair_listed_twice_takes_minimum() {
+        // gps-complete 13.7 (nav-node lookup takes the minimum when a connection is listed twice)
         let nodes = vec![NavNode {
             kind: 0,
             index: 0,

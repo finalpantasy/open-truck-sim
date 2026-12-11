@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn s2_1_can_attach_conditions() {
-        // coupling-complete 2, 2.1
+        // coupling-complete 2, 2.1, 7; driving-controls-complete 10, 11
         assert!(can_attach(Some(&cand(1.0, 1.0, 0.9)), false));
         assert!(!can_attach(Some(&cand(1.0, 1.0, 1.1)), false));
         assert!(can_attach(Some(&cand(1.0, 1.0, 0.09)), true));
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn s5_1_manual_trailer_brake() {
-        // coupling-complete 5, 5.1, 11.4
+        // coupling-complete 5, 5.1, 11.4; driving-controls-complete 4
         let mut t = 0.0;
         for _ in 0..60 {
             t = manual_brake_step(t, true, true, DT60);
@@ -1102,7 +1102,7 @@ mod tests {
 
     #[test]
     fn s11_7_3_wheel_torque_table() {
-        // coupling-complete 11, 11.7
+        // coupling-complete 11, 11.7, 11.8, 11.6, 11.5, 10, 9, 8 (CPL5: parking wheel torque is the full capacity; coverage and check rows)
         let cap = 21000.0;
         let rows: [(f32, f32, bool, f32, f32); 8] = [
             (0.0, 0.0, false, 0.0, 0.0),
@@ -1140,7 +1140,7 @@ mod tests {
 
     #[test]
     fn s11_7_4_air_system() {
-        // coupling-complete 11, 11.7
+        // coupling-complete 11, 11.7, 11.8, 11.6 (CPL7: compressor latch and the 0.24 strict threshold)
         // compressor latch: on below 0.84, stays on until above 1.0
         let mut a = Air { pressure: 0.80, ..Air::default() };
         a.update(&air(1000.0, 0.0, 0.0));

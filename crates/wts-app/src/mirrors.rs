@@ -312,6 +312,19 @@ pub(super) fn glass_rgb(rt: [f32; 3], vertex: [f32; 3]) -> [f32; 3] {
 #[allow(dead_code)]
 pub(super) const ADJUST_WINDOW: (u32, u32) = (1440, 900);
 
+/// Slot pairing for the glass placement step (cameras-mirrors-complete R36a [code]): with the interior's `left_hand_traffic`
+/// the left and right main and small slots swap (0 <-> 2, 1 <-> 3); other slots and the default (no stock file sets it) stay.
+#[allow(dead_code)]
+pub(super) fn pair_slot(slot: usize, left_hand_traffic: bool) -> usize {
+    match (left_hand_traffic, slot) {
+        (true, 0) => 2,
+        (true, 2) => 0,
+        (true, 1) => 3,
+        (true, 3) => 1,
+        _ => slot,
+    }
+}
+
 /// Which slots `r_mirror_group` lets the pass build, ascending (R31 per-mirror pass order [code], RUN CM-5 for what each
 /// group draws): 0 none; any nonzero 0 and 2, plus 7 and 8 when `parking_switch`; 2 or more adds 4, 5, 6; 3 adds 1 and 3.
 #[allow(dead_code)]
@@ -701,6 +714,14 @@ mod tests {
         assert!((h - 30.0).abs() < 1e-3 && (v - 56.37).abs() < 0.01, "{h} {v}");
         let (h, v) = fov_angles(90.0, 1.0, false, (0.0, 0.0));
         assert!((h - 90.0).abs() < 1e-3 && (v - 90.0).abs() < 1e-3, "{h} {v}");
+        // Oracle rows ocv-mirror2-fov, slots 4 to 6 (a = 2): the formula, not the old first-branch sentence.
+        let (h, v) = fov_angles(60.0, 2.0, false, (0.0, 0.0));
+        assert!((h - 81.786_78).abs() < 1e-3 && (v - 46.826_447).abs() < 1e-3, "{h} {v}");
+        let (h, v) = fov_angles(45.0, 2.0, false, (0.0, 0.0));
+        assert!((h - 63.707_05).abs() < 1e-3 && (v - 34.515_877).abs() < 1e-3, "{h} {v}");
+        // cameras-mirrors-complete R36a
+        assert_eq!((pair_slot(0, true), pair_slot(2, true), pair_slot(1, true), pair_slot(3, true)), (2, 0, 3, 1));
+        assert_eq!((pair_slot(0, false), pair_slot(3, false), pair_slot(5, true)), (0, 3, 5));
         // Past the threshold the other branch: tx = ty * a (a = 2, b = 60: tx = 1.5 t).
         let (h, v) = fov_angles(60.0, 2.0, false, (0.0, 0.0));
         let t = 30f32.to_radians().tan();

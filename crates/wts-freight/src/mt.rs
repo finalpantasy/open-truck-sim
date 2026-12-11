@@ -77,6 +77,11 @@ pub fn uniform(r: u32) -> f32 {
     (r >> 9) as f32 * (1.0 / 8_388_608.0)
 }
 
+/// firstjob-complete C-71: the economy's float in [a, b): `(r >> 9) * 2^-23 * (b - a) + a`.
+pub fn float_between(r: u32, a: f32, b: f32) -> f32 {
+    uniform(r) * (b - a) + a
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +123,18 @@ mod tests {
         assert_eq!(uniform(0), 0.0);
         assert!(uniform(u32::MAX) < 1.0);
         assert_eq!(uniform(0x8000_0000), 0.5);
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::*;
+
+    #[test]
+    fn c_71_float_between_stays_in_a_b_half_open() {
+        // firstjob-complete C-71
+        assert_eq!(float_between(0, 2.0, 6.0), 2.0);
+        assert_eq!(float_between(0x8000_0000, 2.0, 6.0), 4.0);
+        assert!(float_between(u32::MAX, 2.0, 6.0) < 6.0);
     }
 }

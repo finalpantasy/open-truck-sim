@@ -1,4 +1,4 @@
-//! Profile rules of the title screen and Career Selection (firstjob spec A 2.2, 2.4, 3.2-3.7): the start-up pick,
+//! Profile rules of the title screen and Career Selection (firstjob-complete.md A 2.2, 2.4, 3.2-3.7): the start-up pick,
 //! the card order and selection, the level and distance text, paging, and delete. Pure functions over [`Profile`].
 
 use std::path::{Path, PathBuf};
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(startup_pick(&[], None), None);
     }
 
-    /// A 2.2: newest wins, ties keep the earlier entry, the current profile wins over all.
+    /// A 2.2, A20: newest wins, ties keep the earlier entry, the current profile wins over all.
     #[test]
     fn startup_pick_strictly_greater() {
         let l = [prof("A", 10), prof("B", 30), prof("C", 30), prof("D", 20)];
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(startup_pick(&l, Some(l[3].dir.as_path())), Some(3));
     }
 
-    /// A 4 / A 3.2: C first, then newest; equal times keep list order (descending folder name).
+    /// A 4 / A 3.2, A27, A 3.9: C first, then newest; equal times keep list order (descending folder name).
     #[test]
     fn card_order() {
         let mut l = vec![prof("Dd", 1_796_750_000), prof("Ee", 1_796_750_000), prof("Aa", 1_796_750_760), prof("Hh", 1_796_750_730)];
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(l[0].name, "Dd");
     }
 
-    /// A 3.3: C, else the newest, else item 1; a remembered name wins last.
+    /// A 3.3, A32: C, else the newest, else item 1; a remembered name wins last.
     #[test]
     fn selection() {
         let l = [prof("A", 5), prof("B", 9), prof("C", 9)];
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(initial_selection(&[], None, None), 1);
     }
 
-    /// A 5 example 3: n = 2 gives 3 columns and 1 page; n = 5 gives 5 columns, 2 pages, page 2 holds the 5th profile alone;
+    /// A 3.2, A29, A31, A 5 example 3: n = 2 gives 3 columns and 1 page; n = 5 gives 5 columns, 2 pages, page 2 holds the 5th profile alone;
     /// 8 profiles give page 1 = "+" and 4, page 2 = 4.
     #[test]
     fn paging() {
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(pages(8), 2);
     }
 
-    /// A 3.4: group 100 on the "+" tile, 200 on a profile; Edit only when valid and version <= 6.
+    /// A 3.4, A33, A35: group 100 on the "+" tile, 200 on a profile; Edit only when valid and version <= 6.
     #[test]
     fn groups_follow_the_selection() {
         let mut bad = prof("B", 5);
@@ -293,14 +293,14 @@ mod tests {
         assert_eq!(groups(&[], 1), (true, false, false), "item 1 out of range: the New Career button shows");
     }
 
-    /// A 5 example 7: [+, A, B, C], B (item 2) deleted -> item 2 = C; then C (the last) deleted -> item 1 = A.
+    /// A 3.7, A40, A 5 example 7: [+, A, B, C], B (item 2) deleted -> item 2 = C; then C (the last) deleted -> item 1 = A.
     #[test]
     fn delete_reselection() {
         assert_eq!(after_delete(2, 2), 2);
         assert_eq!(after_delete(2, 1), 1);
     }
 
-    /// A 3.7: the folder is the hex of the name's bytes; "RW" -> 5257; a missing folder is skipped without error.
+    /// A 3.7, A24, A25: the folder is the hex of the name's bytes; "RW" -> 5257; a missing folder is skipped without error.
     #[test]
     fn delete_removes_the_hex_folder() {
         let root = std::env::temp_dir().join(format!("ots-del-{}", std::process::id()));
@@ -313,7 +313,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A 2.4 and A 6.3: Start Career only while `user_data[4]` is empty and the times are equal.
+    /// A 2.4, A8 and A 6.3: Start Career only while `user_data[4]` is empty and the times are equal.
     #[test]
     fn start_label_rule() {
         let mut p = prof("A", 5);
@@ -325,7 +325,7 @@ mod tests {
         assert!(!is_start(&p));
     }
 
-    /// A 5 examples 4, 5: level, progress, bar fill and level names ("Newbie" below limit 5, then the next name).
+    /// A 3.5.1, A49, A50, A51, A 5 examples 4, 5: level, progress, bar fill and level names ("Newbie" below limit 5, then the next name).
     #[test]
     fn level_examples() {
         let mut xp = vec![200, 500, 700, 900];
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(level_name(&names, 5), "Enthusiast");
     }
 
-    /// A 5 example 6 and 3.5.3: distance x 0.6213712 truncated, grouped; km unit factor 1.
+    /// A 3.5.3, A54, A 5 example 6 and 3.5.3: distance x 0.6213712 truncated, grouped; km unit factor 1.
     #[test]
     fn distance_examples() {
         assert_eq!(distance_text(0, true, ",", "mi"), "0 mi");
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(distance_text(1_234, false, ",", "km"), "1,234 km");
     }
 
-    /// A 5 example 10 and 3.5.2: the face number, or `unknown` for a blank face.
+    /// A53, A 5 example 10 and 3.5.2: the face number, or `unknown` for a blank face.
     #[test]
     fn avatar_path() {
         assert_eq!(avatar("10"), "/material/ui/driver/10");
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(names, ["Ll", "Kk", "Bb", "Aa"], "later folder name first on a tie");
     }
 
-    /// A 3.2.1: columns min(n + 1, 5), row centered on the portal (center 720), tiles 270 apart; 5 columns = the portal.
+    /// A 3.1, A 3.2.1, A30: columns min(n + 1, 5), row centered on the portal (center 720), tiles 270 apart; 5 columns = the portal.
     #[test]
     fn grid_layout() {
         assert_eq!(row_left(5), 65.0);
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!((0..5).map(|k| (tile_left(6, k) * 0.8 + 64.0).round() as i32).collect::<Vec<_>>(), [116, 332, 548, 764, 980]);
     }
 
-    /// A 3.6: the page arrows wrap in both directions.
+    /// A 3.6, A31: the page arrows wrap in both directions.
     #[test]
     fn page_wrap() {
         assert_eq!(page_step(0, 2, 1), 1);
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(hours_now(now), 499_110);
     }
 
-    /// A 2.4 fields 7-9: orange when on, grey when off.
+    /// A 2.4, A69: orange when on, grey when off.
     #[test]
     fn icon_colors() {
         assert_eq!((icon_color(true), icon_color(false)), ("FFFAB003", "FF787878"));
@@ -443,5 +443,24 @@ mod academy_tests {
         assert!(academy_dot(3, Some(0)));
         assert!(!academy_dot(3, Some(3)));
         assert!(academy_dot(3, Some(2)));
+    }
+}
+
+#[cfg(test)]
+mod invalid_tests {
+    use super::*;
+
+    /// A 3.5, A35, A 2.4: the invalid overlay shows for version 7 or newer, or when both times are missing.
+    #[test]
+    fn invalid_overlay_rule() {
+        let mut p = Profile { dir: PathBuf::from("4141"), name: "AA".into(), company_name: String::new(), logo: String::new(), male: true, map: "usa".into(), brand: String::new(), face: "10".into(), experience: 0, distance_km: 0, save_time: 5, creation_time: 5, version: 6, online_user_name: String::new(), user_data4: String::new(), active_mods: 0, cached_stats: [0; 20] };
+        assert!(!invalid(&p));
+        p.version = 7;
+        assert!(invalid(&p));
+        p.version = 6;
+        p.save_time = -1;
+        assert!(!invalid(&p), "one missing time is not invalid");
+        p.creation_time = -1;
+        assert!(invalid(&p));
     }
 }

@@ -52,6 +52,7 @@ mod tests {
     // truck-physics-complete 3.4
     #[test]
     fn cold_idle_follows_a_3_4() {
+        // truck-physics-complete 3.4, TP3
         // c = (90 - 20) 0.014 = 0.98; warm engine and a default cold_start_rpm leave the idle alone
         assert!((idle_rpm_eff(600.0, 1000.0, 20.0) - 992.0).abs() < 0.01);
         assert_eq!(idle_rpm_eff(600.0, 1000.0, 90.0), 600.0);
@@ -61,6 +62,7 @@ mod tests {
 
     #[test]
     fn auto_lock_engages_after_a_second_of_spin_and_releases_above_50_kmh() {
+        // truck-physics-complete 4.5, TP8
         // N2, N6.1
         let mut h = Heat::new(20.0);
         let mut locked = false;

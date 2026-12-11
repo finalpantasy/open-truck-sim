@@ -4,13 +4,18 @@
 //! the behavior spec `economy.md`. The rules lane's money events go in through
 //! [`bank::Bank::book_rules`]. Nothing here draws; the HUD reads [`Economy`] and the results.
 
+pub mod abandon;
 pub mod access;
 pub mod bank;
+pub mod coinsurance;
 pub mod bankevents;
 pub mod dealer;
+pub mod events;
 pub mod deadline;
 pub mod defs;
 pub mod delivery;
+pub mod gates;
+pub mod utilization;
 pub mod drivers;
 pub mod level;
 pub mod newgame;
@@ -20,6 +25,8 @@ pub mod results;
 pub mod skills;
 pub mod used;
 pub mod save;
+pub mod take;
+pub mod takeflow;
 
 pub use bank::Bank;
 pub use defs::EconomyDefs;

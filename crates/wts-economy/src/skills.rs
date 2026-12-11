@@ -186,7 +186,7 @@ mod tests {
         SkillsScreen::open(level, vec![ladder(6), ladder(3), ladder(3), ladder(3), ladder(6)], Adr { max: 6, applied: 0, pending: 0 })
     }
 
-    /// economy-complete.md D 2.1: one point per level, capped by the sum of max ranks, less applied ranks.
+    /// economy-complete.md D 2, D 2.1, D24: one point per level, capped by the sum of max ranks, less applied ranks.
     #[test]
     fn d2_1_points_are_derived() {
         assert_eq!(points_available(5, &[6, 3, 3, 3, 6, 6], &[1, 0, 0, 0, 0, 0]), 4);
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(points_available(1, &[6], &[3]), 0);
     }
 
-    /// economy-complete.md D 2.2: a ladder click sets the rank and takes the pool down; a second click on the same
+    /// economy-complete.md D 2.2, D29, D30, D31: a ladder click sets the rank and takes the pool down; a second click on the same
     /// rank lowers it to `r - 1`; ranks above `pending + pool` and above max are refused.
     #[test]
     fn d2_2_ladder_clicks_move_the_pool() {
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!((s.ladders[1].pending, s.pool), (2, 0));
     }
 
-    /// economy-complete.md D 2.2: ADR slots toggle, applied slots stay, an empty pool refuses a new bit.
+    /// economy-complete.md D22, D32: ADR slots toggle, applied slots stay, an empty pool refuses a new bit.
     #[test]
     fn d2_2_adr_clicks_toggle_bits() {
         let mut s = screen(1);
@@ -225,7 +225,7 @@ mod tests {
         assert!(!s.click_adr(2), "applied bits stay");
     }
 
-    /// economy-complete.md D 2.2: Apply works only with something pending, copies pending to applied and sets
+    /// economy-complete.md D33, D34, D35: Apply works only with something pending, copies pending to applied and sets
     /// `available = pool`; Undo All restores the pool.
     #[test]
     fn d2_2_apply_and_undo_all() {
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(fuel_drain(10.0, 0.23, 2.0, true), 0.0);
     }
 
-    /// economy-complete.md D 2.2: on open every value clamps to its max and pending equals applied; all maxed
+    /// economy-complete.md D21, D25, D37: on open every value clamps to its max and pending equals applied; all maxed
     /// shows the max subtitle.
     #[test]
     fn d2_2_open_clamps_and_all_maxed() {
