@@ -60,7 +60,7 @@ pub(crate) struct Items {
 const SIGN_NO_COLLISION: u32 = 1 << 30;
 
 /// The body of a Sign item from its header flags and its `sign_model` unit's `dynamic` and `mass` (spec world-content-2
-/// 22.4 items 1 and 6): bit 30 means none; `dynamic: true` a free body; anything else static.
+/// 22.4 items 1 and 6; world-items-complete.md C12, prop collision, cross-reference): bit 30 means none; `dynamic: true` a free body; anything else static.
 fn sign_body(flags: u32, dynamic: Option<&str>, mass: Option<&str>) -> Body {
     if !crate::curve_coll::builds_collision(crate::curve_coll::Kind::Sign, flags) {
         Body::None
@@ -1095,6 +1095,85 @@ pub mod item_rules_more {
         alive_of_type < limit
     }
 
+    /// world-items-complete.md C1, the three sources of parked vehicles, all read at sector load.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ParkedSource {
+        /// A Hookup map item whose unit name is `traffic.parked.*`.
+        HookupItem,
+        /// A model locator naming a `parked_vehicle` or `parked_trailer` unit.
+        ModelLocator,
+        /// A prefab spawn point.
+        PrefabSpawn,
+    }
+
+    /// world-items-complete.md C1, a hookup unit name such as `traffic.parked.car.common` is a parked-vehicle source;
+    /// parking lanes and traffic AI are not.
+    pub fn hookup_is_parked(unit: &str) -> bool {
+        unit.starts_with("traffic.parked.")
+    }
+
+    /// world-items-complete.md V2 item 1, the view-distance byte `b` means `10 x b` meters.
+    pub fn view_distance_m(b: u8) -> f64 {
+        10.0 * f64::from(b)
+    }
+
+    /// world-items-complete.md V2 item 3, the horizontal range radius `R = 1.1 x (10 x b) + 0.125` m.
+    pub fn active_radius(b: u8) -> f64 {
+        1.1 * view_distance_m(b) + 0.125
+    }
+
+    /// world-items-complete.md V2 item 3, vertical half span of the range shape: height is ignored.
+    pub const ACTIVE_HALF_HEIGHT: f64 = 10_000.0;
+
+    /// Bounding octagon of an item: min and max along x, y, z, (x+z)/2 and (x-z)/2 (world-items-complete.md V2 item 2).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Octagon {
+        pub x: [f64; 2],
+        pub y: [f64; 2],
+        pub z: [f64; 2],
+        pub xpz: [f64; 2],
+        pub xmz: [f64; 2],
+    }
+
+    impl Octagon {
+        /// The octagon of an axis box.
+        pub fn from_box(min: [f64; 3], max: [f64; 3]) -> Self {
+            Octagon {
+                x: [min[0], max[0]],
+                y: [min[1], max[1]],
+                z: [min[2], max[2]],
+                xpz: [(min[0] + min[2]) / 2.0, (max[0] + max[2]) / 2.0],
+                xmz: [(min[0] - max[2]) / 2.0, (max[0] - min[2]) / 2.0],
+            }
+        }
+    }
+
+    /// world-items-complete.md V2 items 3 and 4, an item is in range when its octagon overlaps the range shape around
+    /// the camera on all five axes: radius `R` on x and z, `R x 0.70711 + 0.0884` on the two diagonals (centered on the
+    /// camera's own diagonal coordinates), plus or minus 10,000 m vertically.
+    pub fn in_active_range(o: &Octagon, camera: [f64; 3], b: u8) -> bool {
+        let r = active_radius(b);
+        let d = r * 0.70711 + 0.0884;
+        let hit = |a: [f64; 2], c: f64, h: f64| a[1] >= c - h && a[0] <= c + h;
+        hit(o.x, camera[0], r)
+            && hit(o.z, camera[2], r)
+            && hit(o.y, camera[1], ACTIVE_HALF_HEIGHT + 0.125)
+            && hit(o.xpz, (camera[0] + camera[2]) / 2.0, d)
+            && hit(o.xmz, (camera[0] - camera[2]) / 2.0, d)
+    }
+
+    /// world-items-complete.md C7, the cycle of a signal program is the sum of its four phase durations (seconds,
+    /// read from `def/world/semaphore_profile*.sii`); phase `p` then runs modulo this value.
+    pub fn signal_cycle(durations: [f64; 4]) -> f64 {
+        durations.iter().sum()
+    }
+
+    /// world-items-complete.md T1 and T14, the depot rule `s_train_dp` needs a covering `company_area` Traffic Area; no
+    /// Trajectory item at the Bakersfield or Rail Export depots gives a train rule, so this is the only gate.
+    pub fn depot_rule_reachable(covering_area_tags: &[&str]) -> bool {
+        covering_area_tags.contains(&"company_area")
+    }
+
     /// world-items-complete.md T1, density rules a rail lane type reaches, before `additional_rules[]` expansion.
     pub fn train_lane_rules(lane: &str) -> &'static [&'static str] {
         match lane {
@@ -1229,6 +1308,45 @@ pub mod item_rules_more {
             assert!(train_may_spawn(1, 0));
             assert!(!train_may_spawn(1, 1), "one standing depot train blocks the type");
             assert!(train_may_spawn(2, 1));
+        }
+
+        // world-items-complete.md V2
+        #[test]
+        fn v2_range_shape() {
+            assert_eq!(view_distance_m(40), 400.0);
+            assert!((active_radius(40) - 440.125).abs() < 1e-9);
+            let o = Octagon::from_box([430.0, 0.0, -5.0], [450.0, 9.0, 5.0]);
+            assert!(in_active_range(&o, [0.0, 0.0, 0.0], 40), "bounds edge at 430 m is inside 440.125");
+            let far = Octagon::from_box([441.0, 0.0, -5.0], [450.0, 9.0, 5.0]);
+            assert!(!in_active_range(&far, [0.0, 0.0, 0.0], 40));
+            let high = Octagon::from_box([0.0, 5000.0, 0.0], [1.0, 5001.0, 1.0]);
+            assert!(in_active_range(&high, [0.0, 0.0, 0.0], 40), "height is ignored");
+            // The diagonal cuts a corner: a box at (400, 400) is inside on x and z but beyond the diagonal.
+            let corner = Octagon::from_box([400.0, 0.0, 400.0], [401.0, 1.0, 401.0]);
+            assert!(!in_active_range(&corner, [0.0, 0.0, 0.0], 40));
+        }
+
+        // world-items-complete.md C1
+        #[test]
+        fn c1_parked_hookups() {
+            assert!(hookup_is_parked("traffic.parked.car.common"));
+            assert!(hookup_is_parked("traffic.parked.truck"));
+            assert!(!hookup_is_parked("traffic.car"));
+            assert_ne!(ParkedSource::HookupItem, ParkedSource::ModelLocator);
+            assert_ne!(ParkedSource::ModelLocator, ParkedSource::PrefabSpawn);
+        }
+
+        // world-items-complete.md C7
+        #[test]
+        fn c7_signal_cycle_sums_durations() {
+            assert_eq!(signal_cycle([20.0, 4.0, 44.0, 0.0]), 68.0);
+        }
+
+        // world-items-complete.md T14
+        #[test]
+        fn t14_depot_needs_company_area() {
+            assert!(depot_rule_reachable(&["container", "company_area"]));
+            assert!(!depot_rule_reachable(&["container"]));
         }
 
         // world-items-complete.md T1
@@ -1669,8 +1787,5 @@ mod world_items_parity {
 // world-items-complete.md V14: whether g_lod_factor_pedestrian scales the four mover `lod_distances`, RUN WI-6.
 // world-items-complete.md V15: the parked LOD distance and g_lod_factor_parked consumer, RUN WI-7.
 // world-items-complete.md C4: re-roll of a parked slot after a time change while loaded, RUN WI-7.
-// world-items-complete.md C7: signal durations come from def/world/semaphore_profile*.sii per program (data, read by the road event and signal builders).
 // world-items-complete.md C11: when a road event is rolled, RUN WI-9.
-// world-items-complete.md C12: prop collision is a cross-reference to world-content-2 sections 12 and 22.3-22.4, built in sign_body above.
 // world-items-complete.md T12: effect of a depot consist's `context` flag on motion, RUN WI-8.
-// world-items-complete.md T14: Bakersfield depot trajectory rules need the map read (itemsat), RUN WI-8.
