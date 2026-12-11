@@ -111,7 +111,7 @@ pub mod flag {
 pub fn base_speed(known_class: bool, limit: Option<f32>, lowest: Option<f32>, v_max: f32) -> f32 {
     let vmax = v_max.max(V_MIN);
     if known_class {
-        // Spec 16.3 O4 (oracle gps-time.tsv): a class the country lists with a limit <= 0.01 runs at vmax;
+        // Spec gps-complete 16.3, 16.5 (O4; oracle gps-time.tsv): a class the country lists with a limit <= 0.01 runs at vmax;
         // only a class absent from the country's list gets the 30 km/h no-limit speed.
         match limit {
             Some(v) if v > 0.01 => v.clamp(V_MIN, vmax),
@@ -242,21 +242,21 @@ pub fn ground_mode(p: &Params, mode: u8, l: f32, tc: f32, v0: f32, flags: u32) -
     }
 }
 
-/// Land ↔ ferry cost (section 4, 16.3 O3): tc' = max(tc of the ferry item, tc of the land item, 3); modes 0-2
+/// Land ↔ ferry cost (gps-complete 4, 16.3, 16.5; O3): tc' = max(tc of the ferry item, tc of the land item, 3); modes 0-2
 /// and 5: max(L, 0.36 x v_fast x tc' x L / 3); modes 3 and 4: max(L, tc' x L / 3).
 pub fn land_ferry(p: &Params, mode: u8, l: f32, tc_ferry: f32, tc_land: f32) -> f32 {
     let tc = tc_ferry.max(tc_land).max(3.0);
     if matches!(mode, 3 | 4) { l.max(tc * l / DIVISOR) } else { l.max(0.36 * p.v_fast * tc * l / DIVISOR) }
 }
 
-/// Ferry ↔ ferry cost (section 4, 16.3 O2): modes 0-2 and 5 max(612 T, tc_normal x L / 3, L) where
+/// Ferry ↔ ferry cost (gps-complete 4, 16.3, 16.5; O2): modes 0-2 and 5 max(612 T, tc_normal x L / 3, L) where
 /// 612 = 60 x v_fast / 3; modes 3 and 4 max(L, tc_normal x L / 3) (T unused).
 pub fn ferry(p: &Params, mode: u8, l: f32, minutes: f32) -> f32 {
     let far = p.tc_normal * l / DIVISOR;
     if matches!(mode, 3 | 4) { l.max(far) } else { (60.0 * minutes * p.v_fast / DIVISOR).max(far).max(l) }
 }
 
-/// Entry time (8.1): the time set on the entry distance.
+/// Entry time (gps-complete 8.1; 16.3 O1: one 0.85 factor on a slow-time edge): the time set on the entry distance.
 pub fn entry_time(p: &Params, entry_distance: f32, v0: f32, flags: u32) -> f32 {
     drive_time(entry_distance, v0, flags, &p.time)
 }
