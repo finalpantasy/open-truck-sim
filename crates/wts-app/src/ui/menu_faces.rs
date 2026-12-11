@@ -17,7 +17,7 @@ pub struct Faces {
     /// The picture numbers (file names), ascending.
     pub ids: Vec<u32>,
     /// Whether each face is a woman's: the "+" of its entry in `driver_names.sii`.
-    pub female: Vec<bool>,
+    pub female: Vec<Option<bool>>,
     atlas: Option<AtlasId>,
     rows: u32,
 }
@@ -29,10 +29,9 @@ impl Faces {
         // Plain string order of the file names ("10" < "100" < "11"), as stock sorts them (spec P4.2).
         ids.sort_unstable_by_key(|i| i.to_string());
         ids.dedup();
-        // The per-language table gives each face its gender; a face the table lacks is not listed (spec 10.18).
+        // firstjob-complete B R47: a face outside the driver gender table shows under both genders (`None`).
         let table = driver_table(vfs);
-        ids.retain(|i| table.contains_key(i));
-        let female: Vec<bool> = ids.iter().map(|i| table[i]).collect();
+        let female: Vec<Option<bool>> = ids.iter().map(|i| table.get(i).copied()).collect();
         let rows = (ids.len() as u32).div_ceil(COLUMNS).max(1);
         let (w, h) = (TILE * COLUMNS, TILE * rows);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -157,4 +156,22 @@ fn driver_table(vfs: &Vfs) -> std::collections::HashMap<u32, bool> {
         }
     }
     out
+}
+
+/// firstjob-complete B R47: a face shows under the current gender when the table's gender for its number matches, and
+/// under both when its number is outside the table.
+pub fn shown_for(table_female: Option<bool>, male: bool) -> bool {
+    table_female.is_none_or(|f| f != male)
+}
+
+#[cfg(test)]
+mod gender_tests {
+    use super::shown_for;
+
+    #[test]
+    fn outside_the_table_shows_under_both() {
+        assert!(shown_for(None, true) && shown_for(None, false));
+        assert!(shown_for(Some(false), true) && !shown_for(Some(false), false));
+        assert!(shown_for(Some(true), false) && !shown_for(Some(true), true));
+    }
 }
