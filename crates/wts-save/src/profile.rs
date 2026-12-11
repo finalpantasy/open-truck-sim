@@ -168,6 +168,15 @@ impl Profile {
         Profile::open(&dir)
     }
 
+    /// `user_data[slot]` of `profile.sii` as the file prints it (unquoted); `None` when the slot is absent or empty
+    /// (firstjob-complete A 2.4b: "value missing" shows `N / A`).
+    pub fn user_data(&self, slot: usize) -> Option<String> {
+        let d = read(&self.dir.join("profile.sii")).ok()?;
+        let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let v = unquote(t.unit("user_profile")?.get(&format!("user_data[{slot}]"))?);
+        (!v.is_empty()).then_some(v)
+    }
+
     /// Truck Preference confirmed: stores the brand (a `/def/vehicle/truck_desktop/` file name without `.sii`).
     pub fn set_brand(&self, brand: &str) -> Result<(), Error> {
         self.edit_profile(&[("brand", crate::text::quote_str(brand))])
@@ -564,6 +573,74 @@ uset g_input_configured \"0\"
 uset g_park_brake_init \"0\"
 ";
 
+/// A 2.7: the builds listed in `<home>/backups.txt`: serialized strings (an 8-byte little-endian length, then the bytes;
+/// `[measured]` one entry = 17 bytes for `1.62.2.2s`). Read only when the file exists and is at most 1,048,576 bytes;
+/// otherwise nothing is listed (so the backup runs).
+pub fn backups_listed(home: &Path) -> Vec<String> {
+    let p = home.join("backups.txt");
+    let Ok(md) = std::fs::metadata(&p) else { return vec![] };
+    if md.len() > 1_048_576 {
+        return vec![];
+    }
+    let Ok(b) = std::fs::read(&p) else { return vec![] };
+    let (mut out, mut at) = (vec![], 0usize);
+    while at + 8 <= b.len() {
+        let n = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
+        at += 8;
+        if n > b.len() - at {
+            break;
+        }
+        out.push(String::from_utf8_lossy(&b[at..at + n]).into_owned());
+        at += n;
+    }
+    out
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &t)?;
+        } else {
+            std::fs::copy(e.path(), &t)?;
+        }
+    }
+    Ok(())
+}
+
+/// A 2.7 profiles backup, run each time the title or Career Selection opens: when `version` is not yet listed in
+/// `<home>/backups.txt`, copies `profiles/` to `profiles(<version>).bak/` and `steam_profiles/` to
+/// `steam_profiles(<version>).bak/` (a folder that does not exist is skipped), then records the version. Returns the
+/// log lines. The five `[SAVE MANAGER]` line texts are quoted in save-format.md 8.2 only in part, so only those are written.
+pub fn backup_profiles(home: &Path, version: &str) -> Result<Vec<String>, Error> {
+    let mut listed = backups_listed(home);
+    if listed.iter().any(|v| v == version) {
+        return Ok(vec![]);
+    }
+    let mut log = vec![];
+    for dir in ["profiles", "steam_profiles"] {
+        let src = home.join(dir);
+        if !src.is_dir() {
+            continue;
+        }
+        let dst = home.join(format!("{dir}({version}).bak"));
+        log.push(format!("[SAVE MANAGER] Creating backup of local profiles inside '{}'", dst.display()));
+        copy_tree(&src, &dst).map_err(|e| Error::Io(dst.clone(), e))?;
+        log.push(format!("{dir} backup complete"));
+    }
+    listed.push(version.to_string());
+    let mut bytes = vec![];
+    for v in &listed {
+        bytes.extend_from_slice(&(v.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(v.as_bytes());
+    }
+    write_atomic(&home.join("backups.txt"), &bytes)?;
+    log.push("[SAVE MANAGER] Profiles backup complete".into());
+    Ok(log)
+}
+
 /// Folder name the game uses for a profile name.
 /// save-format-complete 1: profile folder = the name's bytes as uppercase hex.
 pub fn folder_name(profile_name: &str) -> String {
@@ -732,5 +809,28 @@ mod tests {
         assert_eq!(p.cvar("g_last_played_hours").as_deref(), Some("499111"));
         assert_eq!(p.cvar("g_input_configured").as_deref(), Some("0"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    /// firstjob-complete A 2.7: copy once per version; `backups.txt` = 8-byte length + text (17 bytes for `1.62.2.2s`).
+    #[test]
+    fn backup_runs_once_per_version() {
+        let home = std::env::temp_dir().join(format!("wts-save-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("profiles/4B6B/save")).unwrap();
+        std::fs::write(home.join("profiles/4B6B/profile.sii"), "x").unwrap();
+        let log = backup_profiles(&home, "1.62.2.2s").unwrap();
+        assert!(!log.is_empty());
+        assert_eq!(std::fs::read_to_string(home.join("profiles(1.62.2.2s).bak/4B6B/profile.sii")).unwrap(), "x");
+        assert_eq!(std::fs::read(home.join("backups.txt")).unwrap().len(), 17);
+        assert_eq!(backups_listed(&home), ["1.62.2.2s"]);
+        assert!(backup_profiles(&home, "1.62.2.2s").unwrap().is_empty());
+        backup_profiles(&home, "9.9").unwrap();
+        assert_eq!(backups_listed(&home), ["1.62.2.2s", "9.9"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
