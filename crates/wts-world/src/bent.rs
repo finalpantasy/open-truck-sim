@@ -69,6 +69,16 @@ impl CurveRec {
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
     }
 
+    /// roads-complete R2.2: the curve of two nodes for an item of length `length` and tangent factor `factor`
+    /// (`crate::item_curve::tangent_factor`): control points `p0 + F0 L factor` and `p1 - F1 L factor`, so the
+    /// Hermite slopes are three times those offsets. [code]
+    pub fn from_nodes_len(a: &Node, b: &Node, length: f32, factor: f32) -> Self {
+        let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
+        let k = f64::from(length) * f64::from(factor) * 3.0;
+        let (m0, m1) = (DVec3::from(node_forward(a)) * k, DVec3::from(node_forward(b)) * k);
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+    }
+
     /// This curve with the roll stored in nodes `a` and `b` (see [`node_roll`]; spec road-node-roll).
     pub fn with_node_roll(mut self, a: &Node, b: &Node) -> Self {
         self.r0 = node_roll(a);
@@ -792,6 +802,18 @@ mod tests {
         assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
         assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
         assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
+    }
+
+    /// roads-complete R2.2: Hermite slopes are `forward x L x factor x 3`; 1.0 (bit 21) triples the 0.33333334 slope.
+    #[test]
+    fn r2_2_curve_slopes_follow_item_length_and_factor() {
+        let mut a = wts_formats::map::Node::default();
+        a.rotation = [1.0, 0.0, 0.0, 0.0];
+        let b = a.clone();
+        let c = super::CurveRec::from_nodes_len(&a, &b, 50.875, crate::item_curve::tangent_factor(0));
+        assert!((c.m0[2] + 50.875 * 0.33333334 * 3.0).abs() < 1e-4, "{:?}", c.m0);
+        let l = super::CurveRec::from_nodes_len(&a, &b, 50.875, crate::item_curve::tangent_factor(crate::item_curve::STRAIGHT));
+        assert!((l.m0[2] + 50.875 * 3.0).abs() < 1e-9, "{:?}", l.m0);
     }
 
     /// Spec road-node-roll 4: at roll 12 degrees a point 10 m to the low side is 2.08 m lower and 9.78 m out; the
