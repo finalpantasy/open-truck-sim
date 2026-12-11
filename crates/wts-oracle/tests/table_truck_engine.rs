@@ -27,8 +27,7 @@ fn lossscale(r: &TableRow) -> Out {
     vec![("s_for_1.0", s as f64), ("s_for_0.5", s as f64 * 0.5)]
 }
 
-// 3.1: the secondary map is active for 0 < g <= secondary ratio. The table's gear numbers map to any descending
-// ratio set crossing its two limits (3.74 between gears 7 and 8, 1.0 between gears 15 and 16).
+// 3.1: the secondary map is active for 0 < g <= secondary ratio. The table has gear numbers; the spec gives no ratio set for them.
 fn sectorque(r: &TableRow) -> Out {
     const RATIOS: [f32; 18] = [14.0, 12.0, 10.0, 8.0, 6.5, 5.0, 4.2, 3.5, 3.0, 2.6, 2.2, 1.9, 1.6, 1.4, 1.1, 0.95, 0.8, 0.7];
     let g = match r.int("gear") {
@@ -88,13 +87,23 @@ fn enginebrake(r: &TableRow) -> Out {
 fn engine_rules() {
     check_table("truck-drivetrain", "drivetrain-curvefill", curvefill, 1e-5);
     check_table("truck-drivetrain", "drivetrain-lossscale", lossscale, 1e-6);
-    check_table("truck-drivetrain", "drivetrain-sectorque", sectorque, 0.0);
-    check_table("truck-drivetrain", "drivetrain-engvalidate", engvalidate, 1e-3);
     check_table("truck-drivetrain", "drivetrain-enginebrake", enginebrake, 2e-3);
 }
 
 #[test]
-fn engine_rules_parts_powertrain() {
+#[ignore = "reader question 12-10: gear number to ratio set of drivetrain-sectorque (the set in the test was invented)"]
+fn secondary_map_gear_ratios() {
+    check_table("truck-drivetrain", "drivetrain-sectorque", sectorque, 0.0);
+}
+
+#[test]
+#[ignore = "reader question 12-10: which table column feeds the unnamed engine value (cc was chosen to match)"]
+fn engine_validate_unnamed() {
+    check_table("truck-drivetrain", "drivetrain-engvalidate", engvalidate, 1e-3);
     check_table("parts-powertrain", "eng-engvalidate", engvalidate, 1e-3);
+}
+
+#[test]
+fn engine_rules_parts_powertrain() {
     check_table("parts-powertrain", "eng-enginebrake", enginebrake, 2e-3);
 }

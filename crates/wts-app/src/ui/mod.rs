@@ -37,6 +37,7 @@ pub mod front_end;
 pub mod menu_pause;
 pub mod menu_results;
 pub mod menu_desktop;
+pub mod desktop_rules;
 pub mod desktop_topbar; // desktop top bar (desktop-jobs-complete.md R6)
 pub mod system_menu; // the desktop System rows (menus-and-autosave.md 3)
 pub mod menu_quick_job;

@@ -26,7 +26,7 @@ fn neutralwait(r: &TableRow) -> Out {
 }
 
 // Controller states 0 to 2: rpm 800, start flag off, shift time 1 s (the case's fixed inputs).
-// f_c12 is "the gear was set", f_c13 "a change was wanted" (field order of the step's outputs).
+// Columns f_c12 and f_c13 are not compared: the spec does not name them (reader question 12-10).
 fn gearctl(r: &TableRow) -> Out {
     let i = CtlIn { state: r.int("st") as u8, target: r.int("tgt") as i32, gear: r.int("gear") as i32, pedal: r.get("pedal") as f32, throttle: r.get("thr") as f32, timer: r.get("tmr") as f32, rpm_e: 800.0, start_flag: false, shift_time: 1.0, kind: DIESEL };
     ctl_out(&i)
@@ -47,13 +47,11 @@ fn ctl_out(i: &CtlIn) -> Out {
         ("gear1", o.gear as f64),
         ("clr_rate", o.rate as f64),
         ("clr_tgt", o.clutch_target as f64),
-        ("f_c12", o.gear_set as u32 as f64),
-        ("f_c13", o.change_wanted as u32 as f64),
         ("tmr1", o.timer as f64),
     ]
 }
 
-// 3.7 stall. Output columns by position: p_c14 start flag, p_c15 stalled, p_c16 filtered clutch speed, p_c17 lookup,
+// 3.7 stall (ignored, reader question 12-10: column positions and fixed inputs are not stated). Output columns by position: p_c14 start flag, p_c15 stalled, p_c16 filtered clutch speed, p_c17 lookup,
 // p_c18 / p_c19 / p_c20 the three stall timers; s_c13 is the start flag before the call. Speeds are rev/min in the
 // table and rad/s in ours; engine volume 14.9 L, diesel.
 fn stall(r: &TableRow) -> Out {
@@ -107,6 +105,7 @@ fn controller_states() {
 }
 
 #[test]
+#[ignore = "reader question 12-10: names of stall columns p_c14..p_c20, and the 14.9 L volume / 650 rpm idle written into the stall case"]
 fn stall_and_start_flag() {
     check_table("truck-drivetrain", "snapphys-stall", stall, 1e-3);
 }
