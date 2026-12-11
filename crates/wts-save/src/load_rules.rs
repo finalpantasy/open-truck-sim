@@ -222,6 +222,8 @@ pub fn start_router(i: StartInput) -> Start {
 
 /// What the load finish does (7.1 step 8; L13, L14): `profile.bak.sii` is the profile as loaded
 /// (`save_time` unchanged); the plain `autosave` is requested only when `new_game` was true.
+/// firstjob-complete C 5.3 `[code]` + `[measured]`: of the profile save's call sites only the career load finish keeps the time and
+/// writes the bak, once per load; every other profile save writes `profile.sii`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadFinish {
     pub writes_profile_bak: bool,
@@ -475,7 +477,7 @@ mod tests {
         assert_eq!(start_router(StartInput { truck_brand_chosen: false, ..base() }), Start::TruckPrefer);
     }
 
-    // save-format-complete L13, L14, 7.1 step 8, T5: profile.bak.sii every load; the autosave only for a new career.
+    // save-format-complete L13, L14, 7.1 step 8, T5; firstjob-complete C 5.3: profile.bak.sii every load; the autosave only for a new career.
     #[test]
     fn load_finish_writes_bak_and_only_a_new_career_saves() {
         assert!(load_finish(false).writes_profile_bak && !load_finish(false).requests_autosave);
