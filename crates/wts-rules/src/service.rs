@@ -109,12 +109,22 @@ impl StationRefuel {
             events.push(RulesEvent::Message("@@fuel_paid_by_employer@@"));
             return 0;
         }
-        let amount = (self.total + 0.5).floor() as i64;
+        let (amount, liters) = refuel_bill(self.total as f32, self.price_per_liter);
         if amount > 0 {
             events.push(RulesEvent::Money { reason: MoneyReason::Fuel, amount });
         }
-        if self.price_per_liter > 0.0 { (self.total / f64::from(self.price_per_liter)).round() as i64 } else { 0 }
+        liters
     }
+}
+
+/// The bill of one pump stop (rules-complete.md 9.2 b8, oracle `money-fuelpay`): `money = floor(total + 0.5)` and
+/// `liters = floor(total / price + 0.5)`, both in single precision; a stop whose money is 0 charges nothing and adds no liters.
+pub fn refuel_bill(total: f32, price: f32) -> (i64, i64) {
+    let money = (total + 0.5).floor() as i64;
+    if money == 0 {
+        return (0, 0);
+    }
+    (money, (total / price + 0.5).floor() as i64)
 }
 
 /// Pushes the payment and returns the game seconds it takes (spec 1.7; a tank under 100 l gets `refuel_fuel_small`).
