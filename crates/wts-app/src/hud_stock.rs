@@ -703,6 +703,7 @@ mod tests {
 
     #[test]
     fn dial_steps() {
+        // hud-complete.md 11 (tachometer dial: step 500 up to 3500, 1000 above; full scale from the odd tick count)
         assert_eq!(dial(1900.0), (500.0, 2000.0, 100.0));
         assert_eq!(dial(2000.0), (500.0, 2000.0, 100.0));
         assert_eq!(dial(2080.0), (500.0, 3000.0, 100.0));
@@ -942,6 +943,7 @@ mod hud_complete_tests {
     // hud-complete.md 4.6, 8, 10: the ETA strip (correction 2).
     #[test]
     fn s10_5_strip_distance_km_first() {
+        // hud-complete.md 4 (map block: ETA strip text)
         // m = 334 400: km_r 334 -> trunc(334 x 0.6213712) = 207 mi (converting first would give 208).
         assert_eq!(wts_nav::gps::shown::strip_distance(334_400.0, true), 207);
         assert_eq!(wts_nav::gps::shown::strip_distance(333_499.0, true), 206);
@@ -1031,6 +1033,7 @@ mod hud_complete_tests {
     // 5.2 to 5.4 and 10.8: the job card.
     #[test]
     fn s10_8_job_card_slot_4() {
+        // hud-complete.md 5 (job card), 1 (coverage: adviser widgets built from the type table)
         assert_eq!(text(|b| write_mass(b, 18_869.5, 3)), "41,600 lb");
         // Deadline 1406, minute 814: "9 h 52 min" white; 791: "10 h 15 min"; 830: "9 h 36 min".
         let mut b = TextBuf::<96>::new();
@@ -1093,6 +1096,7 @@ mod hud_complete_tests {
 
     #[test]
     fn s6_2_r7_cache_sends_the_event_0_7_s_after_a_rise() {
+        // hud-complete.md 6 (finances and damage), 12 (R7 closed: countdown 699 999 us)
         let mut c = DamageCache::default();
         assert_eq!(c.frame(21, 0), None); // the loaded value starts the cache
         assert_eq!(c.frame(22, 16_000), None); // rise: countdown 699 999 µs, old 21
