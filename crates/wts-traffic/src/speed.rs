@@ -243,6 +243,14 @@ impl Mover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn look_ahead_is_100_plus_3v_and_500_more_off_urban_lanes() {
+        // traffic-complete 21.6
+        assert_eq!(look_ahead(10.0, true), 130.0);
+        assert_eq!(look_ahead(10.0, false), 630.0);
+        assert_eq!(look_ahead(0.0, true), 100.0);
+    }
+
 
     const MPH: f32 = 0.447_04;
 
