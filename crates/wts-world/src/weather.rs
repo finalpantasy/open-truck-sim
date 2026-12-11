@@ -1,7 +1,8 @@
-//! Weather timer cycle and sky entry choice (spec sky-weather-complete.md rules W1-W4, W6, S2, S3).
+//! Weather timer cycle and sky entry choice (spec sky-weather-complete 3, 4, 5; rules W1-W7, S2, S3, C1, C2, R1, R2).
 //!
-//! Stubs: which clock the timers count in is open (RUN SW-1); the climate source of the factor
-//! (C1, RUN SW-3) and the clear-only flag (S3, RUN SW-4) are caller inputs.
+//! Stubs: which clock the timers count in is open (sky-weather-complete SW-1); the climate source of the
+//! factor (C1, sky-weather-complete SW-3) and the clear-only flag (S3, sky-weather-complete SW-4) are
+//! caller inputs; the wetness binding is sky-weather-complete SW-9. Open game checks: sky-weather-complete 10.
 
 /// Seconds in a year, the length used when the setting is exactly 0 or 1 (W3).
 pub const YEAR_SECONDS: f32 = 31_536_000.0;
@@ -132,6 +133,123 @@ pub fn pick_sky_entry(weights: &[u32], count: usize, raw: u32) -> Option<usize> 
     Some(weights.len() - 1)
 }
 
+/// C1 (sky-weather-complete 2): the climate timer re-arms at 60 s, same clock as W2.
+pub const CLIMATE_TIMER_SECONDS: f32 = 60.0;
+
+/// C1: counts down; `true` on expiry (the caller looks up the climate at the camera and, when it
+/// differs, starts a W6 transition). Which map item names the climate is sky-weather-complete SW-3.
+#[derive(Clone, Copy, Debug)]
+pub struct ClimateTimer {
+    pub remaining: f32,
+}
+
+impl ClimateTimer {
+    pub fn new() -> Self {
+        Self { remaining: CLIMATE_TIMER_SECONDS }
+    }
+
+    pub fn tick(&mut self, real_dt: f32) -> bool {
+        self.remaining -= timer_dt(real_dt);
+        if self.remaining <= 0.0 {
+            self.remaining = CLIMATE_TIMER_SECONDS;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Default for ClimateTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// C2 (sky-weather-complete 2): stock `bad_weather_factor` per climate name (data); 0 for the
+/// debug looks (reference, albedo, black, integrity, grayscale, underground) and unknown names.
+pub fn climate_bad_weather_factor(name: &str) -> f32 {
+    match name {
+        "default" | "hot" => 0.07,
+        "arid" | "arid_hot" => 0.035,
+        "desert" => 0.01,
+        _ => 0.0,
+    }
+}
+
+/// C2 stock `wetting_factor` (data).
+pub const WETTING_FACTOR: f32 = 0.4;
+/// C2 stock `drying_factor` (data).
+pub const DRYING_FACTOR: f32 = 0.01;
+
+/// R1 (sky-weather-complete 5): wetness at load and on an instant set.
+pub fn initial_wetness(state: Weather) -> f32 {
+    match state {
+        Weather::Bad => 1.0,
+        Weather::Nice => 0.0,
+    }
+}
+
+/// R2 (sky-weather-complete 5): one frame of wetness. `rain` and `max_wet` are the mixed keyframe
+/// values; their field binding is sky-weather-complete SW-9 (open).
+pub fn step_wetness(wet: f32, wetting: f32, drying: f32, rain: f32, max_wet: f32, dt: f32) -> f32 {
+    (wet + (wetting * rain - drying) * dt).clamp(0.0, max_wet.max(0.0))
+}
+
+/// W4 (sky-weather-complete 4): transition start stamp in game milliseconds of the day.
+pub fn transition_stamp_ms(minute_counter: u32, fraction: f32) -> u32 {
+    (fraction * 60000.0) as u32 + (minute_counter % 1440) * 60000
+}
+
+/// W5 (sky-weather-complete 4): instant forced weather. Switches at once, wetness jumps to 1 or 0
+/// (R1), a new timer is drawn. Returns the timer and the wetness. The caller clears the sky
+/// indices and, for a bad target, redraws the thunderstorm flag with [`thunderstorm`].
+pub fn force_instant(state: Weather, f: f32, g: f32, raw: u32) -> (WeatherTimer, f32) {
+    (WeatherTimer::new(state, f, g, raw), initial_wetness(state))
+}
+
+/// W6 (sky-weather-complete 4): at fade end the timer is redrawn only when the weather or the
+/// climate changed; a pure direction flip keeps the running timer.
+pub fn commit_fade(timer: &mut WeatherTimer, target: Weather, climate_changed: bool, f: f32, g: f32, raw: u32) {
+    if target != timer.state || climate_changed {
+        timer.commit(target, f, g, raw);
+    }
+}
+
+/// W7 (sky-weather-complete 4): wind direction used by cloud drift and rain. Random numbers are
+/// 15-bit draws (`rand15 / 32767`) supplied by the caller.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wind {
+    /// Radians.
+    pub base: f32,
+    pub target: f32,
+    /// Applied angle, radians.
+    pub angle: f32,
+    base_timer: f32,
+    target_timer: f32,
+}
+
+/// W7 limits.
+pub const WIND_MAX_RATE: f32 = 0.05;
+
+impl Wind {
+    /// Advance by `dt`; `rand15` returns draws in 0..=32767.
+    pub fn step(&mut self, dt: f32, mut rand15: impl FnMut() -> u16) {
+        let mut u = |lo: f32, hi: f32| lo + (hi - lo) * (rand15() as f32 / 32767.0);
+        self.base_timer -= dt;
+        if self.base_timer <= 0.0 {
+            self.base += u(-20.0, 20.0).to_radians();
+            self.base_timer = u(10.0, 20.0);
+        }
+        self.target_timer -= dt;
+        if self.target_timer <= 0.0 {
+            self.target = self.base + u(-5.0, 5.0).to_radians();
+            self.target_timer = 1.0;
+        }
+        let d = (self.target - self.angle).clamp(-WIND_MAX_RATE * dt, WIND_MAX_RATE * dt);
+        self.angle += d;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +338,95 @@ mod tests {
         assert_eq!(pick_sky_entry(&w, 3, 0x8000_0000), Some(1));
         assert_eq!(pick_sky_entry(&[0, 0, 0], 3, 5), None);
         assert_eq!(pick_sky_entry(&[0], 1, 5), Some(0));
+    }
+    // sky-weather-complete 2: C1 re-arm at 60 s; C2 stock factors.
+    #[test]
+    fn c1_c2_climate_timer_and_factors() {
+        let mut c = ClimateTimer::new();
+        assert!(!c.tick(59.0));
+        assert!(c.tick(1.5));
+        assert!((c.remaining - 60.0).abs() < 1e-6);
+        assert_eq!(climate_bad_weather_factor("desert"), 0.01);
+        assert_eq!(climate_bad_weather_factor("arid_hot"), 0.035);
+        assert_eq!(climate_bad_weather_factor("black"), 0.0);
+    }
+
+    // sky-weather-complete 5: R1, R2 and the R3 worked example (bad entry 2: rain 0.314, max 0.398).
+    #[test]
+    fn r1_r2_r3_wetness() {
+        assert_eq!(initial_wetness(Weather::Bad), 1.0);
+        assert_eq!(initial_wetness(Weather::Nice), 0.0);
+        let rate = WETTING_FACTOR * 0.314 - DRYING_FACTOR;
+        assert!((rate - 0.1156).abs() < 1e-4);
+        let mut w = 0.0;
+        for _ in 0..35 {
+            w = step_wetness(w, WETTING_FACTOR, DRYING_FACTOR, 0.314, 0.398, 0.1);
+        }
+        assert!((w - 0.398).abs() < 1e-6, "cap {w}");
+        let mut t = 0.0f32;
+        while w > 0.0 {
+            w = step_wetness(w, WETTING_FACTOR, DRYING_FACTOR, 0.0, 0.398, 0.1);
+            t += 0.1;
+        }
+        assert!((t - 39.8).abs() < 0.3, "dry {t}");
+    }
+
+    // sky-weather-complete 4: W4 stamp, W5 instant set, W6 timer redraw only on a change.
+    #[test]
+    fn w4_w5_w6_stamp_force_commit() {
+        assert_eq!(transition_stamp_ms(1440 + 61, 0.5), 61 * 60000 + 30000);
+        let (t, wet) = force_instant(Weather::Bad, 0.07, 0.07, LO);
+        assert_eq!(wet, 1.0);
+        assert!((t.remaining - 168.0).abs() < 0.1);
+        let (t, wet) = force_instant(Weather::Nice, 0.07, 0.07, LO);
+        assert_eq!(wet, 0.0);
+        assert!((t.remaining - 2232.0).abs() < 0.5);
+        let mut t = WeatherTimer { state: Weather::Nice, remaining: 100.0 };
+        commit_fade(&mut t, Weather::Nice, false, 0.07, 0.07, LO);
+        assert_eq!(t.remaining, 100.0, "direction flip keeps the timer");
+        commit_fade(&mut t, Weather::Nice, true, 0.07, 0.07, LO);
+        assert!((t.remaining - 2232.0).abs() < 0.5, "climate change redraws");
+        commit_fade(&mut t, Weather::Bad, false, 0.07, 0.07, LO);
+        assert!((t.remaining - 168.0).abs() < 0.1);
+    }
+
+    // sky-weather-complete 4: W7 wind. Draws of 16383 are about 0.5 (zero offset); applied angle
+    // moves at most 0.05 rad/s.
+    #[test]
+    fn w7_wind_rate_limit() {
+        let mut w = Wind::default();
+        let mut n = 0u32;
+        let mut prev = w.angle;
+        for _ in 0..600 {
+            w.step(0.1, || {
+                n += 1;
+                if n % 2 == 1 { 32767 } else { 0 }
+            });
+            assert!((w.angle - prev).abs() <= WIND_MAX_RATE * 0.1 + 1e-6);
+            prev = w.angle;
+        }
+        assert!(w.base != 0.0 && w.angle != 0.0);
+    }
+
+    // sky-weather-complete SW-1, SW-3, SW-4, SW-9: open rules stay stubs; pin the stub inputs.
+    #[test]
+    fn open_rules_stay_stubs() {
+        assert_eq!(TIMER_SECONDS_PER_REAL_SECOND, 1.0); // SW-1
+        assert_eq!(timer_dt(0.5), 0.5);
+        // SW-3: the climate arrives from the caller as a name; nothing here picks it from the map.
+        assert_eq!(climate_bad_weather_factor("unnamed"), 0.0);
+        // SW-4: clear-only is a caller count; 0 keeps the whole list in the sum.
+        assert_eq!(pick_sky_entry(&[1, 1], 0, 0), None);
+        // SW-9: wetness takes rain and max_wet as inputs, whatever fields feed them.
+        assert_eq!(step_wetness(0.0, 0.4, 0.01, 0.0, 1.0, 1.0), 0.0);
+    }
+
+    // sky-weather-complete 0.1, 11: acceptance rows and the weather-force tool's W1/W3 lines.
+    #[test]
+    fn acceptance_and_tool_lines() {
+        assert!((period_seconds(Weather::Bad, 0.07, 0.07, LO) - 168.0).abs() < 0.1);
+        assert!((period_seconds(Weather::Nice, 0.0, 0.07, LO) - 80000.0).abs() < 5.0, "f = 0: p = 0, scale 33.3");
+        assert_eq!(next_state(1.0, Weather::Bad), Weather::Bad);
+        assert_eq!(sky_weight(1.0, 0.6), 0);
     }
 }
