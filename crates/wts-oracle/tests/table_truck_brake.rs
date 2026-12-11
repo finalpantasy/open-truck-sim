@@ -150,7 +150,9 @@ fn bt6_speed_ratio() {
     check_table("brake-torque", "brake-rho", rho_row, 1e-4);
 }
 
+// The ABS cases use wheel radius 0.5 in the table; brake-torque.md does not state the radius those cases ran with.
 #[test]
+#[ignore = "reader question 12-10: wheel radius of the brake-abs, brk-abs and snapphys-abs-yaw cases (0.5 was chosen to match)"]
 fn bt7_abs() {
     check_table("brake-torque", "brake-abs", abs_row, 1e-4);
     check_table("truck-drivetrain", "brk-abs", abs_row, 1e-4);
@@ -163,7 +165,7 @@ fn bt8_engine_brake() {
     check_table("brake-torque", "brake-engine", engine_row, 1e-2);
 }
 
-// 3.2 / 9.4 item 1: the sweep varies K (scales K * h, h = 33.485 m recovered in the spec); our K is the constant 19.
+// 3.2 / 9.4 item 1: the sweep varies K (scales K * h; h = 33.485 m is stated in brake-torque.md line 402); our K is the constant 19.
 fn ambient_row(r: &TableRow) -> Out {
     let h = r.get("K") as f32 * 33.485 / 19.0;
     vec![("amb", f(ambient_temperature(r.get("base") as f32, h)))]

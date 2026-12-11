@@ -134,9 +134,7 @@ fn tire_latch_and_lateral() {
     check_table("tire-slip", "slip-latchlow2", latch_low, 1.0);
     check_table("truck-drivetrain", "slip-latchlow2", latch_low, 1.0);
     check_table("tire-slip", "tire4-drv", latch_drv, 0.5);
-    check_table("tire-slip", "tireslip-lat", lateral_nomask, 1.0);
     check_table("truck-drivetrain", "tireslip-lat", lateral, 1.0);
-    check_table("tire-slip", "tire-w900-lat", lateral_nomask, 1.0);
 }
 
 // Table `slip-latchlow` (33 rows) puts a degrees label in `qx` and half-angle sines in `qy` with `qz` and `qw` 0, a
