@@ -321,3 +321,15 @@ crates_disjoint() {
     for x in $sa; do case "$cb" in *" $x "*) return 1 ;; esac; done
     return 0
 }
+
+# Names of the #[test] fns a diff adds under one crate directory ($1 base, $2 dir), one per line.
+added_tests() {
+    git diff -U0 "$1" HEAD -- "$2" | awk '
+        /^\+\+\+/ { next }
+        /^\+/ { l = substr($0, 2)
+                if (l ~ /^[ \t]*#\[(tokio::)?test/) { t = 1; next }
+                if (t && l ~ /^[ \t]*#\[/) next
+                if (t && match(l, /fn[ \t]+[A-Za-z0-9_]+/)) { s = substr(l, RSTART, RLENGTH); sub(/fn[ \t]+/, "", s); print s }
+                t = 0; next }
+        { t = 0 }' | sort -u
+}

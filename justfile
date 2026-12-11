@@ -72,6 +72,13 @@ inbox-land:
 full-check:
     bash tools/gate/land-self.sh --full-check
 
+# Hourly batch (owner 12-11): one release build of main, the full tests of the crates changed since the last good
+# batch (run/batch-check.ok), both job simulations, the window drive check when a drawing path changed, then the
+# desktop build refresh. A failure bisects over the landings since the last good batch, reverts the bad one on main
+# and writes a line to run/done/BATCH-FAILED.md. Exit 3: the PC failed it, run again.
+batch-check:
+    bash tools/gate/land-self.sh --batch-check
+
 # Refresh the owner's desktop build (A:/dev/ots-play) from this checkout. Run after every landing.
 play-update:
     CARGO_TARGET_DIR=A:/dev/wts-targets/coord GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-update -t 580 -- cargo build --release -p wts-app
@@ -79,12 +86,12 @@ play-update:
     git log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
 
 # A worker lands its own finished branch (owner 2026-12-06: nothing waits for the coordinator).
-# Run from the worker's worktree. Gate (tools/gate/land-self.sh): main merged, lint and bvcheck, the build of every
-# crate the change reaches (all targets) and the two no-window job simulations in one queue job, identity scan.
-# Builds run in a warm gate checkout (A:/dev/wts-gate/slotN), not in the lane's folder. One landing at a time
-# (lock folder). It lands only with a COMPLETE spec (--spec or "Spec:" lines) or --no-spec "<why>" (run/land.log).
-# The window drive check runs on main after a landing only when drawing, streaming or the frame
-# loop changed since the last watched commit, at most every 30 minutes (run/main-watch.log).
+# Run from the worker's worktree. Quick gate (owner 12-11, tools/gate/land-self.sh): main merged, lint and bvcheck,
+# `cargo check --all-targets` of the touched crates and their dependents (dev profile, no release build, no ots.exe),
+# the tests the branch adds (all tests of a touched crate when no added test name is found), identity scan.
+# Job simulations, release build and the window drive check moved to `just batch-check`. Builds run in a warm gate
+# checkout (A:/dev/wts-gate/slotN). One landing at a time (lock folder). It lands only with a COMPLETE spec (--spec or
+# "Spec:" lines) or --no-spec "<why>" (run/land.log).
 [positional-arguments]
 land-self *args:
     bash tools/gate/land-self.sh "$@"

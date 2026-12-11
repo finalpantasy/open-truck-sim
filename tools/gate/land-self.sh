@@ -8,7 +8,8 @@
 #       as branch=message. When the combined gate fails, the gate bisects over the branches (not the commits),
 #       names the one that broke it, drops it and lands the rest. --batch-dry does all of it but the landing.
 #
-# Speed (2026-12-08, fast-gate): every build runs in one of a few fixed gate checkouts
+# Quick land gate (owner 12-11): lint, cargo check of the touched crates, the added tests; heavy checks run in
+# `--batch-check` (just batch-check) once an hour. Earlier speed notes (2026-12-08, fast-gate): every build runs in one of a few fixed gate checkouts
 # (A:/dev/wts-gate/slotN, detached git worktrees) with its own target dir (A:/dev/wts-targets/gate-slotN).
 # The commit to gate is checked out there, so git rewrites only the files that differ from the slot's last
 # gate (mtime now, so cargo rebuilds exactly those crates) and every landing starts warm: no cold per-branch
@@ -18,8 +19,8 @@
 # MEMORY with the last 20 lines, run it again). A run whose branch tip is not on main at the end never exits 0.
 # Locks (run/land.lock, the slots) carry PID and boot time; a dead or pre-reboot holder is taken over (lib.sh).
 set -euo pipefail
-mode=land
-case "${1:-}" in --dry-run) mode=dry; shift ;; --batch) mode=batch; shift ;; --batch-dry) mode=batchdry; shift ;; --full-check) mode=full; shift ;; esac
+mode=land; bcheck=0
+case "${1:-}" in --dry-run) mode=dry; shift ;; --batch) mode=batch; shift ;; --batch-dry) mode=batchdry; shift ;; --full-check) mode=full; shift ;; --batch-check) mode=full; bcheck=1; shift ;; esac
 gate_start=$SECONDS; gate_last=$SECONDS
 gate_mark() { local now=$SECONDS; echo "GATE STEP $1: $((now - gate_last)) s"; gate_last=$now; }
 M=${OTS_MAIN:-A:/dev/world-truck-sim}
@@ -72,7 +73,7 @@ touched_crates() {
 land_scope() {
     local meta files f full=0 set next p deps d
     meta=$(land_meta)
-    files=$(git diff --name-only "$(git merge-base main HEAD)" HEAD)
+    files=${SCOPE_FILES-$(git diff --name-only "$(git merge-base main HEAD)" HEAD)}   # SCOPE_FILES: a caller that merged main first
     set=" wts-app "
     for f in $files; do
         no_build_path "$f" && continue
@@ -205,52 +206,82 @@ spec_exe() { echo "$CARGO_TARGET_DIR/land/spec-lint.exe"; }
 # The names were 17:34 and 3:1 on the offer list of 2026-12-08. The second backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
 gate_jobs="${OTS_SIM_JOBS:-chm_che_str@barstow/soda_ash/sb_whs@mojave:34,aml_rail_wrk@barstow/scaffolding/cm_brx_pln@barstow:1}"
 
-# The whole gate on the commit checked out in the current directory, against main.
+# The land gate (owner 12-11: quick land, heavy checks batched hourly by just batch-check). Lint and bvcheck, then
+# one queue job: `cargo check --all-targets` of the touched crates and every crate that depends on them (dev
+# profile, no release build, no ots.exe), then only the tests the branch adds: the names of added #[test] fns per
+# touched crate, or all tests of the crate when no name is found. No job simulations and no window check here;
+# `just batch-check` runs those on main once an hour. A compile break still fails here (cargo check).
 run_gate() {
-    gclass=full; tcrates=""
-    step=class; local cl; cl=$(git diff --name-only "$(git merge-base main HEAD)" HEAD | gate_classify) || cl=full
-    gclass=${cl%% *}; tcrates=${cl#$gclass}; tcrates=${tcrates# }
-    echo "gate class: $gclass $tcrates"
-    if [ "$gclass" != full ]; then run_gate_fast; return; fi
-    if [ "$gclass" = full ]; then
-        local tc; tc=$(touched_crates) || tc=FULL
-        if [ "$tc" != FULL ]; then
-            gclass=crate; tcrates=$(echo $tc); [ -n "$tcrates" ] || gclass=docs
-            echo "gate class: $gclass $tcrates (touched crates only: build and test, no job simulation)"
-        fi
-    fi
-    step=scope; scope=$(land_scope) || return 1; echo "gate scope: $scope"
+    gclass=quick; built=0; tcrates=""
+    local files; files=$(git diff --name-only "$(git merge-base main HEAD)" HEAD)
     step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
     gate_mark slot-checkout
     step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
     gate_mark lint-bvcheck
-    step=build-and-simulations; gate_job land-gate 1 || return 1
-}
-
-# docs-only and tests-only landings (gate_classify): no build, no job simulation. Lint always; tests-only also
-# runs cargo test of the touched crates alone. Nothing here made a new ots.exe, so after_land skips the
-# desktop copy and the window check (built=0); the next full landing watches everything drawn since the last one.
-run_gate_fast() {
-    built=0
-    step=slot-checkout; slot_checkout "$(git rev-parse HEAD)" || return 1
-    gate_mark slot-checkout
-    step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
-    gate_mark lint-bvcheck
-    if git diff --name-only "$(git merge-base main HEAD)" HEAD | grep -q "^tools/gate/"; then
+    if echo "$files" | grep -q "^tools/gate/"; then
         step=gate-test; bash "$S/tools/gate/test.sh" > "$L/gate-test.log" 2>&1 || { tail -n 20 "$L/gate-test.log"; echo "GATE FAILED: tools/gate/test.sh"; return 1; }
         gate_mark gate-test
     fi
-    if [ "$gclass" = tests ] || [ "$gclass" = crate ]; then
-        scope=""; for p in $tcrates; do scope="$scope-p $p "; done
-        step=crate-tests; gate_job land-gate-tests 2 || return 1
+    local f code=0; for f in $files; do no_build_path "$f" || { code=1; break; }; done
+    if [ $code -eq 0 ]; then gclass=docs; echo "gate class: docs (nothing the build reads changed): lint only"
+    else
+        step=scope; scope=$(land_scope) || return 1; echo "gate scope: $scope"
+        step=check-and-tests; gate_quick land-gate 1 || return 1
     fi
     [ "$mode" = dry ] && { step=identity-scan; identity_scan || return 1; }
     return 0
 }
 
-# Merge main into the branch and re-run the build check (no job simulations) on the result, as job $1. When
-# everything main changed since the branch last had it is outside the build (no_build_path), the merged code is
-# the code just gated: lint only, no build.
+# The test commands of the quick gate, one per crate that owns a changed file: `-p crate [-- name name]`.
+quick_tests() {
+    local base meta f p d n line crates=" "
+    base=$(git merge-base main HEAD); meta=$(land_meta | tr -d '\r')
+    for f in $(git diff --name-only "$base" HEAD); do
+        no_build_path "$f" && continue
+        read -r p d < <(echo "$meta" | awk -v f="$f" '{ if (index(f, $2 "/") == 1 && length($2) > best) { best = length($2); n = $1; d = $2 } } END { print n, d }')
+        [ -n "$p" ] || continue
+        case "$crates" in *" $p "*) continue ;; esac
+        crates="$crates$p "
+        n=$(added_tests "$base" "$d" | tr '\n' ' ')
+        if [ -n "$n" ]; then echo "-p $p -- $n"; else echo "-p $p"; fi
+    done
+}
+
+# One queue job for the quick gate: cargo check of $scope, then (tests=1) the quick tests. Same failure reports as gate_job.
+GATE_QUICK_S=${OTS_GATE_QUICK_S:-540}
+gate_quick() {
+    local name=$1 tests=$2 rc=0 log="$L/$1.log" sh="$L/$1.sh" line t=$(date +%s)
+    {
+        echo "date +%s > $L/t0; cd $S"
+        echo "B=\$(( \$(cat $L/t0) + $GATE_QUICK_S ))"
+        echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
+        echo "{ lim cargo check $scope --all-targets --color never; } > $L/build.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 90; }"
+        echo "echo BUILD OK >> $L/build.log; date +%s > $L/t1; : > $L/crate-tests.log"
+        if [ "$tests" = 1 ]; then
+            while IFS= read -r line; do [ -n "$line" ] || continue
+                echo "echo '--- cargo test $line' >> $L/crate-tests.log; lim cargo test $line --color never >> $L/crate-tests.log 2>&1 || { r=\$?; [ \$r -eq 124 ] && exit 124; exit 92; }"
+            done < <(quick_tests)
+        fi
+        echo "date +%s > $L/t2"
+    } > "$sh"
+    rm -f "$L/t0" "$L/t1" "$L/t2"
+    spira-tool heavy --cpu -n "$name" -t $((GATE_QUICK_S + 60)) -- "$(cygpath -m "$BASH")" "$sh" > "$log" 2>&1 || rc=$?
+    if [ "$(awk '{print $1}' "$L/owner" 2>/dev/null)" != "$$" ]; then
+        infra=1; fclass=killed; echo "GATE KILLED: another gate took slot $slot over while this one ran: run it again"; return 1
+    fi
+    local t0=$(cat "$L/t0" 2>/dev/null || echo $t) t1=$(cat "$L/t1" 2>/dev/null || date +%s) t2=$(cat "$L/t2" 2>/dev/null || date +%s)
+    echo "GATE QUEUE $name: waited $((t0 - t)) s, check $((t1 - t0)) s, tests $((t2 - t1)) s"
+    if ! grep -q "^BUILD OK" "$L/build.log" 2>/dev/null; then report_fail $rc "$L/build.log" "$name cargo check"; return 1; fi
+    gate_mark check
+    if [ $rc -eq 92 ]; then fclass=failed; echo "GATE FAILED: tests"; grep -E "^--- cargo test|^test .*FAILED|^failures:|panicked|test result: FAILED" "$L/crate-tests.log" | head -n 20; return 1; fi
+    [ $rc -eq 0 ] || { report_fail $rc "$log" "$name"; return 1; }
+    gate_mark tests
+    return 0
+}
+
+# Merge main into the branch and re-check the result (cargo check only, no tests) as job $1. When everything main
+# changed since the branch last had it is outside the build (no_build_path), or independent of the branch's crates
+# (crates_disjoint), the merged code is what was just checked: lint only.
 catch_up() {
     local base f code=0 bf mf
     base=$(git merge-base main HEAD)
@@ -264,7 +295,7 @@ catch_up() {
         echo "main changed only crates the branch's crates neither use nor are used by: both sides were built already, no rebuild; lint only"
         built=0
     elif [ $code -eq 1 ]; then
-        scope=$(land_scope); gate_job "$1" 0 || fail_exit; built=1
+        scope=$(SCOPE_FILES="$bf"$'\n'"$mf" land_scope); gate_quick "$1" 0 || fail_exit; built=0
     else
         echo "main changed only files outside the build since this branch last had it: lint only"
     fi
@@ -357,27 +388,77 @@ trap on_exit EXIT
 # and the window drive check. Lands nothing. A pass is stamped in run/full-check.ok with the main hash; a run on a hash
 # that is already stamped returns at once. Exit 0 pass, 1 failure, 3 the PC (killed or out of memory: run it again).
 if [ "$mode" = full ]; then
-    b=full-check; step=checks
+    b=full-check; ok="$M/run/full-check.ok"; okname=full-check; step=checks
+    [ $bcheck -eq 1 ] && { b=batch-check; ok="$M/run/batch-check.ok"; okname=batch-check; }
     h=$(git -C "$M" rev-parse main)
     gate_log_start "$M/run/gate-log.jsonl" full "$b" $$
-    if [ "$(cat "$M/run/full-check.ok" 2>/dev/null)" = "$h" ]; then echo "FULL CHECK already passed on $h"; exit 0; fi
+    if [ "$(cat "$ok" 2>/dev/null)" = "$h" ]; then echo "${okname^^} already passed on $h"; exit 0; fi
+    last=""; drawn=1; SCOPE_FILES=""; scope=--workspace
+    if [ $bcheck -eq 1 ]; then
+        # The hourly batch (owner 12-11): one release build of main and the full tests of the crates changed (and
+        # their dependents) since the last good batch; both job simulations; the window drive check only when a
+        # drawing path changed. A failure bisects over the landings since the last good batch and reverts the bad one.
+        last=$(cat "$ok" 2>/dev/null || true)
+        if [ -n "$last" ] && git -C "$M" merge-base --is-ancestor "$last" "$h" 2>/dev/null; then
+            SCOPE_FILES=$(git -C "$M" diff --name-only "$last" "$h")
+            nb=0; for f in $SCOPE_FILES; do no_build_path "$f" || { nb=1; break; }; done
+            [ $nb -eq 1 ] || { echo "$h" > "$ok"; echo "BATCH CHECK PASS on $h: only files outside the build changed since $last"; exit 0; }
+            echo "$SCOPE_FILES" | grep -qE "$DRAW_PATHS" || drawn=0
+        else last=""; fi
+    fi
+    # One batch run on commit $1 in a slot: lint, build, tests of the scope, both job simulations. 0 pass, 1 fail, 3 the PC.
+    batch_run() {
+        local c=$1; infra=0
+        step=slot-checkout; slot_checkout "$c" || return 1
+        step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; return 1; }
+        gate_mark lint-bvcheck
+        if [ $bcheck -eq 1 ] && [ -n "$last" ]; then scope=$(cd "$S" && SCOPE_FILES="$SCOPE_FILES" land_scope) || return 1; fi
+        echo "batch scope: $scope"
+        step=tests-and-simulations
+        GATE_RUN_TESTS=1 gate_job "$okname" 1 || { [ $infra -eq 1 ] && return 3; return 1; }
+        return 0
+    }
     step=slot-wait; open_slot
-    step=slot-checkout; slot_checkout "$h" || exit 1
-    step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
-    gate_mark lint-bvcheck
-    scope=--workspace; step=tests-and-simulations
-    GATE_RUN_TESTS=1 gate_job full-check 1 || fail_exit
-    step=drive-check; shots="$M/run/watch-shots/full-$h"; mkdir -p "$shots"; rc=0
-    exe="$G/full-$h.exe"; cp "$CARGO_TARGET_DIR/land/ots.exe" "$exe" || { echo "no ots.exe to drive"; exit 1; }
-    release_slot
-    spira-tool heavy --gpu -n "wts-full-check-$h" -t 240 -- "$exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
-    rm -f "$exe"
-    out=$(grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" "$shots/out.txt" "$shots/err.txt" || true); echo "$out"
-    if [ $rc -eq 124 ] && ! echo "$out" | grep -q "PLAY "; then infra=1; echo "GATE KILLED: drive check hit the 240 s queue cap: run just full-check again"; exit 3; fi
-    echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0" || { echo "GATE FAILED: window drive check"; tail -n 20 "$shots/err.txt"; exit 1; }
+    rc=0; batch_run "$h" || rc=$?
+    if [ $rc -ne 0 ] && [ $bcheck -eq 1 ] && [ -n "$last" ] && [ $rc -eq 1 ]; then
+        # first bad landing on main's first-parent line since the last good batch (binary search, each step one release gate run)
+        mapfile -t cs < <(git -C "$M" rev-list --first-parent --reverse "$last..$h")
+        lo=0; hi=$((${#cs[@]} - 1))
+        while [ $lo -lt $hi ]; do
+            mid=$(( (lo + hi) / 2 )); r=0; batch_run "${cs[$mid]}" || r=$?
+            [ $r -eq 3 ] && { echo "BATCH CHECK STOPPED: the PC failed the gate during the bisect: run just batch-check again"; exit 3; }
+            if [ $r -eq 0 ]; then lo=$((mid + 1)); else hi=$mid; fi
+        done
+        bad=${cs[$lo]}; sub=$(git -C "$M" log -1 --format='%h %s' "$bad")
+        echo "BATCH CHECK: first bad landing is $sub"
+        step=revert; take_land_lock; main_clean "$M" || exit 1
+        pm=""; [ "$(git -C "$M" rev-list --parents -n1 "$bad" | wc -w)" -gt 2 ] && pm="-m 1"
+        if git -C "$M" -c user.name=finalpantasy -c user.email=finalpantasy@users.noreply.github.com revert $pm --no-edit "$bad" >/dev/null 2>&1; then
+            act="reverted on main as $(git -C "$M" log -1 --format=%h)"
+        else git -C "$M" revert --abort >/dev/null 2>&1 || true; act="revert FAILED (conflict): revert it by hand"; fi
+        mkdir -p "$M/run/done"
+        echo "$(date '+%Y-%m-%d %H:%M') batch-check: $sub broke the batch (see $G/slot$slot/$okname.log); $act" >> "$M/run/done/BATCH-FAILED.md"
+        release_land; echo "$act"; exit 1
+    fi
+    [ $rc -eq 0 ] || { [ $rc -eq 3 ] && exit 3; exit 1; }
+    if [ $bcheck -eq 1 ] && [ -f "$CARGO_TARGET_DIR/land/ots.exe" ]; then
+        cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new 2>/dev/null && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' "$h" > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+    fi
+    if [ $drawn -eq 1 ]; then
+        step=drive-check; shots="$M/run/watch-shots/full-$h"; mkdir -p "$shots"; rc=0
+        exe="$G/full-$h.exe"; cp "$CARGO_TARGET_DIR/land/ots.exe" "$exe" || { echo "no ots.exe to drive"; exit 1; }
+        release_slot
+        spira-tool heavy --gpu -n "wts-full-check-$h" -t 240 -- "$exe" play --spot barstow --script --hidden --mute --vsync --size 960x540 --deadline 200 --shots "$shots" > "$shots/out.txt" 2> "$shots/err.txt" || rc=$?
+        rm -f "$exe"
+        out=$(grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" "$shots/out.txt" "$shots/err.txt" || true); echo "$out"
+        if [ $rc -eq 124 ] && ! echo "$out" | grep -q "PLAY "; then infra=1; echo "GATE KILLED: drive check hit the 240 s queue cap: run it again"; exit 3; fi
+        echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0" || { echo "GATE FAILED: window drive check"; tail -n 20 "$shots/err.txt"; exit 1; }
+    else
+        echo "no drawing path changed since the last good batch: window drive check skipped"
+    fi
     [ "$(git -C "$M" rev-parse main)" = "$h" ] || echo "note: main moved to $(git -C "$M" rev-parse --short main) during the check; $h is what passed"
-    echo "$h" > "$M/run/full-check.ok"
-    echo "FULL CHECK PASS on $h: $((SECONDS - gate_start)) s"
+    echo "$h" > "$ok"
+    echo "${okname^^} PASS on $h: $((SECONDS - gate_start)) s"
     exit 0
 fi
 

@@ -203,5 +203,11 @@ check "disjoint: Cargo.toml moved: rebuild" '! crates_disjoint "$cm" "crates/wts
 check "disjoint: a path no crate owns: rebuild" '! crates_disjoint "$cm" "crates/wts-c/src/x.rs" "shaders/a.glsl"'
 check "disjoint: docs only on the branch side" 'crates_disjoint "$cm" "docs/a.md" "crates/wts-b/src/y.rs"'
 
+# added_tests: names of the #[test] fns a diff adds
+A="$T/at"; git init -q -b main "$A"; ga() { git -C "$A" -c user.name=t -c user.email=t@t "$@"; }
+mkdir -p "$A/c"; printf '#[test]\nfn old_one() {}\nfn helper() {}\n' > "$A/c/a.rs"; ga add -A; ga commit -q -m base
+printf '#[test]\nfn old_one() {}\nfn helper() {}\n#[test]\n#[ignore]\nfn new_two() {}\nfn not_a_test() {}\n#[test]\nfn new_three() {}\n' > "$A/c/a.rs"; ga commit -q -am add
+check "added_tests: names the added tests only" '[ "$(cd "$A" && added_tests HEAD~1 c | tr "\n" " ")" = "new_three new_two " ]'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1
