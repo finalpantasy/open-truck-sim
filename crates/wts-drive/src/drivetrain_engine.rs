@@ -1,5 +1,5 @@
 //! Engine load-time rules and engine braking (truck-drivetrain 3.1, 3.2, 3.8).
-//! Parity: truck-physics-complete 3.1, 3.2, 3.8.
+//! Parity: truck-physics-complete 3.1, 3.2, 3.4, 3.5, 3.6, 3.8.
 //!
 //! The load-time corrections are pure functions of the raw data-file numbers so
 //! the data reader can call them. Open: the electric engine-brake helper `X`
@@ -150,6 +150,303 @@ pub fn engine_brake(kind: Kind, rpm: f32, p: f32, level: f32, idle_eff: f32, t_m
         Kind::Electric => (rpm / 100.0).clamp(0.0, 1.0) * electric_x * engine_brake * level,
         _ => ((rpm - idle_eff) / 600.0).clamp(0.0, 1.0) * t_max * engine_brake * level,
     }
+}
+
+
+const RPM: f32 = 9.549296;
+
+/// Effective idle speed in rev/min (3.4): `idle + c * (cold_start - idle)`, `c = clamp((90 - t_eng) * 0.014, 0, 1)`,
+/// only when `cold_start > idle`. `t_eng` is the engine (oil) temperature in degrees C (N6.3).
+/// Parity: truck-physics-complete 3.4 `[code]`.
+pub fn idle_eff(idle: f32, cold_start: f32, t_eng: f32) -> f32 {
+    if cold_start > idle {
+        idle + ((90.0 - t_eng) * 0.014).clamp(0.0, 1.0) * (cold_start - idle)
+    } else {
+        idle
+    }
+}
+
+/// Torque fraction at `rpm` from the 100 rev/min table: linear between the two samples around it, the last sample
+/// held beyond the table (3.1 run-time lookup).
+pub fn table_fraction(table: &[f32], rpm: f32) -> f32 {
+    let at = rpm.max(0.0) / 100.0;
+    let i = (at as usize).min(table.len() - 1);
+    let j = (i + 1).min(table.len() - 1);
+    table[i] + (table[j] - table[i]) * (at - i as f32).min(1.0)
+}
+
+/// Engine torque from throttle and lookup speed (3.6, wear N6.4 included). `w` is the lookup speed (rad/s),
+/// `resistance` the data-file `resistance_torque`, `ktv` `thrust_characteristic_viscosity_factor`, `wear` the
+/// summed engine damage `d` (clamped 0..1 here). A stalled engine below 2 m/s gives no torque in its turning
+/// direction (`stalled`, `speed_ms`).
+/// Parity: truck-physics-complete 3.6 `[code]`, N6.4 `[code]`.
+pub fn engine_torque(
+    table: &[f32],
+    t_max: f32,
+    resistance: f32,
+    ktv: f32,
+    u_eff: f32,
+    w: f32,
+    wear: f32,
+    stalled: bool,
+    speed_ms: f32,
+) -> f32 {
+    let rpm = (w * RPM).max(0.0);
+    let t_full = t_max * table_fraction(table, rpm);
+    let t_f = -(0.0015 * w.max(0.0) + 0.66) * resistance * ktv;
+    let t_low = if t_full < t_f {
+        t_f
+    } else {
+        (176.0 * t_max / (rpm + 0.1) + t_f).clamp(t_f, t_full)
+    };
+    let mut t = if u_eff <= 0.1 {
+        t_f + (t_low - t_f) * 10.0 * u_eff
+    } else {
+        let x = (u_eff - 0.1) / 0.9;
+        let s = 0.5 * (x + (std::f32::consts::FRAC_PI_2 * x).sin());
+        t_low + s * (t_full - t_low)
+    };
+    if w < 0.0 {
+        t += -0.01 * w * t_max;
+    }
+    t *= 1.0 - 0.4 * wear.clamp(0.0, 1.0);
+    if stalled && speed_ms < 2.0 {
+        t = if w > 0.0 {
+            t.min(0.0)
+        } else if w < 0.0 {
+            t.max(0.0)
+        } else {
+            t
+        };
+    }
+    t
+}
+
+/// A root of `f` on `[lo, hi]` by Ridders' method, tolerance `tol`, at most `max_iter` iterations. No sign change
+/// over the interval returns `lo` (the setup search then gives 0.0001; truck-drivetrain Round 3).
+fn ridders(f: impl Fn(f32) -> f32, mut lo: f32, mut hi: f32, tol: f32, max_iter: u32) -> f32 {
+    let (mut fl, mut fh) = (f(lo), f(hi));
+    if fl == 0.0 {
+        return lo;
+    }
+    if fh == 0.0 {
+        return hi;
+    }
+    if (fl > 0.0) == (fh > 0.0) {
+        return lo;
+    }
+    let mut ans = f32::NAN;
+    for _ in 0..max_iter {
+        let mid = 0.5 * (lo + hi);
+        let fm = f(mid);
+        let s = (fm * fm - fl * fh).sqrt();
+        if s == 0.0 {
+            return if ans.is_nan() { mid } else { ans };
+        }
+        let new = mid + (mid - lo) * (if fl >= fh { 1.0 } else { -1.0 }) * fm / s;
+        if (new - ans).abs() <= tol {
+            return ans;
+        }
+        ans = new;
+        let fnew = f(ans);
+        if fnew == 0.0 {
+            return ans;
+        }
+        if (fm > 0.0) != (fnew > 0.0) {
+            lo = mid;
+            fl = fm;
+            hi = ans;
+            fh = fnew;
+        } else if (fl > 0.0) != (fnew > 0.0) {
+            hi = ans;
+            fh = fnew;
+        } else {
+            lo = ans;
+            fl = fnew;
+        }
+        if (hi - lo).abs() <= tol {
+            return ans;
+        }
+    }
+    if ans.is_nan() { 0.5 * (lo + hi) } else { ans }
+}
+
+/// Neutral holding throttle `k_N` (3.5 step 1): the throttle in `[0.0001, 0.8]` where the 3.6 torque is zero at the
+/// effective idle speed `idle_eff_rpm`. Tolerance 0.01, Ridders, 62 iterations.
+/// Parity: truck-physics-complete 3.5 `[code]` (table `drivetrain-idleroot`).
+pub fn holding_throttle_neutral(
+    table: &[f32],
+    t_max: f32,
+    resistance: f32,
+    ktv: f32,
+    idle_eff_rpm: f32,
+) -> f32 {
+    let w = idle_eff_rpm / RPM;
+    ridders(
+        |u| engine_torque(table, t_max, resistance, ktv, u, w, 0.0, false, 0.0),
+        0.0001,
+        0.8,
+        0.01,
+        62,
+    )
+}
+
+/// In-gear driveline load estimate `L` for `k_G` (truck-drivetrain Round 3, `[code]`):
+/// `L = ((w / (D * g1)) * c_w * N_w + b * m * 9.81 * f_r) / D + c_w * w / g1`, `c_w = 0.1 * wheel_viscosity_factor`,
+/// `g1 = min(forward[0], -reverse[0])`. `b` (truck-wide rolling factor, 5.5 in 5.5) and `m` come from helpers the
+/// spec did not read: they are inputs.
+/// Parity: truck-physics-complete 3.5 `[code]`.
+pub fn in_gear_load(
+    w_idle: f32,
+    d: f32,
+    g1: f32,
+    wheel_viscosity_factor: f32,
+    n_wheels: f32,
+    b: f32,
+    mass: f32,
+    f_r: f32,
+) -> f32 {
+    let c_w = 0.1 * wheel_viscosity_factor;
+    ((w_idle / (d * g1)) * c_w * n_wheels + b * mass * 9.81 * f_r) / d + c_w * w_idle / g1
+}
+
+/// In-gear holding throttle `k_G` (3.5 step 1): the throttle where the 3.6 torque at idle equals `load / g1`.
+/// Parity: truck-physics-complete 3.5 `[code]` (table `drivetrain-idleroot-gear`).
+pub fn holding_throttle_gear(
+    table: &[f32],
+    t_max: f32,
+    resistance: f32,
+    ktv: f32,
+    idle_eff_rpm: f32,
+    load: f32,
+    g1: f32,
+) -> f32 {
+    let w = idle_eff_rpm / RPM;
+    ridders(
+        |u| engine_torque(table, t_max, resistance, ktv, u, w, 0.0, false, 0.0) - load / g1,
+        0.0001,
+        0.8,
+        0.01,
+        62,
+    )
+}
+
+/// Idle governor throttle (3.5 step 1): `clamp(((idle_eff - rpm) * 0.1 + 1) * k, 0, min(10 k, 0.5))`.
+/// `k` is `k_N` in neutral, `k_G` in gear, 0 for an electric engine.
+/// Parity: truck-physics-complete 3.5 `[code]`.
+pub fn idle_governor(idle_eff_rpm: f32, rpm: f32, k: f32) -> f32 {
+    let v = ((idle_eff_rpm - rpm) * 0.1 + 1.0) * k;
+    if v < 0.0 {
+        0.0
+    } else {
+        v.min((10.0 * k).min(0.5))
+    }
+}
+
+/// The rev limit and its hysteresis for this sub-step (3.5 step 3): `rpm_limit_neutral` in neutral below 2 m/s,
+/// otherwise `rpm_limit`; hysteresis `rpm_limit_neutral_hysteresis` in neutral (any speed), else `rpm_limit_hysteresis`.
+/// Parity: truck-physics-complete 3.5 `[code]`.
+pub fn rev_limit(
+    gear: i32,
+    speed_ms: f32,
+    limit: f32,
+    limit_neutral: f32,
+    hyst: f32,
+    hyst_neutral: f32,
+) -> (f32, f32) {
+    let lim = if gear == 0 && speed_ms.abs() < 2.0 {
+        limit_neutral
+    } else {
+        limit
+    };
+    (lim, if gear == 0 { hyst_neutral } else { hyst })
+}
+
+/// Engine numbers the effective throttle reads.
+#[derive(Debug, Clone, Copy)]
+pub struct ThrottleEngine {
+    pub electric: bool,
+    pub turbo: bool,
+    pub volume: f32,
+    pub rpm_limit: f32,
+    pub rpm_limit_neutral: f32,
+    pub hysteresis: f32,
+    pub hysteresis_neutral: f32,
+    pub no_adblue_power_limit: f32,
+}
+
+/// Per sub-step inputs of the effective throttle (3.5).
+#[derive(Debug, Clone, Copy)]
+pub struct ThrottleIn {
+    pub gear: i32,
+    pub speed_ms: f32,
+    /// Driver pedal throttle.
+    pub pedal: f32,
+    /// Engine speed, rev/min.
+    pub rpm: f32,
+    pub idle_eff: f32,
+    /// `k_N` / `k_G`.
+    pub k_neutral: f32,
+    pub k_gear: f32,
+    /// Rev-limiter cut flag from the last sub-step.
+    pub cut: bool,
+    /// Effective throttle of the last sub-step.
+    pub prev: f32,
+    pub clutch_pedal: f32,
+    /// AdBlue left (N7.2, `phys_n7::adblue_left`); 0 or less caps the throttle (step 4).
+    pub adblue_left: f32,
+    pub running: bool,
+    pub h: f32,
+}
+
+/// Effective throttle (3.5, steps 1 to 6 in order). Returns `(u_eff, cut_after)`.
+/// Parity: truck-physics-complete 3.5 `[code]`. What an empty AdBlue tank does to torque beyond this cap is
+/// `[RUN TP-04]` (not built).
+pub fn effective_throttle(e: &ThrottleEngine, i: &ThrottleIn) -> (f32, bool) {
+    let k = if e.electric {
+        0.0
+    } else if i.gear == 0 {
+        i.k_neutral
+    } else {
+        i.k_gear
+    };
+    let u_idle = idle_governor(i.idle_eff, i.rpm, k);
+    let mut u = if i.running {
+        i.pedal.max(u_idle)
+    } else {
+        i.pedal
+    };
+    let (limit, hyst) = rev_limit(
+        i.gear,
+        i.speed_ms,
+        e.rpm_limit,
+        e.rpm_limit_neutral,
+        e.hysteresis,
+        e.hysteresis_neutral,
+    );
+    let mut cut = i.cut;
+    if hyst <= 0.0 {
+        u = u.min(((limit + 50.0 - i.rpm) * 0.01).clamp(0.0, 1.0));
+    } else {
+        if i.rpm > limit {
+            cut = true;
+        } else if i.rpm < limit - hyst {
+            cut = false;
+        }
+        if cut || i.cut {
+            u = 0.0;
+        }
+    }
+    u = crate::phys_n7::adblue_cap(u, i.adblue_left, e.no_adblue_power_limit);
+    let mut u_eff = u;
+    if e.turbo && u > i.prev && u > u_idle && i.clutch_pedal <= 0.0 {
+        let rate = 2.0 * (i.rpm / e.rpm_limit).max(0.2) * (12.0 / e.volume).clamp(1.0, 5.0);
+        u_eff = (i.prev + rate * i.h).min(u);
+    }
+    if e.electric && i.gear == 0 {
+        u_eff = 0.0;
+    }
+    (u_eff, cut)
 }
 
 #[cfg(test)]
