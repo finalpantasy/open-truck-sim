@@ -61,6 +61,14 @@ impl Access {
         Access::from_saved(&NEW_PROFILE[..INITIAL_COUNT].iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
+    /// A new career after the load-time refresh and before any desktop: the initial 30 plus the 6 a career with no own bus, car
+    /// or trailer gets (36, firstjob-complete C 2.7 table: first-load autosave, HQ Confirm, `autosave_job`, first control).
+    pub fn after_load() -> Access {
+        let mut a = Access::initial();
+        a.on_load(OwnVehicles::default());
+        a
+    }
+
     /// A new career at its first desktop: the initial 30, the 6 the load refresh adds (no own bus, car or trailer),
     /// then the 2 mode screens the desktop build adds with bit 3 clear: 38 ids.
     pub fn new_profile() -> Access {
@@ -190,6 +198,7 @@ mod tests {
         assert_eq!(a.saved().len(), 38);
         assert_eq!(a.saved()[36..], ["screen.bus_mode", "screen.car_mode"]);
         assert_eq!(a, Access::new_profile());
+        assert_eq!(Access::after_load().saved().len(), 36);
         // bit 3 set: a mode is locked only when unavailable (Ford car DLC installed, no bus).
         let mut b = Access::initial();
         b.desktop_built(true, false, true);
