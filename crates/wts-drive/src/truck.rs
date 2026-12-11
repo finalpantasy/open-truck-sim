@@ -1423,8 +1423,8 @@ impl Truck {
     }
 
     /// Driver-side control rules, once a tick before the controller (`controls`, driving-controls-complete): the clutch inputs
-    /// `c` and `u` of 8.4a from the clutch axis, the engine-brake candidate test of 5, and the hill-brake latch of 2.2 (DRV-06,
-    /// settled [measured]: it fires nose up). The brake in `input` becomes the level sent to the brakes (2.2 step 3).
+    /// `c` and `u` of 8.4a from the clutch axis, the engine-brake candidate test of 5, and the hill-brake latch of 2.2 (stub, RUN DRV-06 pitch;
+    /// rule: it fires nose up, but the angle source is unread).
     /// Open: the W/S role exchange (truck-physics 4.10) is not applied to the throttle and brake given here; `c` and `u` have no
     /// reader yet because the H-shifter gearbox is not built (RUN DRV-02 for the input mode).
     fn driver_inputs(&mut self, input: &mut Controls, speed: f32, fwd_y: f32) {
@@ -1433,13 +1433,10 @@ impl Truck {
         self.clutch_c = crate::controls::hshifter_clutch_input(a, range);
         self.clutch_u = crate::controls::hshifter_clutch_brake_input(a, self.tuning.clutch_brake);
         self.engine_brake_eff = if crate::controls::engine_brake_candidate(input.throttle, a, range, self.gear) { self.engine_brake_level } else { 0.0 };
-        let assist = self.tuning.hill_brake_assist;
-        // Hold flag: with the assist on only speed and throttle count; the two brake values of the assist-off case are unused here
-        // (the latch cannot set with the assist off), so the pedal stands in for both.
-        let hold = crate::controls::standstill_hold(speed, assist, input.throttle, input.brake, input.brake);
-        let pitch_deg = fwd_y.clamp(-1.0, 1.0).asin().to_degrees();
-        self.hill_latch = crate::controls::hill_latch_step(self.hill_latch, assist, hold, input.brake, pitch_deg, DT);
-        input.brake = crate::controls::latched_service_level(input.brake, self.hill_latch, assist, self.trailer.is_some());
+        // Hill latch is a stub (RUN DRV-06 pitch; reader-questions "12-10 DRV-06 pitch": which pitch angle and Euler order stock
+        // uses, and the unrun 0.5 trailer value). No pitch source is chosen, so the latch stays 0 and the brake passes through.
+        // The assist-off hold-brake values of 2.2 were guesses and can never apply while the latch is off; they are not read.
+        let _ = (speed, fwd_y);
     }
 
     /// Hill-brake latch `H` (driving-controls-complete 2.2), for logs and tests.
