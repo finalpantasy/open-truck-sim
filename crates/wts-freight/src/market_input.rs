@@ -125,21 +125,26 @@ pub fn calc_units(cargo: &Cargo, trailer: &TrailerDef, limits: Option<(&[f32], &
 /// 0, cargo market 1); `fill` is the fill ratio already resolved by [`fill_ratio`]. Step 5 divides by the raw cargo mass
 /// (correction 12-10): a mass of 0 or less under a country limit gives 0 units.
 pub fn calc_units_ctx(cargo: &Cargo, trailer: &TrailerDef, limits: Option<(&[f32], &[f32])>, exempt_single: bool, fill: f32) -> u32 {
-    if !cargo.body_types.contains(&trailer.body_type) {
-        return 0;
-    }
-    let one = |v: f32| if v <= 0.0 { 1.0 } else { v };
-    let (volume, mass) = (one(cargo.volume), one(cargo.mass));
-    let own = trailer.body_mass + trailer.chassis_mass;
-    let whole = |room: f32, unit: f32| if room < unit { 0 } else { (room / unit) as u32 };
-    let mut units = whole(trailer.volume, volume).min(whole(trailer.gross_limit - own, mass));
-    if let Some((a, b)) = limits.filter(|_| !cargo.overweight && !(exempt_single && units == 1)) {
-        let at = |list: &[f32]| list.get((trailer.axles + TRUCK_AXLES).saturating_sub(2).min(list.len().saturating_sub(1) as u32) as usize).copied();
-        if let Some(limit) = [at(a), at(b)].into_iter().flatten().reduce(f32::min) {
-            units = units.min(if cargo.mass <= 0.0 { 0 } else { whole(limit - (own + TRUCK_KG), cargo.mass) });
-        }
-    }
-    (units as f32 * fill) as u32
+    let (a, b): (&[f32], &[f32]) = limits.unwrap_or((&[], &[]));
+    let input = wts_economy::offernode::UnitsIn {
+        body_type_ok: cargo.body_types.contains(&trailer.body_type),
+        def_volume: trailer.volume,
+        unit_volume: cargo.volume,
+        gross_limit: trailer.gross_limit,
+        body_mass: trailer.body_mass,
+        chassis_mass: trailer.chassis_mass,
+        unit_mass: cargo.mass,
+        skip_country_limit: cargo.overweight || limits.is_none(),
+        exempt_single,
+        def_axles: trailer.axles as i32,
+        context_axles: TRUCK_AXLES as i32,
+        context_extra_mass: TRUCK_KG,
+        limits: [a, b],
+        context_fill: fill,
+        // A fill already resolved by `fill_ratio`; 0 stays 0.
+        fill_range: Some(wts_economy::offernode::FillRange { min: fill, max: fill }),
+    };
+    wts_economy::offernode::units_for(&input, |min, _| min).0
 }
 
 /// Step 6 of 10.13: the preset when above 0; else the trailer body's `economy_trailers_data` entry `(min, max)`: `min` when
