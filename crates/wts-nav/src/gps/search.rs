@@ -169,6 +169,13 @@ fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// A* (spec 5). `starts` and `targets` are states. h = straight 3D distance in metres to the nearest
 /// target node.
 pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScratch) -> Option<GPath> {
+    astar_avoid(g, starts, targets, &[], sc)
+}
+
+/// [`astar`] with avoid pins (gps-complete 3.2 and 5; route-advisor 11.2): each pinned state is closed to the search,
+/// so no route enters or expands it, whatever the detour cost; a pin equal to a start state or a target is dropped
+/// (an avoid pin never blocks a start state). A pin on the only way gives `None`.
+pub fn astar_avoid(g: &GpsGraph, starts: &[u32], targets: &[u32], avoid: &[u32], sc: &mut SearchScratch) -> Option<GPath> {
     sc.fit(g.states());
     sc.reset();
     let goal_pos: Vec<[f64; 3]> = targets.iter().map(|&t| g.node_pos(GpsGraph::node_of(t))).collect();
@@ -211,7 +218,7 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
         let base = g.edge_base(s);
         for (k, e) in g.edges_from(s).iter().enumerate() {
             let t = e.to as usize;
-            if sc.state[t] == CLOSED {
+            if sc.state[t] == CLOSED || (!avoid.is_empty() && avoid.contains(&e.to) && !starts.contains(&e.to) && !is_target(e.to)) {
                 continue;
             }
             let ng = gs + live_cost(g, e);
@@ -238,6 +245,7 @@ mod tests {
 
     #[test]
     fn s5_heap_ties_pop_by_array_position() {
+        // gps-complete 13 (G5 heap ties)
         let key = vec![5.0f32; 8];
         let mut pos = vec![NONE; 8];
         let mut h = Heap::default();
@@ -304,5 +312,47 @@ mod tests {
         key[0] = 1.0;
         h.decrease(0, &key, &mut pos);
         assert_eq!(h.pop(&key, &mut pos), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod avoid_tests {
+    use super::super::toy::toy;
+    use super::*;
+
+    /// Diamond: 0 -> 1 -> 3 (cost 20 + 20), 0 -> 2 -> 3 (cost 50 + 50). States are node * 2.
+    fn diamond() -> GpsGraph {
+        let n = |x: f64, z: f64| ([x, 0.0, z], 0u32);
+        toy(&[n(0.0, 0.0), n(50.0, 10.0), n(50.0, -40.0), n(100.0, 0.0)], &[(1, 0, 1), (2, 1, 3), (3, 0, 2), (4, 2, 3)], &[(0, 2, 0, 20.0), (2, 6, 1, 20.0), (0, 4, 2, 50.0), (4, 6, 3, 50.0)])
+    }
+
+    #[test]
+    fn s5_avoid_pin_closes_a_state_whatever_the_detour() {
+        // gps-complete 5, route-advisor 11.2: a pinned node's states are closed; the longer way is taken.
+        let g = diamond();
+        let mut sc = SearchScratch::new(g.states());
+        let open = g.search_avoid(&[0], &[6], &[], &mut sc).unwrap();
+        assert_eq!(open.cost, 40.0);
+        let pinned = g.search_avoid(&[0], &[6], &[2], &mut sc).unwrap();
+        assert_eq!(pinned.cost, 100.0, "detour through node 2");
+        assert_eq!(pinned.edges.len(), 2);
+    }
+
+    #[test]
+    fn s5_avoid_pin_on_the_only_way_gives_no_route() {
+        // gps-complete 10 (edge cases: avoid pin on the only way is closed)
+        let g = diamond();
+        let mut sc = SearchScratch::new(g.states());
+        assert!(g.search_avoid(&[0], &[6], &[2, 4], &mut sc).is_none());
+    }
+
+    #[test]
+    fn s3_2_avoid_pin_never_blocks_a_start_state_or_a_target() {
+        // gps-complete 10 (edge cases: an avoid pin at the start state is ignored)
+        // gps-complete 3.2: "An avoid pin never blocks a start state"; route-advisor 11.2: pins equal to start or target are dropped.
+        let g = diamond();
+        let mut sc = SearchScratch::new(g.states());
+        assert_eq!(g.search_avoid(&[0], &[6], &[0], &mut sc).unwrap().cost, 40.0);
+        assert_eq!(g.search_avoid(&[0], &[6], &[6], &mut sc).unwrap().cost, 40.0);
     }
 }

@@ -136,7 +136,7 @@ pub fn mesh_pack_with(blob: &[u8], mask: u32) -> Option<Vec<u8>> {
 /// Rebuilds the flat blob from a [`mesh_pack`] stream. `out` is the whole
 /// blob (its length comes from the index) and must be 4-byte aligned.
 pub fn mesh_unpack(stream: &[u8], out: &mut [u8]) -> Result<()> {
-    ensure!(stream.len() >= PREFIX + size_of::<MeshHeader>() && out.as_ptr() as usize % 4 == 0, "mesh stream cut short or output not aligned");
+    ensure!(stream.len() >= PREFIX + size_of::<MeshHeader>() && (out.as_ptr() as usize).is_multiple_of(4), "mesh stream cut short or output not aligned");
     let u = |at: usize| u32::from_le_bytes([stream[at], stream[at + 1], stream[at + 2], stream[at + 3]]) as usize;
     let lens = [u(0), u(4), u(8)];
     let mask = u(12);
@@ -277,6 +277,37 @@ pub fn tex_unshuffle(stream: &[u8], out: &mut [u8]) -> Result<()> {
     }
     out[done..].copy_from_slice(&stream[done..]);
     Ok(())
+}
+
+/// [`tex_unshuffle`] and the texture blob parse in one step: the unshuffled mip levels, each in its own vector,
+/// written once. Same bytes as `tex_unshuffle` into a blob followed by copying each level out of it. Errors when the
+/// stream is not a block-compressed texture blob or its levels are out of order or overlap (the caller then takes the
+/// slow path, which decides what to do with such a blob).
+pub fn tex_unshuffle_levels(stream: &[u8]) -> Result<crate::texture::CookedTexture> {
+    use crate::blob::{BLOB_VERSION, TextureHeader};
+    let (block, fields, regrouped) = tex_layout(stream, stream.len()).ok_or_else(|| anyhow::anyhow!("texture stream header is not a block-compressed texture"))?;
+    let h: TextureHeader = bytemuck::try_pod_read_unaligned(&stream[..size_of::<TextureHeader>()]).map_err(|_| anyhow::anyhow!("texture header"))?;
+    ensure!(h.version == BLOB_VERSION, "texture blob version");
+    let format = wts_formats::texture::Format::from_code(h.format).ok_or_else(|| anyhow::anyhow!("texture format"))?;
+    let mut mips = Vec::with_capacity(h.mip_count as usize);
+    let mut end = 0usize;
+    for l in 0..h.mip_count as usize {
+        let Some(s) = h.mips.get(l) else {
+            mips.push(Vec::new());
+            continue;
+        };
+        let (at, n) = (s.offset as usize, s.count as usize);
+        ensure!(at >= end && at + n <= stream.len(), "texture levels out of order");
+        end = at + n;
+        if regrouped.contains(&(at, n)) {
+            let mut level = vec![0u8; n];
+            ungroup(block, fields, &stream[at..at + n], &mut level);
+            mips.push(level);
+        } else {
+            mips.push(stream[at..at + n].to_vec());
+        }
+    }
+    Ok(crate::texture::CookedTexture { width: h.width, height: h.height, format, srgb: h.flags & 1 != 0, repeat: [h.flags & 2 != 0, h.flags & 4 != 0], mips })
 }
 
 /// One level back from field streams to blocks. The two block sizes get

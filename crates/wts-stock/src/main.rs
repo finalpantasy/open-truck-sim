@@ -6,7 +6,7 @@
 //! ots-stock up [--home NAME]                                         launch, Continue, wait for the world
 //!   --drive-enter (any command that starts the game, or env OTS_STOCK_DRIVE_ENTER=1): press Enter 5 s after
 //!   Drive. Off by default: on a new profile that Enter advances page 1 of the HQ intro box.
-//! ots-stock teleport "x;y;z[;yaw]" [--home NAME] [--settle S] [--road-m M] [--quit]
+//! ots-stock teleport "x;y;z[;yaw]" [--home NAME] [--settle S] [--road-m M] [--quit] (then `rw-run game engine-start`: a teleport turns the engine off)
 //!   --exact: no road check, no retry; reports the offset between the target and the pose read back
 //! ots-stock fps [--home NAME] [--secs S]                              frame rate over S s (default 10); `up` sets t_limit_fps=30 (MEASURED: the game stays at about 60 fps anyway, see run/done/claude-stockkit2.md)
 //! ots-stock save <label> [--home NAME] [--no-verify]                 next free slot, manifest, reload check
@@ -449,16 +449,24 @@ impl Game {
         Ok(())
     }
 
+    /// A teleport turns the engine off (rw-runner README), so every teleport is followed by `rw-run game engine-start`
+    /// (ignition on and engine, confirmed from telemetry, up to 4 tries). A failure is reported, not fatal.
+    fn engine_start(&self) -> Value {
+        match self.call(&["engine-start"]) {
+            Ok(_) => json!("ok"),
+            Err(e) => json!(format!("failed: {e:#}")),
+        }
+    }
+
     /// Waits for the truck to stand still `need` s; returns the settled position.
     fn settle(&self, need: f64, max_s: u64) -> Result<[f64; 3]> {
         let mut s = Settle::new(need);
         let end = Instant::now() + Duration::from_secs(max_s);
         while Instant::now() < end {
-            if let Some((p, v)) = self.in_world() {
-                if s.push(p, v, Instant::now()) {
+            if let Some((p, v)) = self.in_world()
+                && s.push(p, v, Instant::now()) {
                     return Ok(p);
                 }
-            }
             std::thread::sleep(Duration::from_millis(500));
         }
         bail!("the truck did not settle within {max_s} s")
@@ -529,10 +537,12 @@ fn cmd_teleport(a: &Args) -> Result<Value> {
         // One teleport, no road check, no retry; read the pose back and report the error.
         g.cheat(&target_line(&v))?;
         let at = g.settle(need, 120)?;
+        let engine = g.engine_start();
         let s = g.state()?;
         let heading_turns = s.get("heading_turns").and_then(Value::as_f64);
         let horiz = ((at[0] - want[0]).powi(2) + (at[2] - want[2]).powi(2)).sqrt();
         let mut out = json!({ "target": v, "settled_at": at, "offset_m": dist3(at, want), "offset_horizontal_m": horiz, "offset_xyz": [at[0] - want[0], at[1] - want[1], at[2] - want[2]], "heading_turns": heading_turns, "seconds": t0.elapsed().as_secs_f64() });
+        out["engine_start"] = engine;
         if let Some(yaw) = v.get(3) {
             // The state heading is in turns (0..1, counter-clockwise from north); target yaw is radians.
             out["target_yaw_turns"] = json!(yaw / std::f64::consts::TAU);
@@ -575,6 +585,7 @@ fn cmd_teleport(a: &Args) -> Result<Value> {
     if let Some(h) = &hit {
         out["lane_distance_m"] = json!(h.distance);
     }
+    out["engine_start"] = g.engine_start();
     out["seconds"] = json!(t0.elapsed().as_secs_f64());
     if a.flag("--quit") {
         g.down();
@@ -701,11 +712,10 @@ fn copy_profile(profile: &Path, dest_root: &Path, slots: &[String], manifest_all
         copy_dir(&profile.join("save").join(s), &dest.join("save").join(s))?;
     }
     let mut m = read_manifest(profile);
-    if !manifest_all {
-        if let Some(o) = m["slots"].as_object_mut() {
+    if !manifest_all
+        && let Some(o) = m["slots"].as_object_mut() {
             o.retain(|k, _| slots.contains(k));
         }
-    }
     write_manifest(&dest, &m)?;
     Ok(dest)
 }

@@ -79,13 +79,13 @@ fn s_poly(v: f32) -> f32 {
     let n = t - 12_582_912.0;
     let mut r = a - 3.140_625 * n;
     r -= 9.675_026e-4 * n;
-    r -= 1.509_906_72e-7 * n;
-    r -= 5.126_688_14e-12 * n;
+    r -= 1.509_906_7e-7 * n;
+    r -= 5.126_688e-12 * n;
     let r2 = r * r;
     if (n as i64) & 1 != 0 {
         r = -r;
     }
-    let p = ((2.605_780_54e-6 * r2 - 1.980_960_22e-4) * r2 + 8.333_062_75e-3) * r2 - 0.166_666_597;
+    let p = ((2.605_780_5e-6 * r2 - 1.980_960_2e-4) * r2 + 8.333_063e-3) * r2 - 0.166_666_6;
     let res = r + (r2 * p) * r;
     if v < 0.0 { -res } else { res }
 }
@@ -194,6 +194,7 @@ mod tests {
         (pl, [-18.378_298, 0.0, 6.842_077_3])
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_game_sine_cosine_of_half_pi() {
         let (s, c) = sincos(1.570_796_4);
@@ -202,6 +203,7 @@ mod tests {
         assert_eq!(sincos(0.0), (0.0, 1.0));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_origin_rotation_facing_plus_z() {
         // h = 180, pitch 0: q = (-8.742278e-8, -0, 0.99999994, -0).
@@ -211,15 +213,17 @@ mod tests {
         assert_eq!((q[1], q[3]), (0.0, 0.0));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_cell_split_and_add() {
-        let c = split([-7766.589_844, 23.0, -26413.039_062]);
+        let c = split([-7_766.59, 23.0, -26_413.04]);
         assert_eq!((c.cx, c.cz), (-15, -51));
         assert_eq!(c.x, -86.589_84);
         let a = cell_add(Cp { x: 500.0, y: 1.0, z: -500.0, cx: 2, cz: 3 }, Cp { x: 20.0, y: 2.0, z: -20.0, cx: 1, cz: 1 });
         assert_eq!((a.x, a.y, a.z, a.cx, a.cz), (8.0, 3.0, -8.0, 4, 3));
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_example_q_item_and_placement() {
         let (pl, _) = example();
@@ -229,6 +233,7 @@ mod tests {
         assert!((pl.at.x - -86.433_93).abs() < 1e-3 && (pl.at.z - -278.631_68).abs() < 1e-3, "{:?}", pl.at);
     }
 
+    // gps-complete 14.1.
     #[test]
     fn s14_1_example_vnode_7_z_and_chord() {
         let (pl, end) = example();

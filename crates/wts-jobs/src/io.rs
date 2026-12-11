@@ -537,11 +537,10 @@ impl Io {
         assert!(len <= buf.capacity(), "read of {len} bytes into a {} byte buffer", buf.capacity());
         let depth = self.shared.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         wts_trace::load::io("submit", depth, len);
-        if wts_trace::tracy_client::Client::is_connected() {
-            if let Some(c) = wts_trace::tracy_client::Client::running() {
+        if wts_trace::tracy_client::Client::is_connected()
+            && let Some(c) = wts_trace::tracy_client::Client::running() {
                 c.plot(wts_trace::tracy_client::plot_name!("io reads in flight"), depth as f64);
             }
-        }
         let expected = self.shared.low_latency && matches!(done, Completion::Job { .. });
         if expected {
             self.jobs.shared.io_pending.0.fetch_add(1, Ordering::SeqCst);
@@ -587,6 +586,7 @@ impl Io {
 
     /// Reads `len` bytes at `offset` into `buf`, then runs `f` with the
     /// result as a job named `name` in class `class`.
+    #[allow(clippy::too_many_arguments)] // a read request: file, range, buffer, class, name, completion
     pub fn read_then<F>(&self, file: &FileHandle, offset: u64, len: usize, buf: IoBuf, class: Priority, name: &'static str, f: F)
     where
         F: FnOnce(ReadDone) + Send + 'static,

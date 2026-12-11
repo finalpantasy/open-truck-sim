@@ -27,9 +27,9 @@ use wts_nav::{Graph, NONE, curve, eflag, kind, link};
 use crate::character::{Character, unit};
 use crate::conflict::{ConflictMap, Rider, motion_of, wait_room};
 use crate::follow::{Lead, follow};
-use crate::density::{Density, count_limit, global_limit, pick_lane, speed_factor};
+use crate::density::{Density, count_limit, global_limit, speed_factor};
 use crate::limits::Limits;
-use crate::params::{self as k, TypeDefaults};
+use crate::params::TypeDefaults;
 use crate::signals::SignalSet;
 use crate::speed::{Drive, Env, LaneLimits, Mover, Plan, curve_speed, grip, lane_speed};
 use crate::zones::Zones;
@@ -70,6 +70,14 @@ const CAR: u8 = 100;
 const PARKED: f32 = 2.0;
 /// A vehicle that has not moved for this long is taken out, seconds.
 const STUCK: f32 = 150.0;
+
+/// Result of one spawn attempt (6.5): created, a plain failure, or the retry class (no free space, too far).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spawn {
+    Created,
+    Fail,
+    Retry,
+}
 
 /// What the pool slot's model is, as far as driving goes.
 #[derive(Clone, Copy, Debug)]
@@ -208,6 +216,10 @@ pub struct Pose {
 #[derive(Clone, Copy)]
 struct Car {
     alive: bool,
+    /// Seconds since creation (the 0.5 s collision test of traffic-complete 9.3).
+    age: f32,
+    /// Kill flag (traffic-complete 10.2 step 1): removed at its next visit, at any distance.
+    kill: bool,
     edge: u32,
     s: f32,
     speed: f32,
@@ -257,7 +269,7 @@ fn rider<'a>(kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
 
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
 const NO_LIMITS: LaneLimits = LaneLimits { posted_default: 13.9, cap_default: f32::INFINITY, posted_own: 13.9, cap_own: f32::INFINITY, urban: false, k: 1, n: 1, no_speed_class: false };
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -267,6 +279,8 @@ pub struct Stats {
     pub despawned_far: u64,
     pub despawned_end: u64,
     pub despawned_stuck: u64,
+    /// Removed by the kill flag of a collision younger than 0.5 s (traffic-complete 9.3 step 2).
+    pub despawned_young_crash: u64,
     pub alive: u32,
     pub peak_alive: u32,
     /// Vehicles standing at a red or yellow signal right now, and the most at once.
@@ -295,6 +309,8 @@ pub struct Stats {
 }
 
 pub struct Sim {
+    /// Stock AI lane changes (`lane_change.rs`, spec A 23 to 25); off until the sim is wired to the lane search (GAME-LCSEARCH).
+    pub lane_changes: bool,
     graph: Arc<Graph>,
     signals: Arc<SignalSet>,
     kinds: Vec<Kind>,
@@ -334,11 +350,19 @@ pub struct Sim {
     /// Per graph edge: the density rules its lane type carries (bit i = rule i).
     edge_rules: Vec<u32>,
     /// Per rule: spawn timer, seconds, and tokens by lane count 1..=8.
-    rule_state: Vec<(f32, [u8; 9])>,
+    timers: Vec<crate::timers::RuleTimer>,
+    /// Spawns owed after a retry-class result at a spot (6.4).
+    pending: crate::spawn_check::PendingList,
+    /// Seconds since the last 0.1 s timer tick (5.2).
+    timer_acc: f32,
+    /// Per rule and group (lane count, capped at 3): the candidate index of each registered point, in registration order.
+    rule_points: Vec<[Vec<u32>; 3]>,
     /// Per density rule: its vehicle type's number (count limits are per type, part A 3.4) and that type in the mix.
     rule_types: Vec<u16>,
     /// Rule mask per vehicle type (bit r for rule r), for the area-over-lane replacement.
     type_masks: Vec<u32>,
+    /// Per rule: the rule-string flags the gather needs (3.2, 3.4, 3.6.1).
+    rule_flags: Vec<crate::gather::RuleFlags>,
     rule_mix: Vec<Option<u16>>,
     /// Stock vehicle choice (mix.rs); without it the pool slot's model is the vehicle.
     mix: Option<Arc<crate::mix::Mix>>,
@@ -348,6 +372,15 @@ pub struct Sim {
     pub vehicle_spawns: Vec<u32>,
     /// Per spawn candidate: lane and area density rules.
     cand_rules: Vec<u32>,
+    /// Prepared vehicles waiting for their models (traffic-complete 6.2, 6.3); pre-sized so a prepare never allocates in a frame.
+    prepared: crate::spawn_check::PreparedCache,
+    /// Previous lanes of every edge (continue links reversed), CSR: `prev_at[e]..prev_at[e + 1]` into `prev` (traffic-complete 6.7).
+    prev_at: Vec<u32>,
+    prev: Vec<u32>,
+    /// World rules near spawn spots: (kind, position). traffic-complete 6.10; ours has no source for them yet (C-P2-10, C-P2-22).
+    world_rules: Vec<(String, [f64; 3])>,
+    /// Rules whose vehicle type a road lane asks for (traffic-complete 3.1), bit r for rule r.
+    road_asked: u32,
     /// Per Traffic Area of the signal set: its density rules and urban flag.
     area_masks: Vec<(u32, bool)>,
     /// Game hour (0..24) for the rule tables; ours: 12:00 until the game clock is handed in.
@@ -362,6 +395,115 @@ fn xorshift(state: &mut u32) -> u32 {
     x ^= x << 5;
     *state = x.max(1);
     x
+}
+
+/// Prepared-cache capacity reserved up front (no cap in stock, 6.3; tc3t read 0 or 1 entries per rule, at most 32 rules).
+const PREPARED: usize = 64;
+
+/// Previous lanes of every edge: each continue link `a -> b` read backward, in edge order of `a`. CSR (offsets, list).
+/// Built once when the sim is made, outside the frame. traffic-complete 6.7.
+fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
+    let n = g.edges.len();
+    let mut count = vec![0u32; n + 1];
+    for a in 0..n as u32 {
+        for &l in g.successors(a) {
+            if link::kind(l) == link::CONTINUE {
+                count[link::edge(l) as usize + 1] += 1;
+            }
+        }
+    }
+    for i in 0..n {
+        count[i + 1] += count[i];
+    }
+    let mut fill = count.clone();
+    let mut prev = vec![0u32; count[n] as usize];
+    for a in 0..n as u32 {
+        for &l in g.successors(a) {
+            if link::kind(l) == link::CONTINUE {
+                let b = link::edge(l) as usize;
+                prev[fill[b] as usize] = a;
+                fill[b] += 1;
+            }
+        }
+    }
+    (count, prev)
+}
+
+/// Lanes behind (traffic-complete 6.7 [code]): only when the lane has previous lanes and `s` < 3 v0, walk back; among a lane's
+/// previous lanes keep the first that allows the vehicle (a later one replaces it only with a preference mark the kept one
+/// lacks, the "open" test below), a later allowed one that does not replace it sets "merge seen" (RQ-T3). A lane whose previous lanes allow
+/// none: failure unless merge was seen (then the walk stops and passes). False = "disallowed previous item".
+fn lanes_behind_ok(g: &Graph, prev_at: &[u32], prev: &[u32], edge: u32, s: f32, v0: f32) -> bool {
+    let of = |e: u32| &prev[prev_at[e as usize] as usize..prev_at[e as usize + 1] as usize];
+    if !crate::attempt::walks_behind(!of(edge).is_empty(), s, v0) {
+        return true;
+    }
+    let (mut covered, mut lane, mut merge) = (s, edge, false);
+    for _ in 0..64 {
+        let list = of(lane);
+        if list.is_empty() || covered >= 3.0 * v0 {
+            return true;
+        }
+        let mut flags = [(false, false); 16];
+        for (f, &p) in flags.iter_mut().zip(list) {
+            // Preference mark = the lane's "open" test (RQ-T3): a road lane is open unless bit 4 of its own lane flag word is set;
+            // a prefab lane also needs its curves outside the prefab's blocked-curve mask. Ours carries neither the flag word nor
+            // the blocked mask, so every lane is open (stock roads with no lane flagged; which set bit 4: RUN RQ-T3D).
+            *f = (drivable(g, p), true);
+        }
+        let (kept, m) = crate::attempt::pick_previous(&flags[..list.len().min(16)]);
+        merge |= m;
+        let Some(k) = kept else { return merge };
+        lane = list[k];
+        covered += g.edges[lane as usize].length;
+    }
+    true
+}
+
+/// Danger kind of a lane's traffic rule token (traffic-complete 6.9, RQ-T4): A = `road_block`, D = `single_track`. The curve
+/// item (B), the gate item (C) and the junction conflict object (by mode) are not in our lane graph yet; not tested.
+fn danger_kind(name: &str) -> Option<crate::attempt::Danger> {
+    match name {
+        "road_block" => Some(crate::attempt::Danger::A),
+        "single_track" => Some(crate::attempt::Danger::D),
+        _ => None,
+    }
+}
+
+/// Danger rules on the path (traffic-complete 6.9): a rule inside the body window [rear - b, front + a] refuses the spawn.
+/// Our rules sit at the start of the lane that carries them (the stop rule's reading). Ours has no planned path before
+/// creation, so every continuing branch within the largest reach ahead (30 m past the front) is tested. True = refused.
+fn danger_on_path(g: &Graph, edge: u32, rear: f32, front: f32) -> bool {
+    let hit = |e: u32, at: f32| {
+        let r = g.edges[e as usize].traffic_rule;
+        r != u16::MAX && danger_kind(g.name(u32::from(r))).and_then(crate::attempt::danger_window).is_some_and(|w| crate::attempt::in_window(at, rear, front, w))
+    };
+    if hit(edge, 0.0) {
+        return true;
+    }
+    // (lane, path offset of its start); fixed-size stack, no heap in the frame.
+    let mut stack = [(0u32, 0f32); 32];
+    let mut n = 0;
+    let push = |stack: &mut [(u32, f32); 32], n: &mut usize, from: u32, off: f32| {
+        for &l in g.successors(from) {
+            if link::kind(l) == link::CONTINUE && *n < 32 && off <= front + 30.0 {
+                stack[*n] = (link::edge(l), off);
+                *n += 1;
+            }
+        }
+    };
+    push(&mut stack, &mut n, edge, g.edges[edge as usize].length);
+    let mut visits = 0;
+    while n > 0 && visits < 64 {
+        visits += 1;
+        n -= 1;
+        let (e, off) = stack[n];
+        if hit(e, off) {
+            return true;
+        }
+        push(&mut stack, &mut n, e, off + g.edges[e as usize].length);
+    }
+    false
 }
 
 fn drivable(g: &Graph, edge: u32) -> bool {
@@ -477,7 +619,8 @@ impl Sim {
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), rule_state: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        let (prev_at, prev) = predecessors(&graph);
+        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -495,6 +638,19 @@ impl Sim {
             self.area_masks.push(m);
         }
         self.candidates_at = [f64::NAN; 2];
+    }
+
+    /// The rules a lane spot keeps (traffic-complete 3.3 to 3.6.1): the areas found by the octagon query become records in
+    /// signal-set order (ours for the spatial index order, C-P1-6), then [`crate::gather::gather`].
+    fn gather_at(&self, p: [f64; 2], lane: u32) -> u32 {
+        let ranged = self.ranged_mask();
+        let hits: Vec<crate::gather::AreaHit> = self.signals.areas.iter().zip(&self.area_masks).filter(|(a, m)| m.0 != 0 && crate::gather::octagon_meets(p, a.bounds, crate::gather::AREA_QUERY) && (a.covers(p) || ranged & m.0 != 0)).map(|(a, m)| crate::gather::AreaHit { rules: m.0, inside: a.covers(p), bbox: [a.bounds[0] as f32, a.bounds[1] as f32, a.bounds[2] as f32, a.bounds[3] as f32] }).collect();
+        // traffic-complete 3.1: only the types the lane asks for get a rule, area rules included.
+        crate::gather::gather(lane, &self.type_masks, &self.rule_flags, &hits) & self.road_asked
+    }
+
+    fn ranged_mask(&self) -> u32 {
+        self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
     }
 
     /// The area density rules and the urban flag at a ground point.
@@ -550,7 +706,10 @@ impl Sim {
         let mask_of = |name: &str| density.by_lane.get(name).map_or(0u32, |l| l.iter().filter(|&&r| r < 32).fold(0, |m, &r| m | 1 << r));
         let by_name: Vec<u32> = g.names.iter().map(|n| mask_of(n)).collect();
         self.edge_rules = g.edges.iter().map(|e| if e.lane_type == u16::MAX { 0 } else { by_name.get(usize::from(e.lane_type)).copied().unwrap_or(0) }).collect();
-        self.rule_state = vec![(0.0, [0; 9]); density.rules.len()];
+        self.timers = density.rules.iter().map(|r| crate::timers::RuleTimer::new(r.lanes)).collect();
+        self.pending.clear();
+        self.rule_points = density.rules.iter().map(|_| Default::default()).collect();
+        self.candidates_at = [f64::NAN; 2];
         self.type_spawns.clear();
         let mut names: Vec<(String, u32)> = Vec::new();
         self.rule_types = density.rules.iter().map(|r| match names.iter().position(|t| t.0 == r.vtype) {
@@ -561,10 +720,28 @@ impl Sim {
             }
         }).collect();
         self.type_masks = (0..names.len()).map(|t| self.rule_types.iter().enumerate().filter(|&(_, &v)| usize::from(v) == t).fold(0u32, |m, (r, _)| m | 1 << r)).collect();
+        // traffic-complete 3.1: a road lane's access set is the `road` rule's, every type tagged `road`; the types asked are that
+        // set (type numbers 0 to 39, lowest first), so a rule whose type lacks the tag gets no point on a road lane. Ours numbers
+        // the types in rule order (< 32 of them); whether a Traffic Area's own access rules change the set is open (C-P1-11).
+        let road_access = names.iter().enumerate().filter(|(_, (n, _))| !crate::density::NO_ROAD_TYPES.contains(&n.as_str())).fold(0u64, |m, (t, _)| m | 1 << t);
+        let asked = crate::attempt::types_asked(road_access).iter().fold(0u32, |m, &t| m | self.type_masks.get(usize::from(t)).copied().unwrap_or(0));
+        for (r, e) in self.edge_rules.iter_mut().zip(g.edges.iter()) {
+            if e.kind == kind::ROAD {
+                *r &= asked;
+            }
+        }
+        self.road_asked = asked;
+        self.prepared.clear();
         self.type_spawns = names;
+        self.rule_flags = density.rules.iter().map(|r| crate::gather::RuleFlags { exclusive: r.exclusive, ranged: r.ranged }).collect();
         self.rule_mix = density.rules.iter().map(|r| self.mix.as_ref().and_then(|m| m.type_index(&r.vtype))).collect();
         self.density = (!density.is_empty()).then_some(density);
         self.refresh_areas();
+    }
+
+    /// World rules near spawn spots, (kind, position): traffic-complete 6.10 refuses a spawn within the kind's radius.
+    pub fn set_world_rules(&mut self, rules: Vec<(String, [f64; 3])>) {
+        self.world_rules = rules;
     }
 
     /// The game hour for the density tables, 0..24.
@@ -641,11 +818,13 @@ impl Sim {
                 if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < reach && self.candidates.len() < CANDIDATES {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
-                    let area = if self.density.is_some() { self.area_cover([x0 + f64::from(first[0]), z0 + f64::from(first[2])]).0 } else { 0 };
-                    self.cand_rules.push(crate::density::merge_rules(lane, area, &self.type_masks));
+                    // 3.3 to 3.6: lane rules, area records (query order), overlap pass and merge per vehicle type.
+                    let rules = if self.density.is_some() { self.gather_at([x0 + f64::from(first[0]), z0 + f64::from(first[2])], lane) } else { 0 };
+                    self.cand_rules.push(rules);
                 }
             }
         }
+        self.register_points();
         self.stats.candidates = self.candidates.len() as u32;
     }
 
@@ -658,7 +837,7 @@ impl Sim {
             return;
         }
         for _ in 0..8 {
-            let alive = self.cars.iter().filter(|c| c.alive).count();
+            let alive = crate::life::global_count(self.cars.iter().filter(|c| c.alive).count());
             if alive >= self.target {
                 return;
             }
@@ -668,117 +847,223 @@ impl Sim {
         }
     }
 
-    /// Stock spawning (spec A 3.3 to 3.5, 4; traffic.md 18.16): one timer per
-    /// rule, re-armed by lerp(0.5, 1.5, u) / (f M D K) with K = 1, running only
-    /// while the rule's vehicle type is under its count limit; tokens per
-    /// lane-count group. Ours: the pool size caps the global limit (stock
-    /// 50 x g_traffic), scaled by the crash calm (3.5; idle until junction slots report).
+    /// Stock spawning (traffic-complete 5.1 to 5.3, 4.2; part A 3.3 to 3.5): one [`crate::timers::RuleTimer`] per
+    /// rule, ticked every 0.1 s while the rule's vehicle type is under its count limit; its expiry walks the groups
+    /// of registered points (`rule_points`) and tries the spawn at each ([`Sim::attempt_point`]). Ours: the pool
+    /// size caps the global limit (stock 50 x g_traffic), the crash calm scales only the per-rule limit (4.2, 4.3; idle until junction slots
+    /// report); the model wait runs through the prepared cache (6.2, 6.3: a new entry is ready on its second frame poll, so every
+    /// first attempt of a rule ends `ModelNotReady` with the 1.0 s timer).
     fn spawn_by_rules(&mut self, player: &Player, dt: f32) {
         let Some(density) = self.density.take() else { return };
-        // trunc as in 3.5, after the calm scale [inferred: the order of trunc and scale is not stated].
-        let global = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(self.kinds.len());
-        let m = speed_factor(self.zones.player_speed());
-        for (r, rule) in density.rules.iter().enumerate() {
-            let alive = self.cars.iter().filter(|c| c.alive).count();
-            let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
-            let (f, n) = rule.at(self.hour);
-            if alive >= global || live >= count_limit(n, G_TRAFFIC, f32::INFINITY, global) {
-                continue;
-            }
-            let rate = f * m * G_TRAFFIC;
-            self.rule_state[r].0 -= dt;
-            if self.rule_state[r].0 > 0.0 || rate <= 0.0 {
-                continue;
-            }
-            let u = unit(self.random());
-            self.rule_state[r].0 += crate::params::lerp(k::SPAWN_FREQUENCY_BIAS[0], k::SPAWN_FREQUENCY_BIAS[1], u) / rate;
-            let bit = 1u32 << r;
-            if self.rule_state[r].1.iter().all(|&t| t == 0) {
-                for (c, m) in self.candidates.iter().zip(&self.cand_rules) {
-                    if m & bit != 0 {
-                        let n = usize::from(self.slots[*c as usize].1).clamp(1, 8);
-                        self.rule_state[r].1[n] = n as u8;
-                    }
-                }
-            }
-            for group in (1..=8).rev() {
-                // Each spawn counts against the global and the rule's limit (3.5): stop at either.
-                let alive = self.cars.iter().filter(|c| c.alive).count();
+        self.timer_acc += dt;
+        let mut ticks = 0;
+        while self.timer_acc >= crate::timers::TICK && ticks < 10 {
+            self.timer_acc -= crate::timers::TICK;
+            ticks += 1;
+            // traffic-complete 4.3, 6.5 step 2: the global test uses G unscaled; crash calm reaches only the per-rule L (4.2: Gs = trunc(G f_calm)).
+            let global = global_limit(G_TRAFFIC).min(self.kinds.len());
+            let gs = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(self.kinds.len());
+            let m = speed_factor(self.zones.player_speed());
+            self.run_pending(player, &density, global, gs);
+            for (r, rule) in density.rules.iter().enumerate() {
                 let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
-                if alive >= global || live >= count_limit(n, G_TRAFFIC, f32::INFINITY, global) {
-                    break;
+                let (f, n) = rule.at(self.hour);
+                // 5.2 step 2: only the rule's type count gates the timer; the global count is checked per attempt.
+                let gate = live < count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
+                let mut timer = std::mem::take(&mut self.timers[r]);
+                let mut rs = self.random() | 1;
+                let mut rng = || (xorshift(&mut rs) >> 8 & 0x7FFF) as u16;
+                if timer.tick(gate, || crate::timers::spawn_rate(f, m, 1.0, 1.0), &mut rng) {
+                    let _ = timer.expire(&mut rng, |group, point, index| self.attempt_point(player, r, rule, group, point, index, global));
                 }
-                if self.rule_state[r].1[group] > 0 && self.spawn_in_group(player, bit, r, rule, group as u8) {
-                    self.rule_state[r].1[group] -= 1;
-                    // One vehicle per expiry; lower groups only when this one's points all fail (Answers A6).
-                    break;
-                }
+                self.timers[r] = timer;
             }
         }
         self.density = Some(density);
     }
 
-    /// One try on the rule's points of a lane-count group: the `lanes:` draw picks
-    /// the lane (0 the outermost), then up to 16 points from a random start.
-    fn spawn_in_group(&mut self, player: &Player, bit: u32, r: usize, rule: &crate::density::Rule, group: u8) -> bool {
-        let idx = pick_lane(rule.lanes, group, unit(self.random()), unit(self.random()));
-        // lanes.rs numbers lanes 1..=n from the inner one.
-        let want = group - idx;
-        let len = self.candidates.len();
-        let start = self.random() as usize % len;
-        let mut tries = 0;
-        for j in 0..len {
-            let edge = self.candidates[(start + j) % len];
-            let rules = self.cand_rules[(start + j) % len];
-            let (slot, n) = self.slots[edge as usize];
-            if rules & bit == 0 || n.clamp(1, 8) != group || slot != want {
+    /// One spawn attempt at registered point `point` of `group` for rule `r` (5.3 step 3): the lane draw's `index`
+    /// (0 the outermost) names the lane of that road side; it must carry the rule (the access-set test), then the
+    /// attempt runs (6.1, then the spawn check of [`Sim::try_spawn_at_s`]).
+    fn attempt_point(&mut self, player: &Player, r: usize, rule: &crate::density::Rule, group: usize, point: usize, index: u8, global: usize) -> crate::timers::Attempt {
+        use crate::timers::Attempt;
+        let Some(&ci) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
+        let edge = self.candidates[ci as usize];
+        let (_, n) = self.slots[edge as usize];
+        let want = n.clamp(1, 8).saturating_sub(index).max(1);
+        let Some(lane) = self.candidates.iter().position(|&c| {
+            let (s, cn) = self.slots[c as usize];
+            self.same_side(c, edge) && s == want && cn == n
+        }) else { return Attempt::Fail };
+        if self.cand_rules[lane] & 1u32 << r == 0 {
+            return Attempt::Fail;
+        }
+        // traffic-complete 6.1 steps 3 and 4 with 6.5 step 0: a ready prepared vehicle of this rule, else a new one is prepared
+        // and the attempt ends "model not ready" (6.2: preparing never loads the model; timer 1.0 s, no token). Ours: the match
+        // test of step 3 has no region or trailer input, and the vehicle pick stays at creation.
+        let Some(ready) = self.prepared.find_ready(r, |_| true) else {
+            self.prepared.prepare(r);
+            return Attempt::ModelNotReady;
+        };
+        let edge = self.candidates[lane];
+        let s = self.draw_spot(edge);
+        // 6.1 step 5: a spawn is already pending here.
+        if self.pending.pending_at(edge, s, r) {
+            return Attempt::Fail;
+        }
+        // 6.5 step 2: live (all types) below G, unscaled.
+        if crate::life::global_count(self.cars.iter().filter(|c| c.alive).count()) >= global {
+            return Attempt::Fail;
+        }
+        match self.try_spawn_at_s(player, edge, Some(s), Some(rule.truck), Some((r, rule.tags.as_str()))) {
+            // 6.1 step 6: on create the vehicle leaves the cache.
+            Spawn::Created => {
+                self.prepared.take(ready);
+                Attempt::Create
+            }
+            // 6.1 step 7: a retry-class result from a spawn point opens a record or adds 1 to its counter.
+            Spawn::Retry => {
+                self.pending.retry(edge, s, r);
+                Attempt::Fail
+            }
+            Spawn::Fail => Attempt::Fail,
+        }
+    }
+
+    /// A random spot on the lane, 2 m from either end (ours).
+    fn draw_spot(&mut self, edge: u32) -> f32 {
+        let length = self.graph.edges[edge as usize].length;
+        2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0)
+    }
+
+    /// 6.4 on each 0.1 s tick: every record tries its spot again, outside its rule's timer and spending no token, under
+    /// the same limits. A retry-class result leaves it; any other result takes 1 off its count.
+    fn run_pending(&mut self, player: &Player, density: &Density, global: usize, gs: usize) {
+        let cands = &self.candidates;
+        self.pending.retain_lanes(|l| cands.contains(&l));
+        let mut i = 0;
+        while i < self.pending.records.len() {
+            let rec = self.pending.records[i];
+            let rule = &density.rules[rec.rule];
+            let live = self.cars.iter().filter(|c| c.alive).count();
+            let of_type = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[rec.rule]).count();
+            let (_, n) = rule.at(self.hour);
+            // 6.4: a record runs only when a ready prepared vehicle of its rule exists; with none nothing changes.
+            let Some(ready) = self.prepared.find_ready(rec.rule, |_| true) else {
+                i += 1;
                 continue;
+            };
+            let limited = live >= global || of_type >= count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
+            let result = if limited { Spawn::Fail } else { self.try_spawn_at_s(player, rec.lane, Some(rec.pos), Some(rule.truck), Some((rec.rule, rule.tags.as_str()))) };
+            if result == Spawn::Created {
+                self.prepared.take(ready);
             }
-            if self.try_spawn_at(player, edge, Some(rule.truck), Some((r, rule.tags.as_str()))) {
-                return true;
-            }
-            tries += 1;
-            if tries >= 16 {
-                break;
+            let before = self.pending.records.len();
+            self.pending.settle(i, result == Spawn::Retry);
+            if self.pending.records.len() == before {
+                i += 1;
             }
         }
-        false
+    }
+
+    /// Both edges are lanes of one road item running the same way.
+    fn same_side(&self, a: u32, b: u32) -> bool {
+        let g = &*self.graph;
+        let (ea, eb) = (&g.edges[a as usize], &g.edges[b as usize]);
+        if ea.item != eb.item {
+            return false;
+        }
+        let dir = |e: u32| {
+            let p = g.local_points(e);
+            [p[p.len() - 1][0] - p[0][0], p[p.len() - 1][2] - p[0][2]]
+        };
+        let (da, db) = (dir(a), dir(b));
+        da[0] * db[0] + da[1] * db[1] >= 0.0
+    }
+
+    /// 5.1: registers each rule's spawn points again from the candidates: one point per road side, found at its
+    /// innermost lane (slot 1), in group min(lane count, 3).
+    fn register_points(&mut self) {
+        for (r, t) in self.timers.iter_mut().enumerate() {
+            t.clear_points();
+            for g in &mut self.rule_points[r] {
+                g.clear();
+            }
+            let bit = 1u32 << r;
+            for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
+                let (slot, n) = self.slots[c as usize];
+                if mask & bit != 0 && slot == 1 {
+                    let group = t.add_point(n.clamp(1, 8));
+                    self.rule_points[r][group - 1].push(ci as u32);
+                }
+            }
+        }
     }
 
     /// Places a vehicle on `edge` at a random spot when the zones accept it and
     /// no vehicle is within 25 m (ours); `truck` restricts the pool slot's type.
     fn try_spawn_at(&mut self, player: &Player, edge: u32, truck: Option<bool>, rule: Option<(usize, &str)>) -> bool {
+        let s = self.draw_spot(edge);
+        self.try_spawn_at_s(player, edge, Some(s), truck, rule) == Spawn::Created
+    }
+
+    /// The occupants of lane `edge` for the free-space queries (6.6): every live vehicle on it, along-lane position,
+    /// extents, speed and standstill margin. A lane run backward is not modelled (ours: none do).
+    fn occupants(&self, edge: u32) -> Vec<crate::spawn_check::Occupant> {
+        self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == edge).map(|(i, c)| crate::spawn_check::Occupant { pos: c.s, front: self.kinds[i].front, back: self.kinds[i].back, speed: c.speed, margin: self.kinds[i].safe_distance }).collect()
+    }
+
+    /// One spawn attempt at lane spot `s` (6.5): too far and no free space are the retry class, the rest plain failures.
+    fn try_spawn_at_s(&mut self, player: &Player, edge: u32, s: Option<f32>, truck: Option<bool>, rule: Option<(usize, &str)>) -> Spawn {
         {
             let length = self.graph.edges[edge as usize].length;
-            let s = 2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0);
-            let (position, forward) = at(&self.graph, edge, s);
-            let to_player = (position[0] - player.position[0]).hypot(position[2] - player.position[2]);
-            if !self.zones.accepts([position[0], position[2]], [forward[0], forward[2]]) {
-                return false;
-            }
-            if self.cars.iter().any(|c| c.alive && (c.position[0] - position[0]).hypot(c.position[2] - position[2]) < 25.0) {
-                return false;
-            }
+            let s = s.unwrap_or(2.0).clamp(0.0, length);
             // The stock vehicle choice at this spot (3.6); no passing vehicle, no spawn.
             let mut pick = u32::MAX;
             if let (Some((r, tags)), Some(mix)) = (rule, self.mix.clone()) {
-                let Some(t) = self.rule_mix[r] else { return false };
+                let Some(t) = self.rule_mix[r] else { return Spawn::Fail };
                 let country = self.graph.edges[edge as usize].country;
-                let ctx = crate::mix::Ctx { country, country_name: mix.countries.get(&country).map_or("", |s| s.as_str()), city: None, minute: (self.hour * 60.0) as u16, area_tags: &[] };
+                let ctx = crate::mix::Ctx { country, country_name: mix.countries.get(&country).map_or("", |s| s.as_str()), city: None, minute: (self.hour * 60.0) as u16, area_tags: &[], ..Default::default() };
                 let (a, b, c) = (unit(self.random()), unit(self.random()), unit(self.random()));
-                let Some(p) = mix.pick(t, tags, &ctx, a, b, c) else { return false };
+                let Some(p) = mix.pick(t, tags, &ctx, a, b, c) else { return Spawn::Fail };
                 pick = p.vehicle;
             }
             // A free pool slot, starting from a random one so the models mix.
             let start = self.random() as usize % self.kinds.len();
-            let Some(slot) = (0..self.kinds.len()).map(|k| (start + k) % self.kinds.len()).find(|&k| !self.cars[k].alive && truck.is_none_or(|t| self.kinds[k].truck == t)) else { return false };
+            let Some(slot) = (0..self.kinds.len()).map(|k| (start + k) % self.kinds.len()).find(|&k| !self.cars[k].alive && truck.is_none_or(|t| self.kinds[k].truck == t)) else { return Spawn::Fail };
+            let kind = self.kinds[slot];
+            // 6.5 step 7, free space (6.6): the origin moves along the lane to fit between follower and leader.
+            let k_safety = unit(self.random());
+            let occ = self.occupants(edge);
+            let Some(s) = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ) else { return Spawn::Retry };
+            let (position, forward) = at(&self.graph, edge, s);
+            let to_player = (position[0] - player.position[0]).hypot(position[2] - player.position[2]);
+            let seed = self.random() | 1;
+            let ch = Character::new(unit(self.random()), unit(self.random()), kind.trailer);
+            let class_lane = self.lane_limits(edge, kind.truck);
+            let lanes = class_lane.unwrap_or(NO_LIMITS);
+            // 6.5 step 8, lanes behind (traffic-complete 6.7): v0 = the lane speed for this vehicle at the clamped origin, else
+            // max_speed on a lane without a speed class.
+            let v0 = if class_lane.is_some() { lane_speed(&lanes, None, kind.max_speed, ch.p) } else { kind.max_speed };
+            if !lanes_behind_ok(&self.graph, &self.prev_at, &self.prev, edge, s, v0) {
+                return Spawn::Fail;
+            }
+            // 6.5 step 9, path ahead (6.8): not built; the border test waits on C-P2-8. Step 10, danger rules (6.9).
+            if danger_on_path(&self.graph, edge, s - kind.back, s + kind.front) {
+                return Spawn::Fail;
+            }
+            // 6.5 step 11, too far: the retry class (the clamped origin).
+            if !self.zones.accepts([position[0], position[2]], [forward[0], forward[2]]) {
+                return Spawn::Retry;
+            }
+            // 6.5 steps 12 and 13 (traffic-complete 6.10): a world rule within its radius of the origin (3D) refuses. No convoy object
+            // (ours has no special-transport job), so the convoy test passes with no distance check.
+            if self.world_rules.iter().any(|(k, p)| crate::attempt::world_rule_radius(k).is_some_and(|r| (0..3).map(|j| (p[j] - position[j]).powi(2)).sum::<f64>() < f64::from(r * r))) {
+                return Spawn::Fail;
+            }
             let e = &self.graph.edges[edge as usize];
             let kph = if self.kinds[slot].truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { 13.9 };
-            let seed = self.random() | 1;
-            let kind = self.kinds[slot];
-            let ch = Character::new(unit(self.random()), unit(self.random()), kind.trailer);
-            let lanes = self.lane_limits(edge, kind.truck).unwrap_or(NO_LIMITS);
             // Stock starts at the lane speed (spec 3.7); ours until spawning is stock: never
             // faster than braking at 2.5 m/s2 stops it 15 m short of the player or of the
             // nearest vehicle (it may stand at the end of a queue on this lane).
@@ -787,6 +1072,9 @@ impl Sim {
             let speed = ls.min((2.0 * SPAWN_BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
             // Start acceleration -0.3 x deceleration_limit: it starts gently braking (spec 3.7).
             let a = -0.3 * kind.drive.deceleration_limit;
+            // 8 step 3: the vehicle ahead on the lane caps the start speed at 0.9 x its speed; above max_speed it is cut.
+            let ahead_speed: Vec<f32> = crate::spawn_check::nearest_ahead(&occ, s, kind.front + kind.back + crate::spawn_check::QUERY_EXTRA).map(|o| o.speed).into_iter().collect();
+            let (speed, a) = crate::spawn_check::start_state(speed, a, kind.max_speed, None, &ahead_speed);
             // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
@@ -799,7 +1087,7 @@ impl Sim {
             }
             self.stats.spawned += 1;
         }
-        true
+        Spawn::Created
     }
 
     /// Fills a vehicle's planned path: at each lane end one of the lanes that
@@ -836,6 +1124,8 @@ impl Sim {
             let truck = ([player.position[0], player.position[2]], player.parts[0].forward);
             self.zones.update(self.camera.unwrap_or(truck), truck, ZONE_CYCLE);
         }
+        // traffic-complete 6.3: every frame the cache polls its loading entries and ages the ready ones (6.2).
+        self.prepared.frame_resident(dt);
         self.refresh_candidates(player);
         self.spawn(player, dt);
         let signals = self.signals.clone();
@@ -935,8 +1225,8 @@ impl Sim {
                 run_len += 1;
                 if k > 0 {
                     let from_same = same_prefab && g.edges[prev_edge as usize].semaphore == ed.semaphore;
-                    if ed.kind == kind::PREFAB && ed.semaphore >= 0 && !from_same {
-                        if let Some(sig) = signals.find(g.items[ed.item as usize].uid, ed.semaphore) {
+                    if ed.kind == kind::PREFAB && ed.semaphore >= 0 && !from_same
+                        && let Some(sig) = signals.find(g.items[ed.item as usize].uid, ed.semaphore) {
                             // The stop point is where the guarded lane starts. Where the lane bends
                             // just before it (a lane that fans out inside the junction), the vehicle
                             // stops one lane piece earlier, at the last start it can stand straight
@@ -963,7 +1253,6 @@ impl Sim {
                                 consider(room, 0.0, 0.0, 2, &mut obstacles);
                             }
                         }
-                    }
                     if ed.traffic_rule == self.stop_rule && self.stop_rule != u16::MAX && car.stop_served != edge {
                         consider(start - kind_i.front - STOP_MARGIN, 0.0, 0.0, 3, &mut obstacles);
                         stop_ahead = start - kind_i.front < 3.0;
@@ -1080,6 +1369,7 @@ impl Sim {
             c.s += step;
             c.travelled += step;
             c.still = if speed < 0.1 { c.still + dt } else { 0.0 };
+            c.age += dt;
             let mut gone = false;
             while c.s >= g.edges[c.edge as usize].length {
                 if c.path_len == 0 {
@@ -1097,10 +1387,12 @@ impl Sim {
             // yet: the 4 s unseen timer (no draw signal) and the trailer-end test.
             let far = !self.zones.keeps([c.position[0], c.position[2]], [c.forward[0] * speed, c.forward[2] * speed]);
             let ended = gone || (c.dead_end && c.path_len == 0 && g.edges[c.edge as usize].length - c.s - kind_i.front < 3.0 && speed < 0.5);
-            if far || ended || c.still > STUCK {
+            if c.kill || far || ended || c.still > STUCK {
                 c.alive = false;
                 self.touching &= !(1u64 << i);
-                if far {
+                if c.kill {
+                    self.stats.despawned_young_crash += 1;
+                } else if far {
                     self.stats.despawned_far += 1;
                 } else if ended {
                     self.stats.despawned_end += 1;
@@ -1150,6 +1442,11 @@ impl Sim {
             let touches = parts.iter().any(|p| own.overlaps(p));
             if touches && self.touching & (1u64 << i) == 0 {
                 self.stats.touches += 1;
+                // traffic-complete 9.3 with the truck as the other object (not AI): younger than 0.5 s, the vehicle leaves its lane
+                // and gets the kill flag (removed at its next visit); older, the physics handler only: a crash never removes it.
+                if crate::life::collision(c.age, false, 0.0, false) == crate::life::Collision::LeaveLaneAndKill {
+                    c.kill = true;
+                }
                 if parked {
                     self.stats.drove_into_player += 1;
                     self.stats.drove_into_at = c.position;
@@ -1186,7 +1483,7 @@ impl Sim {
                 let (f, n) = rule.at(self.hour);
                 let points = self.cand_rules.iter().filter(|m| *m & (1u32 << r) != 0).count();
                 let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
-                format!("{:<16} {:<14} f {:.3} n {:5.2} limit {:2} live {:2} timer {:6.2} points {points}", rule.name, rule.vtype, f, n, count_limit(n, G_TRAFFIC, f32::INFINITY, global), live, self.rule_state[r].0)
+                format!("{:<16} {:<14} f {:.3} n {:5.2} limit {:2} live {:2} timer {:6.2} points {points}", rule.name, rule.vtype, f, n, count_limit(n, G_TRAFFIC, f32::INFINITY, global), live, self.timers[r].timer)
             })
             .collect()
     }
@@ -1378,6 +1675,74 @@ mod tests {
         assert!(sim.stats.spawned > 0);
     }
 
+
+    #[test]
+    fn density_rule_spawns_through_the_timer_and_its_points() {
+        // traffic-complete 6.5 (the spawn check runs inside every attempt); traffic-complete 6 (the attempt); traffic-complete 5 (timers); traffic-complete 5.1 to 5.3: one road side (one point, group 1) carries the rule; its timer ticks every 0.1 s
+        // and each expiry spawns at most one vehicle of the rule's type.
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
+        let car = Kind::sized(2.3, 2.3, 1.0, false);
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; 16], 16, None);
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        sim.set_density(density);
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 40) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!(sim.timers[0].group_points(1), 1);
+        assert!(sim.type_spawns[0].1 > 0, "the rule never spawned");
+    }
+
+    /// One lane carrying rule 0 (`car`), one Traffic Area `city_area` carrying rule 1 (`car`) over `poly`; the candidate's
+    /// merged rule mask after one step.
+    fn gathered_mask(poly: Vec<[f64; 2]>, ranged: bool) -> u32 {
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
+        let mut signals = SignalSet::default();
+        signals.areas.push(crate::areas::Area::new("city_area".into(), poly, 0.0));
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(signals), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let rule = |name: &str, ranged: bool| crate::density::Rule { name: name.into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged };
+        let mut density = Density::default();
+        density.rules.push(rule("s_lane", false));
+        density.rules.push(rule("s_area", ranged));
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        density.by_area.insert("city_area".into(), (vec![1], false));
+        sim.set_density(density);
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        sim.step(1.0 / 30.0, &player, &mut out);
+        assert_eq!(sim.cand_rules.len(), 1);
+        sim.cand_rules[0]
+    }
+
+    #[test]
+    fn gather_is_wired_an_inside_area_rule_replaces_the_lane_rule_of_its_type() {
+        // traffic-complete 3.6 step 2 through the sim's candidate refresh: inside the area only the area rule stays.
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        assert_eq!(gathered_mask(around, false), 0b10);
+    }
+
+    #[test]
+    fn gather_is_wired_an_area_that_misses_the_spot_leaves_the_lane_rule() {
+        // 3.4: not inside and not `ranged: true`: no record, the lane rule stays.
+        let beside = vec![[600.0, 1900.0], [700.0, 1900.0], [700.0, 2100.0], [600.0, 2100.0]];
+        assert_eq!(gathered_mask(beside, false), 0b01);
+    }
+
+    #[test]
+    fn gather_is_wired_a_ranged_area_rule_beside_the_spot_is_added() {
+        // 3.4 and 3.6 step 2: a ranged-only record (area within 250.25 m, spot outside) adds its rule and keeps the lane rule.
+        let beside = vec![[600.0, 1900.0], [700.0, 1900.0], [700.0, 2100.0], [600.0, 2100.0]];
+        assert_eq!(gathered_mask(beside, true), 0b11);
+        // an area 300 m away is outside the octagon query
+        let far = vec![[800.0, 1900.0], [900.0, 1900.0], [900.0, 2100.0], [800.0, 2100.0]];
+        assert_eq!(gathered_mask(far, true), 0b01);
+    }
     #[test]
     fn encroaching_curve_stops_before_corner_clip() {
         let trailer = Part { position: [0.0, 0.0, -25.0], forward: [0.0, -1.0], front: 8.1, back: 8.2, half_width: 1.3 };
@@ -1390,5 +1755,134 @@ mod tests {
         }).collect();
         let along = player_along(&trailer, &pts, suv, 25.0).expect("encroaching curve must trigger stop");
         assert!(along > suv.front && along < 25.0, "unexpected stop distance {along}");
+    }
+
+    /// Edges 0, 1 and 2 (100 m each); `feeds` are the edges that continue into 2; edge 0 is not a road lane.
+    fn fed_graph(feeds: &[u32]) -> Graph {
+        let mk = |flags: u16, succ_start: u32, succ_count: u8| wts_nav::Edge { first_point: 0, succ_start, length: 100.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let (s0, s1) = (u8::from(feeds.contains(&0)), u8::from(feeds.contains(&1)));
+        let edges = vec![mk(eflag::MAIN | eflag::NOT_ROAD_LANE, 0, s0), mk(eflag::MAIN, u32::from(s0), s1), mk(eflag::MAIN, 0, 0)];
+        Graph { points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]].into(), edges: edges.into(), succ: vec![2u32; usize::from(s0 + s1)].into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn lanes_behind_refuse_a_lane_fed_only_by_a_lane_that_forbids_the_vehicle() {
+        // traffic-complete 6.7: s = 5 < 3 v0 = 30 walks back; the only previous lane is not allowed and no merge: failure.
+        let g = fed_graph(&[0]);
+        let (at, prev) = predecessors(&g);
+        assert_eq!(&prev[at[2] as usize..at[3] as usize], &[0]);
+        assert!(!lanes_behind_ok(&g, &at, &prev, 2, 5.0, 10.0));
+        // Past 3 v0 from the lane start: no walk.
+        assert!(lanes_behind_ok(&g, &at, &prev, 2, 31.0, 10.0));
+        // An allowed previous lane is kept (one allowed: no merge) and the walk ends at its start with no previous lanes.
+        let g = fed_graph(&[0, 1]);
+        let (at, prev) = predecessors(&g);
+        assert!(lanes_behind_ok(&g, &at, &prev, 2, 5.0, 10.0));
+        // No previous lanes at all: passes.
+        assert!(lanes_behind_ok(&g, &at, &prev, 1, 5.0, 10.0));
+    }
+
+    fn density_sim(vtype: &str) -> Sim {
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 16], 16, None);
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: vtype.into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        sim.set_density(density);
+        sim
+    }
+
+    #[test]
+    fn a_rule_spawns_only_after_the_model_wait() {
+        // traffic-complete 6.2: the first expiry prepares a vehicle and ends "model not ready" (timer 1.0 s, no spawn); the
+        // entry is ready a frame or two later, and the next expiry spawns it.
+        let mut sim = density_sim("car");
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let (mut prepared_at, mut spawned_at) = (None, None);
+        for k in 0..(30 * 20) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            let t = k as f32 / 30.0;
+            if prepared_at.is_none() && !sim.prepared.entries.is_empty() {
+                assert_eq!(sim.type_spawns[0].1, 0, "spawned inside the attempt that prepared");
+                prepared_at = Some(t);
+            }
+            if spawned_at.is_none() && sim.type_spawns[0].1 > 0 {
+                spawned_at = Some(t);
+            }
+        }
+        let (p, s) = (prepared_at.expect("never prepared"), spawned_at.expect("never spawned"));
+        assert!(s - p >= 0.95, "spawn {s} s, prepared {p} s");
+    }
+
+    #[test]
+    fn a_type_without_the_road_tag_gets_no_point_on_a_road_lane() {
+        // traffic-complete 3.1: the road rule allows only types tagged `road`; car_custom is not (4.1), so no point carries it.
+        let mut sim = density_sim("car_custom");
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 10) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!(sim.timers[0].group_points(1), 0);
+        assert_eq!(sim.type_spawns[0].1, 0);
+    }
+
+    #[test]
+    fn a_vehicle_younger_than_half_a_second_touching_the_truck_is_removed() {
+        // traffic-complete 9.3 step 2 (kill flag, removed at the next visit); step 4: an older one is never removed by a crash.
+        let run = |age: f32| {
+            let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+            let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+            let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.cars[0] = Car { alive: true, edge: 0, s: 500.0, age, position: [1000.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            let truck = Part { position: [1000.0, 0.0, 2000.0], forward: [1.0, 0.0], front: 3.0, back: 3.0, half_width: 1.3 };
+            let player = Player { position: [1000.0, 0.0, 2000.0], parts: [truck, Part::default()], count: 1, ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            for _ in 0..3 {
+                sim.step(1.0 / 30.0, &player, &mut out);
+            }
+            (sim.cars[0].alive, sim.stats.despawned_young_crash)
+        };
+        assert_eq!(run(0.0), (false, 1));
+        assert_eq!(run(5.0), (true, 0));
+    }
+
+    #[test]
+    fn a_world_rule_within_its_radius_refuses_every_spawn() {
+        // traffic-complete 6.10: W2 refuses within 600 m (3D) of the origin; the whole 1 km lane lies within 500 m of it.
+        let run = |kind: &str| {
+            let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+            let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+            let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 8], 8, None);
+            sim.set_world_rules(vec![(kind.to_string(), [1000.0, 0.0, 2000.0])]);
+            let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            for _ in 0..120 {
+                sim.step(1.0 / 30.0, &player, &mut out);
+            }
+            sim.stats.spawned
+        };
+        assert_eq!(run("W2"), 0);
+        // W1 is never tested.
+        assert!(run("W1") > 0);
+    }
+
+    #[test]
+    fn a_road_block_within_the_body_window_refuses_the_spawn() {
+        // traffic-complete 6.9 (RQ-T4): kind A (`road_block`) window 20 m behind, 5 m ahead; kind D (`single_track`) 30 and 30.
+        // Lane 0 (100 m) continues into lane 1 (carrying the rule at its start, path offset 100).
+        let mk = |succ_count: u8, rule: u16| wts_nav::Edge { first_point: 0, succ_start: 0, length: 100.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: rule, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let g = |rule: &str| Graph { points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]].into(), edges: vec![mk(1, u16::MAX), mk(0, 0)].into(), succ: vec![1u32].into(), names: vec![rule.to_string()].into(), ..Graph::default() };
+        let rb = g("road_block");
+        assert!(danger_on_path(&rb, 0, 90.0, 96.0), "rule 4 m past the front");
+        assert!(!danger_on_path(&rb, 0, 85.0, 94.0), "rule 6 m past the front");
+        let st = g("single_track");
+        assert!(danger_on_path(&st, 0, 65.0, 71.0), "single track 29 m ahead");
+        assert!(!danger_on_path(&g("speed_limit"), 0, 90.0, 96.0), "other kinds are not tested");
+        // The vehicle's own lane: a rule at its start lies behind the rear.
+        assert!(danger_on_path(&rb, 1, 15.0, 20.0) && !danger_on_path(&rb, 1, 25.0, 30.0));
     }
 }

@@ -499,7 +499,7 @@ pub struct Bank {
     /// Names from a `.bank.guids` file, when one was applied.
     pub names: BTreeMap<Guid, String>,
     /// Chunks that did not match the layout we know: `(chunk id, message)`.
-    /// Their content is ignored; nothing is guessed from them.
+    /// Their content is ignored; nothing is read from them.
     pub problems: Vec<(String, String)>,
     /// Count of chunk types the reader does not interpret at all.
     pub skipped: BTreeMap<String, u32>,
@@ -910,15 +910,12 @@ impl Bank {
                     Ok(p) => {
                         // PRPS sits one level below its owner's head chunk.
                         let owner = c.depth.checked_sub(1).and_then(|dp| owner_at[dp]);
-                        match owner {
-                            Some(g) => {
-                                if let Some(ins) = bank.instruments.get_mut(&g) {
-                                    ins.properties.push(p);
-                                } else if let Some(bu) = bank.buses.get_mut(&g) {
-                                    bu.properties.push(p);
-                                }
+                        if let Some(g) = owner {
+                            if let Some(ins) = bank.instruments.get_mut(&g) {
+                                ins.properties.push(p);
+                            } else if let Some(bu) = bank.buses.get_mut(&g) {
+                                bu.properties.push(p);
                             }
-                            None => {}
                         }
                     }
                     Err(e) => note(&mut bank, e),

@@ -93,12 +93,11 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
     if !b.intro.visible() {
         return;
     }
-    if SCRIPT.load(Ordering::Relaxed) && script_due(&mut b.page_s, dt) {
-        if b.intro.enter() == Event::Done {
+    if SCRIPT.load(Ordering::Relaxed) && script_due(&mut b.page_s, dt)
+        && b.intro.enter() == Event::Done {
             end(&mut state);
             return;
         }
-    }
     let fit = Fit::new((window.0 as f32, window.1 as f32));
     let (cursor, click) = {
         let Ok(mut p) = POINTER.lock() else { return };

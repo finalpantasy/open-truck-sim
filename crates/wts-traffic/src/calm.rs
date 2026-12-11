@@ -7,6 +7,7 @@
 //! [`Calm::stuck_at_slot`] (case A) and [`Calm::moving_at_slot`] (case B); the conditions in front of them (the
 //! conflict mode, once per vehicle, standing over 10 s, the obstacle or route-chunk test) belong to the slot code.
 
+/// traffic-complete 9.2 (f_calm).
 /// The limit multiplier for timer value `s`: clamp(1 - 0.1 s, 0, 1) for s <= 35, clamp(0.1 (s - 35), 0, 1) above.
 pub fn scale(s: f32) -> f32 {
     if s <= 35.0 { (1.0 - 0.1 * s).clamp(0.0, 1.0) } else { (0.1 * (s - 35.0)).clamp(0.0, 1.0) }
@@ -88,6 +89,7 @@ mod tests {
 
     #[test]
     fn stuck_from_rest_starts_at_45_and_blocks_spawns_for_about_25_s() {
+        // traffic-complete 9.2: a trigger from rest sets s to 45.
         let mut c = Calm::default();
         c.stuck_at_slot();
         assert!(near(c.s, 45.0));

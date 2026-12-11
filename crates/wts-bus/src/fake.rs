@@ -28,7 +28,7 @@ pub fn values(tick: u64) -> (Camera, FrameStats, StreamState) {
     let camera = Camera {
         position: [tick as f64 * 0.1 + 1.0e7 / 3.0, if wild.is_finite() { wild } else { 0.5 }, (tick as f64 * 0.01).sin() * 1.0e-9],
         orientation: [if wild32.is_finite() { wild32 } else { 0.25 }, 0.1 * tick as f32, -0.0, 1.0 / 3.0],
-        fov_y: 1.047_197_6,
+        fov_y: std::f32::consts::FRAC_PI_3,
         aspect: 16.0 / 9.0,
     };
     let frame = FrameStats { frame: tick, cpu_frame_ns: 2_000_000 + r % 1_000_003, gpu_frame_ns: u64::MAX - r % 977 };

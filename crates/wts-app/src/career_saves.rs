@@ -90,6 +90,7 @@ impl Career {
             garages: GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
             driver_pool: self.pool.clone(),
             used: self.used.clone(),
+            relations: self.profile.cached_stats,
             money: self.money,
             locked_screens: locked_after_load(&self.initial_locks),
             game_time: wts_economy::newgame::START_MINUTE,
@@ -107,21 +108,45 @@ impl Career {
         // The template `write_game` fills in; a rotating slot starts from the plain autosave's.
         let info = dir.join("info.sii");
         if !info.is_file() {
-            std::fs::write(&info, first::info_text())?;
+            wts_save::atomic::write_atomic(&info, first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
         }
-        let game = first::game(&self.start(hq_city)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let game = game_for(&self.start(hq_city))?;
         // Autosaves carry an empty name (C 5.2).
         self.profile.write_game(slot, slot, &game, "", now).map_err(|e| anyhow::anyhow!("{e}"))
     }
+}
+
+
+/// The garage unit name of a city: the stock garage table keeps the first 12 characters (a unit-name part over 12
+/// characters fails the whole file; save-format-complete 7.1, `garage.san_francisc`).
+fn garage_name(city: &str) -> &str {
+    city.char_indices().nth(12).map_or(city, |(i, _)| &city[..i])
+}
+
+/// [`first::game`] for a city whose name is over 12 characters (`san_francisco`): the garage units, the HQ garage's
+/// owned status and the economy's garage list use the 12-character name, the city fields keep the full one.
+pub fn game_for(start: &CareerStart) -> Result<wts_save::game::GameSave> {
+    let hq = start.hq_city.as_str();
+    if garage_name(hq) == hq {
+        return first::game(start).map_err(|e| anyhow::anyhow!("{e}"));
+    }
+    let short = CareerStart { hq_city: garage_name(hq).to_string(), ..start.clone() };
+    let text = first::game_text(&short);
+    let swap = |key: &str| (format!(" {key}: {}\n", short.hq_city), format!(" {key}: {hq}\n"));
+    let mut text = text;
+    for key in ["hq_city", "last_visited_city", "visited_cities[0]"] {
+        let (a, b) = swap(key);
+        text = text.replace(&a, &b);
+    }
+    let doc = wts_save::from_text::to_document(&text).map_err(|e| anyhow::anyhow!("first save: {e}"))?;
+    Ok(wts_save::game::GameSave::from_text(doc))
 }
 
 /// The keep-time profile save of the career load finish (C 5.3, C-45): the profile on disk goes to `profile.bak.sii`;
 /// `profile.sii` and its `save_time` stay as they are.
 pub fn write_backup(dir: &Path) -> Result<()> {
     let bytes = std::fs::read(dir.join("profile.sii")).context("profile.bak.sii: profile.sii")?;
-    let tmp = dir.join("profile.bak.sii.atomic");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dir.join("profile.bak.sii"))?;
+    wts_save::atomic::write_atomic(&dir.join("profile.bak.sii"), &bytes, wts_save::atomic::Backup::Off)?;
     Ok(())
 }
 
@@ -226,6 +251,20 @@ pub fn on_truck_yes(city: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// firstjob-complete C 2.7, C18, C19: the load-time refresh locks screens for a career owning no bus, car or trailer, never the two mode
+    /// screens (they come with the first desktop), and a second refresh changes nothing.
+    #[test]
+    fn the_load_refresh_locks_the_vehicle_screens_and_is_stable() {
+        let once = locked_after_load(&[]);
+        assert!(!once.is_empty());
+        assert!(!once.iter().any(|s| s == "screen.bus_mode" || s == "screen.car_mode"));
+        let mut again = locked_after_load(&once);
+        let mut first = once.clone();
+        again.sort();
+        first.sort();
+        assert_eq!(again, first);
+    }
     use wts_save::profile::NewProfile;
 
     const LEVEL_XP: [u32; 5] = [200, 500, 700, 900, 1100];
@@ -250,6 +289,7 @@ mod tests {
     }
 
     /// C 2.6: 354 drivers (face 10 skipped), highest XP first, a different order for another time.
+    /// firstjob-complete C11, C61, C75.
     #[test]
     fn the_pool_is_sorted_by_xp_and_follows_the_time() {
         let names: Vec<u32> = (0..355).collect();
@@ -262,7 +302,26 @@ mod tests {
         assert_eq!(name_indexes("a\n name[0]: \"+Ann\"\n name[12]: \"Bo\"\n"), vec![0, 12]);
     }
 
+    /// HQ Confirm in `san_francisco` (13 characters) logged `bad unit id garage.san_francisco`: the stock garage unit is
+    /// `garage.san_francisc` (12), owned (status 6), and the city fields keep the full name.
+    /// firstjob-complete C23, C24, C25, C79.
+    #[test]
+    fn hq_confirm_in_a_long_named_city_uses_the_12_character_garage_unit() {
+        let (dir, c) = career("longhq");
+        load_finish(&c).unwrap();
+        hq_confirm(&c, "san_francisco").unwrap();
+        let g = std::fs::read_to_string(c.profile.dir.join("save/autosave/game.sii")).unwrap();
+        let g = g.replace("\r\n", "\n");
+        assert!(!g.contains("garage.san_francisco"), "no 13-character unit name");
+        assert!(g.contains("garage : garage.san_francisc {\n vehicles: 1"), "the HQ garage is the owned one");
+        assert_eq!(g.matches("garage : garage.").count(), 124, "no extra garage unit");
+        assert!(g.contains(" hq_city: san_francisco\n") && g.contains(" last_visited_city: san_francisco\n"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// C 5.1 rows 5-10: the files of a new career in the order they are written, and the slot order.
+    /// firstjob-complete C8, C45, C37.
+    /// firstjob-complete C 2.1, C 5.2, C 5.3.
     #[test]
     fn a_new_career_writes_bak_then_autosave_then_hq_then_yes_then_autosave_job() {
         let (dir, mut c) = career("timeline");
@@ -296,9 +355,10 @@ mod tests {
         assert_eq!(g.matches("status: 6").count(), 1, "one garage owned, 123 at status 0");
         assert_eq!(count(&g, "screen_access_list"), 36);
         assert!(g.contains(" flags: 0") && g.contains(" current_job: null"));
-        // C 5.2: info.sii is written before game.sii (mtimes can tie on a coarse clock, never reverse).
+        // firstjob-complete C 5.2: info.sii is written first, then game.sii, then profile.sii; mtimes can tie, never reverse.
         let slot = c.profile.dir.join("save/autosave");
         assert!(mtime(&slot.join("info.sii")) <= mtime(&slot.join("game.sii")));
+        assert!(mtime(&slot.join("game.sii")) <= mtime(&c.profile.dir.join("profile.sii")));
         assert!(mtime(&slot.join("info.sii")) >= first_info);
 
         // Rows 9-10: Yes writes the plain autosave, then autosave_job (name "", rotating slot, no job yet).
@@ -345,6 +405,7 @@ mod used_tests {
 
     /// C 2.8 (row 33): Truck Preference Yes writes the used-truck set into `autosave` and `autosave_job` (12 to 18 slots, the
     /// price in [0.8 V, 1.2 V], expiry in 2880..=4320 after minute 600, the preferred model first); the load-finish save held none.
+    /// firstjob-complete C31, C33, C34, C36.
     #[test]
     fn yes_writes_the_used_stock() {
         let Ok(vfs) = Vfs::open(Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };

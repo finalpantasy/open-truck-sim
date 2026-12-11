@@ -36,25 +36,85 @@ pub struct TakeIn<'a> {
     pub freight_market: bool,
 }
 
-/// Builds the take of `t.slot` of `t.company`.
-pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take> {
-    let cb = g.block_of(&wts_save::text::parse_id(t.company).with_context(|| format!("bad company id {}", t.company))?)?;
-    let offer = g.ids(cb, "job_offer")?.get(t.slot).cloned().with_context(|| format!("{} has no offer slot {}", t.company, t.slot))?;
-    let ob = g.block_of(&offer)?;
-    if g.text(ob, "target")?.is_empty() {
-        bail!("{} slot {} is empty", t.company, t.slot);
+/// The offer a take copies (save-job-take.md 2): read from its `job_offer_data` slot, or, for a market
+/// generated at run time, passed in ([`build_runtime`]).
+#[derive(Clone, Debug)]
+pub struct OfferIn {
+    /// `cargo.<name>`.
+    pub cargo: String,
+    /// `<company>.<city>` of the target.
+    pub target: String,
+    pub units: u32,
+    pub km: u32,
+    pub ferry: u32,
+    pub urgency: u8,
+    /// `trailer.<name>` of the trailer_storage files.
+    pub variant: String,
+    pub trailer_definition: String,
+    pub company_truck: String,
+    /// The offer's unclamped expiry minute (11.2 rule 5).
+    pub expiration: u32,
+}
+
+impl OfferIn {
+    fn from_save(g: &GameSave, t: &TakeIn) -> Result<Self> {
+        let cb = g.block_of(&wts_save::text::parse_id(t.company).with_context(|| format!("bad company id {}", t.company))?)?;
+        let offer = g.ids(cb, "job_offer")?.get(t.slot).cloned().with_context(|| format!("{} has no offer slot {}", t.company, t.slot))?;
+        let ob = g.block_of(&offer)?;
+        if g.text(ob, "target")?.is_empty() {
+            bail!("{} slot {} is empty", t.company, t.slot);
+        }
+        Ok(Self {
+            cargo: g.text(ob, "cargo")?,
+            target: g.text(ob, "target")?,
+            units: g.int(ob, "units_count")? as u32,
+            km: g.int(ob, "shortest_distance_km")? as u32,
+            ferry: g.int(ob, "ferry_time").unwrap_or(0) as u32,
+            urgency: g.int(ob, "urgency").unwrap_or(0).clamp(0, 2) as u8,
+            variant: g.text(ob, "trailer_variant")?,
+            trailer_definition: g.text(ob, "trailer_definition")?,
+            company_truck: g.text(ob, "company_truck").unwrap_or_default(),
+            expiration: if t.first_job_truck.is_none() { g.int(ob, "expiration_time")? as u32 } else { 0 },
+        })
     }
-    let cargo = g.text(ob, "cargo")?;
-    let units = g.int(ob, "units_count")? as u32;
-    let km = g.int(ob, "shortest_distance_km")? as u32;
-    let ferry = g.int(ob, "ferry_time").unwrap_or(0) as u32;
-    let urgency = g.int(ob, "urgency").unwrap_or(0).clamp(0, 2) as u8;
-    let variant = g.text(ob, "trailer_variant")?;
+}
+
+/// The first `trailer.<name>` variant of the trailer_storage files whose `trailer_definition` is `def`.
+/// Open: which variant stock picks for a generated offer is not in a spec (reader-questions.md).
+pub fn variant_of_def(vfs: &Vfs, def: &str) -> Result<String> {
+    let want = def.strip_prefix("trailer_def.").unwrap_or(def);
+    let (files, _) = vfs.list("def/vehicle");
+    for f in files.iter().filter(|f| f.starts_with("trailer_storage") && f.ends_with(".sii")) {
+        let storage = read_text(vfs, &format!("def/vehicle/{f}"))?;
+        for inc in storage.lines().filter_map(|l| l.trim().strip_prefix("@include")) {
+            let rel = inc.trim().trim_matches('"');
+            let path = match rel.strip_prefix('/') {
+                Some(a) => a.to_string(),
+                None => format!("def/vehicle/{rel}"),
+            };
+            let Ok(units) = read_def(vfs, &path) else { continue };
+            if let Some(u) = units.iter().find(|u| u.kind == "trailer" && field(u, "trailer_definition").is_some_and(|d| d.strip_prefix("trailer_def.").unwrap_or(d) == want)) {
+                return Ok(u.name.clone());
+            }
+        }
+    }
+    bail!("no trailer variant with the definition {def}")
+}
+
+/// Builds the take of `t.slot` of `t.company` from the save's offer slot.
+pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take> {
+    let o = OfferIn::from_save(g, t)?;
+    build_runtime(vfs, rules, g, t, o)
+}
+
+/// Builds the take of an offer the save has no record of.
+pub fn build_runtime(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn, o: OfferIn) -> Result<Take> {
+    let (cargo, units, km, ferry, urgency, variant) = (o.cargo.clone(), o.units, o.km, o.ferry, o.urgency, o.variant.clone());
     let city = t.company.rsplit('.').next().unwrap_or_default();
     let state = country_of(vfs, city).with_context(|| format!("no country for city {city}"))?;
     // 4: the quick-job seed strings (take_parts::seed); the plates reuse it.
     let source = t.company.strip_prefix("company.volatile.").unwrap_or(t.company);
-    let h = take_seed(&[cargo.strip_prefix("cargo.").unwrap_or(&cargo), &g.text(ob, "company_truck").unwrap_or_default(), source, &g.text(ob, "target")?]);
+    let h = take_seed(&[cargo.strip_prefix("cargo.").unwrap_or(&cargo), &o.company_truck, source, &o.target]);
 
     // 2: the delivery window, with the driving minutes before the take resets them.
     let player = g.first("player")?;
@@ -68,19 +128,19 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     // (13.5), but offers filled at career start are clamped, so the save cannot give it: a value in
     // the slot fill's range, now + validity (p2: 2377 at minute 600), from h.
     let seed = match t.first_job_truck {
-        None => g.int(ob, "expiration_time")? as u32,
+        None => o.expiration,
         Some(_) => t.now + rules.validity.0 + h % (rules.validity.1 - rules.validity.0).max(1),
     };
     // 13.3: stock plates the slot trailer when it builds the slot, before the take; ots builds no slot
     // trailers, so they are drawn here, still before the truck's plate. A plate differs from the
     // player's own trailer plate in the same country.
     let own = g.driven_trailer_plate()?.and_then(|p| p.split_once('|').filter(|(_, c)| *c == state).map(|(t, _)| t.to_string()));
-    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, own.as_deref())?;
+    let (mut trailer, is_articulated) = job_chain(vfs, &variant, &o.trailer_definition, &cargo, units, seed, &state, own.as_deref())?;
     let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
-    apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
+    apply_look(vfs, &mut trailer, &base(t.company), &base(&o.target));
 
     // 12.2: a Freight Market take builds no truck; the player keeps driving their own.
-    let truck = if t.freight_market { None } else { Some(company_truck(vfs, g, ob, t, h, &state)?) };
+    let truck = if t.freight_market { None } else { Some(company_truck(vfs, g, &o, t, h, &state)?) };
 
     // Litres in the truck the player drives after the take: tank x `fuel_relative` (6 step 5).
     let last_reported_fuel = match &truck {
@@ -110,11 +170,11 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
 }
 
 /// 4: the company truck's units (the `vehicle` first) and its `fuel_relative`.
-fn company_truck(vfs: &Vfs, g: &GameSave, ob: usize, t: &TakeIn, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
+fn company_truck(vfs: &Vfs, g: &GameSave, o: &OfferIn, t: &TakeIn, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
     let quick = t.first_job_truck.is_none();
     let path = match t.first_job_truck {
         Some(name) => format!("def/vehicle/truck_desktop/{name}.sii"),
-        None => format!("def/vehicle/truck_company/{}.sii", g.text(ob, "company_truck")?),
+        None => format!("def/vehicle/truck_company/{}.sii", o.company_truck),
     };
     let mut truck = read_units(&read_text(vfs, &path)?).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
     // 7.5: an engine def of `type: electric` makes the truck electric.
@@ -215,7 +275,7 @@ fn apply_look(vfs: &Vfs, units: &mut [TextUnit], source: &str, target: &str) {
         let Some((dir, _)) = path.rsplit_once("/company_paint_job/") else { continue };
         let pick = [look.as_str(), "default"].iter().map(|l| format!("{dir}/company_paint_job/{l}.sii")).find(|p| vfs.read(p.trim_start_matches('/')).is_ok());
         if let Some(p) = pick {
-            u.set("data_path", &format!("\"{p}\""));
+            u.set("data_path", format!("\"{p}\""));
         }
     }
 }

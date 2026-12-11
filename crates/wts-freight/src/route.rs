@@ -195,9 +195,58 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
     Some(Route { path, line, length: info.length, from, to, expanded: info.expanded, search_ms: t.elapsed().as_secs_f64() * 1e3 })
 }
 
-/// The route from the lane of the drivable network nearest to `position`.
+/// What the drive's down ray found under the truck (firstjob-complete.md LR19): a road or prefab not hidden from the
+/// map, any other item or a hidden road or prefab, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RayHit {
+    Item(gps_locate::Under),
+    Other,
+    Nothing,
+}
+
+/// The item the truck stands on (LR19, LR20): the ray's item; when the ray hit something else, the nearest road or
+/// prefab within the 3 m query (`near`, with its look's `invisible` flag), kept only when invisible; when the ray hit
+/// nothing, the previous value stays.
+pub fn pick_under(ray: RayHit, near: Option<(gps_locate::Under, bool)>, previous: Option<gps_locate::Under>) -> Option<gps_locate::Under> {
+    match ray {
+        RayHit::Item(u) => Some(u),
+        RayHit::Other => near.filter(|n| n.1).map(|n| n.0),
+        RayHit::Nothing => previous,
+    }
+}
+
+/// The route from where the truck's graph location puts the start (gps-complete.md 17.1, 17.4; firstjob-complete.md
+/// LR9, LR12, LR21). `under` is the item the drive's ray found ([`pick_under`]). With an item the location is a state
+/// on it (7.8 step 3: the road end the truck's side drives to, or the prefab curve), so the one search starts on that
+/// item's own lane nearest the truck, not on a lane leaving the end node (which can be a dead end: loaded save at
+/// -108535.8, 6.2, -9329.3). With no item (LR22): the truck position snapped by the filtered 200 m map-node query, and the
+/// lane nearest that node. No second lane is tried. Without the item graph the truck position stands in.
+pub fn search_from_under(graph: &Graph, position: [f64; 3], under: Option<gps_locate::Under>, to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
+    let under_lane = under.and_then(|u| graph.nearest_by(position, 1.0, |e| e.flags & eflag::MAIN == eflag::MAIN && graph.items.get(e.item as usize).is_some_and(|it| it.uid == u.uid)));
+    if let Some(lane) = under_lane {
+        return search(graph, lane, to, scratch);
+    }
+    // LR22: no item under the truck: the 200 m map-node query of the company end (3.3 step 3, with all its filters:
+    // hidden items and isolated prefabs skipped), smallest 3D distance.
+    let at = match GPS.get().and_then(Option::as_ref) {
+        Some(gps) => gps.snap(position, SNAP_ITEM_M, vehicle::TRUCK).map_or(position, |(node, _)| gps.node_pos(node)),
+        None => position,
+    };
+    search(graph, graph.nearest_with(at, 1.0, eflag::MAIN)?, to, scratch)
+}
+
+/// [`search_from_under`] for callers that have no ground ray yet (a load before the drive has run): the item is the
+/// nearest road or prefab lane within 2 m. Not the stock rule (LR21); callers with the drive's `ground_item` use
+/// [`search_from_under`] and [`pick_under`].
 pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
-    search(graph, graph.nearest_with(position, 1.0, eflag::MAIN)?, to, scratch)
+    let under = graph
+        .nearest_by(position, 1.0, |e| (e.kind == wts_nav::kind::ROAD || e.kind == wts_nav::kind::PREFAB) && e.flags & eflag::MAIN == eflag::MAIN)
+        .filter(|h| h.distance < 2.0)
+        .map(|h| {
+            let e = &graph.edges[h.edge as usize];
+            gps_locate::Under { uid: graph.items[e.item as usize].uid, prefab: e.kind == wts_nav::kind::PREFAB }
+        });
+    search_from_under(graph, position, under, to, scratch)
 }
 
 /// Where the truck is on a [`Line`].
@@ -306,10 +355,17 @@ pub fn company_node(gps: &GpsGraph, site: &Site, unloading: bool) -> Option<(u32
 pub enum GpsStart {
     /// A bare position (the truck on the road): snapped with the 50 m box, both directions.
     Truck([f64; 3]),
+    /// The truck at a pose with the map item under it: its graph location by gps-complete 17.1, 17.4 and RUN Y1 (17.3):
+    /// a prefab curve within reach, else the exit point nearest the TRUCK snapped to a map node in 200 m, never the
+    /// company rule of 3.3. A map node starts in both directions, a prefab-internal node in direction 0; no node, no
+    /// route (17.1 step 5).
+    Located(TruckIn),
     /// A company yard the truck stands in: the company rule node, both directions.
     Yard(usize),
     /// One state: a checkpoint segment starts from the route's next entry.
     State(u32),
+    /// Both states of one graph node: a restored route point with direction `any` (firstjob-complete.md LR11).
+    Node(u32),
 }
 
 /// What a GPS search is asked for.
@@ -398,13 +454,144 @@ pub fn curve_t(c: &[[f64; 3]; 4], p: [f64; 3]) -> f64 {
     best((t - 1.0 / 64.0).max(0.0), (t + 1.0 / 64.0).min(1.0))
 }
 
+/// Direction of a saved route point (`gps_waypoint_storage.direction`, route-advisor.md 11.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WpDir {
+    Any,
+    Forward,
+    Backward,
+}
+
+impl WpDir {
+    /// The save's word; None for any other word.
+    pub fn parse(word: &str) -> Option<WpDir> {
+        match word {
+            "any" => Some(WpDir::Any),
+            "forward" => Some(WpDir::Forward),
+            "backward" => Some(WpDir::Backward),
+            _ => None,
+        }
+    }
+}
+
+/// A saved route point as read from the save: `nav_node_position` (1/256 m) and its direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waypoint {
+    pub pos: [i32; 3],
+    pub dir: WpDir,
+}
+
+/// The four saved lists (firstjob-complete.md LR1; the save reader applies the fallbacks and the "none" rule).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedLists {
+    pub behind: Vec<Waypoint>,
+    pub ahead: Vec<Waypoint>,
+    pub avoid: Vec<Waypoint>,
+    pub history: Vec<Waypoint>,
+}
+
+/// A restored route point: its graph node and direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub node: u32,
+    pub dir: WpDir,
+}
+
+impl Stored {
+    /// The search start this point gives: both states of the node for `any`, one state otherwise. The state of a node is
+    /// `node * 2 + d` with d = 0 leaving along the node's forward item and 1 along its backward item
+    /// (`wts_nav::gps` graph.rs); `forward` and `backward` are taken as d = 0 and 1 (reader-questions.md FJ-5: the save
+    /// writes `any` only, so no stock save checks it).
+    pub fn start(&self) -> GpsStart {
+        match self.dir {
+            WpDir::Any => GpsStart::Node(self.node),
+            WpDir::Forward => GpsStart::State(self.node * 2),
+            WpDir::Backward => GpsStart::State(self.node * 2 + 1),
+        }
+    }
+}
+
+/// The route state's four lists after a load.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteLists {
+    pub behind: Vec<Stored>,
+    pub ahead: Vec<Stored>,
+    pub avoid: Vec<Stored>,
+    pub history: Vec<Stored>,
+}
+
+/// Where the first search after a load starts (LR11).
+#[derive(Clone, Copy, Debug)]
+pub enum LoadStart {
+    /// Route kind 0: the route is cleared and no search runs (LR4).
+    None,
+    /// behind[0] as restored; the truck's position is not used (LR11).
+    Stored(GpsStart),
+    /// behind is empty after the restore: the truck's graph location is entry 0 (LR11, LR12).
+    Truck,
+}
+
+/// What a save load does to the route state (LR1 to LR4, LR11).
+#[derive(Clone, Debug)]
+pub struct Restored {
+    pub lists: RouteLists,
+    /// The lists were applied: the route revision goes up by 1, "arrived" is cleared, the request time stamp is renewed
+    /// and a search starts at once (LR4).
+    pub applied: bool,
+    pub start: LoadStart,
+}
+
+/// The exact-node lookup of a saved point (LR3, route-advisor.md 11.2): the node whose position equals the stored one in
+/// all three fixed-point coordinates (1/256 m); the first in node order (map nodes before prefab nodes). None when no
+/// node is there (the point is dropped).
+pub fn node_at(gps: &GpsGraph, pos: [i32; 3]) -> Option<u32> {
+    let near = |q: f64, s: i32| (q * 256.0).round() as i64 == i64::from(s);
+    gps.nodes.iter().position(|n| near(n.pos[0], pos[0]) && near(n.pos[1], pos[1]) && near(n.pos[2], pos[2])).map(|i| i as u32)
+}
+
+/// [`restore`] with the node lookup given.
+pub fn restore_with(lookup: impl Fn([i32; 3]) -> Option<u32>, kind: i32, saved: &SavedLists) -> Restored {
+    if kind == 0 {
+        return Restored { lists: RouteLists::default(), applied: false, start: LoadStart::None };
+    }
+    let map = |l: &[Waypoint]| l.iter().filter_map(|w| lookup(w.pos).map(|node| Stored { node, dir: w.dir })).collect::<Vec<_>>();
+    let lists = RouteLists { behind: map(&saved.behind), ahead: map(&saved.ahead), avoid: map(&saved.avoid), history: map(&saved.history) };
+    let start = lists.behind.first().map_or(LoadStart::Truck, |b| LoadStart::Stored(b.start()));
+    Restored { lists, applied: true, start }
+}
+
+/// What a save load does to the job route (LR1 to LR4, LR11). `kind` is the route kind of the career session, registry
+/// key 2 (LR16; a save without it is 0). `saved` holds the lists the save reader built (LR1, LR2).
+pub fn restore(gps: &GpsGraph, kind: i32, saved: &SavedLists) -> Restored {
+    restore_with(|p| node_at(gps, p), kind, saved)
+}
+
+/// The saved point of a graph node (LR7: direction `any`, position in 1/256 m).
+pub fn waypoint_of(gps: &GpsGraph, node: u32) -> Waypoint {
+    let p = gps.node_pos(node);
+    Waypoint { pos: [(p[0] * 256.0).round() as i32, (p[1] * 256.0).round() as i32, (p[2] * 256.0).round() as i32], dir: WpDir::Any }
+}
+
 /// Runs a GPS search (3.2, 5) and makes its entries; `start_item` is the snapped item of a start with no edges.
 pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mut SearchScratch) -> Option<GpsRoute> {
+    gps_search_avoid(gps, sites, req, &[], scratch)
+}
+
+/// [`gps_search`] with the player's avoid pins (states closed except as start or target; gps-complete 3.2, 5).
+pub fn gps_search_avoid(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, avoid: &[u32], scratch: &mut SearchScratch) -> Option<GpsRoute> {
     let t = std::time::Instant::now();
     let (starts, start_item): (Vec<u32>, u32) = match req.start {
         GpsStart::Truck(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::Located(t) => {
+            let gps_locate::Loc::Node { node, .. } = gps_locate::locate(gps, &t) else { return None };
+            let (states, n) = wts_nav::gps::yardstart::start_states(node, gps.map_nodes);
+            let states = states[..n].to_vec();
+            let item = gps.edges_from(states[0]).first().map_or(wts_nav::gps::NONE, |e| e.item);
+            (states, item)
+        }
         GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
         GpsStart::State(s) => (vec![s], gps.edges_from(s).first().map_or(wts_nav::gps::NONE, |e| e.item)),
+        GpsStart::Node(n) => (GpsGraph::states_of(n).to_vec(), GpsGraph::states_of(n).iter().find_map(|&s| gps.edges_from(s).first()).map_or(wts_nav::gps::NONE, |e| e.item)),
     };
     let (to, _) = match req.target {
         GpsTarget::Site(s, unloading) => company_node(gps, sites.get(s)?, unloading)?,
@@ -415,7 +602,7 @@ pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mu
     let (path, cost, pops) = if starts.iter().any(|s| targets.contains(s)) {
         (Vec::new(), 0.0, 0)
     } else {
-        let p = gps.search(&starts, &targets, scratch)?;
+        let p = gps.search_avoid(&starts, &targets, avoid, scratch)?;
         (p.edges, p.cost, p.pops)
     };
     Some(route_of(gps, &path, starts[0], start_item, cost, pops, t.elapsed().as_secs_f64() * 1e3))
@@ -448,6 +635,63 @@ fn item_tc(gps: &GpsGraph, state: u32, item: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// gps-complete.md 17.1 step 4, 17.4: a job route from the Rail Export yard of the 12-10 playthrough (no item under
+    /// the truck) starts from the one lane nearest the truck's graph location, the map node inside the 200 m box,
+    /// with one search and no second lane. Reads the player's cached lane graph and the game's item graph; skipped
+    /// without them.
+    #[test]
+    fn route_start_is_the_graph_location_in_a_yard() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Some(path) = wts_nav::cache::path_for(&game).ok().filter(|p| p.is_file()) else { return };
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(&game) else { return };
+        let Some(gps) = gps_graph(&vfs, &wts_jobs::Jobs::new(0)) else { return };
+        let g = wts_nav::cache::load(&path).expect("lane graph");
+        let truck = [-105402.1, 3.4, 5968.1];
+        let gps_locate::Loc::Node { node, .. } = gps_locate::locate(&gps, &TruckIn { pos: truck, ..TruckIn::default() }) else { panic!("no start node in the 200 m box") };
+        let at = gps.node_pos(node);
+        let off = (0..3).map(|i| (at[i] - truck[i]).powi(2)).sum::<f64>().sqrt();
+        assert!(off <= gps_locate::NEAR_BOX_M * 3f64.sqrt(), "start node {off:.1} m from the truck");
+        let first = g.nearest_with(at, 1.0, eflag::MAIN).expect("start lane");
+        let to = g.nearest_with([-108344.4, 0.0, -9349.3], 0.0, eflag::MAIN).expect("destination lane");
+        let mut scratch = RouteScratch::default();
+        let route = std::iter::once(to).chain(g.beside(to, 0.0).into_iter().flatten()).find_map(|t| search_from(&g, truck, t, &mut scratch));
+        let route = route.expect("a route from the yard's graph location");
+        println!("start node {off:.1} m from the truck; start lane {} at {:.1} m; {} lanes", first.edge, first.distance, route.path.len());
+        assert_eq!(route.from.edge, first.edge, "the one start lane is the nearest to the graph location");
+    }
+
+
+    /// firstjob-complete.md LR5, LR6, LR9: a save loaded with the truck on a road 8 m before a prefab end node (run
+    /// save-load2 r4: -108535.8, 6.2, -9329.3) gets its route from one search, started from the lane the truck's
+    /// graph location is on; the lane that leaves the end node is a dead end. Needs the player's cached lane graph and
+    /// the game's item graph; skipped without them.
+    #[test]
+    fn a_loaded_save_on_a_road_before_a_dead_end_node_routes() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Some(path) = wts_nav::cache::path_for(&game).ok().filter(|p| p.is_file()) else { return };
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(&game) else { return };
+        let Some(_) = gps_graph(&vfs, &wts_jobs::Jobs::new(0)) else { return };
+        let g = wts_nav::cache::load(&path).expect("lane graph");
+        let truck = [-108535.8, 6.2, -9329.3];
+        let to = Hit { edge: 76707, s: 16.234894, distance: 2.249883, position: [-108253.7119140625, 6.2109375, -8546.234619140625] };
+        let mut scratch = RouteScratch::default();
+        let ray = pick_under(RayHit::Item(gps_locate::Under { uid: 0x4e1c1c54a59a9177, prefab: false }), None, None);
+        let route = search_from_under(&g, truck, ray, to, &mut scratch).expect("a route from the loaded truck's lane");
+        assert_eq!(route.from.edge, 77100, "the lane under the truck starts it");
+        assert!(route.path.len() > 20, "{} lanes", route.path.len());
+    }
+
+    /// firstjob-complete.md LR19, LR20: the ray's visible item wins; another hit keeps the near item only when invisible;
+    /// no hit keeps the previous item.
+    #[test]
+    fn the_item_under_the_truck_follows_the_ray() {
+        let u = |uid| gps_locate::Under { uid, prefab: false };
+        assert_eq!(pick_under(RayHit::Item(u(1)), Some((u(2), true)), Some(u(3))), Some(u(1)));
+        assert_eq!(pick_under(RayHit::Other, Some((u(2), false)), Some(u(3))), None);
+        assert_eq!(pick_under(RayHit::Other, Some((u(2), true)), Some(u(3))), Some(u(2)));
+        assert_eq!(pick_under(RayHit::Other, None, Some(u(3))), None);
+        assert_eq!(pick_under(RayHit::Nothing, Some((u(2), true)), Some(u(3))), Some(u(3)));
+    }
 
     fn bent() -> Line {
         // 100 m east, then 50 m south.
@@ -502,5 +746,62 @@ mod tests {
         assert_eq!(line.at(0.0), Some([0.0, 0.0]));
         assert_eq!(line.at(125.0), Some([100.0, 25.0]));
         assert_eq!(line.at(900.0), Some([100.0, 50.0]));
+    }
+
+    fn wp(x: i32, dir: WpDir) -> Waypoint {
+        Waypoint { pos: [x, 0, 0], dir }
+    }
+    /// A lookup that knows the nodes at x = 10, 20, 30 (nodes 1, 2, 3); every other point has no exact node.
+    fn known(p: [i32; 3]) -> Option<u32> {
+        (p[1] == 0 && p[2] == 0 && p[0] % 10 == 0 && (10..=30).contains(&p[0])).then(|| (p[0] / 10) as u32)
+    }
+
+    /// LR3: a point with no exact node is dropped silently; the others keep their order and direction.
+    #[test]
+    fn lr3_points_without_a_node_are_dropped() {
+        let saved = SavedLists { behind: vec![wp(15, WpDir::Any), wp(20, WpDir::Backward)], ahead: vec![wp(30, WpDir::Any), wp(99, WpDir::Any)], ..SavedLists::default() };
+        let r = restore_with(known, 1, &saved);
+        assert_eq!(r.lists.behind, vec![Stored { node: 2, dir: WpDir::Backward }]);
+        assert_eq!(r.lists.ahead, vec![Stored { node: 3, dir: WpDir::Any }]);
+    }
+
+    /// LR4: route kind 0 clears the route (nothing applied, no search); a non-zero kind applies the lists.
+    #[test]
+    fn lr4_kind_zero_clears_the_route() {
+        let saved = SavedLists { behind: vec![wp(10, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], avoid: vec![wp(30, WpDir::Any)], ..SavedLists::default() };
+        let r0 = restore_with(known, 0, &saved);
+        assert!(r0.lists == RouteLists::default() && !r0.applied && matches!(r0.start, LoadStart::None));
+        let r1 = restore_with(known, 1, &saved);
+        assert!(r1.applied);
+        assert_eq!((r1.lists.behind.len(), r1.lists.ahead.len(), r1.lists.avoid.len(), r1.lists.history.len()), (1, 1, 1, 0));
+    }
+
+    /// LR11: the first search starts from behind[0] as restored (`any` = both states of its node); a direction keeps its
+    /// one state; with behind empty after the restore (nothing stored, or every point dropped by LR3) the truck's graph
+    /// location is the start.
+    #[test]
+    fn lr11_first_search_starts_at_restored_behind_zero() {
+        let any = SavedLists { behind: vec![wp(20, WpDir::Any), wp(10, WpDir::Any)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &any).start, LoadStart::Stored(GpsStart::Node(2))));
+        let back = SavedLists { behind: vec![wp(30, WpDir::Backward)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &back).start, LoadStart::Stored(GpsStart::State(7))));
+        let dropped = SavedLists { behind: vec![wp(15, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &dropped).start, LoadStart::Truck));
+        assert!(matches!(restore_with(known, 1, &SavedLists::default()).start, LoadStart::Truck));
+    }
+
+    /// LR3, LR7 on the real map: a node's saved point (1/256 m) finds that node again, and a point beside it finds none.
+    /// Reads the player's game; skipped without it.
+    #[test]
+    fn lr3_node_at_finds_the_stored_node() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(&game) else { return };
+        let Some(gps) = gps_graph(&vfs, &wts_jobs::Jobs::new(0)) else { return };
+        for node in [0u32, 1000, (gps.map_nodes / 2) as u32] {
+            let w = waypoint_of(&gps, node);
+            let found = node_at(&gps, w.pos).expect("the node's own point");
+            assert_eq!(gps.node_pos(found), gps.node_pos(node), "node {node}: an equal position");
+            assert!(node_at(&gps, [w.pos[0] + 1, w.pos[1], w.pos[2]]).is_none_or(|n| n != node));
+        }
     }
 }

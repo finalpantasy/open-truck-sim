@@ -18,7 +18,7 @@
 //! the same inputs give the same states bit for bit.
 //!
 //! Every value the game files give is read by [`crate::data`]. Every value
-//! that is a working assumption (a player setting's default, an open question
+//! that is a working value (a player setting's default, an open question
 //! of the spec's section 9, or something the spec does not cover) is a field
 //! of [`Tuning`], with the section and the spec's confidence mark.
 
@@ -27,9 +27,16 @@ use wts_input::Controls;
 
 use crate::collision::CollisionView;
 use crate::data::{SuspensionClass, TrailerSpec, TruckSpec};
+use crate::drivetrain_ctl;
+use crate::air_brake;
+use crate::mass;
+use crate::drivetrain_engine::{self, Kind as EngineKind};
+use crate::drivetrain_search::{self, SearchIn};
+use crate::drivetrain_stall::{self, StallIn};
+use crate::drivetrain_window::{self, WindowIn, WindowSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
 use crate::trailer::{self, Body, Trailer};
-use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, lerp, sign, spring_curve};
+use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, sign, spring_curve};
 
 pub mod contact; // collision hook: the truck against world obstacles (truck/contact.rs)
 pub use crate::wheels::{STEP_US, SUBSTEPS};
@@ -85,7 +92,7 @@ pub enum SteeringMode {
     Absolute,
 }
 
-/// Working assumptions. Nothing here is read from the game files. Marks are
+/// Working values. Nothing here is read from the game files. Marks are
 /// the spec's: `[code]` seen in the game, `[inferred]` not confirmed; "ours"
 /// means the spec does not cover it at all.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +140,10 @@ pub struct Tuning {
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
     pub clutch_range: f32,
+    /// `g_hill_brake_assist` (driving-controls-complete 2.2 [code]): stock default on.
+    pub hill_brake_assist: bool,
+    /// `g_clutch_brake` (driving-controls-complete 8.4a DRV-02 [code]): stock default 0.
+    pub clutch_brake: f32,
     /// Starting gear (brakes-shifts-coupling 2.5): the highest gear whose acceleration at full torque
     /// (half the engine's peak torque through the gear and final drive, over the rig's mass) is above
     /// this, m/s2, with a trailer coupled.
@@ -177,9 +188,12 @@ pub struct Tuning {
     pub start_throttle: f32,
     /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
     pub auto_restart: bool,
+    /// The automatic clutch (the controller moves the clutch): stock default `g_trans` 0, the simple automatic
+    /// (driving-controls-complete 2.1 defaults, 8.1). Off only for a pedal-clutch gearbox, where 3.7 stall rules run.
+    pub auto_clutch: bool,
     /// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
     pub engine_torque_scale: f32,
-    /// Engine plus transmission wear `d`. 3.6 `[inferred]`: 0 for M2.
+    /// Engine wear `d` (the engine's two damage values summed; transmission damage does not enter, 3.6). 0 for M2.
     pub wear: f32,
     /// Steering sensitivity option `S` (7.3): the game's `c_rsteersens`, 0.4 in a fresh profile.
     /// Checked by the `turn` and `steer_*` scripts: the steering value rises as the stock curve does.
@@ -197,10 +211,14 @@ pub struct Tuning {
     pub trailer_stability: f32,
     /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
     pub anti_slip: bool,
+    /// `g_auto_diff_lock` (N2, default 0): the lock engages itself after 1 s of spin from a standstill.
+    pub auto_diff_lock: bool,
     /// `g_cabin_suspension_stiffness`. 6.6 `[code]`: default 1. Kept for callers: the cabin's own springs are not simulated, so it changes nothing yet.
     pub cabin_suspension_stiffness: f32,
     /// `g_bumps`. 6.4 `[code]`: default 1. Kept for callers: the road bump value is 0 here, so it changes nothing yet.
     pub bumps: f32,
+    /// Nominal air pressure of the chassis (`brake-torque` 9.5); 0 (the default) leaves the air model off. `TruckSpec` does not carry it yet.
+    pub air_nominal: f32,
 }
 
 impl Default for Tuning {
@@ -219,6 +237,8 @@ impl Default for Tuning {
             abs: true,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
+            hill_brake_assist: true,
+            clutch_brake: 0.0,
             start_accel_trailer: 3.0,
             start_accel_bobtail: 5.0,
             throttle_follow: 0.5,
@@ -233,6 +253,7 @@ impl Default for Tuning {
             joint_per_step: true,
             start_throttle: 0.02,
             auto_restart: true,
+            auto_clutch: true,
             engine_torque_scale: 1.0,
             wear: 0.0,
             steer_sensitivity: 0.4,
@@ -243,14 +264,29 @@ impl Default for Tuning {
             body_friction: 0.5,
             trailer_stability: 0.5,
             anti_slip: false,
+            auto_diff_lock: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
+            air_nominal: 0.0,
         }
     }
 }
 
 /// Seconds from the pedal to the pull-away gear (see `Phase::Opening`).
 const PULL_AWAY_WAIT: f32 = 14.0 / 60.0;
+/// Electric engine-brake helper `X` of 3.8: open, stubbed (no invented value).
+const ELECTRIC_BRAKE_X: f32 = 0.0;
+
+/// Brake fade `P` (brake-torque.md BT-4, `ocv-brk-fade.tsv`): `1 - 0.5 T / T_max`, no clamp, so above 1 below 0 C.
+/// TODO(q-brakes): this is `brake_torque::fade_factor` (branch claude/q-brakes, not merged here).
+fn fade_bt4(temperature: f32, max_temperature: f32) -> f32 {
+    1.0 - 0.5 * temperature / max_temperature
+}
+
+/// `K_b` of brake-torque.md section 2: `max(0, g_brake_intensity)`.
+fn brake_k_b(intensity: f32) -> f32 {
+    intensity.max(0.0)
+}
 
 /// D, N, R of the automatic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -323,6 +359,8 @@ struct Consts {
     i_trans: f32,
     k_neutral: f32,
     k_gear: f32,
+    /// Shift hold throttle `h` of GB-T: the zero-torque throttle at the mean of the four low/high gear range values, found at load.
+    hold_throttle: f32,
     turbo_rate: f32,
     // Driveline.
     final_drive: f32,
@@ -345,6 +383,8 @@ pub struct Truck {
     spec: TruckSpec,
     tuning: Tuning,
     c: Consts,
+    /// Absolute forward gear ratios, worked out once at load so the gear search (GB-S) does not allocate in the step.
+    ratios_abs: Vec<f32>,
     /// Torque fraction every 100 rev/min (3.1).
     torque_table: Vec<f32>,
     steer_table: [[f32; STEER_TABLE]; MAX_WHEELS],
@@ -382,6 +422,13 @@ pub struct Truck {
     w_cf: f32,
     drive_torque: f32,
     engine_brake_level: f32,
+    /// The engine-brake level that counts this tick: `engine_brake_level` when the throttle, clutch and gear tests pass (driving-controls-complete 5), else 0.
+    engine_brake_eff: f32,
+    /// Hill-brake latch `H` (driving-controls-complete 2.2).
+    hill_latch: f32,
+    /// H-shifter clutch input `c` and clutch-brake input `u` of this tick (driving-controls-complete 8.4a, DRV-02).
+    clutch_c: f32,
+    clutch_u: f32,
     retarder_level: f32,
     // Gearbox.
     range: Range,
@@ -396,8 +443,11 @@ pub struct Truck {
     ctl_throttle: f32,
     ctl_hold: f32,
     kick_armed: bool,
-    /// A kickdown waiting for its search: 1 made on the move, 2 made while pulling away from rest.
-    kick_pending: u8,
+    /// Engine speed of the last frame and whether it fell this frame (GB-C5).
+    rpm_last: f32,
+    rpm_falling: bool,
+    /// The kickdown flag (GB-K3): set when armed and f > 0.99, cleared by the next gear search.
+    kickdown: bool,
     /// The brake pedal of the last two ticks, newest first: the brakes get the oldest.
     brake_line: f32,
     brake_now: f32,
@@ -420,8 +470,12 @@ pub struct Truck {
     /// Fifth-wheel point, chassis frame (8.3).
     fifth_wheel: Vec3,
     trailer: Option<Trailer>,
+    /// Brake air pressure (`brake-torque` 9.5).
+    air: air_brake::AirState,
     /// Differential lock (4.5).
     diff_lock: bool,
+    /// The automatic lock's timer and the engine (oil) temperature (`truck_heat`).
+    heat: crate::truck_heat::Heat,
     // Anti-slip (5.7): smoothed brake request per wheel, what is left after
     // the axle's smaller one is taken off, the throttle limit, and the torque
     // the driven tires passed and were sent in the last sub-step.
@@ -487,26 +541,27 @@ impl Truck {
         // 2 to 4, which replaces 6.7's centre of mass): the kerb weights plus fuel in whole 2 kg,
         // the centre of mass where the axles carry exactly their kerb weights, at height
         // `cog_height / 2` at the default stability setting. The cabin's mass is not part of it.
-        let k_cls = if matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport) { 0.3 } else { 1.0 };
-        let fuel = if e.electric { 0.0 } else { (spec.tank_liters * tuning.fuel_fraction.clamp(0.0, 1.0) * 0.832 / 2.0).round() * 2.0 };
+        // `mass-and-centre` 11.3 (fuel), 11.4 (z_cg), 11.5 (k_cls, y_cg), 11.7 (inertia): through `mass.rs`.
+        let k_cls = mass::k_cls(matches!(spec.suspension_class, SuspensionClass::Standard | SuspensionClass::Sport));
+        let kind = if e.electric { mass::FuelKind::Electric } else { mass::FuelKind::Diesel };
+        let fuel = mass::fuel_mass_for(kind, spec.tank_liters, tuning.fuel_fraction.clamp(0.0, 1.0), 0.0, 0.0);
         let mass = spec.mass_kg + fuel;
         let t = tuning.truck_stability;
-        let cog = spec.cog_height * (0.5 - k_cls * (t - 0.5));
-        let z_cg = spec.axles.iter().map(|x| x.kerb_load_kg * x.z).sum::<f32>() / spec.axles.iter().map(|x| x.kerb_load_kg).sum::<f32>().max(1.0);
+        let cog = mass::truck_y_cg(spec.cog_height, k_cls, t);
+        let kerb: Vec<f32> = spec.axles.iter().map(|x| x.kerb_load_kg).collect();
+        let axle_z: Vec<f32> = spec.axles.iter().map(|x| x.z).collect();
+        let z_cg = mass::z_cg(&kerb, &axle_z, 2 * spec.axles.len()).filter(|z| z.is_finite()).unwrap_or(0.0);
         let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
-        let span = spec.axles.last().map_or(0.0, |x| x.z) - spec.axles.first().map_or(0.0, |x| x.z);
-        let len = 1.5 * span;
-        let inertia = Vec3::new(
-            mass / 12.0 * (len * len + 1.0) + mass * a * a + mass * z_cg * z_cg,
-            mass / 12.0 * (len * len + 6.25) + mass * z_cg * z_cg,
-            mass / 12.0 * 7.25 + mass * a * a,
-        );
+        // ocv-mass-inertia-length: first wheel to last wheel; axles carry one z, so the axle span for stock trucks.
+        let len = mass::inertia_length(&axle_z);
+        let inertia = mass::chassis_inertia(mass, len, a, z_cg);
+        let inertia = Vec3::new(inertia[0], inertia[1], inertia[2]);
 
         // Engine table, 3.1: one sample every 100 rev/min, scaled by the drivetrain loss.
         let last_point = e.curve.last().map_or(0.0, |p| p.0);
         let reach = (1.1 * e.rpm_limit).max(3000.0).max(last_point);
-        let loss = (e.torque_nm - e.drivetrain_loss).max(0.0) / e.torque_nm;
-        let torque_table: Vec<f32> = (0..=(reach / 100.0).ceil() as usize).map(|i| (e.torque_at(i as f32 * 100.0) / e.torque_nm).clamp(0.0, 1.0) * loss).collect();
+        let loss = drivetrain_engine::loss_scale(e.torque_nm, e.drivetrain_loss);
+        let torque_table: Vec<f32> = drivetrain_engine::fill_curve(&e.curve, (reach / 100.0).ceil() as usize + 1).into_iter().map(|f| f * loss).collect();
         let resistance = e.resistance_torque * ph.thrust_characteristic_viscosity_factor;
         let idle = e.rpm_idle / RPM;
         let i_engine = e.flywheel_inertia * ph.inertia_scaling_const;
@@ -527,6 +582,8 @@ impl Truck {
         let wheels_all = spec.axles.len().min(MAX_WHEELS / 2) as f32 * 2.0;
         let load = (rolling * spec.mass_kg * G * drive_radius + (wheels_all * wheel_viscous + spec.gearbox.final_drive.powi(2) * c_trans) * wheel_w) / first;
         let k_gear = holding_throttle(&torque_table, e.torque_nm, resistance, idle, load);
+        let range_mean = 0.25 * (e.rpm_range_low_gear.0 + e.rpm_range_low_gear.1 + e.rpm_range_high_gear.0 + e.rpm_range_high_gear.1);
+        let hold_throttle = holding_throttle(&torque_table, e.torque_nm, resistance, range_mean / RPM, 0.0);
 
         // Weather factor, 5.2 (tire state value X = 0).
         let kappa = 0.5 - 0.4 * ((spec.tires.wet_grip - 0.6) / 0.7).clamp(0.0, 1.0);
@@ -559,6 +616,7 @@ impl Truck {
             i_trans: i_engine * ph.transmission_rel_flywheel_inertia,
             k_neutral,
             k_gear,
+            hold_throttle,
             turbo_rate: if e.turbo { (12.0 / e.volume).clamp(1.0, 5.0) } else { 0.0 },
             final_drive: spec.gearbox.final_drive,
             driven,
@@ -570,7 +628,6 @@ impl Truck {
                 viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
                 mu_k: tuning.mu_kinetic.map(|m| m * grip),
                 mu_s: tuning.mu_static.map(|m| m * grip),
-                rolling_hold: tuning.rolling_hold * grip,
                 rolling,
                 crr_ratio: tuning.crr_ratio,
                 wheel_viscous,
@@ -613,7 +670,7 @@ impl Truck {
                     spring,
                     damper,
                     inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
-                    brake: ph.brake_torque_factor * base * tuning.brake_torque * tuning.brake_intensity * ph.inertia_scaling_const * weather * balance,
+                    brake: ph.brake_torque_factor * base * tuning.brake_torque * brake_k_b(tuning.brake_intensity) * ph.inertia_scaling_const * weather * balance,
                     powered: axle.powered,
                     steered: axle.steered,
                     parking: if any_fixed { !axle.steered } else { axle.powered },
@@ -665,11 +722,14 @@ impl Truck {
         if wts_trace::tracy_client::Client::running().is_some() {
             drop(tick_zone());
         }
+        let ratios_abs: Vec<f32> = spec.gearbox.forward.iter().map(|r| r.abs()).collect();
         Truck {
             // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
             fifth_wheel: Vec3::new(0.0, spec.fifth_wheel[1], spec.fifth_wheel[2]),
             trailer: None,
+            air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
+            heat: crate::truck_heat::Heat::new(ambient),
             slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
             throttle_limit: 1.0,
@@ -678,6 +738,7 @@ impl Truck {
             spec,
             tuning,
             c,
+            ratios_abs,
             torque_table,
             steer_table,
             frame_origin,
@@ -702,6 +763,10 @@ impl Truck {
             w_cf: 0.0,
             drive_torque: 0.0,
             engine_brake_level: 0.0,
+            engine_brake_eff: 0.0,
+            hill_latch: 0.0,
+            clutch_c: 0.0,
+            clutch_u: 0.0,
             retarder_level: 0.0,
             range: Range::Drive,
             gear: 0,
@@ -713,7 +778,9 @@ impl Truck {
             ctl_throttle: 0.0,
             ctl_hold: 0.0,
             kick_armed: false,
-            kick_pending: 0,
+            kickdown: false,
+            rpm_last: 0.0,
+            rpm_falling: false,
             brake_line: 0.0,
             sub: 0,
             brake_now: 0.0,
@@ -818,6 +885,16 @@ impl Truck {
     /// driven speed.
     pub fn set_diff_lock(&mut self, on: bool) {
         self.diff_lock = on;
+        self.heat.manual_lock();
+    }
+
+    /// Engine (oil) temperature, degrees C (N4, N6.3): the ambient air at creation, then warming while it runs.
+    pub fn engine_temperature(&self) -> f32 {
+        self.heat.engine_temp
+    }
+
+    pub fn set_engine_temperature(&mut self, t: f32) {
+        self.heat.engine_temp = t;
     }
 
     pub fn diff_lock(&self) -> bool {
@@ -1037,90 +1114,141 @@ impl Truck {
         }
     }
 
-    /// The shift window (down, up) of forward gear `n`, rev/min (4.6).
+    /// The shift window (down, up) of forward gear `n`, rev/min (4.6, GB-W). The engine-brake raise
+    /// of the upper end belongs to the trigger only (GB-D1), never to the window.
     fn window(&self, n: i32, f: f32, grade_deg: f32) -> (f32, f32) {
         let e = &self.spec.engine;
         let n_max = self.spec.gearbox.forward.len() as i32;
-        let k = if n_max > 1 { ((n - 1) as f32 / (n_max - 1) as f32).clamp(0.0, 1.0) } else { 0.0 };
-        let mut down = lerp(e.rpm_range_low_gear.0, e.rpm_range_high_gear.0, k);
-        let mut up = lerp(e.rpm_range_low_gear.1, e.rpm_range_high_gear.1, k);
-        let (p_down, p_up) = e.rpm_range_power;
-        let q = self.tuning.adaptive_shift;
-        if q > 0.0 {
-            let a = (1.2 * f - 0.2).max(0.0);
-            let c = a.powf(q).min(1.0 / (q / 2.0).max(1.0));
-            up += c * (p_up - up);
-            if e.rpm_limit > 4000.0 {
-                down += 0.5 * c * (p_down - down);
-            }
-        }
-        let w_g = (0.125 * grade_deg).clamp(0.0, 1.0).powf(if q > 0.0 { q } else { 2.0 });
-        down += w_g * (p_down - down);
-        up += w_g * (p_up - up);
-        if n < n_max {
-            let want = self.ratio(n) / self.ratio(n + 1) + 0.1;
-            let have = up / down.max(1.0);
-            if have < want {
-                let widen = (want / have).sqrt();
-                up *= widen;
-                down /= widen;
-            }
-        }
-        if up >= e.rpm_limit {
-            let s = 0.99 * e.rpm_limit / up;
-            up *= s;
-            down *= s;
-        }
-        if self.engine_brake_level > 0.0 {
-            up = up.max(e.rpm_range_engine_brake.1);
-        }
-        (down, up)
+        let spec = WindowSpec { rpm_range_low_gear: e.rpm_range_low_gear, rpm_range_high_gear: e.rpm_range_high_gear, rpm_range_power: e.rpm_range_power, rpm_limit: e.rpm_limit };
+        // GB-W3: `s_n` is the larger of the steps to the next and the previous gear (0 where there is none).
+        let next = if n < n_max { self.ratio(n) / self.ratio(n + 1) } else { 0.0 };
+        let prev = if n > 1 { self.ratio(n - 1) / self.ratio(n) } else { 0.0 };
+        let step = next.max(prev);
+        // GB-W2 load push: its two load-time torque values have no known origin (open, 4.6 "T_a, T_b"), so it is
+        // not applied; the engine-brake downshift window (4.6 step 1) has no flag source yet (open, B3).
+        drivetrain_window::window(&spec, &WindowIn { n, n_max, q: self.tuning.adaptive_shift, f, grade_deg, step, load_accel: None })
     }
 
-    /// The gear search of 4.7 over forward gears `lo..=hi`. Returns the
-    /// current gear when no candidate is valid.
-    fn search(&self, lo: i32, hi: i32, aim: f32, f: f32, grade: (f32, f32), speed: f32) -> i32 {
-        let (sin_grade, grade_deg) = grade;
-        let shaft_rpm = (self.c.final_drive * self.driven_omega() * RPM).abs();
-        let a_g = -G * sin_grade - 0.04905;
-        let after = (speed + (0.75 * a_g + 0.25 * self.accel) * self.spec.gearbox.shift_time).abs();
-        let z = if after > 1.5 && speed.abs() > 1.5 { after / speed.abs() } else { 1.0 };
-        let (mut best, mut best_d) = (self.gear, f32::MAX);
-        for j in lo..=hi {
-            let rpm_j = self.ratio(j) * shaft_rpm * z;
-            let (down, up) = self.window(j, f, grade_deg);
-            if (j == lo || rpm_j >= down) && (j == hi || rpm_j <= up) {
-                let d = (rpm_j - (down + aim * (up - down))).abs();
-                if d < best_d {
-                    (best, best_d) = (j, d);
-                }
-            }
-        }
-        best
+    fn ctl_kind(&self) -> drivetrain_ctl::Kind {
+        drivetrain_ctl::Kind { electric: self.spec.engine.electric, converter: self.spec.gearbox.stall_torque_ratio > 0.0 }
     }
 
-    /// The gear the automatic pulls away in from rest (brakes-shifts-coupling 2.5): the highest gear j
-    /// with A_j = D * 0.5 * T_max * g_j / (r * M) - 0.04905 - 9.81 sin(grade) above 3 m/s2 with a trailer,
-    /// 5 without. M is the mass on a grade above zero, 32,000 kg with a trailer on the flat or downhill,
-    /// the truck's own mass without a trailer.
-    fn start_gear(&self, sin_grade: f32) -> i32 {
-        let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
-        let own = self.spec.mass_kg;
+    /// Controller state 0 (idle): no shift running and the clutch closed (GB-O, GB-C).
+    fn ctl_idle(&self) -> bool {
+        self.phase == Phase::Steady && self.clutch <= 0.0
+    }
+
+    /// `r` of GB-D3: 0.5 m for class heavy, else the first driven wheel's radius.
+    fn ctl_radius(&self) -> f32 {
+        if self.spec.gearbox.standard_class { self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius) } else { 0.5 }
+    }
+
+    /// Mass of the truck and every coupled trailer (GB-D3).
+    fn ctl_mass(&self) -> f32 {
+        self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass)
+    }
+
+    /// GB-D3 "can accelerate" in gear `n`; no drag term, no torque curve.
+    fn can_accelerate(&self, n: i32, f: f32, sin_grade: f32) -> bool {
+        (self.c.final_drive / self.ctl_radius()) * self.ratio(n).abs() * 0.5 * self.c.t_max * f / self.ctl_mass() - 0.04905 > G * sin_grade
+    }
+
+    /// The gear search of GB-S (see `drivetrain_search`), returning the raw result (GB-S8).
+    fn find_gear(&self, kickdown: bool, f: f32, grade: (f32, f32), speed: f32) -> i32 {
+        let n_max = self.spec.gearbox.forward.len() as i32;
+        let n = self.gear.max(1);
+        let ratios = self.ratios_abs.as_slice();
+        let rpm_c = (self.c.final_drive * self.driven_omega() * self.ratio(n) * RPM).abs();
+        let adaptive = self.tuning.adaptive_shift > 0.0;
+        let hi = drivetrain_search::highest_allowed(n_max, 0.0);
+        let input = SearchIn {
+            ratios,
+            n,
+            rpm_e: self.engine_omega * RPM,
+            rpm_c,
+            v: speed,
+            a_v: self.accel,
+            sin_grade: grade.0,
+            shift_time: self.spec.gearbox.shift_time,
+            kickdown,
+            lowest: self.g_acc(grade.0).min(n),
+            // The truck is the simple automatic (`g_trans` 0): c = 0.1 m/s (GB-S4).
+            predict_c: drivetrain_search::predict_threshold(true, !self.spec.gearbox.standard_class),
+            // Transmission wear is not a tuning input yet (GB-S7, which two values is open).
+            highest: hi,
+        };
+        let (r, m, t, e_eff, d) = (self.ctl_radius(), self.ctl_mass(), self.c.t_max, self.throttle_eff, self.c.final_drive);
         let has_trailer = self.trailer.is_some();
+        let g_n = self.ratio(n).abs();
+        // GB-S6: the uphill stop ends an upshift search; adaptive without a trailer scores the candidate as usual (read only, RUN GBX-3).
+        let stop = |j: i32| {
+            if adaptive && !has_trailer {
+                return false;
+            }
+            drivetrain_search::uphill_stop(self.ratio(j).abs() / g_n, g_n, d, r, t, e_eff, m, grade.0)
+        };
+        let found = drivetrain_search::gear_search(&input, |j| self.window(j, f, grade.1), stop);
+        drivetrain_search::limit_result(n, found, self.spec.gearbox.standard_class, self.tuning.adaptive_shift, kickdown)
+    }
+
+    /// `G_acc` of GB-G2 / 4.9.1: the last gear whose `A_j` exceeds the threshold with every lower gear
+    /// also above it; the walk covers gears below `hi`; at least 1.
+    fn g_acc(&self, sin_grade: f32) -> i32 {
+        let standard = self.spec.gearbox.standard_class;
+        let n_max = self.spec.gearbox.forward.len() as i32;
+        let hi = drivetrain_search::highest_allowed(n_max, 0.0);
+        let own = self.spec.mass_kg;
         let mass = match &self.trailer {
             Some(t) if sin_grade > 0.0 => own + t.mass,
             Some(_) => 32_000.0,
             None => own,
         };
-        let thr = if has_trailer { self.tuning.start_accel_trailer } else { self.tuning.start_accel_bobtail };
-        let per_ratio = 0.5 * self.c.t_max * self.c.final_drive / radius / mass;
+        let mut thr = if self.trailer.is_some() { self.tuning.start_accel_trailer } else { self.tuning.start_accel_bobtail };
+        let q = self.tuning.adaptive_shift;
+        if standard && q > 0.0 {
+            // Cruise control is off (no cruise state in the truck yet).
+            thr *= if q < 2.5 { 1.2 } else { 0.8 };
+        }
+        let c_roll = if standard { 0.0 } else { 0.04905 };
+        let grade_term = if sin_grade > 0.0 { G * sin_grade } else { 0.0 };
+        let per_ratio = 0.5 * self.c.t_max * self.c.final_drive / self.ctl_radius() / mass;
         let mut gear = 1;
-        for (i, ratio) in self.spec.gearbox.forward.iter().enumerate() {
-            if ratio * per_ratio - 0.04905 - G * sin_grade > thr {
-                gear = i as i32 + 1;
+        for j in 1..hi {
+            if self.ratio(j) * per_ratio - c_roll - grade_term > thr {
+                gear = j;
+            } else {
+                break;
             }
         }
         gear
+    }
+
+    /// `G_rpm` of GB-G3: the gear whose output speed sits nearest the geometric mean of its window; 0 (neutral)
+    /// when the shaft turns against the requested direction.
+    fn g_rpm(&self, f: f32, grade_deg: f32) -> i32 {
+        let shaft = self.c.final_drive * self.driven_omega() * RPM;
+        if shaft < 0.0 {
+            return 0;
+        }
+        let hi = drivetrain_search::highest_allowed(self.spec.gearbox.forward.len() as i32, 0.0);
+        let (mut best, mut best_d) = (1, f32::MAX);
+        for j in 1..=hi {
+            let rpm_j = self.ratio(j).abs() * shaft.abs();
+            if rpm_j < 150.0 && j > 1 {
+                break;
+            }
+            let (down, up) = self.window(j, f, grade_deg);
+            let d = (rpm_j - (down * up).sqrt()).abs();
+            if d < best_d {
+                (best, best_d) = (j, d);
+            }
+        }
+        best
+    }
+
+    /// Start gear of GB-G1: `max(G_rpm, G_acc)`.
+    fn start_gear(&self, f: f32, sin_grade: f32) -> i32 {
+        self.g_rpm(f, sin_grade.clamp(-1.0, 1.0).asin().to_degrees()).max(self.g_acc(sin_grade))
     }
 
     fn driven_omega(&self) -> f32 {
@@ -1132,19 +1260,16 @@ impl Truck {
     }
 
     fn begin_shift(&mut self, target: i32) {
-        // The launch hold belongs to the pull-away from neutral (ours). Kept through a gear-to-gear
-        // change it deadlocks: the throttle is cut until the clutch has closed, and the clutch does
-        // not close while the engine is under the hold.
+        // The launch flag belongs to the pull-away from neutral (ours, see `launching`).
         if self.gear != 0 && target != 0 {
             self.launching = false;
         }
         self.shifting = target != 0 && self.gear != 0;
         self.target_gear = target;
         self.phase = Phase::Opening;
-        self.lockout = 1.5;
     }
 
-    /// Range selection and the automatic gearbox's decisions (4.6, 4.7), once a step.
+    /// Range selection and the automatic gearbox's controller (GB-O), once a step.
     fn controller(&mut self, input: &Controls, speed: f32, sin_grade: f32) {
         let slow = speed.abs() < 1.0;
         if input.gear_up {
@@ -1163,81 +1288,86 @@ impl Truck {
         }
         self.accel += 0.2 * ((speed - self.prev_speed) / DT - self.accel);
         self.prev_speed = speed;
-        self.lockout = (self.lockout - DT).max(0.0);
+        let rpm_now = self.engine_omega * RPM;
+        self.rpm_falling = rpm_now < self.rpm_last;
+        self.rpm_last = rpm_now;
 
-        // Controller throttle and kickdown (4.6).
-        let q = self.tuning.adaptive_shift;
-        // A kickdown waits until the gearbox can search: stock, launched at full throttle with
-        // adaptive shifting on, makes its kickdown search as the launch ends (5th to 6th in
-        // `accel` of `adaptive-shift-1`), not on the tick the pedal goes down.
-        if q > 0.0 {
-            if input.throttle >= self.ctl_throttle {
+        // GB-O: 3 kickdown, 4 decision (sees the `f` of the previous frame), 5 timer, 6 `f`.
+        let idle = self.ctl_idle();
+        let adaptive = self.tuning.adaptive_shift > 0.0;
+        // GB-K2: kickdown exists only when adaptive; arming and firing never share a frame.
+        if adaptive {
+            if !self.kick_armed {
+                self.kick_armed = self.ctl_throttle < 0.7;
+            } else if self.ctl_throttle > 0.99 {
+                self.kick_armed = false;
+                self.kickdown = true;
+            }
+        } else {
+            self.kick_armed = false;
+            self.kickdown = false;
+        }
+        self.decide(input, speed, sin_grade);
+        // GB-O5: no lower limit; "expired" is below 0.
+        self.lockout -= DT;
+        // GB-K1.
+        if adaptive {
+            let q = self.tuning.adaptive_shift;
+            if (self.ctl_throttle <= input.throttle && idle) || self.ctl_hold < 0.0 {
                 self.ctl_throttle = input.throttle;
                 self.ctl_hold = 4.0 / q;
             } else {
                 self.ctl_hold -= DT;
-                if self.ctl_hold <= 0.0 {
-                    self.ctl_throttle = input.throttle;
-                }
-            }
-            if self.ctl_throttle < 0.7 {
-                self.kick_armed = true;
-            } else if self.ctl_throttle > 0.99 && self.kick_armed {
-                self.kick_armed = false;
-                self.kick_pending = if slow { 2 } else { 1 };
             }
         } else {
             self.ctl_throttle = input.throttle;
         }
-        let f = self.ctl_throttle;
+    }
 
-        if self.phase != Phase::Steady {
-            return;
-        }
+    /// Direction, stop-to-neutral and the decision (GB-N, GB-D).
+    fn decide(&mut self, input: &Controls, speed: f32, sin_grade: f32) {
+        let f = self.ctl_throttle;
         let want = match self.range {
             Range::Drive => 1,
             Range::Reverse => -1,
             Range::Neutral => 0,
         };
-        if self.gear != 0 && self.gear.signum() != want {
+        if self.gear != 0 && self.target_gear != 0 && self.gear.signum() != want {
             self.begin_shift(0);
             return;
         }
-        if want == 0 {
+        let grade = (sin_grade, sin_grade.clamp(-1.0, 1.0).asin().to_degrees());
+        let rpm = self.engine_omega * RPM;
+        let e = &self.spec.engine;
+        // GB-N2a, b: no pulling-away exception. `launching` stands for the launch flag (3.7: its rule for a
+        // truck without a converter is not read). N2c needs the hill-start latch, which the truck lacks.
+        if self.gear != 0 && self.target_gear != 0 {
+            let idle_eff = self.c.idle * RPM;
+            let floor = 0.8 * idle_eff;
+            if rpm < floor || (rpm < floor + (1.0 - self.clutch) * idle_eff * input.brake.clamp(0.0, 1.0) && !self.launching) {
+                self.begin_shift(0);
+                return;
+            }
+        }
+        if want == 0 || self.phase != Phase::Steady {
             return;
         }
-        let n_max = self.spec.gearbox.forward.len() as i32;
-        let grade = (sin_grade, sin_grade.clamp(-1.0, 1.0).asin().to_degrees());
         if self.gear == 0 {
-            // Leaving neutral: the rule was not read (4.9); this one is ours.
-            if input.throttle > self.tuning.start_throttle && !self.stalled {
-                let g = if want < 0 {
-                    -1
-                } else if slow || speed < 0.0 {
-                    self.start_gear(sin_grade)
-                } else {
-                    self.gear = 1;
-                    let g = self.search(1, n_max, 0.3, f, grade, speed);
-                    self.gear = 0;
-                    g
-                };
+            // GB-C3: leaving neutral needs the pedal above 0 (the crawl exception needs `torque_converter_crawl`, not loaded).
+            if input.throttle > 0.0 && !self.stalled {
+                let g = if want < 0 { -1 } else { self.start_gear(self.ctl_throttle, sin_grade) };
                 self.begin_shift(g);
                 // Rolling back on a slope is still a pull-away.
-                self.launching = slow || speed < 0.0;
+                self.launching = speed.abs() < 1.0 || speed < 0.0;
                 self.bogged = 0.0;
             }
             return;
         }
-        let rpm = self.engine_omega * RPM;
-        let e = &self.spec.engine;
-        // Stopping (4.8). Not while the driver is pulling away: in `accel` stock keeps its gear
-        // from the tick the pedal goes down, where this rule alone drops ours to neutral for a
-        // moment as the closing clutch pulls the engine under 0.8 x idle.
-        let pulling_away = self.clutch > 0.0 && input.throttle > self.tuning.start_throttle && input.brake <= 0.0;
-        // A gear the engine cannot pull (ours): the automatic clutch can settle with the engine at
-        // or under idle, where it gives too little to speed the truck up, and no rule above or
-        // below ever picks another gear (Roma and Paris starts, 11 % up: 4th at 410 rpm for the
-        // whole run). After a second of full pedal, idle rpm and no gain in speed: one gear lower.
+        if !self.ctl_idle() || self.target_gear == 0 {
+            return;
+        }
+        // A gear the engine cannot pull (ours, no stock counterpart): after a second of full pedal, idle rpm and
+        // no gain in speed, one gear lower.
         if self.gear > 1 && input.throttle > 0.5 && input.brake <= 0.0 && rpm < e.rpm_idle + 100.0 && self.accel < 0.2 {
             self.bogged += DT;
             if self.bogged > 1.0 {
@@ -1248,85 +1378,160 @@ impl Truck {
         } else {
             self.bogged = 0.0;
         }
-        if rpm < 0.8 * e.rpm_idle && !pulling_away {
-            self.begin_shift(0);
-            return;
-        }
         if self.gear < 0 {
             return;
         }
-        // No search while the driven wheels slip by more than 10 % of road speed (4.7).
-        let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
-        if speed.abs() > 1.0 && (self.driven_omega() * radius - speed).abs() > 0.1 * speed.abs() {
+        let n = self.gear;
+        let n_max = self.spec.gearbox.forward.len() as i32;
+        let hi = drivetrain_search::highest_allowed(n_max, 0.0);
+        let q = self.tuning.adaptive_shift;
+        let adaptive = q > 0.0;
+        let standard = self.spec.gearbox.standard_class;
+        let converter = self.spec.gearbox.stall_torque_ratio > 0.0;
+        let (down, mut up) = self.window(n, f, grade.1);
+        // GB-D1: the raise applies to the trigger only.
+        if self.engine_brake_eff > 0.0 {
+            up = up.max(e.rpm_range_engine_brake.1);
+        }
+        let can_acc = self.can_accelerate(n, f, sin_grade);
+        let expired = self.lockout < 0.0;
+        // GB-D4: what starts a search. (D2, the speed-limiter flag, waits on RUN GBX-1.)
+        let trigger = self.kickdown
+            || (converter && adaptive && expired && n != hi && f < 0.4)
+            || (rpm > up && can_acc)
+            || (rpm > up && !can_acc && standard)
+            || (rpm < down && n >= 2 && (self.engine_brake_eff > 0.0 || self.accel < 0.0 || (standard && expired)));
+        if !trigger {
             return;
         }
-        let n = self.gear;
-        let (down, up) = self.window(n, f, grade.1);
-        let mut target = n;
-        if self.kick_pending != 0 && self.clutch <= 0.0 {
-            // From rest the search looks upward only and waits until it finds a gear: stock holds
-            // its pull-away gear until 6th fits better than 5th, then shifts (fitted to `accel` of
-            // `adaptive-shift-1`, first change 5>6 at 2.30 s).
-            let lo = if self.kick_pending == 2 { n } else { 1 };
-            target = self.search(lo, n_max, 0.7, f, grade, speed);
-            if target != n || self.kick_pending == 1 {
-                self.kick_pending = 0;
-            }
+        // GB-S1: no search while the driven wheels slip by more than 10 % of road speed.
+        let radius = self.wheels[..self.wheel_count].iter().find(|w| w.powered).map_or(0.5, |w| w.radius);
+        let slipping = drivetrain_search::slip_blocks(speed, self.driven_omega() * radius - speed);
+        let kick = self.kickdown;
+        let found = if slipping { n } else { self.find_gear(kick, f, grade, speed) };
+        // GB-K3: the search clears the kickdown flag.
+        self.kickdown = false;
+        // GB-D6: a standard-class upshift is dropped while the lockout runs, unless above `up'` with f > 0.4.
+        if standard && q < 3.0 && !kick && found > n && !expired && !(rpm > up && f > 0.4) {
+            return;
         }
-        if target != n {
-            // The kickdown chose.
-        } else if rpm > up && n < n_max {
-            // "Can still accelerate on this grade in this gear": full-throttle
-            // drive force against grade, rolling loss and drag (terms `[inferred]`).
-            let force = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, 1.0, self.engine_omega) * self.ratio(n) * self.c.final_drive / radius;
-            // The mass pulled is the truck's and the trailer's (ours: the spec gives the test no formula).
-            if force > (self.c.mass + self.c.cabin + self.trailer.as_ref().map_or(0.0, |t| t.mass)) * (G * sin_grade + 0.04905) + self.c.drag * speed * speed {
-                target = self.search(n, n_max, 0.3, f, grade, speed);
-                // On a climb (ours): the search of 4.7 leaves out the speed lost in the shift under
-                // 1.5 m/s, so in the lowest gears on a steep hill it picks a gear the truck is too
-                // slow for when the clutch closes, and the box hunts 1-2-1 at walking pace. Take the
-                // highest gear up to the search's choice that is still over its downshift speed
-                // after the loss, or keep the gear.
-                if target > n && sin_grade > 0.03 {
-                    let after = speed + (-G * sin_grade - 0.04905) * self.spec.gearbox.shift_time;
-                    let left = (after / speed.max(0.1)).clamp(0.0, 1.0);
-                    let fits = |t: i32| rpm * self.ratio(t) / self.ratio(n) * left >= self.window(t, f, grade.1).0;
-                    target = (n + 1..=target).rev().find(|t| fits(*t)).unwrap_or(n);
-                }
-            }
-        } else if rpm < down && n >= 2 && !self.launching && (self.engine_brake_level > 0.0 || self.accel < 0.0) {
-            // Not while pulling away: the clutch holds the engine under the window on purpose.
-            target = self.search(1, n, 0.8, f, grade, speed);
+        // GB-D7: an accepted result restarts the lockout, also when the gear stays.
+        self.lockout = 1.5;
+        if found != n {
+            self.begin_shift(found);
         }
-        if target != n {
-            self.begin_shift(target);
-        }
+    }
+
+    /// Driver-side control rules, once a tick before the controller (`controls`, driving-controls-complete): the clutch inputs
+    /// `c` and `u` of 8.4a from the clutch axis, the engine-brake candidate test of 5, and the hill-brake latch of 2.2 (stub, RUN DRV-06 pitch;
+    /// rule: it fires nose up, but the angle source is unread).
+    /// Open: the W/S role exchange (truck-physics 4.10) is not applied to the throttle and brake given here; `c` and `u` have no
+    /// reader yet because the H-shifter gearbox is not built (RUN DRV-02 for the input mode).
+    fn driver_inputs(&mut self, input: &mut Controls, speed: f32, fwd_y: f32) {
+        let a = input.clutch.clamp(0.0, 1.0);
+        let range = self.tuning.clutch_range;
+        self.clutch_c = crate::controls::hshifter_clutch_input(a, range);
+        self.clutch_u = crate::controls::hshifter_clutch_brake_input(a, self.tuning.clutch_brake);
+        self.engine_brake_eff = if crate::controls::engine_brake_candidate(input.throttle, a, range, self.gear) { self.engine_brake_level } else { 0.0 };
+        // Hill latch is a stub (RUN DRV-06 pitch; reader-questions "12-10 DRV-06 pitch": which pitch angle and Euler order stock
+        // uses, and the unrun 0.5 trailer value). No pitch source is chosen, so the latch stays 0 and the brake passes through.
+        // The assist-off hold-brake values of 2.2 had no spec line and can never apply while the latch is off; they are not read.
+        let _ = (speed, fwd_y);
+    }
+
+    /// Hill-brake latch `H` (driving-controls-complete 2.2), for logs and tests.
+    pub fn hill_latch(&self) -> f32 {
+        self.hill_latch
+    }
+
+    /// The H-shifter clutch inputs `(c, u)` of the last tick (driving-controls-complete 8.4a), for logs and tests.
+    pub fn clutch_inputs(&self) -> (f32, f32) {
+        (self.clutch_c, self.clutch_u)
+    }
+
+    /// The engine-brake level that counted in the last tick (driving-controls-complete 5), for logs and tests.
+    pub fn engine_brake_effective(&self) -> f32 {
+        self.engine_brake_eff
     }
 
     /// Advances one step with `input` against the ground in `view`.
     pub fn tick(&mut self, input: Controls, view: &CollisionView) -> TruckState {
         let _zone = tick_zone();
+        let mut input = input;
+        // Air pressure, once a tick and before the trailer (`brake-torque` 9.5; `brakes-shifts-coupling` 1.4): at or under 0.24
+        // the parking brake applies by itself. Off while the chassis nominal pressure is 0.
+        if self.tuning.air_nominal > 0.0 {
+            let running = self.engine_running();
+            air_brake::step(&mut self.air, &air_brake::AirInput {
+                nominal: self.tuning.air_nominal,
+                engine_running: running,
+                electric: self.spec.engine.electric,
+                engine_w: self.engine_omega,
+                engine_damage: 0.0,
+                leak_damage: 0.0,
+                service: self.brake_now.clamp(0.0, 1.0),
+                manual_trailer: 0.0,
+                trailer_state: if self.trailer.is_some() { 5 } else { 0 },
+                dt: DT,
+                time_factor: 1.0,
+                parking_level: if input.parking_brake { 1.0 } else { 0.0 },
+            });
+            if self.air.p <= air_brake::LOW_PRESSURE_PARK_APPLY {
+                input.parking_brake = true;
+            }
+        }
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
+        self.driver_inputs(&mut input, speed, fwd.y);
         self.controller(&input, speed, fwd.y);
+        // N2, N6.1, N6.3: the automatic lock and the engine temperature, once a tick.
+        {
+            let n = self.wheel_count;
+            let driven = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega);
+            let (running, rpm) = (self.engine_running(), self.engine_omega * RPM);
+            let (auto, wear, amb, pedal) = (self.tuning.auto_diff_lock, self.tuning.wear, self.tuning.ambient_c, self.pedal);
+            let mut locked = self.diff_lock;
+            self.heat.tick(auto, input.throttle, driven, speed, &mut locked, running, wear, pedal, rpm, amb, DT);
+            self.diff_lock = locked;
+        }
         // The throttle the engine sees. Stock takes it to 0 for the whole of an automatic gear
         // change (from the decision until the clutch is closed again) and filters the pedal;
         // both measured in `accel`, where the spec (4.8) had "no throttle cut" as `[inferred]`.
         if self.shifting && self.phase == Phase::Steady && self.clutch <= 0.0 {
             self.shifting = false;
         }
-        let asked = if self.shifting && self.phase != Phase::Opening {
-            // Spec 2.1: waiting for the gear and closing the clutch, the target is a small throttle that rev-matches
-            // the engine to the driveshaft in the new gear, 0.2 at most, 0 when negative.
-            let shaft_rpm = self.c.final_drive * self.driven_omega() * RPM;
-            (0.01 * (shaft_rpm * self.ratio(self.target_gear) - self.engine_omega * RPM) + self.tuning.shift_hold_throttle).clamp(0.0, 0.2)
-        } else if self.shifting || (self.gear == 0 && self.target_gear != 0) {
-            0.0
+        // GB-T: the throttle given to the engine, by controller state; then the 0.5 filter (electric: at once).
+        let a = input.throttle.clamp(0.0, 1.0);
+        let kind = self.ctl_kind();
+        let h = self.c.hold_throttle;
+        let n_s = self.c.final_drive * self.driven_omega() * RPM;
+        let rpm_e = self.engine_omega * RPM;
+        let upshift = self.target_gear.abs() > self.gear.abs();
+        let converter = kind.converter;
+        let (asked, at_once) = if !self.tuning.auto_clutch || self.gear == 0 && self.phase == Phase::Steady {
+            (a, false)
         } else {
-            input.throttle.clamp(0.0, 1.0)
+            match self.phase {
+                // T2.
+                Phase::Opening => (if converter { if upshift { a.min(h) } else { a.min(0.25) } } else { 0.0 }, false),
+                // T3: to or from neutral the engine throttle is 0 at once.
+                Phase::Waiting if self.gear == 0 || self.target_gear == 0 => (0.0, true),
+                Phase::Waiting if converter => (if upshift { a.min(h) } else { a.min(0.25) }, false),
+                Phase::Waiting if kind.electric => (0.0, false),
+                Phase::Waiting => {
+                    let total = drivetrain_ctl::neutral_wait(kind, self.spec.gearbox.shift_time.max(0.05)).max(1e-6);
+                    let g_t = n_s * self.ratio(self.target_gear);
+                    let r = if upshift { g_t } else { let frac = (1.0 - self.wait / total).clamp(0.0, 1.0); n_s * self.ratio(self.gear) * (1.0 - frac) + g_t * frac };
+                    ((0.01 * (r - rpm_e) + h).clamp(0.0, 0.2), false)
+                }
+                // T1, T4: state 0 passes the pedal; state 3 depends on the launch flag.
+                Phase::Steady if self.ctl_idle() => (a, false),
+                Phase::Steady if self.launching => (a, false),
+                Phase::Steady if converter || kind.electric => (a.min(0.25), false),
+                Phase::Steady => ((0.01 * (n_s * self.ratio(self.gear) - rpm_e) + h).clamp(0.0, 0.2), false),
+            }
         };
-        self.pedal += self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal);
-
+        self.pedal = if at_once || kind.electric { asked } else { self.pedal + self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal) };
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs);
         let ground = wheels::body_ground(&self.body_points, &self.frame_origin, self.pos, self.rot, view);
@@ -1336,10 +1541,12 @@ impl Truck {
         // Anti-slip, one evaluation a step (5.7).
         if self.tuning.anti_slip {
             let n = self.wheel_count;
+            let mut driven_spin = false;
             for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
                 let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
                 let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
                 let wanted = if w.powered && rho > 1.04 { 0.3 } else { 0.0 };
+                driven_spin |= wanted > 0.0;
                 *request = 0.5 * (*request + wanted);
             }
             for i in (0..n).step_by(2) {
@@ -1347,8 +1554,9 @@ impl Truck {
                 self.slip_extra[i] = self.slip_request[i] - small;
                 self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
             }
-            let ratio = if self.torque_sent > 1.0 { (self.torque_passed / self.torque_sent).clamp(0.2, 1.0) } else { 1.0 };
-            self.throttle_limit = if ratio < self.throttle_limit { ratio } else { self.throttle_limit + 0.05 * (ratio - self.throttle_limit) };
+            // truck-physics-complete N1: target 1 without a spinning driven wheel; 1 at m >= 0.99.
+            let target = if self.torque_sent > 1.0 { crate::phys_partial::antislip_target(true, false, driven_spin, self.torque_passed, self.torque_sent) } else { 1.0 };
+            self.throttle_limit = crate::phys_partial::antislip_step(self.throttle_limit, target);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
@@ -1363,6 +1571,11 @@ impl Truck {
             self.substep(&input, view, &ground);
         }
         self.lock_fifth_wheel();
+        // Truck-trailer body collision switch (`item-collision-and-curves` 1.3), through `Trailer::update_articulation`.
+        let truck_rot = self.rot;
+        if let Some(tr) = self.trailer.as_mut() {
+            tr.update_articulation(truck_rot);
+        }
 
         // Brake temperature (5.6; behavior spec `brake-torque` 3.1): one explicit step a frame,
         // here a tick. Chassis speed times the brake level before the ABS gates, at the data
@@ -1493,7 +1706,8 @@ impl Truck {
         let p = self.clutch;
         let rpm_e = self.engine_omega * RPM;
         let k_hold = if in_gear { c.k_gear } else { c.k_neutral };
-        let u_idle = (((e.rpm_idle - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
+        let idle_eff = crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, self.heat.engine_temp);
+        let u_idle = (((idle_eff - rpm_e) * 0.1 + 1.0) * k_hold).clamp(0.0, (10.0 * k_hold).min(0.5));
         let asked = if self.tuning.anti_slip { self.pedal.min(self.throttle_limit) } else { self.pedal };
         let mut u = if self.stalled { 0.0 } else { asked.max(u_idle) };
         let limit = if !in_gear && speed.abs() < 2.0 { e.rpm_limit_neutral } else { e.rpm_limit };
@@ -1521,7 +1735,11 @@ impl Truck {
         if self.stalled {
             t_engine = 0.0;
         }
-        let t_brake = if p <= 0.0 { ((rpm_e - e.rpm_idle) / 600.0).clamp(0.0, 1.0) * c.t_max * e.engine_brake * self.engine_brake_level } else { 0.0 };
+        // Electric engines brake too (3.8) but the helper value `X` is not read (open item: electric engine-brake helper): stubbed at 0, so no electric engine brake as before.
+        let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
+        // `brake-torque` BT-8: 0 when the clutch pedal is above 0 (p > 0 here). Gaps: the cold boost needs an engine temperature the truck lacks (0 now), and
+        // the electric helper `T_e` is open (9.3). Fade is unclamped, K_b is max(0, intensity) and the ambient floor is in the tick: already in.
+        let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_eff, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
         // 4.4: what the driven wheels get. The guard of 4.4 (first reading,
@@ -1545,7 +1763,8 @@ impl Truck {
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
-        let fade = 1.0 - self.tuning.brake_fade * (self.brake_temp / self.spec.physics.max_brake_temperature).max(0.0).powf(self.tuning.brake_fade_power);
+        // TODO(q-brakes): replace with `brake_torque::fade_factor` once crates/wts-drive/src/brake_torque.rs is merged.
+        let fade = fade_bt4(self.brake_temp, self.spec.physics.max_brake_temperature);
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         self.torque_sent = t_wheel * c.driven;
@@ -1579,7 +1798,6 @@ impl Truck {
         // 4d and 4e. Gearbox speed, then engine speed through the automatic clutch (4.1, 4.2 path B).
         let w_ds = fd * self.driven_omega();
         self.w_c = g * w_ds;
-        let was_running = !self.stalled;
         if self.stalled && !(in_gear && p <= 0.9) {
             self.engine_omega = approach(self.engine_omega, 0.0, 100.0 * H);
         } else {
@@ -1591,16 +1809,24 @@ impl Truck {
             let ke = if in_gear { k * (1.0 - p) } else { 0.0 };
             self.engine_omega = (self.engine_omega + H * (t_net / c.i_engine + ke * self.w_c)) / (1.0 + H * ke);
         }
-        // Stall (3.7).
-        if in_gear && was_running {
-            let lag = (self.w_c - self.w_cf) * RPM;
-            if (lag * (1.0 - p) < -450.0 && (self.w_c * RPM).abs() < 150.0) || (1.0 - p).powi(2) * self.w_cf * RPM < -300.0 {
-                self.stalled = true;
-            }
-            self.w_cf += 0.2 * (self.w_c - self.w_cf);
-        } else {
-            self.w_cf = self.w_c;
-        }
+        // Stall (3.7): our gearbox has the automatic clutch, so the pedal-clutch rules do not run;
+        // controller state 1 (waiting) skips the test as well. A stall zeroes the filtered speed.
+        // Open: the consumers of the start flag and of the 4.0, 0.4 and 2.0 s stall timers.
+        let out = drivetrain_stall::stall_step(&StallIn {
+            gear: self.gear,
+            stalled: self.stalled,
+            auto_clutch: self.tuning.auto_clutch,
+            ctl_state: 0, // the driver-input mode of 3.7 / "Skipping the pedal-clutch rule" (snapshot sweep), not the controller state; no clutch binding yet
+            p,
+            w_c: self.w_c,
+            w_cf: self.w_cf,
+            w_e: self.engine_omega,
+            w_idle_eff: c.idle,
+            volume: e.volume,
+            electric: e.electric,
+        });
+        self.stalled = out.stalled;
+        self.w_cf = if in_gear { out.w_cf } else { self.w_c };
         if self.crank > 0.0 {
             // The starter turns the engine at a fifth of idle speed until it catches.
             self.engine_omega = approach(self.engine_omega, 0.2 * c.idle, 4.0 * c.idle * H);
@@ -1615,23 +1841,19 @@ impl Truck {
             self.engine_omega = c.idle;
         }
 
-        // Shift execution (4.8): the controller moves the clutch.
+        // Shift execution (4.8, GB-C): the rates are `drivetrain_ctl`'s.
         let shift_time = self.spec.gearbox.shift_time.max(0.05);
+        let kind = self.ctl_kind();
         match self.phase {
             Phase::Opening => {
-                let mut rate = 6.0 / shift_time;
-                if self.target_gear == 0 {
-                    rate *= 100.0;
-                } else if self.gear == 0 {
-                    rate *= 2.0;
-                }
+                let rate = drivetrain_ctl::open_rate(kind, shift_time, self.gear, self.target_gear);
                 self.clutch = (self.clutch + rate * H).min(1.0);
                 if self.clutch >= 1.0 {
                     self.phase = Phase::Waiting;
                     // Out of neutral stock takes 14 frames from the pedal to the gear, the same in every
                     // `accel` recording, and keeps the throttle at 0 until then; the spec's half shift
                     // time (4.8) would be 30 frames with this gearbox.
-                    self.wait = if self.target_gear == 0 { 0.0 } else if self.gear == 0 { PULL_AWAY_WAIT } else { 0.5 * shift_time };
+                    self.wait = if self.target_gear == 0 { 0.0 } else if self.gear == 0 { PULL_AWAY_WAIT } else { drivetrain_ctl::neutral_wait(kind, shift_time) };
                 }
             }
             Phase::Waiting => {
@@ -1646,12 +1868,19 @@ impl Truck {
                     self.clutch = 1.0;
                 } else {
                     let rpm = self.engine_omega * RPM;
-                    let mut rate = 3.0 / shift_time;
-                    let hold = if self.launching { self.tuning.launch_rpm.max(e.rpm_idle) } else { e.rpm_idle };
-                    if rpm < hold + 150.0 {
-                        rate *= ((rpm - (hold - 200.0)) / 350.0).clamp(0.0, 1.0);
+                    // GB-C4: 0.2 while the launch flag is set and the clutch side is at or under the gear's lower
+                    // window end; above it the flag is ignored. `launching` stands for the flag (3.7: its rule
+                    // without a converter is not read).
+                    let rpm_c = (c.final_drive * self.driven_omega() * self.ratio(self.gear) * RPM).abs();
+                    let down_n = self.window(self.gear.abs().max(1), self.ctl_throttle, 0.0).0;
+                    let launch = self.launching && rpm_c <= down_n;
+                    let rate = drivetrain_ctl::close_rate(kind, shift_time, launch, self.tuning.auto_clutch, rpm, e.rpm_idle);
+                    // GB-C5: with the launch flag set (automatic clutch, no converter) the clutch moves only while
+                    // the engine is above the lower window end and not falling.
+                    let moves = !(self.launching && !kind.converter && self.tuning.auto_clutch) || (rpm > down_n && !self.rpm_falling);
+                    if moves {
+                        self.clutch = (self.clutch - rate * H).max(0.0);
                     }
-                    self.clutch = (self.clutch - rate * H).max(0.0);
                     if self.clutch <= 0.0 {
                         self.launching = false;
                     }
@@ -1739,6 +1968,9 @@ impl Truck {
 }
 
 #[cfg(test)]
+mod sweep_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1747,7 +1979,7 @@ mod tests {
     use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec, TrailerSpec};
     use wts_stream::SectorId;
 
-    fn sample_spec() -> TruckSpec {
+    pub(super) fn sample_spec() -> TruckSpec {
         TruckSpec {
             truck: "test.truck".into(),
             chassis: "6x4".into(),
@@ -1764,6 +1996,7 @@ mod tests {
                 volume: 15.0,
                 resistance_torque: 150.0,
                 rpm_idle: 600.0,
+                cold_start_rpm: 600.0,
                 rpm_limit: 2100.0,
                 rpm_limit_hysteresis: 50.0,
                 rpm_limit_neutral: 2100.0,
@@ -1861,7 +2094,7 @@ mod tests {
         assert_eq!(truck.tick(Controls::default(), &view).ground_item, 0, "plain test ground has no item");
     }
 
-    fn flat_view() -> CollisionView {
+    pub(super) fn flat_view() -> CollisionView {
         let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
         let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
         CollisionView::of(&[col])
@@ -1914,7 +2147,7 @@ mod tests {
         assert!((w.angle.to_degrees() - want).abs() < 0.05, "inner wheel {} deg, Ackermann {} deg", w.angle.to_degrees(), want);
     }
 
-    fn sample_trailer() -> TrailerSpec {
+    pub(super) fn sample_trailer() -> TrailerSpec {
         let axle = |z: f32| AxleSpec { z, y: 0.5, half_track: 1.0, radius: 0.5, width: 0.55, dual: true, powered: false, steered: false, kerb_load_kg: 0.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: false };
         TrailerSpec {
             chassis: "test.trailer".into(),
@@ -1996,5 +2229,19 @@ mod tests {
         let st = stopped.tick(Controls::default(), &view);
         assert_eq!(st.rpm, 0.0);
     }
-}
 
+    #[test]
+    fn bt4_fade_rows_unclamped() {
+        // ocv-brk-fade rows with T_max 200: 37 -> 0.9075, 152 -> 0.62, 200 -> 0.5, -10 -> 1.025 (above 1 below 0 C).
+        for (t, p) in [(37.0, 0.9075), (152.0, 0.62), (200.0, 0.5), (-10.0, 1.025)] {
+            assert!((fade_bt4(t, 200.0) - p).abs() < 1e-5, "T {t}");
+        }
+    }
+
+    #[test]
+    fn bt_k_b_floors_brake_intensity_at_zero() {
+        assert_eq!(brake_k_b(-0.5), 0.0);
+        assert_eq!(brake_k_b(1.0), 1.0);
+        assert_eq!(brake_k_b(1.5), 1.5);
+    }
+}

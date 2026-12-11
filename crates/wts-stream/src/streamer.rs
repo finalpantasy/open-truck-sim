@@ -33,7 +33,7 @@
 //! # Two optional modes (both off by default)
 //!
 //! - A planned route ([`Streamer::set_route`]): sectors along the next 5 km
-//!   of the route are loaded ahead of the velocity guess. See [`crate::route`].
+//!   of the route are loaded ahead of the velocity estimate. See [`crate::route`].
 //! - A budget that follows free RAM ([`Streamer::set_adaptive_budget`]):
 //!   with spare memory, sectors out of reach are held instead of evicted.
 //!   See [`crate::memory`].
@@ -243,6 +243,14 @@ impl Streamer {
             ready: 0,
             stats: StreamStats::default(),
         }
+    }
+
+    /// Sets both radii (the career Loading cover widens them to the pre-stream square, firstjob-complete R29a).
+    /// Needs `unload > load`; the sectors beyond the new unload radius leave on the next update.
+    pub fn set_radii(&mut self, load: f64, unload: f64) {
+        assert!(load > 0.0 && unload > load, "unload_radius must be larger than load_radius");
+        self.cfg.load_radius = load;
+        self.cfg.unload_radius = unload;
     }
 
     pub fn config(&self) -> &StreamConfig {
@@ -596,7 +604,7 @@ impl Streamer {
             }
         }
 
-        // Load order: around the camera, then along the route, then the velocity guess.
+        // Load order: around the camera, then along the route, then the velocity estimate.
         for i in 0..self.active.len() {
             let s = self.active[i] as usize;
             self.rank[s] = if self.d_cam[s] <= r {

@@ -35,11 +35,19 @@ drive-check flags="" profile="release" shots="run/coord-shots":
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/{{profile}}/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots {{shots}} {{flags}} > {{shots}}/out.txt 2> {{shots}}/err.txt || true
     grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" {{shots}}/out.txt {{shots}}/err.txt
 
+# Takes every picture request under run/shot-requests/*.toml (format: crates/wts-shots/src/main.rs) in as few GPU runs
+# as it can: one `ots play --still-list` run per build and flag set. Pictures go to each request's `out`; requests
+# and their `.done` markers (OK or FAILED, then the log) to run/shot-requests/done/. Extra: --dry-run, --max N.
+shots-batch *args="":
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-shots --bin shots-batch -- --exe "${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}/release/ots.exe" {{args}}
+
 # Push main to the public GitHub repo through the cleaned `public` branch (owner 2026-12-05).
 # Local main keeps its own history; `public` is main with the private strings in .git/info/pii-strip
 # (a sed script, never committed) removed from every justfile version. The rewrite is deterministic,
 # so each run extends the last push and needs no force (crates/wts-publish-filter: same hashes as git filter-branch, about 1 s instead of 17 min). Never `git push origin main` directly.
 publish:
+    bash tools/gate/land-self.sh --full-check || { echo "full check failed: nothing published"; exit 1; }
+    test "$(cat run/full-check.ok)" = "$(git rev-parse main)" || { echo "main moved after the full check: run just publish again"; exit 1; }
     test ! -f run/land.lock || { echo "run/land.lock is a file, not the lock directory: remove it"; exit 1; }
     test -z "$(git status --porcelain)" || { echo "main checkout is not clean"; exit 1; }
     test -s .git/info/pii-patterns && test -s .git/info/pii-strip || { echo "missing .git/info/pii-patterns or pii-strip"; exit 1; }
@@ -53,6 +61,16 @@ publish:
 inbox:
     @git for-each-ref --format='%(refname:short)' refs/heads/claude refs/heads/gemini refs/heads/ots-* | while read b; do n=$(git rev-list --count main..$b); [ "$n" = 0 ] && continue; if git merge-tree --write-tree main $b >/dev/null 2>&1; then c=clean; else c=CONFLICT; fi; echo "$(git log -1 --format='%cr' $b) | $b | $n commits | $c | $(git log -1 --format='%s' $b | cut -c1-60)"; done
     @ls -1 run/done 2>/dev/null | sed 's/^/done note: /' || true
+
+# Coordinator: for each run/done note, check its DONE hash is on main, delete untracked landed notes and drop the
+# backlog lines their branch still claims; BLOCKED and unlanded notes stay (tools/gate/inbox-land.sh).
+inbox-land:
+    bash tools/gate/inbox-land.sh
+
+# The whole suite on main HEAD (owner 12-10: landings gate only what they touch): lint, all crate tests, both job
+# simulations and the window drive check, in a gate slot. Stamps run/full-check.ok. Run it every few landings; publish runs it.
+full-check:
+    bash tools/gate/land-self.sh --full-check
 
 # Refresh the owner's desktop build (A:/dev/ots-play) from this checkout. Run after every landing.
 play-update:
@@ -76,6 +94,12 @@ land-self *args:
 [positional-arguments]
 spec-lint *args:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin spec-lint -- "$@"
+
+# Did my landing finish? The last gate run of each branch named (all when none): RUNNING, DIED (killed with no
+# verdict: run it again) or its logged result. Read this, not your wrapper's exit code.
+[positional-arguments]
+land-status *branches:
+    bash -c '. tools/gate/lib.sh; land_status "${OTS_MAIN:-A:/dev/world-truck-sim}/run/gate-log.jsonl" "$@"' land-status "$@"
 
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
@@ -155,13 +179,29 @@ replay-matrix *flags:
     CARGO_TARGET_DIR=A:/dev/wts-targets/replay spira-tool heavy --cpu -n replay -t 580 -- cargo build --release -p wts-replay
     A:/dev/wts-targets/replay/release/wts-replay.exe matrix {{flags}}
 
-# Parity scoreboard (crates/wts-parity): per COMPLETE spec, rules cited in code and in tests. Specs outside the repo
+# Parity scoreboard (crates/wts-parity): per spec, rules cited on item docs (impl), in asserting tests (tested), and
+# on items with a non-test caller (wired); stub/open cites credit nothing (rules in the crate doc). Specs outside the repo
 # (`$OTS_SPECS`, default A:/dev/wts-re/specs); a clone without them prints "specs not found, skipped".
-# Extra args pass through: `just parity --missing gps`, `just parity --update`, `just parity --unresolved`.
+# Extra args pass through: `just parity --missing gps`, `--update`, `--unresolved`, `--items gps`, `--rules gps`.
 [positional-arguments]
 parity *args:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- "$@"
 
-# Same, failing when any implemented or tested count fell below docs/parity-baseline.tsv.
+# Same, failing when any implemented, tested or wired count fell below docs/parity-baseline.tsv.
 parity-check:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --check
+
+# Only the rustfmt syntax check on .rs files changed from main (`--all-rs`: every file). Seconds: run before queueing a test run.
+fmt-check *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin wts-lint -- --fmt-only {{args}}
+
+# Regenerate docs/media/progress.svg and code-by-crate.svg from docs/media/progress.tsv and the crates' line counts.
+charts:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-charts -- .
+
+# Per rule of one spec (same rules as `just parity`): uncited / cited-not-tested / not-wired / open stub, tag, title,
+# top 3 source files by token hits. `set -f` and no positional arguments: a --files glob reaches the tool unexpanded
+# (Git Bash globs positional arguments that just hands it, even quoted ones):
+# `just parity-gaps traffic-complete --settled-only --files 'crates/wts-traffic*'`
+parity-gaps spec *args:
+    set -f; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --gaps {{spec}} {{args}}

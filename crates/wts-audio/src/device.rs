@@ -51,15 +51,15 @@ pub fn open(config: Config) -> Result<(Handle, Output)> {
     let stream = match format {
         cpal::SampleFormat::F32 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s), on_error, None)
+            device.build_output_stream(stream_config, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s), on_error, None)
         }
         cpal::SampleFormat::I16 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| (s * 32767.0) as i16), on_error, None)
+            device.build_output_stream(stream_config, move |out: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| (s * 32767.0) as i16), on_error, None)
         }
         cpal::SampleFormat::U16 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [u16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16), on_error, None)
+            device.build_output_stream(stream_config, move |out: &mut [u16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16), on_error, None)
         }
         other => bail!("{device_name}: sample format {other:?} is not supported"),
     }
@@ -274,7 +274,7 @@ impl Histogram {
 ///   buffer plays for. The device certainly ran dry.
 /// - `late`: callbacks that started more than twice the previous buffer's
 ///   play time plus 5 ms after the previous one. The audio thread was kept
-///   from running; the device probably ran dry.
+///   from running; the device likely ran dry.
 #[derive(Debug, Default)]
 pub struct CallbackTiming {
     pub callbacks: AtomicU64,

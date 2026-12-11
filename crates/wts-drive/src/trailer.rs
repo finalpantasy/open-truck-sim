@@ -1,4 +1,5 @@
 //! The semi-trailer and its fifth-wheel coupling (spec 6.7, 8.3, 8.4).
+//! Parity: truck-physics-complete 6.7, 8.3, 8.4.
 //!
 //! The trailer is one rigid body in the truck's physics frame. Its wheels run
 //! the same suspension and tire code as the truck's rear axles ([`crate::wheels`];
@@ -18,6 +19,8 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 use crate::collision::CollisionView;
 use crate::data::{AxleSpec, PhysicsSii, SuspensionClass, TrailerSpec};
 use crate::state::{MAX_WHEELS, TrailerState};
+use crate::accessory_fields;
+use crate::mass;
 use crate::wheels::{self, Forces, G, H, Pose, Wheel, WheelConsts, WheelInput, spring_curve};
 
 /// Share of the pivot's position error taken out per sub-step (ours).
@@ -156,6 +159,9 @@ pub(crate) struct Trailer {
     pub mass: f32,
     /// Centre of mass, trailer model frame (8.4).
     pub com: Vec3,
+    /// Truck and trailer bodies collide (`item-collision-and-curves` 1.3): on exactly when the articulation angle is over the limit.
+    /// Nothing reads it yet: the bodies do not collide with each other here.
+    pub bodies_collide: bool,
     inv_inertia: Vec3,
     wheel: WheelConsts,
     /// Trailer origin in the truck's physics frame.
@@ -209,20 +215,19 @@ impl Trailer {
         let mass = spec.mass_kg + cargo_kg;
 
         // Centre of mass, 8.4.
+        // `mass-and-centre` 11.6 (11.3 and 11.5 of the trailer): through `mass::trailer_com`.
         let (lo, hi) = spec.cog_cargo_mass;
-        let k = if hi > lo { ((cargo_kg - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
-        let (o0, o1) = (Vec3::from(spec.cog_cargo_offset.0), Vec3::from(spec.cog_cargo_offset.1));
-        let o = o0 + (o1 - o0) * k;
-        let com = Vec3::new(o.x, (o.y + spec.cog_height - setup.stability).max(0.05), o.z);
+        let o = mass::trailer_com(cargo_kg, lo, hi, spec.cog_cargo_offset.0, spec.cog_cargo_offset.1, spec.cog_height, setup.stability);
+        let com = Vec3::new(o[0], o[1], o[2]);
 
         // Inertia, 6.7: the truck's box with a = |y_cg - H|. The spec did not
-        // read the length and assumes 1.5 times the axle span (`[inferred]`,
+        // read the length; 1.5 times the axle span (`[inferred]`,
         // section 9 row 26). On a semi-trailer the axles sit together at the
         // back (1.4 m apart on the 53 ft van), which makes a 2 m box of a
         // 16 m body: a loaded trailer then turns so easily about its centre
         // that its own dampers throw it off the road at rest. Until the real
         // length is read, the body's own length from its model is used, and
-        // the spec's assumption only when it is longer.
+        // the spec value only when it is longer.
         let a = (com.y - spec.cog_height).abs();
         let (first, last) = (spec.axles[0].z, spec.axles[spec.axles.len() - 1].z);
         let len = (spec.body_max[2] - spec.body_min[2]).max(1.5 * (last - first));
@@ -299,6 +304,7 @@ impl Trailer {
             spec,
             mass,
             com,
+            bodies_collide: false,
             inv_inertia: Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
             wheel: WheelConsts { sway: 0.0, rebound, high_speed, ..setup.wheel },
             pos: pivot - rot * kingpin,
@@ -353,7 +359,8 @@ impl Trailer {
     /// axle's spring and damper give no force. The raised height is the axle's `residual_travel` (spec 8.6).
     /// The load moves to the other axles by the lever routine of spec 8.7 (`static_loads`), re-run whenever an axle's lift fraction passes 0 or returns to it. Not called unless a lift axle exists, so a trailer without one is unchanged.
     pub fn lift_step(&mut self, request: Option<bool>, speed: f32, dt: f32) -> bool {
-        let heavy = self.mass > 21000.0 || (self.mass > 16000.0 && speed > 20.0 / 3.6);
+        // driving-controls-complete 9.2: overload test, `g_axle_drop_auto` on (stock default); DRV-05: the mass is this (first) trailer's own body mass.
+        let heavy = crate::controls::lift_overload(true, Some(self.mass), speed);
         let mut refused = false;
         if let Some(raise) = request {
             if raise && heavy {
@@ -374,7 +381,8 @@ impl Trailer {
                 self.lift_goal[k] = false;
             }
             let goal = if self.lift_goal[k] { 1.0 } else { 0.0 };
-            self.lift[k] += (goal - self.lift[k]).clamp(-0.2 * dt, 0.2 * dt);
+            let step = crate::controls::LIFT_RATE * dt; // driving-controls-complete 9.3
+            self.lift[k] += (goal - self.lift[k]).clamp(-step, step);
             let up = self.spec.axles[k].residual_travel * self.lift[k];
             let live = if self.lift[k] > 0.9 { 0.0 } else { 1.0 };
             for w in [2 * k, 2 * k + 1] {
@@ -413,6 +421,14 @@ impl Trailer {
     /// How far each axle is raised, 0 to 1.
     pub fn lift(&self) -> [f32; MAX_WHEELS / 2] {
         self.lift
+    }
+
+    /// One frame of the switch (`item-collision-and-curves` 1.3, `accessory_fields::articulation_switch`). The limit is the
+    /// `master_collision_angle` default (90 degrees): `TrailerSpec` does not carry the file's value yet (spec gap, data.rs).
+    pub(crate) fn update_articulation(&mut self, truck_rot: Quat) {
+        let q = truck_rot.inverse() * self.rot;
+        let limit = accessory_fields::master_collision_angle(-1.0);
+        self.bodies_collide = accessory_fields::articulation_switch(self.bodies_collide, q.w, q.length(), limit).0;
     }
 
     pub fn body(&self) -> Body {
@@ -505,15 +521,176 @@ fn lever_loads(zs: &[f32], unloaded: &[bool], z_k: f32, wd: u8, z_com: f32, mass
     (out, if matches!(wd, 1 | 3 | 4) { l_f.clamp(0.0, mass) } else { 0.0 })
 }
 
+/// Inputs of the trailer's static-load routine (paint-and-lift-axle 8.7).
+pub struct TrailerLoadIn<'a> {
+    /// Axle positions z (trailer space, +z toward the rear).
+    pub z_axles: &'a [f32],
+    /// Lift fraction not exactly 0 (the axle then carries nothing).
+    pub lifted: &'a [bool],
+    /// `weight_distribution`: 0 truck, 1 semitrailer, 2 trailer, 3 spreader, 4 perimeter.
+    pub weight_distribution: u8,
+    pub z_com: f32,
+    pub mass: f32,
+    /// Front support (kingpin) z.
+    pub z_k: f32,
+    /// Rear coupling point z, used for a perimeter trailer's rear support (step 3). A def with no rear coupling locator
+    /// leaves the lookup's zero default: the caller passes 0.0 (paint-and-lift-axle 8.7 step 3 note, RUN TP-b6-3 `[code]`).
+    pub z_r: f32,
+    /// z of the rear coupling point when a trailer is coupled behind (step 5), else `None` (the load then acts at z 0).
+    pub rear_coupling: Option<f32>,
+    /// The two stored outputs of the trailer behind (step 5): `P2` first.
+    pub p2: f32,
+    pub p3: f32,
+}
+
+/// Result: load per axle in N per wheel (4.905 per kg of the axle) and the two stored kingpin outputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrailerLoadOut {
+    pub n_per_wheel: Vec<f32>,
+    pub out1: f32,
+    pub out2: f32,
+}
+
+/// The trailer's static axle loads, steps 1 to 7 of paint-and-lift-axle 8.7 (`[code]`, oracle `paintlift-trailerload`).
+/// Rear group: axles at or behind `z_com` (all of them for `weight_distribution` 2); the supports that are not wheels
+/// join the sums; each group gets a two-support lever about `z_com`; a trailer behind adds its load `P`.
+/// Parity: truck-physics-complete 6.7, 8.3.
+pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
+    let n = i.z_axles.len();
+    let wd = i.weight_distribution;
+    let w = |k: usize| if i.lifted.get(k).copied().unwrap_or(false) { 0.0f32 } else { 1.0 };
+    let (mut a, mut b, mut c, mut d) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let rear = |k: usize| i.z_axles[k] >= i.z_com || wd == 2;
+    for k in 0..n {
+        if rear(k) {
+            a += w(k);
+            b += w(k) * i.z_axles[k];
+        } else {
+            c += w(k);
+            d += w(k) * i.z_axles[k];
+        }
+    }
+    if matches!(wd, 1 | 3 | 4) {
+        c += 1.0;
+        d += i.z_k;
+    }
+    if wd == 4 {
+        a += 1.0;
+        b += i.z_r;
+    }
+    // Step 5 adjustment, made BEFORE step 4's `D = 0` test and even with no load P (paint-and-lift-axle 8.7 step 5 note,
+    // RUN TA1-oracle `[measured]`): with `z_c < z_k`, `D += z_c - z_k`, `z_c = z_k`, and P2/P3 swap roles.
+    let (mut p2, mut p3) = (i.p2, i.p3);
+    let mut z_c = i.rear_coupling.unwrap_or(0.0);
+    let mut swapped = false;
+    if z_c < i.z_k {
+        d += z_c - i.z_k;
+        z_c = i.z_k;
+        std::mem::swap(&mut p2, &mut p3);
+        swapped = true;
+    }
+    // Step 4. No guard on `A = 0` or on the lever denominator: stock gives inf/NaN loads there (RUN TA2-oracle `[measured]`:
+    // A = 0 with weight distribution 1 returns NaN wheel loads; not reachable in stock data).
+    let (mut l_f, mut l_r) = if d == 0.0 {
+        (0.0, i.mass / a)
+    } else {
+        ((b - a * i.z_com) * i.mass / (c * b - a * d), (d - c * i.z_com) * i.mass / (a * d - c * b))
+    };
+    let p = if p2 > 0.0 { p2 } else if p3 > 0.0 { p3 } else { 0.0 };
+    if p > 0.0 {
+        // Step 5 with `D = 0` (paint-and-lift-axle 8.7 step 7 note, RUN TP-b6-2 `[code, measured]`): the rear-load term is
+        // `P / A` on `L_R` and 0 on `L_F`. The test is `D = 0` only, not `C = 0`. (`D` is the value after the swap adjustment.)
+        if d == 0.0 {
+            l_r += p / a;
+        } else {
+            l_f += (b - z_c * a) * p / (c * b - a * d);
+            l_r += (d - z_c * c) * p / (a * d - c * b);
+        }
+    }
+    let n_per_wheel = (0..n).map(|k| w(k) * (if rear(k) { l_r } else { l_f }) * 4.905).collect();
+    // Step 7 (RUN TP-b6-1 `[code, measured]`): output 1 = `L_F` unclamped, output 2 = `L_R` clamped to >= 0, both applied after
+    // step 5 to the stored outputs only (the wheel loads above use the unclamped `L_R`); swapped: output 1 = clamped `L_R`.
+    let (mut out1, mut out2) = if matches!(wd, 1 | 3 | 4) { (l_f, l_r.max(0.0)) } else { (0.0, 0.0) };
+    if swapped {
+        std::mem::swap(&mut out1, &mut out2);
+    }
+    TrailerLoadOut { n_per_wheel, out1, out2 }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::lever_loads;
+    use super::{lever_loads, trailer_axle_loads, TrailerLoadIn};
+
+    fn load_in<'a>(z: &'a [f32], lifted: &'a [bool], wd: u8, behind: bool) -> TrailerLoadIn<'a> {
+        TrailerLoadIn { z_axles: z, lifted, weight_distribution: wd, z_com: -1.0, mass: 0.0, z_k: -6.2266, z_r: 0.0, rear_coupling: if behind { Some(7.0) } else { None }, p2: 8000.0, p3: 0.0 }
+    }
+
+    // paint-and-lift-axle 8.7 step 7 / TP-b6-1: output 1 is L_F unclamped (can be negative), output 2 is clamped L_R.
+    #[test]
+    fn kingpin_output_one_is_unclamped() {
+        let o = trailer_axle_loads(&load_in(&[5.5, 4.1, 2.8], &[false; 3], 1, true));
+        assert!(o.out1 < 0.0 && o.out2 >= 0.0, "{o:?}");
+    }
+
+    // paint-and-lift-axle 8.7 step 7 / TP-b6-2: wd 2 with a rear load: P / A per axle, outputs 0.
+    #[test]
+    fn full_trailer_rear_load_is_p_over_a() {
+        let o = trailer_axle_loads(&load_in(&[5.5, 4.1, 2.8], &[false; 3], 2, true));
+        assert!((o.n_per_wheel[0] - 8000.0 / 3.0 * 4.905).abs() < 1.0 && o.out1 == 0.0 && o.out2 == 0.0, "{o:?}");
+    }
+
+    fn lever_in<'a>(z: &'a [f32], wd: u8, z_com: f32, z_k: f32, rear: Option<f32>, p2: f32, p3: f32) -> TrailerLoadIn<'a> {
+        TrailerLoadIn { z_axles: z, lifted: &[false; 3], weight_distribution: wd, z_com, mass: 0.0, z_k, z_r: 0.0, rear_coupling: rear, p2, p3 }
+    }
+
+    // paint-and-lift-axle 8.7 step 5 note, TA1-oracle: the swap adjustment of D comes before the D = 0 test, even with P = 0.
+    // wd 1, z_k 0, z_com 0, axles behind, z_c = -2 < z_k: adjusted D = -2, so the lever form is used (unadjusted D = 0
+    // would give M / A on every axle).
+    #[test]
+    fn swap_adjustment_precedes_the_d_zero_test() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        let mut i = lever_in(&z, 1, 0.0, 0.0, Some(-2.0), 0.0, 0.0);
+        i.mass = 20000.0;
+        let o = trailer_axle_loads(&i);
+        let (a, b, c, d) = (3.0f32, z.iter().sum::<f32>(), 1.0f32, -2.0f32);
+        let l_r = d * 20000.0 / (a * d - c * b);
+        assert!((o.n_per_wheel[0] - l_r * 4.905).abs() < 0.5, "{o:?}");
+        assert!((o.n_per_wheel[0] - 20000.0 / 3.0 * 4.905).abs() > 1.0, "unadjusted D = 0 value used: {o:?}");
+    }
+
+    // The swap exchanges P2 and P3 (TA1: P2 8000, P3 5000 uses 5000).
+    #[test]
+    fn swapped_case_uses_p3() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        let swapped = trailer_axle_loads(&lever_in(&z, 2, 0.0, 0.0, Some(-2.0), 8000.0, 5000.0));
+        assert!((swapped.n_per_wheel[0] - 5000.0 / 3.0 * 4.905).abs() < 0.5, "{swapped:?}");
+    }
+
+    // TA2-oracle: A = 0 (every axle in the front group), wd 1: no guard, wheel loads are NaN with or without a load behind;
+    // output 2 is 0 for z_c >= z_k and NaN when swapped; output 1 is 0 when swapped.
+    #[test]
+    fn no_axle_behind_the_centre_of_mass_gives_nan() {
+        let z = [5.5538f32, 4.1575, 2.7829];
+        for rear in [None, Some(7.0), Some(-2.0)] {
+            let mut i = lever_in(&z, 1, 8.0, 0.0, rear, 0.0, 0.0);
+            i.mass = 20000.0;
+            let o = trailer_axle_loads(&i);
+            assert!(o.n_per_wheel.iter().all(|v| v.is_nan()), "{rear:?} {o:?}");
+            if rear == Some(-2.0) {
+                assert!(o.out1 == 0.0 && o.out2.is_nan(), "{o:?}");
+            } else {
+                assert!(o.out1.is_nan() && o.out2 == 0.0, "{o:?}");
+            }
+        }
+    }
 
     // A 53 ft semitrailer: kingpin at z 0, centre of mass at 6 m, three axles at the back (the curtain 53_3 layout).
     const Z: [f32; 3] = [11.0, 12.4, 13.8];
 
+    // truck-physics-complete 8.3, 8.4
     #[test]
     fn down_loads_add_up_and_match_the_kingpin_lever() {
+        // truck-physics-complete TP21
         let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
         assert!((l[0] + l[1] + l[2] + pin - 20000.0).abs() < 1.0, "{l:?} {pin}");
         assert!((l[0] - l[1]).abs() < 1e-3 && (l[1] - l[2]).abs() < 1e-3);

@@ -29,9 +29,13 @@ pub enum Cond {
     City(Vec<String>),
     Country(Vec<String>),
     Region(Vec<String>),
-    /// Minute ranges 0..1440, inclusive, wrapping when end < start.
-    Time(Vec<(u16, u16)>),
-    /// `sun`, `rain`, `weather` and unknown kinds: no input in ours.
+    /// Params in (start, end) pairs of minutes (`spawn_cond::time_passes`).
+    Time(Vec<f32>),
+    /// `sun` and `rain` ranges and the `weather` flag; they pass when the context has no such input.
+    Sun(Vec<f32>),
+    Rain(Vec<f32>),
+    Weather(Vec<f32>),
+    /// Unknown kinds.
     Pass,
 }
 
@@ -46,6 +50,10 @@ pub struct Ctx<'a> {
     /// Game minute of the day.
     pub minute: u16,
     pub area_tags: &'a [String],
+    /// Sun elevation, rain, and (state is bad, transition toward bad): None when the caller has no such input.
+    pub sun: Option<f32>,
+    pub rain: Option<f32>,
+    pub weather: Option<(bool, bool)>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,19 +151,27 @@ impl Cond {
             Some("city") => Cond::City(strs),
             Some("country") => Cond::Country(strs),
             Some("region") => Cond::Region(strs),
-            Some("time") => Cond::Time(nums.chunks_exact(2).map(|c| (c[0].max(0.0) as u16, c[1].max(0.0) as u16)).collect()),
+            Some("time") => Cond::Time(nums),
+            Some("sun") => Cond::Sun(nums),
+            Some("rain") => Cond::Rain(nums),
+            Some("weather") => Cond::Weather(nums),
             _ => Cond::Pass,
         }
     }
 
+    /// traffic-complete 7.3 (spawn conditions; ours has no sun, rain, weather or region input).
     pub fn passes(&self, ctx: &Ctx) -> bool {
         match self {
             Cond::Area { none: true, patterns } => !patterns.iter().any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
             Cond::Area { none: false, patterns } => patterns.iter().any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
-            Cond::City(c) => ctx.city.is_some_and(|x| c.iter().any(|n| n == x)),
-            Cond::Country(c) => c.iter().any(|n| n == ctx.country_name),
-            Cond::Region(_) => false,
-            Cond::Time(r) => r.iter().any(|&(a, b)| if a <= b { (a..=b).contains(&ctx.minute) } else { ctx.minute >= a || ctx.minute <= b }),
+            // traffic-complete 7.3: lists with the `!` negation, the time pairs and the ranges (spawn_cond).
+            Cond::City(c) => crate::spawn_cond::list_match(c, ctx.city.as_slice()),
+            Cond::Country(c) => crate::spawn_cond::list_match(c, &[ctx.country_name]),
+            Cond::Region(c) => crate::spawn_cond::list_match(c, &[]),
+            Cond::Time(p) => crate::spawn_cond::time_passes(p, ctx.minute),
+            Cond::Sun(p) => ctx.sun.is_none_or(|v| crate::spawn_cond::range_passes(p, v)),
+            Cond::Rain(p) => ctx.rain.is_none_or(|v| crate::spawn_cond::range_passes(p, v)),
+            Cond::Weather(p) => ctx.weather.is_none_or(|(bad, to_bad)| crate::spawn_cond::weather_passes(p, bad, to_bad)),
             Cond::Pass => true,
         }
     }
@@ -252,6 +268,7 @@ impl Mix {
 
     /// The pick of part A 5 for type `vtype` with the rule's tag string `tags` (`urban !large_city`). `r1`, `r2`, `r3`
     /// are uniforms in [0, 1): the weighted draw, the walk direction, the variant draw.
+    /// traffic-complete 7.2 (storage pick: weighted start, random direction, walk, variants).
     pub fn pick(&self, vtype: u16, tags: &str, ctx: &Ctx, r1: f32, r2: f32, r3: f32) -> Option<Pick> {
         let t = self.types.get(usize::from(vtype))?;
         let weights = t.weights.get(&ctx.country)?;
@@ -331,7 +348,8 @@ mod tests {
 
     #[test]
     fn time_wraps_past_midnight() {
-        let c = Cond::Time(vec![(1320, 360)]);
+        // traffic-complete 7.3
+        let c = Cond::Time(vec![1320.0, 360.0]);
         assert!(c.passes(&Ctx { minute: 1400, ..Ctx::default() }));
         assert!(c.passes(&Ctx { minute: 100, ..Ctx::default() }));
         assert!(!c.passes(&Ctx { minute: 720, ..Ctx::default() }));
@@ -355,6 +373,7 @@ mod tests {
 
     #[test]
     fn weighted_pick_and_walk_to_a_passing_neighbour() {
+        // traffic-complete 7.2 (weighted start, walk to a passing neighbour); traffic-complete 7 (vehicle pick)
         let m = mix_of(3, vec![1.0, 1.0, 2.0]);
         let ctx = Ctx { country: 1, ..Ctx::default() };
         assert_eq!(m.pick(0, "", &ctx, 0.1, 0.0, 0.0).unwrap().vehicle, 0);
@@ -378,5 +397,41 @@ mod tests {
         assert_eq!(m.pick(0, "", &ctx, 0.0, 0.0, 0.8).unwrap().vehicle, 0);
         m.vehicles[0].prefer_variant = true;
         assert_eq!(m.pick(0, "", &ctx, 0.0, 0.0, 0.8).unwrap().vehicle, 2);
+    }
+}
+
+#[cfg(test)]
+mod spawn_cond_wiring {
+    use super::*;
+
+    #[test]
+    fn city_and_country_lists_use_the_negation_and_region_has_no_input() {
+        // traffic-complete 7.3 through Cond::passes: "!" first entry negates; an empty list fails.
+        let ctx = Ctx { country_name: "california", city: Some("barstow"), ..Ctx::default() };
+        assert!(Cond::City(vec!["barstow".into()]).passes(&ctx));
+        assert!(!Cond::City(vec!["!".into(), "barstow".into()]).passes(&ctx));
+        assert!(Cond::City(vec!["!".into(), "reno".into()]).passes(&ctx));
+        assert!(!Cond::City(vec![]).passes(&ctx));
+        assert!(Cond::Country(vec!["cal*".into()]).passes(&ctx));
+        assert!(!Cond::Region(vec!["west".into()]).passes(&ctx), "no region input: a positive list fails");
+        assert!(Cond::Region(vec!["!".into(), "west".into()]).passes(&ctx), "no region input: a negated list passes");
+    }
+
+    #[test]
+    fn sun_rain_weather_pass_without_input_and_follow_7_3_with_it() {
+        let none = Ctx::default();
+        let sun = Cond::Sun(vec![-5.0, 20.0]);
+        assert!(sun.passes(&none));
+        assert!(sun.passes(&Ctx { sun: Some(10.0), ..none }));
+        assert!(!sun.passes(&Ctx { sun: Some(30.0), ..none }));
+        assert!(!Cond::Rain(vec![0.5]).passes(&Ctx { rain: Some(0.7), ..none }), "needs two params");
+        assert!(Cond::Weather(vec![1.0]).passes(&Ctx { weather: Some((true, false)), ..none }));
+        assert!(!Cond::Weather(vec![1.0]).passes(&Ctx { weather: Some((false, false)), ..none }));
+    }
+
+    #[test]
+    fn time_params_truncate_and_over_1440_fail() {
+        assert!(Cond::Time(vec![60.9, 120.2]).passes(&Ctx { minute: 60, ..Ctx::default() }));
+        assert!(!Cond::Time(vec![0.0, 1441.0]).passes(&Ctx { minute: 5, ..Ctx::default() }));
     }
 }

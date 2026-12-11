@@ -21,6 +21,7 @@ use glam::{DVec3, Quat, Vec3};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use wts_economy::access::{self, Access};
+use wts_economy::events::{self, LoadRoute, SpecialEvent, SpecialFacts, SPECIAL_ORDER};
 use wts_economy::delivery::{Delivered, DeliveryResult};
 use wts_economy::newgame::{self, Start};
 use wts_economy::pay::Skills;
@@ -54,6 +55,8 @@ static HQ: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static VEHICLE: AtomicBool = AtomicBool::new(false);
 /// The desktop is asked for in the world (Escape, play.rs).
 static WANT_DESKTOP: AtomicBool = AtomicBool::new(false);
+/// The scripted run after the take: 1 driving the company truck, 2 the desktop opened again from driving, 3 System shown.
+static AFTER_TAKE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 struct Input {
     cursor: [f32; 2],
@@ -102,10 +105,19 @@ struct Flow {
     level: u32,
     /// A desktop take is being made in the world (the truck coupled at the pick-up): the desktop closes when it stands there.
     placing: Option<Instant>,
+    /// The desktop was opened from driving (Escape, R12): the world about the truck stays drawn behind it, not the HQ
+    /// garage (which is not streamed when the truck is away). TODO(desktop-jobs-complete.md R4): stock draws the
+    /// Desktop Background scene (`def/desktop/config.*.sii`, the garage hall) behind the desktop; not built.
+    from_world: bool,
+    /// Deliveries booked (the R37 bubble needs exactly 1).
+    deliveries: u32,
+    /// R44 countdown left in seconds; None until the real-estate event runs.
+    real_estate_left: Option<f64>,
 }
 
 /// The arguments: `--career HQ_CITY`, `--career-profile DIR`, `--career-auto`.
 pub fn take(args: &mut Vec<String>) {
+    first_job_truck(args);
     let mut value = |name: &str| args.iter().position(|a| a == name).map(|i| {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i))
@@ -123,9 +135,30 @@ pub fn take(args: &mut Vec<String>) {
     let _ = HQ.set(Box::leak(hq.clone().into_boxed_str()));
     WANT.store(true, Ordering::Relaxed);
     // A new career: flags 4 after the game intro (first-job.md 9.9), the starter lock list.
-    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::new_profile(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None };
+    let flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::after_load(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false, deliveries: 0, real_estate_left: None };
     if let Ok(mut s) = STATE.lock() {
         *s = Some(flow);
+    }
+}
+
+/// A first job started from a profile with no `--truck` drives the profile's brand (economy-complete B08, the Truck Preference
+/// pick): the same two arguments the menu's finish passes, the folder as the brand with its first `_` a `.`.
+fn first_job_truck(args: &mut Vec<String>) {
+    if !args.iter().any(|a| a == "--first-job") || args.iter().any(|a| a == "--truck") {
+        return;
+    }
+    let dir = ["--profile", "--career-profile"].iter().find_map(|f| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)));
+    let Some(brand) = dir.and_then(|d| wts_save::profile::Profile::open(std::path::Path::new(d)).ok()).filter(|p| p.saves().is_empty()).map(|p| p.brand.clone()) else { return };
+    push_brand_truck(args, &brand);
+}
+
+fn push_brand_truck(args: &mut Vec<String>, brand: &str) {
+    if brand.is_empty() {
+        return;
+    }
+    args.extend(["--truck".to_string(), brand.replacen('_', ".", 1)]);
+    if !args.iter().any(|a| a == "--truck-preset") {
+        args.extend(["--truck-preset".to_string(), format!("def/vehicle/truck_desktop/{brand}.sii")]);
     }
 }
 
@@ -233,6 +266,11 @@ pub fn cinematic() -> bool {
     WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading | Phase::Intro(_))))
 }
 
+/// The full-screen loading cover is up: frames under it are not world frames and are not late frames (firstjob-complete R29b, R29c).
+pub fn loading() -> bool {
+    WANT.load(Ordering::Relaxed) && STATE.lock().ok().is_some_and(|s| s.as_ref().is_some_and(|f| matches!(f.phase, Phase::Loading)))
+}
+
 /// `player.flags` bits the flow has set (2, 3, 5, 6), for the save writer; `None` without `--career`. Bit 2 only
 /// once the intro boxes are done (C 2.4: 0 at minute 600, 4 after the intro), or once bit 3 is set (it follows them).
 pub fn flags() -> Option<u32> {
@@ -245,8 +283,7 @@ fn saved_flags(flow: u32, intro_finished: bool) -> u32 {
     if intro { flow } else { flow & !access::FLAG_INTRO_DONE }
 }
 
-/// `economy.screen_access_list` as the flow leaves it, for the save writer.
-#[allow(dead_code)]
+/// `economy.screen_access_list` as the flow leaves it, for the save writer (C 2.7: 36 until the first desktop is built, then 38).
 pub fn access() -> Option<Vec<String>> {
     STATE.lock().ok()?.as_ref().map(|f| f.access.saved().to_vec())
 }
@@ -314,15 +351,18 @@ fn find_garage(vfs: &Vfs, jobs: &Jobs, map_name: &str, hq: &str, city_at: Option
 }
 
 /// `econ_hook::frame`: a delivery was booked. The first one opens the results screen.
-pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: (u32, u32), xp: u64, skills: Skills, minute: u32) {
+/// Returns true when the results screen will open (its XP is then credited by Continue, not by the caller).
+pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: (u32, u32), xp: u64, skills: Skills, minute: u32) -> bool {
     if !WANT.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
-    let Ok(mut s) = STATE.lock() else { return };
-    let Some(f) = s.as_mut() else { return };
+    let Ok(mut s) = STATE.lock() else { return false };
+    let Some(f) = s.as_mut() else { return false };
+    f.deliveries += 1;
     if matches!(f.phase, Phase::Driving) && f.flags & access::FLAG_FIRST_JOB_PAST == 0 {
-        PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).ok();
+        return PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).is_ok();
     }
+    false
 }
 
 static PENDING: Mutex<Option<Booked>> = Mutex::new(None);
@@ -388,8 +428,10 @@ fn go(f: &mut Flow, phase: Phase) {
 /// Results Continue (spec 4.3, 9.7 steps 1-2): bit 3, then Company Branding when the profile still lacks a name or
 /// logo, else straight to the garage intro.
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
+    crate::fly::play::econ_hook::credit_xp(); // E R20: the screen's XP total is credited on Continue
     f.flags = f.access.continue_results(f.flags);
     f.level = levels.1;
+    crate::save::want_continue_save(); // E R46: the Continue save is the last step; the writer refuses it while a cinematic plays (R41)
     crate::first_gate::set_open(false); // bit 3 is set: the first job is past, taking another offer is allowed (D R25)
     // EconomyDefs does not read skill_data max_rank yet and ots has no skills screen: a new career has 0 ranks, so
     // "every skill at max rank" is false and only the level change decides (economy-complete C 2.7 step 8).
@@ -426,10 +468,104 @@ fn branding_done(f: &mut Flow, name: &str, logo: &str) {
     go(f, Phase::Loading);
 }
 
-fn new_desktop(f: &Flow, first: bool) -> Desktop {
+/// R44 inputs the spec does not give (reader question RQ-1211-FJ-B12 FJ12-1): the player threshold field for the owned-garage
+/// count and the countdown start in seconds. None keeps the real-estate event from running.
+const GARAGE_THRESHOLD: Option<u32> = None;
+const REAL_ESTATE_START: Option<f64> = None;
+
+/// The facts the special-event checks read (firstjob-complete.md E R27-R31, R42-R45).
+fn special_facts(f: &Flow, branding_open: bool) -> SpecialFacts {
+    let p = f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok());
+    SpecialFacts {
+        flags: f.flags,
+        has_name: p.as_ref().is_some_and(|p| !p.company_name.is_empty()),
+        has_logo: p.as_ref().is_some_and(|p| !p.logo.is_empty()),
+        screen_is_branding: branding_open,
+        level: f.level,
+        trailers_unlock_level: TRAILERS_UNLOCK_LEVEL,
+        garageman_locked: f.access.is_locked("screen.garageman"),
+        owned_garages: 0, // ots has no garage purchases yet
+        garage_threshold: GARAGE_THRESHOLD.unwrap_or(u32::MAX),
+        desktop_free: true,
+        real_estate_locked: f.access.is_locked("screen.real_estate"),
+        owns_truck: false, // the company truck is not in an owned-truck store (E R45: not reached on the first job)
+        trailer_screens_locked: f.access.trailer_screens_locked(),
+        truckman_or_recruit_map_locked: f.access.is_locked("screen.truckman") || f.access.is_locked("screen.recruit_map"),
+        ..Default::default()
+    }
+}
+
+/// `trailers_unlock_level` of `special_event_data.sii` (E R42 `[data]`).
+const TRAILERS_UNLOCK_LEVEL: u32 = 5;
+
+/// E R27 runner for the events whose effect is a list change or a countdown: each event in list order is dropped when its pending
+/// test is false and runs when its check is true. The Branding, garage intro and after-intro events are the flow's phases.
+/// Returns the events that ran.
+fn run_special_events(f: &mut Flow) -> Vec<SpecialEvent> {
+    let mut ran = Vec::new();
+    for ev in SPECIAL_ORDER {
+        let facts = special_facts(f, matches!(f.phase, Phase::Branding(_)));
+        if !ev.pending(&facts) || !ev.check(&facts) {
+            continue;
+        }
+        match ev {
+            SpecialEvent::TrailerLock => f.access.trailer_lock(),
+            SpecialEvent::TrailerUnlock => f.access.trailer_unlock(),
+            SpecialEvent::TruckManager => f.access.truck_acquired(),
+            SpecialEvent::RealEstate => {
+                if GARAGE_THRESHOLD.is_none() {
+                    continue; // FJ12-1: no threshold given, the check cannot be decided
+                }
+                if f.real_estate_left.is_none() {
+                    f.real_estate_left = REAL_ESTATE_START;
+                }
+            }
+            SpecialEvent::GarageIntro | SpecialEvent::AfterIntro | SpecialEvent::CompanyBranding => continue,
+        }
+        ran.push(ev);
+    }
+    ran
+}
+
+/// E R44 run: one frame of the countdown; at 0 `screen.real_estate` opens (the mail `mail.real_estate` has no mailbox in ots yet).
+fn real_estate_tick(left: &mut Option<f64>, access: &mut Access, frame_seconds: f64) {
+    if let Some(l) = left.as_mut() && events::real_estate_countdown(l, frame_seconds) {
+        *left = None;
+        access.real_estate_open();
+        println!("career: real-estate countdown ended: screen.real_estate unlocked");
+    }
+}
+
+/// Seconds since the previous call (frame time for the R44 countdown).
+fn frame_seconds() -> f64 {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let Ok(mut l) = LAST.lock() else { return 0.0 };
+    l.replace(now).map_or(0.0, |p| now.duration_since(p).as_secs_f64())
+}
+
+/// FJ12-2 input: the target screen's runtime state check is not read; the measured run showed the bubble, so it passes.
+const BUBBLE_TARGET_STATE_OK: bool = true;
+
+/// E R31 for a career profile: the route a loaded save takes. Called by the save loader's career entry (none in ots yet).
+#[allow(dead_code)]
+pub fn load_route_of(flags: u32, profile: &std::path::Path) -> LoadRoute {
+    let p = wts_save::profile::Profile::open(profile).ok();
+    events::load_route(flags, p.as_ref().is_some_and(|p| !p.company_name.is_empty()), p.as_ref().is_some_and(|p| !p.logo.is_empty()))
+}
+
+fn new_desktop(f: &mut Flow, first: bool) -> Desktop {
+    run_special_events(f); // E R27: the special events refresh the list before the desktop is built
     let top = format!("{} / Level {}", profile_name(f), f.level);
     let bit3 = f.flags & access::FLAG_FIRST_JOB_PAST != 0;
-    Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top)
+    // C 2.7: building the desktop's vehicle-mode bar adds the two mode locks (36 to 38 with bit 3 clear); ots has no bus or car mode.
+    f.access.desktop_built(bit3, false, false);
+    let mut d = Desktop::new(f.access.saved().to_vec(), first, VEHICLE.load(Ordering::Relaxed), crate::fly::play::econ_hook::minute(), bit3, top);
+    // desktop-jobs-complete.md R6: the profile's part of the top bar (name, face, company name and logo).
+    if let Some(p) = f.profile.as_deref().and_then(|dir| wts_save::profile::Profile::open(dir).ok()) {
+        (d.top_values.name, d.top_values.face, d.top_values.company, d.top_values.logo) = (p.name, p.face, p.company_name, p.logo);
+    }
+    d
 }
 
 fn intro_done(f: &mut Flow) {
@@ -440,12 +576,29 @@ fn intro_done(f: &mut Flow) {
     // R30 after-intro event: bits 3 and 5, name and logo set -> home screen (not built in ots), bit 6.
     f.flags |= newgame::FLAG_AFTER_INTRO;
     println!("career: garage intro done: flags {} (bits 5 and 6 set), Garage and Driver Managers unlocked: {open}; the career desktop opens", f.flags);
+    f.from_world = false;
     let d = new_desktop(f, true);
     go(f, Phase::Desktop(Box::new(d)));
 }
 
 /// `--career-auto` on the desktop: pictures of the desktop, the Jobs panel and the Quick Job list, row 1 selected, then Take Job.
 fn desktop_script(d: &mut Desktop, t: f64, step: u32, next: &mut u32, out: menu_desktop::Out) -> menu_desktop::Out {
+    if AFTER_TAKE.load(Ordering::Relaxed) >= 2 {
+        // The desktop again, from driving: the System category (menus-and-autosave.md 3).
+        match step {
+            0 if t > 1.5 => {
+                d.open_category("quit");
+                *next = 1;
+            }
+            1 if t > 2.5 => {
+                ask_shot("career-15-system.png");
+                AFTER_TAKE.store(3, Ordering::Relaxed);
+                *next = 2;
+            }
+            _ => {}
+        }
+        return out;
+    }
     match step {
         0 if t > 1.5 => {
             ask_shot("career-10-desktop.png");
@@ -507,6 +660,7 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         ask_shot("career-1-results.png");
     }
     if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
+        f.from_world = true;
         let d = new_desktop(f, false);
         go(f, Phase::Desktop(Box::new(d)));
     }
@@ -526,10 +680,24 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         o.begin(window.0 as f32, window.1 as f32);
     }
     match &mut f.phase {
+        Phase::Done if auto && AFTER_TAKE.load(Ordering::Relaxed) == 1 => {
+            // The scripted run: a picture in the company truck (R26), then Escape's desktop from driving (R12) for the System rows.
+            if step == 0 && t > 4.0 {
+                ask_shot("career-14-company-truck.png");
+                next_step = 1;
+            } else if step == 1 && t > 6.0 {
+                println!("career: desktop script: Escape while driving");
+                AFTER_TAKE.store(2, Ordering::Relaxed);
+                WANT_DESKTOP.store(true, Ordering::Relaxed);
+                next_step = 2;
+            }
+        }
         Phase::Driving | Phase::Done => {}
         Phase::Results(res, b) => {
             res.draw(o, window, Some(Action::Continue));
-            let pressed = (click && res.action_at(window, cursor) == Some(Action::Continue)) || enter || (auto && t > 2.0);
+            // Escape presses Continue (desktop-jobs-complete.md R16, 2.7).
+            let escape = keys.contains(&KeyCode::Escape) && Results::escape_action() == Action::Continue;
+            let pressed = (click && res.action_at(window, cursor) == Some(Action::Continue)) || enter || escape || (auto && t > 2.0);
             if pressed {
                 then = Then::ResultsContinue(b.levels);
             }
@@ -599,8 +767,22 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
             }
         }
         Phase::Desktop(d) => {
+            // desktop-jobs-complete.md R6 (menus-and-autosave.md 5): stock's top bar, made once, its values each frame (rebuilt on change).
+            if d.topbar.is_none() {
+                d.topbar = crate::ui::desktop_topbar::TopBar::new(vfs, o, r).map_err(|e| eprintln!("career: desktop top bar: {e:#}")).ok();
+            }
+            let (level, bar) = crate::fly::play::econ_hook::level_bar().unwrap_or((f.level, 0.0));
+            (d.top_values.level, d.top_values.bar, d.top_values.bank, d.top_values.minute) = (level, bar, crate::ui::status::balance(), crate::fly::play::econ_hook::minute());
+            if let Some(t) = d.topbar.as_mut() {
+                t.update(vfs, o, r, &d.top_values);
+            }
             let input = menu_desktop::Input { cursor, click, escape: keys.contains(&KeyCode::Escape), enter };
             let mut out = d.frame(o, window, input);
+            real_estate_tick(&mut f.real_estate_left, &mut f.access, frame_seconds());
+            if let Some(nf) = d.job_bubble(f.flags, f.deliveries, crate::ui::route::job().is_some(), BUBBLE_TARGET_STATE_OK) {
+                println!("career: desktop bubble desktop_tut_job shown: flags {} -> {nf}", f.flags);
+                f.flags = nf;
+            }
             if auto {
                 out = desktop_script(d, t, step, &mut next_step, out);
             }
@@ -620,11 +802,18 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     out = d.taken(ok);
                 }
             }
+            if f.placing.is_some() && crate::fly::play::job_menu::company_building() {
+                // R25-R26: the desktop stays up while the company truck is built off the main thread; the
+                // safety close below counts only from the end of the build, so it never drops the swap.
+                f.placing = Some(Instant::now());
+            }
             if let Some(since) = f.placing
                 && (crate::fly::play::job_menu::career_placed() || since.elapsed().as_secs_f64() > 12.0)
             {
-                f.placing = None;
+                // The truck stands: the desktop closes now. desktop-jobs-complete R26, correction 12-10 (ocv-dkw): the take
+                // is one pass with no wait for sectors, so the world about the truck is drawn on the next frame and streams on.
                 println!("career: desktop: the truck stands coupled at the pick-up after {:.1} s", since.elapsed().as_secs_f64());
+                f.placing = None;
                 out = d.taken(true);
             }
             match out {
@@ -633,8 +822,20 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
                     println!("career: desktop: Take Job, offer {id}");
                     menu_quick_job::request_take(id);
                 }
+                menu_desktop::Out::Save => {
+                    println!("career: desktop: System Save Game");
+                    crate::controls::inject(crate::controls::Act::QuickSave); // TODO(menus-and-autosave.md 3 item 10): the SAVE GAME slot list
+                }
+                menu_desktop::Out::Leave(yes) => {
+                    println!("career: desktop: System {yes:?} confirmed; the exit writes the autosave");
+                    crate::controls::inject(crate::controls::Act::Quit);
+                }
                 menu_desktop::Out::Close => {
                     println!("career: desktop: closed, driving (vehicle {})", d.has_vehicle);
+                    if auto && step >= 8 && AFTER_TAKE.load(Ordering::Relaxed) == 0 {
+                        AFTER_TAKE.store(1, Ordering::Relaxed);
+                    }
+                    f.placing = None;
                     then = Then::Go(Phase::Done);
                 }
             }
@@ -701,6 +902,7 @@ fn pose(f: &Flow) -> Option<menu_garage_intro::Pose> {
         Phase::Intro(_) => menu_garage_intro::pose(&f.shots, f.since.elapsed().as_secs_f64()),
         // While loading, the first shot's start: the world streams about where the cutscene begins.
         Phase::Loading => menu_garage_intro::pose(&f.shots, 0.0),
+        Phase::Desktop(_) if f.from_world => None,
         Phase::Desktop(_) => menu_garage_intro::pose(&f.shots, 2.0).map(|p| menu_garage_intro::Pose { black: 0.0, ..p }),
         _ => None,
     }
@@ -724,7 +926,7 @@ pub fn world_camera(at: [f64; 3], rot: [f32; 4], p: menu_garage_intro::Pose) -> 
     let d = (aim - eye).normalize_or(DVec3::NEG_Z);
     let yaw = d.x.atan2(-d.z).to_degrees();
     let pitch = (-d.y).clamp(-1.0, 1.0).asin().to_degrees();
-    wts_render::Camera { position: eye.to_array(), yaw, pitch, fov_y: p.fov, near: 0.2 }
+    wts_render::Camera { position: eye.to_array(), yaw, pitch, fov_y: p.fov, near: 0.2, roll: 0.0 }
 }
 
 /// A key while a flow screen is up (the caller then keeps it from the truck).
@@ -780,6 +982,16 @@ pub fn truck_of(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn first_job_brand_truck_args() {
+        let mut a = vec!["--first-job".to_string()];
+        push_brand_truck(&mut a, "peterbilt_389");
+        assert_eq!(a[1..], ["--truck", "peterbilt.389", "--truck-preset", "def/vehicle/truck_desktop/peterbilt_389.sii"]);
+        let mut b = Vec::new();
+        push_brand_truck(&mut b, "");
+        assert!(b.is_empty());
+    }
+
     /// C 2.4 / E 2.11 measured: 0 before the intro ends, 4 after it, 12 at Continue, 108 after the garage intro.
     #[test]
     fn saved_flags_hold_bit_2_only_after_the_intro() {
@@ -790,6 +1002,7 @@ mod tests {
     }
 
     /// firstjob-complete E R6 / E 4.1: a sub-1 km drive shows 1,093 yd (clamped to 1 km).
+    /// firstjob-complete E 2.3, E 4.1.
     #[test]
     fn results_distance_is_yards_below_1610_m_and_clamped_to_1_km() {
         assert_eq!(distance_text(0.3), "1,093 yd");
@@ -798,6 +1011,7 @@ mod tests {
     }
 
     /// E R8: US gallons, one decimal truncated; "1.5 gal" measured on the first job; below 0.1 l nothing.
+    /// firstjob-complete E 2.3.
     #[test]
     fn results_fuel_is_us_gallons_truncated_to_one_decimal() {
         assert_eq!(fuel_text(5.9, 0.0), "1.5 gal");
@@ -827,5 +1041,52 @@ mod tests {
         let c = world_camera([0.0; 3], [h, 0.0, h, 0.0], p);
         assert!((c.position[0] - 10.0).abs() < 1e-5 && c.position[2].abs() < 1e-5);
         assert!((c.yaw + 90.0).abs() < 1e-4, "yaw {}", c.yaw);
+    }
+
+    fn test_flow(level: u32) -> Flow {
+        Flow { hq: "barstow".into(), profile: None, flags: 12, access: Access::after_load(), phase: Phase::Done, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level, placing: None, from_world: false, deliveries: 1, real_estate_left: None }
+    }
+
+    /// firstjob-complete.md E R42, R43: the trailer events change the list by level; a fresh career (level 0) already holds both locks.
+    #[test]
+    fn e_r42_r43_trailer_events_follow_the_level() {
+        let mut f = test_flow(0);
+        assert!(run_special_events(&mut f).is_empty(), "both screens already locked: pending is false");
+        f.access.unlock("trailer.eshop");
+        assert_eq!(run_special_events(&mut f), vec![SpecialEvent::TrailerLock]);
+        assert_eq!(f.access.trailer_screens_locked(), [true, true]);
+        let mut g = test_flow(5);
+        assert_eq!(run_special_events(&mut g), vec![SpecialEvent::TrailerUnlock]);
+        assert_eq!(g.access.trailer_screens_locked(), [false, false]);
+    }
+
+    /// E R44 / R45 stay stubs: the threshold (FJ12-1) is not given and ots has no owned-truck store.
+    #[test]
+    fn e_r44_r45_do_not_run_without_their_inputs() {
+        let mut f = test_flow(0);
+        f.access.garage_intro_done();
+        assert!(!run_special_events(&mut f).contains(&SpecialEvent::RealEstate));
+        assert!(!run_special_events(&mut f).contains(&SpecialEvent::TruckManager));
+        assert!(f.access.is_locked("screen.real_estate") && f.access.is_locked("screen.truckman"));
+    }
+
+    /// E R44: the countdown unlocks `screen.real_estate` once it reaches 0.
+    #[test]
+    fn e_r44_countdown_unlocks_real_estate() {
+        let mut a = Access::after_load();
+        let mut left = Some(1.0);
+        real_estate_tick(&mut left, &mut a, 0.4);
+        assert!(a.is_locked("screen.real_estate") && left.is_some());
+        real_estate_tick(&mut left, &mut a, 0.7);
+        assert!(!a.is_locked("screen.real_estate") && left.is_none());
+    }
+
+    /// E R31: no profile means no name and logo.
+    #[test]
+    fn e_r31_loaded_route() {
+        let none = std::path::Path::new("A:/no-such-profile-dir");
+        assert_eq!(load_route_of(12, none), LoadRoute::Branding);
+        assert_eq!(load_route_of(44, none), LoadRoute::HomeScreen);
+        assert_eq!(load_route_of(4, none), LoadRoute::Resume);
     }
 }

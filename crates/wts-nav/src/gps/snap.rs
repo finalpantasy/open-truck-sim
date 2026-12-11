@@ -211,3 +211,50 @@ impl Index {
         best.map(|(_, n, i)| (n, i))
     }
 }
+
+#[cfg(test)]
+mod snap_tests {
+    use super::super::toy::toy;
+    use super::*;
+
+    fn two_roads(flags0: u32) -> GpsGraph {
+        // Road 1 ends at (0,0,0) and (100,0,0); road 2 ends at (10,0,30) and (200,0,0).
+        let n = |x: f64, y: f64, z: f64, f: u32| ([x, y, z], f);
+        toy(&[n(0.0, 0.0, 0.0, flags0), n(100.0, 0.0, 0.0, 0), n(10.0, 0.0, 30.0, 0), n(200.0, 0.0, 0.0, 0)], &[(1, 0, 1), (2, 2, 3)], &[(0, 2, 0, 100.0), (4, 6, 1, 190.0)])
+    }
+
+    #[test]
+    fn s3_1_snap_takes_the_nearest_vnode_by_3d_distance() {
+        // gps-complete 3.1: smallest squared 3D distance; node 2 at (10,0,30) beats node 0 at 5 m horizontal but 40 m up.
+        let g = two_roads(0);
+        assert_eq!(g.snap([10.0, 0.0, 28.0], ITEM_END, 0), Some((2, 1)));
+        assert_eq!(g.snap([1.0, 0.0, 1.0], ITEM_END, 0), Some((0, 0)));
+        let high = g.snap([5.0, 40.0, 3.0], ITEM_END, 0).unwrap();
+        assert_eq!(high.0, 0, "3D: y counts");
+    }
+
+    #[test]
+    fn s3_1_snap_box_sizes_and_empty_result() {
+        // gps-complete 3 (ends: snap boxes)
+        // 200.125 m for an item end, 50 m for a bare position, 9,999 m for a pin; nothing in the box gives None.
+        let g = two_roads(0);
+        let p = [0.0, 0.0, -100.0];
+        assert!(g.snap(p, BARE, 0).is_none());
+        assert!(g.snap(p, ITEM_END, 0).is_some());
+        assert!(g.snap([5000.0, 0.0, 5000.0], ITEM_END, 0).is_none());
+        assert!(g.snap([5000.0, 0.0, 5000.0], PIN, 0).is_some());
+        assert_eq!((ITEM_END, BARE, PIN), (200.125, 50.0, 9_999.0));
+    }
+
+    #[test]
+    fn s3_1_snap_skips_items_closed_to_the_vehicle_and_ties_keep_the_first_item() {
+        // Closed-to bits 5-7 of node 0 (forward item): road 1 closed to trucks (class 0) is skipped for trucks only.
+        let g = two_roads(1 << 5);
+        assert_eq!(g.snap([1.0, 0.0, 1.0], ITEM_END, 0).unwrap().1, 1, "truck falls to road 2");
+        assert_eq!(g.snap([1.0, 0.0, 1.0], ITEM_END, 1).unwrap().1, 0, "bus may use road 1");
+        // Tie: two nodes the same distance away; the first item visited keeps it.
+        let n = |x: f64| ([x, 0.0, 0.0], 0u32);
+        let t = toy(&[n(-10.0), n(-90.0), n(10.0), n(90.0)], &[(1, 0, 1), (2, 2, 3)], &[(0, 2, 0, 80.0), (4, 6, 1, 80.0)]);
+        assert_eq!(t.snap([0.0, 0.0, 0.0], ITEM_END, 0), Some((0, 0)));
+    }
+}

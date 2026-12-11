@@ -36,8 +36,10 @@ use anyhow::{Context, Result, bail, ensure};
 #[cfg(feature = "devices")]
 pub mod devices;
 pub mod ffb;
+pub mod ffb_torque;
 pub mod shaping;
 pub mod slot;
+pub mod steer_cmd;
 #[cfg(all(windows, feature = "wheel"))]
 mod wgi;
 pub mod wheel;
@@ -54,6 +56,8 @@ pub struct Controls {
     pub gear_down: bool,
     pub camera_next: bool,
     pub parking_brake: bool,
+    /// Clutch axis 0..1 (driving-controls-complete 8.4a `a`); 0 when no clutch control exists. Not in the log frame.
+    pub clutch: f32,
 }
 
 impl Controls {
@@ -95,6 +99,7 @@ impl Frame {
             gear_down: self.buttons & 2 != 0,
             camera_next: self.buttons & 4 != 0,
             parking_brake: self.buttons & 8 != 0,
+            clutch: 0.0,
         }
     }
 }
@@ -579,6 +584,7 @@ impl InputMapper {
             gear_down: pressed[1],
             camera_next: pressed[2],
             parking_brake: self.parking,
+            clutch: 0.0,
         }
     }
 }

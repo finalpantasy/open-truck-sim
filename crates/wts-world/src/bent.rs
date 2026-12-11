@@ -32,6 +32,8 @@ use wts_formats::map::Node;
 use wts_formats::map::kdop::{self, node_forward, node_position};
 use wts_formats::model::Model;
 
+use crate::road_rules::RoadCurve;
+
 /// Roll of a node (spec road-node-roll 3.1): `atan2(y of the node's +X axis, y of its up axis)`, positive when
 /// the +X side (the right of travel) is up. Not the angle of the up vector from level: for a pitched node the two
 /// differ. Zero when the node is within 0.11 degrees of vertical, as the game's Euler split gives.
@@ -64,6 +66,16 @@ impl CurveRec {
         let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
         let chord = p0.distance(p1);
         let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+    }
+
+    /// roads-complete R2.2: the curve of two nodes for an item of length `length` and tangent factor `factor`
+    /// (`crate::item_curve::tangent_factor`): control points `p0 + F0 L factor` and `p1 - F1 L factor`, so the
+    /// Hermite slopes are three times those offsets. [code]
+    pub fn from_nodes_len(a: &Node, b: &Node, length: f32, factor: f32) -> Self {
+        let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
+        let k = f64::from(length) * f64::from(factor) * 3.0;
+        let (m0, m1) = (DVec3::from(node_forward(a)) * k, DVec3::from(node_forward(b)) * k);
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
     }
 
@@ -104,8 +116,16 @@ impl CurveRec {
     /// The frame of a road: right carries the roll (a point `d` along it is `d sin(roll) cos(pitch)` higher),
     /// up does not (template vertex heights ride on the unrolled up; spec road-node-roll 3.3).
     pub fn frame_road(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
-        let (p, right, _up, up0, fwd) = self.frame_parts(t);
-        (p, right, up0, fwd)
+        // Road-node-roll 3.2: the road-rules curve (cubic through p0, p0 + t0, p1 - t1, p1; roll blended by
+        // smoothstep on the angle). Hermite slopes m are three times the control offsets.
+        let c = RoadCurve { p0: DVec3::from(self.p0), p1: DVec3::from(self.p1), t0: DVec3::from(self.m0) / 3.0, t1: DVec3::from(self.m1) / 3.0, r0: self.r0, r1: self.r1 };
+        let (p, tan) = c.at(t);
+        let flat = DVec3::new(tan.x, 0.0, tan.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let h = DVec3::new(-flat.z, 0.0, flat.x);
+        let fwd = tan.try_normalize().unwrap_or(DVec3::NEG_Z);
+        let up0 = h.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+        let (s, co) = c.roll(t).sin_cos();
+        (p, h * co + up0 * s, up0, fwd)
     }
 
     fn frame_parts(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3, DVec3) {
@@ -156,7 +176,14 @@ impl BendParams {
     /// World position and normal of model vertex `v` (normal `n`) in copy `k`.
     #[inline]
     pub fn bend(&self, k: u32, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
-        let along = f64::from(((self.z_hi - v[2]) / self.div).clamp(0.0, 1.0));
+        self.place(&self.frame_at(k, v[2]), v, n)
+    }
+
+    /// The curve frame a vertex at model depth `z` in copy `k` sits in. It depends on `z` and
+    /// `k` only, so the vertices of one row of a piece share one (see [`BendCache`]).
+    #[inline]
+    pub fn frame_at(&self, k: u32, z: f32) -> BendFrame {
+        let along = f64::from(((self.z_hi - z) / self.div).clamp(0.0, 1.0));
         if self.kind == KIND_CURVE {
             let t0 = f64::from(k) / f64::from(self.copies);
             let t = (t0 + along * self.cover).min(1.0);
@@ -165,15 +192,82 @@ impl BendParams {
                 f64::from(self.start_off[1]) * (1.0 - t) + f64::from(self.end_off[1]) * t,
             ];
             let (p, right, up, fwd) = self.curve.frame(t);
-            let world = p + right * (f64::from(v[0] * self.scale) + off[0]) + up * (f64::from(v[1] * self.scale) + off[1]);
-            (world, right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]))
+            BendFrame { p, right, up, fwd, off }
         } else {
-            let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (1.0 - along, -(v[0] + self.offset), -n[0], -n[2]) } else { (along, v[0] + self.offset, n[0], n[2]) };
+            let along = if self.kind == KIND_TEMPLATE_LEFT { 1.0 - along } else { along };
             let t = (f64::from(k) + along) / f64::from(self.copies);
             let (p, right, up, fwd) = self.curve.frame_road(t);
-            let world = p + right * f64::from(x) + up * f64::from(v[1]);
-            (world, right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz))
+            BendFrame { p, right, up, fwd, off: [0.0; 2] }
         }
+    }
+
+    /// World position and normal of vertex `v` (normal `n`) in `frame` (from [`Self::frame_at`] for `v[2]`).
+    #[inline]
+    pub fn place(&self, f: &BendFrame, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
+        if self.kind == KIND_CURVE {
+            let world = f.p + f.right * (f64::from(v[0] * self.scale) + f.off[0]) + f.up * (f64::from(v[1] * self.scale) + f.off[1]);
+            (world, f.right * f64::from(n[0]) + f.up * f64::from(n[1]) - f.fwd * f64::from(n[2]))
+        } else {
+            let (x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (-(v[0] + self.offset), -n[0], -n[2]) } else { (v[0] + self.offset, n[0], n[2]) };
+            let world = f.p + f.right * f64::from(x) + f.up * f64::from(v[1]);
+            (world, f.right * f64::from(nx) + f.up * f64::from(n[1]) - f.fwd * f64::from(nz))
+        }
+    }
+}
+
+/// A curve frame: point, right, up and forward, and a curve model's sideways and up offset there.
+#[derive(Clone, Copy)]
+pub struct BendFrame {
+    p: DVec3,
+    right: DVec3,
+    up: DVec3,
+    fwd: DVec3,
+    off: [f64; 2],
+}
+
+/// Remembers the frames of one copy's rows: the vertices of a piece share a few model depths, and a
+/// frame (curve point, tangent, normalizations) costs more than the placing of a vertex. Direct
+/// mapped by the depth's bits; a hit is exact, so the result is the one `bend` gives.
+pub struct BendCache {
+    slots: Vec<Option<(u32, u32, BendFrame)>>,
+    generation: u32,
+}
+
+impl BendCache {
+    const SLOTS: usize = 256;
+
+    pub fn new() -> Self {
+        BendCache { slots: vec![None; Self::SLOTS], generation: 0 }
+    }
+
+    /// Forget everything: the next vertex belongs to another copy or another use.
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// `p.bend(k, v, n)`, reusing the frame of an earlier vertex at the same depth in this copy.
+    #[inline]
+    pub fn bend(&mut self, p: &BendParams, k: u32, v: [f32; 3], n: [f32; 3]) -> (DVec3, DVec3) {
+        let bits = v[2].to_bits();
+        let at = (bits.wrapping_mul(0x9E37_79B1) >> 24) as usize % Self::SLOTS;
+        if CACHE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            return p.bend(k, v, n);
+        }
+        let f = match self.slots[at] {
+            Some((g, b, f)) if g == self.generation && b == bits => f,
+            _ => {
+                let f = p.frame_at(k, v[2]);
+                self.slots[at] = Some((self.generation, bits, f));
+                f
+            }
+        };
+        p.place(&f, v, n)
+    }
+}
+
+impl Default for BendCache {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -489,6 +583,7 @@ impl BentMesh {
     pub fn measure(&self, pieces: &[Arc<SourcePiece>]) -> Vec<[f32; 4]> {
         let anchor = DVec3::from(self.anchor);
         let mut out = Vec::with_capacity(self.submeshes.len());
+        let mut cache = BendCache::new();
         let mut pos: Vec<Vec3> = Vec::new();
         let mut first = 0usize;
         for &count in &self.submeshes {
@@ -497,7 +592,8 @@ impl BentMesh {
             pos.clear();
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
-                pos.extend((0..piece.pos.len()).map(|i| (p.bend(s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
+                cache.clear();
+                pos.extend((0..piece.pos.len()).map(|i| (cache.bend(p, s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
             }
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for v in &pos {
@@ -535,6 +631,7 @@ impl BentMesh {
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
+        let mut cache = BendCache::new();
         let mut bases: Vec<u32> = Vec::new();
         let mut first = 0usize;
         for (si, &count) in self.submeshes.iter().enumerate() {
@@ -585,8 +682,9 @@ impl BentMesh {
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
                 bases.push((out.vertices.len() - vertex_base) as u32);
+                cache.clear();
                 out.vertices.extend((0..piece.pos.len()).map(|i| {
-                    let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
+                    let (world, n) = cache.bend(p, s.k, piece.pos[i], piece.nrm[i]);
                     Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
                 }));
                 if indexed {
@@ -706,6 +804,18 @@ mod tests {
         assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
     }
 
+    /// roads-complete R2.2: Hermite slopes are `forward x L x factor x 3`; 1.0 (bit 21) triples the 0.33333334 slope.
+    #[test]
+    fn r2_2_curve_slopes_follow_item_length_and_factor() {
+        let mut a = wts_formats::map::Node::default();
+        a.rotation = [1.0, 0.0, 0.0, 0.0];
+        let b = a.clone();
+        let c = super::CurveRec::from_nodes_len(&a, &b, 50.875, crate::item_curve::tangent_factor(0));
+        assert!((c.m0[2] + 50.875 * 0.33333334 * 3.0).abs() < 1e-4, "{:?}", c.m0);
+        let l = super::CurveRec::from_nodes_len(&a, &b, 50.875, crate::item_curve::tangent_factor(crate::item_curve::STRAIGHT));
+        assert!((l.m0[2] + 50.875 * 3.0).abs() < 1e-9, "{:?}", l.m0);
+    }
+
     /// Spec road-node-roll 4: at roll 12 degrees a point 10 m to the low side is 2.08 m lower and 9.78 m out; the
     /// roll eases by 3t^2 - 2t^3 and is flat at both nodes; a road's up stays unrolled.
     #[test]
@@ -731,6 +841,23 @@ mod tests {
         let nrm = vec![[0.0, 1.0, 0.0]; 6];
         let uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [1.0, 2.0]];
         SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
+    }
+
+    /// Spec road-node-roll 3.2: `frame_road` is the road-rules `RoadCurve` (a point d along the rolled right axis and h up
+    /// is `RoadCurve::place`), on a bent, pitched, rolled curve.
+    #[test]
+    fn frame_road_is_the_road_rules_curve() {
+        let mut c = CurveRec::line([0.0, 0.0, 0.0], [30.0, 4.0, -80.0]);
+        c.m0 = [0.0, 0.0, -90.0];
+        c.m1 = [20.0, 5.0, -70.0];
+        (c.r0, c.r1) = (0.05, -0.12);
+        let rc = RoadCurve { p0: DVec3::from(c.p0), p1: DVec3::from(c.p1), t0: DVec3::from(c.m0) / 3.0, t1: DVec3::from(c.m1) / 3.0, r0: c.r0, r1: c.r1 };
+        for t in [0.0, 0.25, 0.6, 1.0] {
+            let (p, right, up, _) = c.frame_road(t);
+            let _ = up;
+            let w = p + right * 7.5 + DVec3::Y * 1.25;
+            assert!(w.distance(rc.place(t, 7.5, 1.25)) < 1e-9, "t {t}");
+        }
     }
 
     /// Spec road-node-roll 3.1 and item-collision-and-curves 6: the canal's nodes roll -12 degrees (right edge down); its lip (L 12.8 m, y 10.14 m
@@ -880,4 +1007,12 @@ mod tests {
         assert!((w - DVec3::new(96.0, 5.0, -2.0)).length() < 1e-9, "{w:?}");
         assert!((n - DVec3::Y).length() < 1e-9);
     }
+}
+
+static CACHE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook: with `false`, every vertex computes its own frame (the way `bend` always did), so a test can
+/// compare the bytes of an expansion with and without [`BendCache`].
+pub fn set_frame_cache(on: bool) {
+    CACHE_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }

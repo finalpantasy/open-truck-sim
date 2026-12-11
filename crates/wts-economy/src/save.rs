@@ -333,6 +333,7 @@ mod tests {
     /// A text save in the shape the game writes (values ours).
     const SAVE: &str = "SiiNunit\r\n{\r\neconomy : _nameless.1 {\r\n bank: _nameless.2\r\n player: _nameless.3\r\n game_time: 628\r\n experience_points: 900\r\n adr: 3\r\n long_dist: 2\r\n heavy: 1\r\n fragile: 0\r\n urgent: 4\r\n}\r\n\r\nbank : _nameless.2 {\r\n money_account: 123456\r\n loans: 2\r\n loans[0]: _nameless.7\r\n loans[1]: _nameless.8\r\n loan_limit: 130000\r\n payment_timer: &45daf2b0\r\n}\r\n\r\nbank_loan : _nameless.7 {\r\n amount: 10000\r\n original_amount: 10000\r\n time_stamp: 603\r\n interest_rate: &3e6b851f\r\n duration: 4\r\n}\r\n\r\nbank_loan : _nameless.8 {\r\n amount: 48000\r\n original_amount: 50000\r\n time_stamp: 603\r\n interest_rate: 0.15\r\n duration: 6\r\n}\r\n\r\nplayer : _nameless.3 {\r\n current_job: _nameless.4\r\n}\r\n\r\nplayer_job : _nameless.4 {\r\n company_truck: _nameless.9\r\n time_lower_limit: 539\r\n time_upper_limit: 939\r\n total_fines: 0\r\n cargo: cargo.stones\r\n is_cargo_market_job: false\r\n start_time: 600\r\n planned_distance_km: 41\r\n ferry_price: 0\r\n urgency: 0\r\n units_count: 7\r\n}\r\n\r\nvehicle : _nameless.9 {\r\n}\r\n\r\ncompany : company.volatile.gld_frm.dodge_city {\r\n job_offer: 2\r\n job_offer[0]: _nameless.5\r\n job_offer[1]: _nameless.6\r\n}\r\n\r\njob_offer_data : _nameless.5 {\r\n target: \"pic_mkt.garden_city\"\r\n expiration_time: 605\r\n urgency: 1\r\n shortest_distance_km: 66\r\n ferry_price: 0\r\n cargo: cargo.flour\r\n company_truck: \"westernstar_49x_s72\"\r\n trailer_definition: trailer_def.scs.box.single_53f.dryvan\r\n units_count: 22\r\n}\r\n\r\njob_offer_data : _nameless.6 {\r\n target: \"\"\r\n cargo: null\r\n}\r\n}\r\n";
 
+    /// economy-complete.md D 3.9, D20, D23: the bank and bank_loan fields and the six economy skill fields read from a save.
     #[test]
     fn reads_a_text_save() {
         let st = EconomyState::read_text(&TextDoc::parse(SAVE)).unwrap();
@@ -361,6 +362,16 @@ mod tests {
         assert_eq!(o.source, "company.volatile.gld_frm.dodge_city");
     }
 
+    /// economy-complete.md D 3.9: the overdraft fields default to off when the save has none, and read when present.
+    #[test]
+    fn d3_9_overdraft_fields() {
+        let st = EconomyState::read_text(&TextDoc::parse(SAVE)).unwrap();
+        assert_eq!((st.overdraft, st.overdraft_timer_s, st.overdraft_warn_count), (false, 0.0, 0));
+        let with = SAVE.replace(" money_account: 123456\r\n", " money_account: -5\r\n overdraft: true\r\n overdraft_timer: 60\r\n overdraft_warn_count: 2\r\n");
+        let st = EconomyState::read_text(&TextDoc::parse(&with)).unwrap();
+        assert_eq!((st.money, st.overdraft, st.overdraft_timer_s, st.overdraft_warn_count), (-5, true, 60.0, 2));
+    }
+
     /// The first save of a new career with a first job (our writer, `first.rs`) reads back with this reader: the
     /// `--econ` failure `_nameless.100.000f.ferry_price` was a job unit without the fields stock writes.
     #[test]
@@ -369,7 +380,7 @@ mod tests {
         use wts_save::game::Placement;
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let job = FirstJob { cargo: "scaffolding".into(), source: ("gld_frm".into(), "san_diego".into()), target: ("pic_mkt".into(), "san_diego".into()), cargo_kg: 9000.0, planned_km: 31, target_at: [1.0, 2.0, 3.0] };
-        let start = CareerStart { hq_city: "san_diego".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("prestige.force_flat.single_53_3.flatbed_f".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "san_diego".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("prestige.force_flat.single_53_3.flatbed_f".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let text = wts_save::first::game_text(&start);
         let st = EconomyState::read_text(&wts_save::text::TextDoc::parse(&text)).unwrap();
         let j = st.job.unwrap();

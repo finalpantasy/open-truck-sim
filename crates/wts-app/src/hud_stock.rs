@@ -1,3 +1,6 @@
+//! Rule cites (hud-complete.md): the driving HUD is the map block, job card, finances and damage sections, so this
+//! file implements hud-complete.md 4, 5 and 6 through the numbered rules cited on its functions, and the oracle-table
+//! corrections of hud-complete.md 8.
 //! What stock's driving HUD shows, as plain rules (behavior spec `wts-re/specs/hud-driving.md`, sections cited per
 //! function). `ui/adviser.rs` draws the units; this file decides their texts, colours and sizes. Nothing here
 //! allocates: every text goes into a caller's fixed buffer.
@@ -88,9 +91,13 @@ pub fn blend(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// (warning + N) < trunc(F x |v| x 3.6), the TRUNCATED speed; the ramp t = (F x v_kmh - (warning + N)) / (F x 8.04672)
 /// uses the UNROUNDED speed and is not clamped.
 pub fn speed_colour(mps: f32, limit: Option<u32>, warning: i32, factor: f32) -> [u8; 4] {
+    speed_colour_kmh(mps.abs() * 3.6, limit, warning, factor)
+}
+
+/// [`speed_colour`] from the unrounded speed in km/h (the oracle tables feed km/h directly).
+pub fn speed_colour_kmh(v_kmh: f32, limit: Option<u32>, warning: i32, factor: f32) -> [u8; 4] {
     let Some(limit) = limit.filter(|_| warning >= 0) else { return WHITE };
     let threshold = i64::from(limit) + i64::from(warning);
-    let v_kmh = mps.abs() * 3.6;
     if threshold >= (factor * v_kmh) as i64 {
         return WHITE;
     }
@@ -197,7 +204,7 @@ pub fn weight_mode(metric: bool) -> u8 {
     if metric { 0 } else { 3 }
 }
 
-/// 2.3: the job card's mass. Truncated, never rounded; m <= 0 writes nothing.
+/// 2.3 and hud-complete.md 5.2: the job card's mass. Truncated, never rounded; m <= 0 writes nothing.
 /// The spec leaves the number's text open (`%s`); a stock still on a job (run/hud-stock/pics/stock-right.png, 18 582 kg)
 /// reads "40,966 lb": grouped by thousands, one space before the unit. Asked in re-questions.md.
 pub fn write_mass<W: Write>(out: &mut W, kg: f32, mode: u8) {
@@ -270,7 +277,7 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
     let day = DAYS[((local / 1440) % 7) as usize];
     let (h, m) = ((local % 1440) / 60, local % 60);
     let _ = if metric {
-        write!(out, "{day} {h:02}:{m:02}")
+        write!(out, "{day} {h}:{m:02}")
     } else {
         let h12 = if h % 12 == 0 { 12 } else { h % 12 };
         write!(out, "{day} {h12}:{m:02} {}", if h < 12 { "am" } else { "pm" })
@@ -285,7 +292,7 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
 pub fn dial(rpm_limit: f32) -> (f32, f32, f32) {
     let (step, divisor) = if rpm_limit > 3500.0 { (1000.0, 1000.0) } else { (500.0, 100.0) };
     let mut ticks = (rpm_limit.max(0.0) / step).ceil() as u32 + 1;
-    if ticks % 2 == 0 {
+    if ticks.is_multiple_of(2) {
         ticks += 1;
     }
     (step, (ticks - 1) as f32 * step, divisor)
@@ -696,6 +703,7 @@ mod tests {
 
     #[test]
     fn dial_steps() {
+        // hud-complete.md 11 (tachometer dial: step 500 up to 3500, 1000 above; full scale from the odd tick count)
         assert_eq!(dial(1900.0), (500.0, 2000.0, 100.0));
         assert_eq!(dial(2000.0), (500.0, 2000.0, 100.0));
         assert_eq!(dial(2080.0), (500.0, 3000.0, 100.0));
@@ -771,7 +779,7 @@ pub fn cvar<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             let mut w = l.split_whitespace();
             (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"')))?
         })
-        .last()
+        .next_back()
 }
 
 #[cfg(test)]
@@ -875,7 +883,7 @@ mod hud_complete_tests {
         assert_eq!(display_speed(-3.0, 1.0), 11); // |v|
     }
 
-    // 4.3 and 10.4: the speeding colour.
+    // hud-complete.md 4.3, 8, 10: the speeding colour (correction 1: the ramp reads the unrounded speed).
     #[test]
     fn s10_4_ramp_uses_the_unrounded_speed() {
         // N = 55 mph, warning 0, v_kmh = 94.31 (58.6 mph): t = 0.72, "|FF7D7DFC".
@@ -915,7 +923,7 @@ mod hud_complete_tests {
         assert_eq!(speed_colour(98.0 / 3.6, Some(89), 0, 1.0), RED);
     }
 
-    // 2 and 10.2: panel alpha.
+    // hud-complete.md 2, 8, 10: panel alpha (correction 7).
     #[test]
     fn s10_2_panel_alpha_0_8_text_opaque() {
         let bg = panel_colour(4001, [30, 30, 30, 255], 0.8);
@@ -932,9 +940,10 @@ mod hud_complete_tests {
         assert!((feed::adviser_alpha() - 0.8).abs() < 1e-6);
     }
 
-    // 4.6 and 10.5: the ETA strip.
+    // hud-complete.md 4.6, 8, 10: the ETA strip (correction 2).
     #[test]
     fn s10_5_strip_distance_km_first() {
+        // hud-complete.md 4 (map block: ETA strip text)
         // m = 334 400: km_r 334 -> trunc(334 x 0.6213712) = 207 mi (converting first would give 208).
         assert_eq!(wts_nav::gps::shown::strip_distance(334_400.0, true), 207);
         assert_eq!(wts_nav::gps::shown::strip_distance(333_499.0, true), 206);
@@ -952,13 +961,14 @@ mod hud_complete_tests {
         assert_eq!(text(|b| write_strip(b, 814, 265.0 * 60.0, 334_400.0, false, false, None)), "Mon 5:59 pm; 4 h 25 min; 334 km");
     }
 
+    // hud-complete.md 4.6
     #[test]
     fn s4_6_strip_shown_needs_route_navigation_3_and_eta() {
         assert!(strip_shown(true, 3, 1) && strip_shown(true, 3, 2));
         assert!(!strip_shown(false, 3, 1) && !strip_shown(true, 2, 1) && !strip_shown(true, 3, 0));
     }
 
-    // 4.6 and 10.6: the map's bottom.
+    // hud-complete.md 4.6, 10: the map's bottom.
     #[test]
     fn s10_6_map_bottom_20_without_strip() {
         assert_eq!(map_bottom(None), 20.0);
@@ -1023,6 +1033,7 @@ mod hud_complete_tests {
     // 5.2 to 5.4 and 10.8: the job card.
     #[test]
     fn s10_8_job_card_slot_4() {
+        // hud-complete.md 1, 5 (coverage table: adviser widgets; job card)
         assert_eq!(text(|b| write_mass(b, 18_869.5, 3)), "41,600 lb");
         // Deadline 1406, minute 814: "9 h 52 min" white; 791: "10 h 15 min"; 830: "9 h 36 min".
         let mut b = TextBuf::<96>::new();
@@ -1041,6 +1052,7 @@ mod hud_complete_tests {
 
     #[test]
     fn s5_2_mass_modes() {
+        // hud-complete.md 5.2
         assert_eq!(text(|b| write_mass(b, 999.9, 0)), "999 kg");
         assert_eq!(text(|b| write_mass(b, 18_999.0, 0)), "18 t");
         assert_eq!(text(|b| write_mass(b, 500.0, 1)), "1,102 lb"); // under 1 long ton: lb
@@ -1050,7 +1062,7 @@ mod hud_complete_tests {
         assert_eq!(text(|b| write_mass(b, 0.0, 3)), "");
     }
 
-    // 6.2 and 10.9: damage.
+    // hud-complete.md 6.2, 10: damage.
     #[test]
     fn s10_9_event_old_7_new_12() {
         let mut d = DamageBar::default();
@@ -1084,6 +1096,7 @@ mod hud_complete_tests {
 
     #[test]
     fn s6_2_r7_cache_sends_the_event_0_7_s_after_a_rise() {
+        // hud-complete.md 6, 12 (finances and damage; R7 closed: countdown 699 999 us)
         let mut c = DamageCache::default();
         assert_eq!(c.frame(21, 0), None); // the loaded value starts the cache
         assert_eq!(c.frame(22, 16_000), None); // rise: countdown 699 999 µs, old 21
@@ -1103,6 +1116,9 @@ mod hud_complete_tests {
     #[test]
     fn s10_9_slot_4_values_and_groups() {
         assert_eq!([damage_percent(0.0799), damage_percent(0.0251), damage_percent(0.0)], [7, 2, 0]);
+        // damage-effects.md 15.1 rule 10: truncation of the 32-bit float product, no rounding: 0.29 + 0.01 shows 29.
+        let core = 0.29_f32 + 0.01_f32;
+        assert_eq!([damage_percent(core), damage_percent(0.1501), damage_percent(0.999), damage_percent(1.0), damage_percent(0.441)], [29, 15, 99, 100, 44]);
         // Coupled or uncoupled (the reference survives): all three groups.
         assert_eq!(damage_groups(true, true, 18_869.5, true), [true, true, true]);
         assert_eq!(damage_groups(true, true, 0.0, true), [true, true, true]);
@@ -1145,5 +1161,23 @@ mod hud_complete_tests {
         assert!(auto_prefix(0) && auto_prefix(3) && !auto_prefix(1) && !auto_prefix(2));
         assert_eq!(text(|b| write_gear(b, 1, None, 1, 0, 0, true)), "A1");
         assert_eq!(text(|b| write_gear(b, 0, None, 1, 0, 0, true)), "N");
+    }
+}
+
+/// Tests of rules whose code lives in other files; the cite sits on the test.
+#[cfg(test)]
+mod hud_complete_cross_tests {
+    // hud-complete.md 4.7: the route is drawn in `navigation_current_color`, code default FF0C42DF (ABGR), #DF420C.
+    #[test]
+    fn s4_7_route_colour_is_df420c() {
+        assert_eq!(crate::ui::route::COLOR, [0xDF, 0x42, 0x0C, 255]);
+    }
+
+    // hud-complete.md 4.8: the road width rule on the stock look `us_tmpla33` (4 lanes, median 4.5): 4 x 4.5 + 4.5 = 22.5;
+    // one lane: max(4.5 + s, 9) x 0.75 = 6.75.
+    #[test]
+    fn s4_8_road_width_rule() {
+        assert_eq!(crate::ui::map::road_half_width(4, Some(4.5), None), 22.5);
+        assert_eq!(crate::ui::map::road_half_width(1, Some(0.0), None), 6.75);
     }
 }

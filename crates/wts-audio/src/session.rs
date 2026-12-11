@@ -213,6 +213,17 @@ impl Session {
         self.muted = !self.muted;
     }
 
+    /// Runs `f` on the live audio handle (map sounds start their own voices there). Does nothing without a sound card
+    /// or when muted by `--mute` at the device (the master gain already silences it).
+    pub fn with_audio(&mut self, f: impl FnOnce(&mut crate::mixer::Handle)) {
+        #[cfg(feature = "device")]
+        if let Some(live) = self.live.as_mut() {
+            f(&mut live.sink.audio);
+        }
+        #[cfg(not(feature = "device"))]
+        let _ = f;
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }

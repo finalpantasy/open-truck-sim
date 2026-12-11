@@ -50,6 +50,7 @@ impl Zone {
     }
 
     /// The keep test for one zone. `velocity` is the vehicle's horizontal velocity.
+    /// traffic-complete 10.3 (keep test, one zone; ours is horizontal).
     pub fn keeps(&self, p: [f64; 2], velocity: [f32; 2]) -> bool {
         let (d, cos) = self.to(p);
         if d < self.remove_min || (d < self.remove_max && cos > self.cos_half) {
@@ -67,6 +68,7 @@ impl Zone {
     }
 }
 
+/// traffic-complete 2.1 (the zone table and zone speed).
 /// The four zones: camera forward and backward, truck forward and backward.
 #[derive(Clone, Copy, Debug)]
 pub struct Zones {
@@ -163,6 +165,7 @@ mod tests {
 
     #[test]
     fn table_values() {
+        // traffic-complete 2.1
         let z = Zones::new();
         assert_eq!((z.z[F_CAM].spawn_min, z.z[F_CAM].spawn_max, z.z[F_CAM].remove_min, z.z[F_CAM].remove_max), (80.0, 600.0, 150.0, 800.0));
         assert_eq!((z.z[B_CAM].spawn_min, z.z[B_CAM].spawn_max, z.z[B_CAM].remove_max), (40.0, 100.0, 250.0));
@@ -210,6 +213,7 @@ mod tests {
 
     #[test]
     fn removal_beyond_800_m_unless_closing() {
+        // traffic-complete 10.3
         let z = at_origin_facing_z();
         assert!(z.keeps([0.0, -700.0], [0.0, 0.0]), "within remove_max behind: t* = 0 keeps it");
         assert!(!z.keeps([0.0, 850.0], [0.0, 10.0]), "far and driving away");
@@ -219,6 +223,7 @@ mod tests {
 
     #[test]
     fn zone_speed_and_teleport() {
+        // traffic-complete 2.1
         let mut z = at_origin_facing_z();
         z.update(([0.0, 2.0], [0.0, 1.0]), ([0.0, 2.0], [0.0, 1.0]), 0.1);
         assert!((z.player_speed() - 20.0).abs() < 1e-4);

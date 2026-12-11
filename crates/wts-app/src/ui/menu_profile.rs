@@ -173,6 +173,8 @@ pub struct Wizard {
     last_tick: Option<std::time::Instant>,
     /// R7: the Steam Cloud box (2201), checked at the start.
     cloud: bool,
+    /// B R10: the gender when the face was clicked; a tile is checked only while it equals the current gender (R8).
+    face_male: bool,
     /// R12: the maps of the install (`/map/*.mbd`), `usa.mbd` selected.
     maps: Vec<String>,
     /// R6: the prefilled name is replaced by the first typing, like a selected box.
@@ -319,6 +321,7 @@ impl Wizard {
             rows_for: String::new(),
             last_tick: None,
             cloud: true,
+            face_male: false,
             maps,
             prefilled: false,
             city: 0,
@@ -337,11 +340,9 @@ impl Wizard {
     /// Lists the faces of the chosen gender (`faces.female` is the driver-name table of the language).
     fn refresh_strip(&mut self) {
         let male = self.choices.male;
-        self.strip = (0..self.faces.ids.len()).filter(|&p| self.faces.female[p] != male).collect();
+        self.strip = (0..self.faces.ids.len()).filter(|&p| super::menu_faces::shown_for(self.faces.female[p], male)).collect();
         self.scroll = 0;
-        if self.choices.face.is_some_and(|f| !self.strip.iter().any(|&p| self.faces.ids[p] == f)) {
-            self.choices.face = None;
-        }
+        // B R9: the selected face is kept; it is just not drawn checked under the other gender (R8).
     }
 
     /// New Career, from page 1.
@@ -366,6 +367,7 @@ impl Wizard {
         self.choices.name = free_name(&user, &have);
         self.prefilled = !self.choices.name.is_empty();
         self.cloud = true;
+        self.face_male = false;
         self.created = None;
         self.scroll = 0;
         self.refresh_strip();
@@ -478,7 +480,7 @@ impl Wizard {
         if self.step == Step::Truck {
             let now = std::time::Instant::now();
             let dt = self.last_tick.replace(now).map_or(0, |t| now.duration_since(t).as_micros() as i64);
-            self.fade.step(dt, true); // R55: no 3D model yet, so it is loaded at once
+            self.fade.advance(dt, true); // R55: no 3D model yet, so it is loaded at once
         }
         if self.step == Step::Hq
             && let Some(t) = self.hq_map.tick(at, drag)
@@ -490,6 +492,7 @@ impl Wizard {
     /// Scripted pictures: picks the face at `index` of the strip.
     pub fn pick_face(&mut self, index: usize) {
         self.choices.face = self.strip.get(index).map(|&p| self.faces.ids[p]);
+        self.face_male = self.choices.male;
     }
 
     /// A click on a design point: a face of the strip.
@@ -512,6 +515,7 @@ impl Wizard {
                 let index = (self.scroll + row) * self.columns + col;
                 if at[0] >= x && at[0] < x + FACE_SIZE && at[1] <= y && at[1] > y - FACE_SIZE && index < self.strip.len() {
                     self.choices.face = Some(self.faces.ids[self.strip[index]]);
+                    self.face_male = self.choices.male; // B R10: the gender at the time of the click
                     return true;
                 }
             }
@@ -544,7 +548,7 @@ impl Wizard {
                         let rect = fit.rect([x, x + FACE_SIZE, y, y - FACE_SIZE]);
                         o.rect(rect[0], rect[1], rect[2], rect[3], [58, 58, 58, 255]);
                         self.faces.draw(o, pos, rect);
-                        if self.choices.face == Some(id) {
+                        if self.choices.face == Some(id) && self.face_male == self.choices.male {
                             frame(o, rect, (3.0 * fit.u).max(2.0), [255, 168, 0, 255]);
                         }
                     }
@@ -729,7 +733,12 @@ impl Wizard {
                     let next = self.notice.2;
                     self.go(next);
                 }
-                Step::Hq => return Event::Cancel,
+                // firstjob-complete B R40: Back and Esc on HQ selection are not handled.
+                Step::Hq => {
+                    if super::menu_hq::back_acts() {
+                        return Event::Cancel;
+                    }
+                }
                 Step::Truck => self.go(Step::Hq),
                 Step::Ready => self.go(Step::Truck),
                 Step::Quit => {
@@ -830,7 +839,14 @@ impl Wizard {
     /// Escape: HQ selection and Truck Preference ignore it; boxes close; the first page backs out.
     pub fn escape(&mut self) -> Event {
         match self.step {
-            Step::Hq | Step::Truck => Event::None,
+            Step::Hq => Event::None,
+            // R44 (firstjob-complete B): back closes the brand list when it is open, else it is not handled.
+            Step::Truck => {
+                if prefs::back_closes_list(self.brand_open) {
+                    self.brand_list(false);
+                }
+                Event::None
+            }
             Step::Settings => {
                 self.go(Step::Driver);
                 Event::None
@@ -946,6 +962,11 @@ pub mod prefs {
         out
     }
 
+    /// R44: back closes the brand list when it is open (true), else it is not handled (false).
+    pub fn back_closes_list(brand_open: bool) -> bool {
+        brand_open
+    }
+
     /// R44: previous and next, wrapping.
     pub fn step(index: usize, dir: i32, n: usize) -> usize {
         if n == 0 { 0 } else { (index as i32 + dir).rem_euclid(n as i32) as usize }
@@ -954,6 +975,8 @@ pub mod prefs {
     /// R55: each fade lasts 0.3 s; the wait lasts at least 0.4 s and then until the model is loaded.
     pub const FADE_US: i64 = 300_000;
     pub const WAIT_US: i64 = 400_000;
+    /// The longest piece of one frame's time [`Fade::advance`] feeds the state machine at once.
+    pub const SLICE_US: i64 = 10_000;
 
     /// R55: the fade state machine. 0 idle, 1 fading out, 2 waiting for the model then fading in, 3 fading in.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -985,6 +1008,18 @@ pub mod prefs {
                 self.timer = 0;
             }
         }
+        /// A long frame (a scripted `wait:MS` runs one frame after a sleep) crosses several phases: `dt` goes in as
+        /// slices of at most [`SLICE_US`], so out, wait and in all complete when the time has really passed.
+        pub fn advance(&mut self, mut dt: i64, loaded: bool) {
+            loop {
+                let slice = dt.min(SLICE_US);
+                self.step(slice, loaded);
+                dt -= slice;
+                if dt <= 0 {
+                    break;
+                }
+            }
+        }
         #[allow(dead_code)] // drawn once a 3D model view exists (R55)
         /// The alpha of the black fader (widget 500): the timer progress, clamped to [0, 1].
         pub fn alpha(self) -> f32 {
@@ -1010,6 +1045,7 @@ pub mod prefs {
             s.iter().map(|x| x.to_string()).collect()
         }
 
+        /// firstjob-complete B 2.5, B77.
         #[test]
         fn worked_example_10_truck_order() {
             let sorted = sort(vec![("peterbilt_389".into(), 1), ("kenworth_w900".into(), 100), ("kenworth_t680_2022".into(), 200), ("intnational_lonestar".into(), 5), ("zz_odd".into(), 9), ("freightliner_cascadia".into(), 7)]);
@@ -1019,11 +1055,13 @@ pub mod prefs {
             assert_eq!(extra, v(&["zz_odd"]));
         }
 
+        /// firstjob-complete B77.
         #[test]
         fn equal_values_keep_listing_order() {
             assert_eq!(sort(vec![("mack_b".into(), 3), ("mack_a".into(), 3)]), v(&["mack_b", "mack_a"]));
         }
 
+        /// firstjob-complete B60, B63.
         #[test]
         fn worked_example_7_xorshift() {
             let g = Xor128::new(0x1234_5678);
@@ -1042,12 +1080,20 @@ pub mod prefs {
             assert_eq!(brands(&list), vec![("k".into(), 0), ("m".into(), 3), ("f".into(), 4)]);
         }
 
+        /// firstjob-complete B62.
+        #[test]
+        fn back_closes_only_an_open_brand_list() {
+            assert!(back_closes_list(true));
+            assert!(!back_closes_list(false));
+        }
+
         #[test]
         fn step_wraps_worked_example_8() {
             assert_eq!(step(0, -1, 12), 11);
             assert_eq!(step(11, 1, 12), 0);
         }
 
+        /// firstjob-complete B71.
         #[test]
         fn fade_runs_0_3_s_out_0_4_s_wait_0_3_s_in() {
             let mut f = Fade::open();
@@ -1068,6 +1114,26 @@ pub mod prefs {
             assert_eq!(f.state, 1);
             f.step(1, true);
             assert_eq!(f.state, 2);
+        }
+
+        /// Scripted `--do wait:MS`: the page opens in the wait phase, one slept frame must reach idle so Truck Confirm
+        /// (step 210) is accepted; before, one frame moved one phase and the click that followed was ignored.
+        #[test]
+        fn one_long_frame_crosses_every_phase_to_idle() {
+            let mut f = Fade::open();
+            f.advance(1_000_000, true);
+            assert!(f.idle(), "0.4 s wait + 0.3 s in are over after 1 s: {f:?}");
+            f.change();
+            f.advance(1_000_000, true);
+            assert!(f.idle(), "a model change: 0.3 out, 0.4 wait, 0.3 in");
+            let mut g = Fade::open();
+            g.advance(690_000, true);
+            assert!(!g.idle(), "0.7 s is not over yet");
+            g.advance(20_000, true);
+            assert!(g.idle());
+            let mut h = Fade::open();
+            h.advance(5_000_000, false);
+            assert_eq!(h.state, 2, "still waits for an unloaded model");
         }
     }
 }
@@ -1106,6 +1172,7 @@ fn truck_value(vfs: &Vfs, stem: &str) -> u64 {
 mod tests {
     use super::*;
 
+    /// firstjob-complete B 2.1.
     #[test]
     fn prefill_takes_the_first_free_suffix() {
         let have: Vec<String> = ["Trucker", "Trucker1"].iter().map(|s| s.to_string()).collect();
@@ -1115,12 +1182,14 @@ mod tests {
         assert_eq!(free_name("a", &all), "a999");
     }
 
+    /// firstjob-complete B 2.1, B15.
     #[test]
     fn clash_boxes_have_the_stock_titles() {
         assert_eq!(clash_box(false), ("confirmation_t", "profile_already_exists"));
         assert_eq!(clash_box(true), ("warning", "steam_profile_already_exists"));
     }
 
+    /// firstjob-complete B 2.1.
     #[test]
     fn gender_formula() {
         assert_eq!(40000u32 * 1 >> 15, 1); // rand 20000 -> female
@@ -1282,6 +1351,7 @@ pub mod info {
     mod tests {
         use super::*;
 
+        /// firstjob-complete B 2.1, B8.
         #[test]
         fn face_columns_follow_the_layout_widths() {
             assert_eq!(columns(1326.0, 4.0, 186.0), 7); // floor(1330 / 190)
@@ -1289,6 +1359,7 @@ pub mod info {
             assert_eq!(columns(10.0, 4.0, 186.0), 1);
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn tank_1041_litres_is_275_gal() {
             assert_eq!(tank_value(1041.0, 1).0, 275);
@@ -1298,12 +1369,14 @@ pub mod info {
             assert_eq!(tank_amount(565.0, 2, true), (565, "@@kwh@@"));
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn packages_are_per_truck() {
             assert_eq!(package_name("kenworth_w900"), "dlc_kenworth_w900.scs");
             assert_eq!(package_name("intnational_lonestar"), "dlc_international_lonestar.scs");
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn accessory_classes_and_fields_parse() {
             let t = "SiiNunit\n{\nvehicle : .truck\n{\n\taccessories[]: .data\n}\n\nvehicle_accessory : .data {\n\tdata_path: \"/def/a/data.sii\"\n}\n\nvehicle_addon_accessory : .tank {\n\tdata_path: \"/def/a/tank.sii\"\n}\n}\n";
@@ -1320,6 +1393,7 @@ mod escape_tests {
 
     /// R20: Esc on page 1 returns to Career Selection when the form came from button 101; on the first-run form (start-up check
     /// or last profile deleted) there is no return screen, so Esc opens the quit box.
+    /// firstjob-complete B18.
     #[test]
     fn page_one_escape_follows_the_return_screen() {
         assert_eq!(driver_escape(true), EscRoute::Careers);

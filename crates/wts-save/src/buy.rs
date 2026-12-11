@@ -144,8 +144,8 @@ impl GameSave {
         }
 
         // Section 6: progress and the screens a first truck unlocks.
-        if let Ok(gp) = self.first("game_progress") {
-            if self.has(gp, "owned_trucks") {
+        if let Ok(gp) = self.first("game_progress")
+            && self.has(gp, "owned_trucks") {
                 let mut list = match self.get(gp, "owned_trucks")? {
                     Value::StrArr(a) => a.clone(),
                     _ => vec![],
@@ -155,7 +155,6 @@ impl GameSave {
                 }
                 self.set(gp, "owned_trucks", Value::StrArr(list))?;
             }
-        }
         for s in FIRST_TRUCK_UNLOCKS {
             self.unlock_screen(s)?;
         }
@@ -229,7 +228,7 @@ impl GameSave {
 
     /// Adds `units` (text units naming each other by `name`) as new blocks starting at block `at`, with
     /// fresh nameless ids; `known` maps names to units already in the save. Returns every name's id.
-    fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
+    pub(super) fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
         let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
         for u in units {
             known.insert(u.name.clone(), Id::Nameless(next));

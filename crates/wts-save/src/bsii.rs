@@ -261,6 +261,7 @@ fn read_value(r: &mut R, ty: u32, version: u32) -> Result<Option<Value>, Error> 
 }
 
 impl Document {
+    /// save-format-complete L4: unit loader; units in any order, every block kept.
     pub fn parse(b: &[u8]) -> Result<Self, Error> {
         if !b.starts_with(b"BSII") {
             return Err(Error::Magic);
@@ -330,6 +331,7 @@ impl Document {
         self.structs().map(|s| (s.id, s)).collect()
     }
 
+    /// save-format-complete 4, S10, D1: the whole unit tree round-trips byte for byte (BSII encoding of game.sii).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Vec::with_capacity(1 << 20);
         w.extend_from_slice(b"BSII");
@@ -433,7 +435,7 @@ fn put_value(w: &mut Vec<u8>, v: &Value) {
         Bool(x) => w.push(*x),
         BoolArr(a) => put_arr(w, a, |w, x| w.push(*x)),
         Id(id) => put_id(w, id),
-        IdArr(a) => put_arr(w, a, |w, x| put_id(w, x)),
+        IdArr(a) => put_arr(w, a, put_id),
     }
 }
 

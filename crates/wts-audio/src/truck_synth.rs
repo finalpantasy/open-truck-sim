@@ -422,11 +422,10 @@ fn bank_samples(bank: &[u8], want: &dyn Fn(&str) -> bool) -> Vec<(String, Sound)
         let Ok(fsb) = Fsb5::parse(image) else { continue };
         for (k, s) in fsb.samples.iter().enumerate() {
             let Some(name) = s.name.as_deref() else { continue };
-            if want(name) {
-                if let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
+            if want(name)
+                && let Ok(sound) = decode::fsb5_sample(image, &fsb, k) {
                     out.push((name.to_string(), sound));
                 }
-            }
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -761,6 +760,7 @@ impl OneShots {
             self.last_parking = s.parking_brake;
             sl.fire(if s.parking_brake { "stick_park_brake" } else { "stick_park_brake_off" });
             if s.parking_brake && sl.has("air_brake") {
+                // sound-complete SC-24 (plays on parking-brake set at 1.0, and on release; `air_pressure` written).
                 // `sound-rules` 3.3 `[measured]`: setting the park brake also starts `effects/air_brake` at full pressure.
                 sl.set("air_brake", "air_pressure", 1.0);
                 sl.fire("air_brake");

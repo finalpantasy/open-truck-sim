@@ -71,6 +71,8 @@ pub struct CareerStart {
     pub driver_pool: Vec<AiDriver>,
     /// The used-truck stock built at Truck Preference Yes (C 2.8); `None` before it (the first-load save holds 0 offers, next time 0).
     pub used: Option<UsedStock>,
+    /// `economy.relations[20]`: the profile's `cached_stats` (save-format.md 13.1 load rule); zeros for a profile made by hand.
+    pub relations: [u8; 20],
 }
 
 /// One offer of `used_vehicle_assortment` (truck-dealer.md 2.5, firstjob-complete C 2.8): the `vehicle` unit first, then its accessories.
@@ -163,6 +165,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let (mail, police, log, used, driven) = (id(6), id(7), id(8), id(9), id(10));
     let (own, truck, truck_data, trailer, job) = (id(11), id(12), id(13), id(14), id(15));
     let driver_log = id(17);
+    let registry = id(18);
     let hq = &s.hq_city;
     let company = |(c, city): &(String, String)| format!("company.volatile.{c}.{city}");
     let mut companies: Vec<String> = Vec::new();
@@ -176,7 +179,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let mut t = String::from("SiiNunit\n{\n");
 
     let mut e = format!(
-        " bank: {bank}\n player: {player}\n game_progress: {progress}\n event_queue: {events}\n mail_ctrl: {mail}\n police_ctrl: {police}\n delivery_log: {log}\n used_vehicle_assortment: {used}\n"
+        " bank: {bank}\n player: {player}\n game_progress: {progress}\n event_queue: {events}\n mail_ctrl: {mail}\n police_ctrl: {police}\n delivery_log: {log}\n registry: {registry}\n used_vehicle_assortment: {used}\n"
     );
     e.push_str(&array("companies", &companies));
     let mut garage_names: Vec<&str> = s.garages.iter().map(String::as_str).collect();
@@ -199,7 +202,7 @@ pub fn game_text(s: &CareerStart) -> String {
     for f in ["total_distances_by_mode", "total_game_times_by_mode", "total_real_times_by_mode"] {
         e.push_str(&array(f, &zeros(3)));
     }
-    e.push_str(&array("relations", &zeros(20)));
+    e.push_str(&array("relations", &s.relations.iter().map(|b| b.to_string()).collect::<Vec<_>>()));
     t.push_str(&unit("economy", &econ, &e));
     t.push_str(&unit("bank", &bank, &format!(" money_account: {}\n", s.money)));
 
@@ -250,13 +253,13 @@ pub fn game_text(s: &CareerStart) -> String {
         let spot = place(&Placement { pos: j.target_at, rot: [1.0, 0.0, 0.0, 0.0] });
         // The deadline is ours (a day): `ots` jobs have none yet.
         let body = format!(
-            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n is_trailer_loaded: true\n autoload_used: true\n cargo_model_index: 0\n is_articulated: true\n is_cargo_market_job: false\n start_time: {}\n time_lower_limit: {}\n time_upper_limit: {}\n planned_distance_km: {}\n ferry_time: 0\n ferry_price: 0\n urgency: 0\n units_count: 1\n fill_ratio: 1\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n",
+            " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n target_placement_medium: (0, 1e20, 0) (1; 0, 0, 0)\n target_placement_hard: (0, 1e20, 0) (1; 0, 0, 0)\n target_placement_rigid: (0, 1e20, 0) (1; 0, 0, 0)\n source_placement: (0, 0, 0) (1; 0, 0, 0)\n selected_target: nil\n time_lower_limit: {}\n time_upper_limit: {}\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n is_trailer_loaded: true\n online_job_id: nil\n autoload_used: true\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n cargo_model_index: 0\n is_articulated: true\n is_cargo_market_job: false\n start_time: {}\n planned_distance_km: {}\n ferry_time: 0\n ferry_price: 0\n urgency: 0\n units_count: 1\n fill_ratio: 1\n",
+            s.game_time.saturating_sub(61), // first-job.md 2.3: 539 at minute 600
+            s.game_time + 1440,
             j.cargo,
             company(&j.source),
             company(&j.target),
             s.game_time,
-            s.game_time.saturating_sub(61), // first-job.md 2.3: 539 at minute 600
-            s.game_time + 1440,
             j.planned_km,
         );
         t.push_str(&unit("player_job", &job, &body));
@@ -332,6 +335,10 @@ pub fn game_text(s: &CareerStart) -> String {
         t.push_str(&profit_log(&log_id, 8));
     }
 
+    // firstjob-complete.md LR16-LR18: the registry's key 2 is the route kind, 0 at the economy setup of a new career (LR17), 1 with a
+    // job route (LR18). Placed after the driver pool as stock writes it (save-format.md 4.1).
+    let route_kind = i32::from(s.job.is_some());
+    t.push_str(&unit("registry", &registry, &format!(" data: 1\n data[0]: {route_kind}\n valid: 1\n valid[0]: true\n keys: 1\n keys[0]: 2\n index: 1\n index[0]: 0\n")));
     t.push_str(&unit("delivery_log", &log, " version: 1\n entries: 0\n cached_jobs_count: 0\n"));
     for (kind, name) in [("game_progress", &progress), ("economy_event_queue", &events), ("mail_ctrl", &mail), ("police_ctrl", &police)] {
         t.push_str(&unit(kind, name, ""));
@@ -409,7 +416,7 @@ mod tests {
     #[test]
     fn first_save_flags_take_the_career_bits() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let mut g = game(&start).unwrap();
         assert_eq!(g.player_flags(), Some(0));
         g.or_player_flags(4).unwrap();
@@ -418,6 +425,27 @@ mod tests {
         // C 2.5 step 4: the player driver is named from the face (M0 face 10 -> driver.10).
         let text = game_text(&start);
         assert!(text.contains("driver_player : driver.10 {") && !text.contains("driver.0"));
+    }
+
+    /// firstjob-complete LR16-LR18: a new career's registry holds key 2 = 0 and the economy points at it; a save with no job route
+    /// writes 0 again, and a key the registry lacks is appended to all four arrays.
+    #[test]
+    fn registry_key_2_is_the_route_kind() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let text = game_text(&start);
+        assert!(text.contains(" registry: _nameless.100.0012\n"), "the economy points at the registry");
+        let reg = unit_text(&text, "registry", "_nameless.100.0012");
+        assert_eq!((value(reg, "data[0]"), value(reg, "keys[0]"), value(reg, "index[0]"), value(reg, "valid[0]")), ("0", "2", "0", "true"));
+        let mut g = game(&start).unwrap();
+        assert!(g.set_route_kind().unwrap());
+        assert!(g.set_registry(1, 1).unwrap(), "a new key");
+        let text = crate::text::to_text(&g.doc).replace("\r\n", "\n");
+        let reg = unit_text(&text, "registry", "_nameless.100.0012");
+        assert_eq!(reg.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>(), ["data: 2", "data[0]: 0", "data[1]: 1", "valid: 2", "valid[0]: true", "valid[1]: true", "keys: 2", "keys[0]: 2", "keys[1]: 1", "index: 2", "index[0]: 0", "index[1]: 1"]);
+        assert!(g.set_registry(2, 1).unwrap(), "an existing key");
+        let text = crate::text::to_text(&g.doc).replace("\r\n", "\n");
+        assert_eq!(value(unit_text(&text, "registry", "_nameless.100.0012"), "data[0]"), "1");
     }
 
     /// Text of the unit `kind : name`, up to its closing brace.
@@ -442,7 +470,7 @@ mod tests {
     fn garage_driver_and_log_units_follow_the_spec() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let pool = vec![AiDriver { index: 3, xp: 1234, skills: [1, 2, 0, 0, 1, 0] }, AiDriver { index: 4, xp: 500, skills: [0; 6] }];
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec!["reno".into(), "bakersfield".into()], driver_pool: pool, used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec!["reno".into(), "bakersfield".into()], driver_pool: pool, used: None, relations: [0; 20] };
         let text = game_text(&start);
 
         // Unowned garage: 0 in each array, then status, profit_log, productivity; its log has history_age 14.
@@ -476,11 +504,24 @@ mod tests {
         assert_eq!(value(unit_text(&text, "profit_log", value(unit_text(&text, "driver_player", "driver.10"), "profit_log")), "history_age"), "8");
     }
 
+    #[test]
+    fn s13_1_economy_relations_are_the_profiles_cached_stats() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let mut rel = [0u8; 20];
+        for (i, b) in rel.iter_mut().enumerate() {
+            *b = (i as u8) * 11 + 3;
+        }
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: rel };
+        let text = game_text(&start);
+        assert!(text.contains(" relations: 20\n relations[0]: 3\n relations[1]: 14\n"));
+        assert!(text.contains(" relations[19]: 212\n"));
+    }
+
     /// C 2.5 unit placement: visited cities and last_visited_city in the economy unit; hq_city and the driver arrays in the player unit.
     #[test]
     fn visited_cities_are_economy_fields_and_hq_is_a_player_field() {
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
-        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let text = game_text(&start);
         let econ = text.split("economy : ").nth(1).unwrap().split("
 }
@@ -492,5 +533,45 @@ mod tests {
         assert!(!econ.contains("hq_city") && !econ.contains("driver_flags"));
         assert!(player.contains("hq_city: bakersfield") && player.contains("drivers[0]: driver.10") && player.contains("driver_undrivable_truck_timers[0]: 0"));
         assert!(!player.contains("visited_cities") && !player.contains("last_visited_city"));
+    }
+
+    /// A desktop job taken on a first-job save (backlog 12-10, save-recheck): the save's short
+    /// `player_job` struct once made the take fail ("no field target_placement_medium") and the
+    /// first job came back on load. save-job-take.md 2 and 5.1; save-format-complete the job schema.
+    #[test]
+    fn desktop_take_on_a_first_job_save_returns_the_taken_job() {
+        use crate::game::{GameSave, RuntimeOffer, Take, TextUnit};
+        let at = Placement { pos: [10.0, 0.0, 20.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let job = FirstJob { cargo: "big_tyres".into(), source: ("bit_rd_wrk".into(), "bakersfield".into()), target: ("ai_car_whs".into(), "bakersfield".into()), cargo_kg: 1000.0, planned_km: 1, target_at: [5.0, 0.0, 5.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("lodeking.renow_drop".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let mut g = game(&start).unwrap();
+        assert!(g.finish_delivered_job(false).is_ok());
+        let mut trailer = TextUnit { kind: "trailer".into(), name: "t".into(), fields: vec![] };
+        trailer.set("trailer_definition", "trailer_def.lodeking.renow_drop");
+        let take = Take {
+            company: "company.volatile.re_train.bakersfield".into(),
+            slot: 0,
+            now: 700,
+            time_lower_limit: 100,
+            time_upper_limit: 400,
+            cargo_model_index: 3,
+            is_articulated: true,
+            truck: None,
+            trailer: vec![trailer],
+            last_reported_fuel: 100.0,
+            targets: [Some(at), Some(at), None],
+            truck_pose: None,
+            trailer_pose: at,
+            trailer_attached: true,
+        };
+        let offer = RuntimeOffer { cargo: "cargo.jet_inlet_cowl".into(), target: "re_train.bakersfield".into(), shortest_distance_km: 2, ferry_time: 0, ferry_price: 0, urgency: 1, units_count: 4, fill_ratio: 1.0 };
+        g.take_job_offer(&take, &offer).expect("the take");
+        let bytes = crate::text::to_text(&g.doc);
+        let back = GameSave::from_text(crate::from_text::to_document(&bytes).unwrap());
+        let player = back.first("player").unwrap();
+        let jid = back.id(player, "current_job").unwrap().unwrap();
+        let jb = back.block_of(&jid).unwrap();
+        assert_eq!(back.text(jb, "cargo").unwrap(), "cargo.jet_inlet_cowl");
+        assert_eq!(back.text(jb, "target_company").unwrap(), "company.volatile.re_train.bakersfield");
     }
 }

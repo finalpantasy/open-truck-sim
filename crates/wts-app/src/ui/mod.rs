@@ -30,13 +30,20 @@ pub mod menu_hq;
 pub mod menu_intro;
 pub mod menu_form_bar;
 pub mod menu_main;
+pub mod menu_mod_deps;
 pub mod launchpad_widgets;
 pub mod menu_mods;
 pub mod front_end;
 pub mod menu_pause;
 pub mod menu_results;
 pub mod menu_desktop;
+pub mod desktop_rules;
+pub mod desktop_topbar; // desktop top bar (desktop-jobs-complete.md R6)
+pub mod system_menu; // the desktop System rows (menus-and-autosave.md 3)
 pub mod menu_quick_job;
+#[cfg(test)]
+mod menu_quick_job_tables;
+pub mod quick_job_rows; // Quick Job row line 2 states and line 3 Expected (R22)
 pub mod menu_branding;
 pub mod menu_garage_intro;
 pub mod results_shot;
@@ -47,6 +54,10 @@ pub mod profile_rules;
 pub mod menu_load;
 pub mod menu_options;
 pub mod settings_store;
+pub mod options_gfx; // options-complete graphics value maps, presets, apply order
+pub mod options_values; // options-complete gameplay, audio, online, controller conversions
+pub mod options_controls; // options-complete Controls tab: axes, change handler, key conflict, FFB data and effect inputs, Steam Input row
+pub mod options_apply; // options-complete batch 5: saved options handed to `ots play` at start
 pub mod status;
 
 use std::collections::HashMap;

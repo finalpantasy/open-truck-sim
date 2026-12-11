@@ -1,5 +1,24 @@
-desktop-jobs-complete	0	0
-economy-complete	13	3
-firstjob-complete	25	5
-gps-complete	15	8
-hud-complete	10	2
+cameras-complete	1	14	1
+cameras-mirrors-complete	1	29	1
+coupling-complete	21	20	16
+damage-complete	8	16	5
+desktop-jobs-complete	33	41	26
+driving-controls-complete	1	11	1
+economy-complete	99	123	75
+firstjob-complete	36	8	27
+gps-complete	21	38	18
+hud-complete	15	20	13
+new-game-options-complete	0	4	0
+options-complete	2	16	1
+roads-complete	14	17	13
+rules-complete	165	76	54
+save-format-complete	1	9	1
+sky-weather-complete	9	9	4
+sound-complete	16	17	13
+terrain-complete	14	18	13
+tolls-enforcement-complete	43	46	27
+traffic-complete	59	62	42
+truck-dealer-complete	0	0	0
+truck-physics-complete	1	22	0
+vegetation-complete	7	2	7
+world-items-complete	16	28	3

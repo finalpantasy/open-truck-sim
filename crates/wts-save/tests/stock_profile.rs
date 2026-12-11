@@ -95,7 +95,7 @@ fn profit_entry_goes_to_the_hq_garage_and_driver() {
     let g = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
     let after = profit_logs(&g);
     assert_eq!(before.len(), after.len());
-    let want = vec![Value::I64(877), Value::I64(0), Value::I64(0), Value::I64(0), Value::U32(345), Value::Bool(1), Value::U32(12)];
+    let want = [Value::I64(877), Value::I64(0), Value::I64(0), Value::I64(0), Value::U32(345), Value::Bool(1), Value::U32(12)];
     let mut grown = 0;
     for (b, a) in before.iter().zip(&after) {
         if a.1 == b.1 {
@@ -234,6 +234,7 @@ fn cargo_market_take_adds_only_the_job() {
 /// Timings on p1's biggest save (release): load, binary encode, text encode, text read.
 #[test]
 #[ignore]
+// save-format-complete SFC-6, S14b: save timing under load (stock-profile gated).
 fn save_timings_p1() {
     let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
     let p = Profile::open(std::path::Path::new(&dir)).unwrap();

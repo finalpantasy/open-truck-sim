@@ -16,7 +16,7 @@
 //! the same on every start. A tractor takes the `truck` type (California: an apportioned plate,
 //! "AP" and five digits). Where the text sits on the background is not in the files: it is
 //! centered, character height 46 percent of the plate (the height of a US plate's characters
-//! against the plate, 6 mm of 12 inches scaled), shrunk to fit if needed. This is a guess; the
+//! against the plate, 6 mm of 12 inches scaled), shrunk to fit if needed. Open: reader question NG-8; the
 //! background's own lettering sits above and below.
 
 use std::sync::OnceLock;

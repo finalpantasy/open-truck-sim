@@ -302,6 +302,9 @@ fn with_decoder<R>(f: impl FnOnce(&mut Decoder, &mut Reader) -> R) -> Option<R> 
     })
 }
 
+/// Decodes and builds an asset in one step from the stored bytes; None falls back to decode, then `make`.
+type Direct<T> = dyn Fn(&mut Decoder, &wts_cook::store::IndexEntry, &[u8]) -> Option<T> + Sync;
+
 /// The names of one asset kind in the load trace.
 struct Kind {
     kind: u8,
@@ -317,8 +320,8 @@ impl Assets {
     /// the list needs from the cache comes in grouped reads
     /// (`Store::read_many`), each path once. `None` in: nothing asked for.
     /// `None` out: not in the cache, or its blob would not decode.
-    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync) -> Vec<Option<Arc<T>>> {
-        let out = self.load(k, paths, shelf, &make, true, jobs);
+    fn fetch<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, missing: &AtomicU32, jobs: Option<&Jobs>, make: impl Fn(&[u8]) -> Option<T> + Sync, direct: Option<&Direct<T>>) -> Vec<Option<Arc<T>>> {
+        let out = self.load(k, paths, shelf, &make, direct, true, jobs);
         let lost = paths.iter().zip(&out).filter(|(p, v)| p.is_some() && v.is_none()).count();
         missing.fetch_add(lost as u32, Ordering::Relaxed);
         out
@@ -334,7 +337,7 @@ impl Assets {
     /// worker were the longest chain left in a sector's load (docs/threads.md).
     /// A claim is taken, read, decoded and handed over inside one piece of
     /// that loop, so nothing waits for a claim whose owner is not running.
-    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
+    fn load<T: Send + Sync>(&self, k: &Kind, paths: &[Option<&str>], shelf: &Shelf<T>, make: &(dyn Fn(&[u8]) -> Option<T> + Sync), direct: Option<&Direct<T>>, first_try: bool, jobs: Option<&Jobs>) -> Vec<Option<Arc<T>>> {
         /// One claim: at most this many stored bytes and blobs.
         const CLAIM_BYTES: u64 = 4 << 20;
         const CLAIM_BLOBS: usize = 64;
@@ -358,11 +361,10 @@ impl Assets {
                 if let Some(Slot::Have(held)) = slots.get(&keys[i]) {
                     out[i] = held.upgrade();
                 }
-                if out[i].is_none() {
-                    if let Some(e) = self.store.find(path).filter(|e| e.kind == k.kind) {
+                if out[i].is_none()
+                    && let Some(e) = self.store.find(path).filter(|e| e.kind == k.kind) {
                         todo.push((i, *e));
                     }
-                }
             }
         }
         todo.sort_by_key(|(_, e)| (e.pack, e.offset));
@@ -414,7 +416,8 @@ impl Assets {
                         let i = batch[n];
                         let _load = wts_trace::load::scope(k.decode).text(|| paths[i].unwrap_or("").to_string());
                         // Handed over at once, for a job that waits for this one asset.
-                        if let Some(v) = self.store.decode(&entries[n], stored, dec).ok().and_then(make).map(Arc::new) {
+                        let made = direct.and_then(|d| d(dec, &entries[n], stored)).or_else(|| self.store.decode(&entries[n], stored, dec).ok().and_then(make));
+                        if let Some(v) = made.map(Arc::new) {
                             shelf.slots.lock().unwrap().insert(keys[i], Slot::Have(Arc::downgrade(&v)));
                             shelf.done.notify_all();
                             got.push((i, v));
@@ -468,7 +471,7 @@ impl Assets {
             let again: Vec<usize> = wait.into_iter().filter(|i| out[*i].is_none()).collect();
             if !again.is_empty() && first_try {
                 let retry: Vec<Option<&str>> = again.iter().map(|i| paths[*i]).collect();
-                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, false, jobs)) {
+                for (i, v) in again.iter().zip(self.load(k, &retry, shelf, make, direct, false, jobs)) {
                     out[*i] = v;
                 }
             }
@@ -499,10 +502,19 @@ impl Assets {
                 max: v.header.max,
                 ..Default::default()
             })
-        })
+        }, None)
     }
 
     fn textures(&self, tobjs: &[Option<&str>], jobs: Option<&Jobs>) -> Vec<Option<Arc<CookedTexture>>> {
+        // A texture the cache holds shuffled (CODEC_TEX) is unshuffled straight into its mip vectors: no pass
+        // through the decoder's buffer and no second copy (the bytes are the same).
+        let direct = |dec: &mut Decoder, e: &wts_cook::store::IndexEntry, stored: &[u8]| -> Option<CookedTexture> {
+            if e.codec != wts_cook::store::CODEC_TEX {
+                return None;
+            }
+            wts_trace::span!("decode texture");
+            dec.decode_texture(stored, e.raw_len as usize).ok()
+        };
         self.fetch(&TEXTURES, tobjs, &self.textures, &self.missing_textures, jobs, |blob| {
             wts_trace::span!("decode texture");
             let v = TextureView::new(blob)?;
@@ -514,7 +526,7 @@ impl Assets {
                 repeat: v.repeat(),
                 mips: (0..v.header.mip_count as usize).map(|l| v.mip(l).to_vec()).collect(),
             })
-        })
+        }, Some(&direct))
     }
 
     /// A sector's materials with their textures. Nothing here opens a game
@@ -833,6 +845,9 @@ struct Flight {
     cfg: StreamConfig,
     index: SectorIndex,
     tracked: HashMap<SectorId, Tracked>,
+    /// The radii before the Loading cover widened them, and the square's last pending count (`square_pending`).
+    cover_radii: Option<(f64, f64)>,
+    cover_waiting: usize,
     generation: u32,
     prepared: Arc<Handoff<Prepared>>,
     trash: Arc<Handoff<Trash>>,
@@ -843,6 +858,8 @@ struct Flight {
     garbage: Vec<Garbage>,
     need: Vec<SectorId>,
     worst_update_ms: f64,
+    /// Sectors needed and not drawn in a checked frame, one record each (`tally_late`); sized at start, never grows in a frame.
+    late_tally: Vec<LateSector>,
     /// Per sector, the streamer clock when its package arrived, when its chunk went to the renderer, when the
     /// chunk was first seen drawn, and when the sector first came inside the load radius (NaN until it happens).
     stages: HashMap<SectorId, [f64; 4]>,
@@ -885,6 +902,44 @@ impl Flight {
         }
     }
 
+    /// R29a (firstjob-complete): sectors overlapping the square of half-size `half` about `cam` that are not drawn yet.
+    /// While `cover` (the full-screen Loading cover), the streamer reaches the square's corners (half x sqrt 2) so every one of
+    /// them is asked for; the radii go back when the cover is gone. The load radius is only 2500 / 3500 m at the low view steps.
+    pub(crate) fn square_pending(&mut self, cam: WorldPos, half: f64, cover: bool) -> usize {
+        let (load, unload) = (self.streamer.config().load_radius, self.streamer.config().unload_radius);
+        if cover {
+            let want = (half * std::f64::consts::SQRT_2).ceil() + 1.0;
+            if load < want {
+                self.cover_radii = Some((load, unload));
+                self.streamer.set_radii(want, unload.max(want + 2000.0));
+                println!("career: loading: sector force started, square half {half:.0} m, load radius {load:.0} -> {want:.0} m");
+            }
+        } else if let Some((l, u)) = self.cover_radii.take() {
+            self.streamer.set_radii(l, u);
+        }
+        let c = [cam.0.x, cam.0.z];
+        let (x0, x1) = (((c[0] - half) / SECTOR_SIZE).floor() as i32, ((c[0] + half) / SECTOR_SIZE).floor() as i32);
+        let (z0, z1) = (((c[1] - half) / SECTOR_SIZE).floor() as i32, ((c[1] + half) / SECTOR_SIZE).floor() as i32);
+        let mut waiting = 0;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let id = SectorId::new(x, z);
+                if self.index.contains(id) && !matches!(self.tracked.get(&id), Some(Tracked::Chunk(k)) if self.renderer.chunk_ready(*k) || self.renderer.chunk_failed(*k)) {
+                    waiting += 1;
+                }
+            }
+        }
+        if cover && waiting != self.cover_waiting {
+            println!("career: loading: {waiting} sectors of the square still to load");
+            self.cover_waiting = waiting;
+        }
+        if waiting == 0 && self.cover_waiting == 0 {
+            println!("career: loading: sector force finished");
+            self.cover_waiting = usize::MAX;
+        }
+        waiting
+    }
+
     /// How many of the needed sectors are not drawn yet.
     fn not_drawn(&mut self, cam: WorldPos) -> usize {
         self.needed(cam);
@@ -911,6 +966,48 @@ impl Flight {
                 " [queued {:.2} s ago at {:.0} m from the camera, waited {:.2} s for a load slot, load {:.2} s, prepare {:.2} s, upload so far {:.2} s; {} loads in flight, {} queued, {:.1} MiB waiting for upload]",
                 now - st[0], st[3], st[1] - st[0], st[2] - st[1], sg[1] - sg[0], now - sg[1], self.streamer.in_flight(), self.streamer.queued_count(), self.renderer.pending_upload_bytes() as f64 / 1048576.0
             );
+        }
+        s
+    }
+
+    /// Adds this checked frame to the late record of every needed sector not drawn (after [`Self::not_drawn`]).
+    /// `span` is the run time this check stands for. Nothing is allocated unless a new sector turns up
+    /// (the list is sized at the start; a full list drops the newcomers).
+    pub(crate) fn tally_late(&mut self, time_s: f64, span: f64) {
+        for id in &self.need {
+            let state = match self.tracked.get(id) {
+                Some(Tracked::Chunk(c)) if self.renderer.chunk_ready(*c) || self.renderer.chunk_failed(*c) => continue,
+                Some(Tracked::Chunk(_)) => "uploading",
+                Some(Tracked::Preparing(_)) => "preparing",
+                None => "not asked for",
+            };
+            let stamps = self.streamer.stamps(*id).unwrap_or([f64::NAN; 4]);
+            let mut stages = self.stages.get(id).copied().unwrap_or([f64::NAN; 4]);
+            if stages[1].is_nan() {
+                stages[1] = self.streamer.now(); // not handed over yet: prepare so far
+            }
+            if let Some(r) = self.late_tally.iter_mut().find(|r| r.id == *id) {
+                (r.last_s, r.late_s, r.frames, r.stamps, r.stages, r.last_state) = (time_s, r.late_s + span, r.frames + 1, stamps, stages, state);
+            } else if self.late_tally.len() < self.late_tally.capacity() {
+                self.late_tally.push(LateSector { id: *id, first_s: time_s, last_s: time_s, late_s: span, frames: 1, stamps, stages, last_state: state });
+            }
+        }
+    }
+
+    /// The summary of every late sector of the run (the late-frame lines are capped at 16): count, first and
+    /// last time, then each sector worst first, with where its time went (queue wait, load, prepare, upload).
+    pub(crate) fn late_summary(&self) -> String {
+        if self.late_tally.is_empty() {
+            return "late sectors: none".into();
+        }
+        let mut v = self.late_tally.clone();
+        v.sort_by(|a, b| b.late_s.total_cmp(&a.late_s));
+        let first = v.iter().map(|r| r.first_s).fold(f64::INFINITY, f64::min);
+        let last = v.iter().map(|r| r.last_s).fold(f64::NEG_INFINITY, f64::max);
+        let mut s = format!("late sectors: {} sectors, first late at {first:.2} s, last at {last:.2} s; worst first (sector: seconds late over frames, first-last time, state at the end, queue wait / load / prepare s; last stamps):", v.len());
+        for r in v.iter().take(24) {
+            let (st, sg) = (r.stamps, r.stages);
+            s += &format!("\n  ({}, {}): {:.2} s over {} frames, {:.2}-{:.2} s, {}, waited {:.2} / load {:.2} / prepare {:.2} s so far, {:.0} m from the camera", r.id.x, r.id.z, r.late_s, r.frames, r.first_s, r.last_s, r.last_state, st[1] - st[0], st[2] - st[1], sg[1] - sg[0], st[3]);
         }
         s
     }
@@ -1117,7 +1214,7 @@ impl Flight {
 }
 
 fn camera(position: [f64; 3], yaw_deg: f64, pitch_down_deg: f64, fov: f32) -> Camera {
-    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1 }
+    Camera { position, yaw: yaw_deg, pitch: pitch_down_deg, fov_y: fov, near: 0.1, roll: 0.0 }
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -1157,8 +1254,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
     let bend_audit = flag(&mut args, "--bend-audit");
     let spots: Vec<f64> = take(&mut args, "--spots").map(|a| a.split(',').map(|m| m.trim().parse::<f64>()).collect::<Result<_, _>>()).transpose().context("--spots")?.unwrap_or_default();
     let with_bus = flag(&mut args, "--bus");
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let sector_cache = PathBuf::from(take(&mut args, "--sector-cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let cook = take(&mut args, "--cook").map_or_else(|| wts_formats::cache_root::dir("wts-cook-3002"), PathBuf::from);
+    let sector_cache = take(&mut args, "--sector-cache").map_or_else(|| wts_formats::cache_root::dir("wts-world"), PathBuf::from);
     let budget_gib: f64 = take(&mut args, "--budget-gib").and_then(|a| a.parse().ok()).unwrap_or([2.0, 2.0, 2.0, 4.0, 5.0][view_step as usize]);
     let lookahead: f64 = take(&mut args, "--lookahead").and_then(|a| a.parse().ok()).unwrap_or(StreamConfig::default().lookahead_s);
     let upload_mib: u64 = take(&mut args, "--upload-mib").and_then(|a| a.parse().ok()).unwrap_or(4);
@@ -1309,6 +1406,8 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         cfg: cfg.clone(),
         index,
         tracked: HashMap::with_capacity(1024),
+        cover_radii: None,
+        cover_waiting: usize::MAX,
         generation: 0,
         prepared: Handoff::new(256),
         trash,
@@ -1318,6 +1417,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         garbage: Vec::with_capacity(1 << 16),
         need: Vec::with_capacity(256),
         worst_update_ms: 0.0,
+        late_tally: Vec::with_capacity(256),
         stages: HashMap::with_capacity(1024),
         paced: false,
         driving: false,
@@ -1470,7 +1570,7 @@ pub fn fly(c: &Common, mut args: Vec<String>) -> Result<()> {
         let loading = f.streamer.in_flight();
         peak_loaded = peak_loaded.max(loaded);
         peak_gpu = peak_gpu.max(f.renderer.gpu_bytes());
-        if n % 16 == 0 {
+        if n.is_multiple_of(16) {
             for (peak, now) in peak_usage.iter_mut().zip(f.renderer.arena_usage_now()) {
                 *peak = (*peak).max(now.0);
             }
@@ -1832,4 +1932,19 @@ fn bend_audit_report(state: &BendAuditState, route: &Route) {
             );
         }
     }
+}
+
+/// One sector's late record for the run summary (`Fly::tally_late`).
+#[derive(Clone, Copy)]
+pub(crate) struct LateSector {
+    id: SectorId,
+    first_s: f64,
+    last_s: f64,
+    late_s: f64,
+    frames: u64,
+    /// Streamer stamps at the last late frame: queued, load began, package back, camera distance (streamer clock, m).
+    stamps: [f64; 4],
+    /// Stage stamps at the last late frame: package back, handed to the renderer, drawn, needed.
+    stages: [f64; 4],
+    last_state: &'static str,
 }

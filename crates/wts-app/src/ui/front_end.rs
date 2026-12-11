@@ -124,6 +124,17 @@ struct Input {
     shot: bool,
 }
 
+impl Input {
+    /// Between two `--do` steps: nothing a step set (keys, a click, typed text, wheel rows) carries into the next one.
+    /// The cursor stays: the next step moves it.
+    fn end_step(&mut self) {
+        self.keys.clear();
+        self.clicked = false;
+        self.text.clear();
+        self.wheel = 0;
+    }
+}
+
 /// What the returning-player box (A 2.3) goes on to after Yes or No.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resume {
@@ -132,7 +143,7 @@ enum Resume {
 }
 
 /// Which screen is up.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Main,
     Wizard,
@@ -180,6 +191,8 @@ pub struct FrontEnd {
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
     card_dirty: bool,
+    /// A 2.4b "CAREER DETAILS" lines of the current profile (label, value), rebuilt with the card.
+    tip: Vec<(String, String)>,
     /// B R17: a created profile of a non-first career opens Career Selection (needs the overlay, so the frame does it).
     open_careers_next: bool,
     /// Profile names whose offline notice (1032) was dismissed this session (A 2.3); never saved.
@@ -201,7 +214,9 @@ impl FrontEnd {
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, tip: Vec::new(), open_careers_next: false, dismissed: Default::default(), remembered: None, careers: None, returning: None, load: None, options: None, mods: None, mods_help_seen: false, mods_from_form: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        fe.backup();
+        if let Some(p) = &fe.current { fe.log.push(format!("New profile selected: '{}'", p.name)); }
         fe.mods_label();
         fe.continue_label();
         fe.profile_card(o, r);
@@ -225,6 +240,7 @@ impl FrontEnd {
                 format!("{}|{}|@@clr_sel@@|{word} {level}|{}|{}|{}|{}|{}|", rules::avatar(&p.face), p.name, rules::BAR_WIDTH, rules::bar_fill(prog), c(!p.online_user_name.is_empty()), c(false), if p.active_mods != 0 { on } else { rules::ICON_ABSENT })
             }
         };
+        self.tip = self.current.as_ref().map(|p| rules::tooltip_lines(p, !self.settings.metric, &|k| self.locale.expand(&format!("@@{k}@@")), &|s| p.user_data(s))).unwrap_or_default();
         self.main.screen.show(1088, true);
         self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
         // Notice 1032 (A 2.4): the text in a 250-unit word-wrapped box (margins 60 and 15 in 325), an 18-unit line pitch; `%1` is the dismiss hint.
@@ -233,6 +249,37 @@ impl FrontEnd {
         self.fit_notice(notice, o, r);
         self.notice();
         self.academy_label(o, r);
+    }
+
+    /// A 2.4b: the CAREER DETAILS box under widget 1088 while the pointer is on it (title and one "label  value" row per line).
+    /// The template `profile.tooltip` is not read, so the box layout is ours (right edge of the widget column, 10 units below it).
+    fn draw_profile_tooltip(&mut self, o: &mut Overlay, r: &mut Renderer, fit: Fit) {
+        let Some(font) = self.assets.load_font(&self.vfs, o, r, "/font/normal.font") else { return };
+        let f = self.assets.font(font);
+        let px = f.scale * fit.u;
+        let line = f.vert_span * px;
+        let title = self.locale.expand("@@launchpad_tt_profile_details@@");
+        let rows: Vec<String> = self.tip.iter().map(|(a, b)| format!("{a}  {b}")).collect();
+        let w = rows.iter().chain(std::iter::once(&title)).map(|s| f.width(px, s)).fold(0.0, f32::max) + 24.0 * fit.u;
+        let h = line * (rows.len() + 1) as f32 + 20.0 * fit.u;
+        let Some(i) = self.main.screen.item_mut(1088) else { return };
+        let (right, bottom) = (i.coords[1], i.coords[3]);
+        let [x, y, _, _] = fit.rect([right, right, bottom - 10.0, bottom - 10.0]);
+        let (bx, by) = (x - w, y);
+        o.rect(bx, by, w, h, [24, 24, 26, 240]);
+        f.draw(o, bx + 12.0 * fit.u, by + 10.0 * fit.u, px, [255, 168, 0, 255], &title);
+        for (k, t) in rows.iter().enumerate() {
+            f.draw(o, bx + 12.0 * fit.u, by + 10.0 * fit.u + line * (k + 1) as f32, px, [236, 236, 236, 255], t);
+        }
+    }
+
+    /// A 2.7: the profiles backup, run each time the title or Career Selection opens (the home is the profiles folder's parent).
+    fn backup(&mut self) {
+        let Some(home) = self.profiles.as_deref().and_then(|p| p.parent()) else { return };
+        match wts_save::profile::backup_profiles(home, env!("CARGO_PKG_VERSION")) {
+            Ok(lines) => self.log.extend(lines),
+            Err(e) => self.log.push(format!("profiles backup: {e}")),
+        }
     }
 
     /// A 2.4 fit-to-text: 1032 is resized to its text just before stacking (top edge kept, height from `notice_height`).
@@ -360,9 +407,6 @@ impl FrontEnd {
     }
 
     fn go(&mut self, page: Page) {
-        if self.page != page {
-            self.background.next();
-        }
         self.page = page;
         self.selected = None;
     }
@@ -462,6 +506,7 @@ impl FrontEnd {
     }
 
     fn open_careers(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        self.backup();
         let list = self.profiles.as_deref().map(Profile::list).unwrap_or_default();
         let defs = wts_economy::EconomyDefs::load(&self.vfs);
         let names = self.vfs.read("/def/economy_data_xp.sii").map(|b| super::profile_rules::parse_level_names(&String::from_utf8_lossy(&b))).unwrap_or_default();
@@ -860,6 +905,9 @@ impl FrontEnd {
         if self.page == Page::Main {
             // Our own small mark, in our own text: this is Open Truck Sim, not the stock game.
             o.text(0, fit.ox + 14.0 * fit.u, fit.oy + 872.0 * fit.u, [150, 150, 150, 255], "Open Truck Sim");
+            if hover == Some(1088) && self.returning.is_none() && !self.tip.is_empty() {
+                self.draw_profile_tooltip(o, r, fit);
+            }
         }
     }
 }
@@ -927,7 +975,7 @@ fn parse_size(s: &str) -> (u32, u32) {
 
 fn clear_frame(r: &mut Renderer) -> Result<()> {
     // No world: the frame is the sky-less clear colour, which the overlay's first rectangle covers.
-    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1 })?;
+    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1, roll: 0.0 })?;
     Ok(())
 }
 
@@ -951,8 +999,6 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let _ = std::fs::create_dir_all(p);
     }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
-    // Careers are kept in our own folder when none is named, never in the stock game's.
-    let profiles = profiles.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("profiles")));
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
@@ -973,6 +1019,8 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let mut input = Input::default();
         let fit = Fit::new(window);
         for step in script.unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+            // Nothing a step set (keys, a click, typed text) carries into the next one.
+            input.end_step();
             let (verb, id) = step.split_once(':').unwrap_or((step, "0"));
             match verb {
                 "type" => {
@@ -1024,6 +1072,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
             } else if let Some(e) = fe.current().items.iter().find(|i| i.id == id) {
                 let rect = fit.rect(e.coords);
                 input.cursor = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+            } else {
+                // The id is not on this page: say so instead of clicking wherever the cursor was left.
+                println!("ots menu: --do {step}: no item {id} on page {:?} (wizard {:?}); step skipped", fe.page, fe.wizard.step);
+                continue;
             }
             fe.frame(&mut o, &mut r, window, &mut input);
             if verb == "click" {
@@ -1173,5 +1225,21 @@ mod input_save_tests {
         assert_eq!(text.matches("g_input_configured").count(), 1);
         assert!(text.contains("uset g_trans \"0\"") && text.contains("uset g_hshifter_layout \"splitter\""));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod script_step_tests {
+    use super::*;
+
+    /// Playthrough blocker 5b: a `key:` or `click:` step left its key or click in the input, so the next step
+    /// (a page later) fired it again and the chain fell back to an earlier screen.
+    #[test]
+    fn a_step_leaves_no_key_click_or_text_for_the_next() {
+        let mut i = Input { cursor: [10.0, 20.0], clicked: true, text: "Al".into(), wheel: 3, ..Input::default() };
+        i.keys.push(KeyCode::Enter);
+        i.end_step();
+        assert!(i.keys.is_empty() && !i.clicked && i.text.is_empty() && i.wheel == 0);
+        assert_eq!(i.cursor, [10.0, 20.0]);
     }
 }

@@ -48,26 +48,41 @@ take_lock() {
     done
 }
 
-# Take the first free lock among $1.lock..$N: prints the slot number. Same takeover rules.
+# Take the first free lock among $1.lock..$N: prints the slot number. Same takeover rules. Waiters are served in
+# arrival order (gate-speed 12-10: every waiter polled every 10 s and the luckiest won, so one landing waited
+# 35 min for a slot while later ones went first): each waiter leaves a ticket folder in $1.queue (named by its
+# start time, owner file as a lock's) and only the oldest live ticket may take a slot; tickets of dead or
+# pre-reboot waiters are removed by whoever meets them.
 take_any_lock() {
-    local base=$1 n=$2 who=$3 i why o
+    local base=$1 n=$2 who=$3 i why o q="$1.queue" t f first
+    mkdir -p "$q"; t="$q/$(date +%s%N)-$$"
+    mkdir "$t"; echo "$$ $(date +%s) $(boot_time) $who" > "$t/owner"
     while :; do
-        for i in $(seq 1 "$n"); do
-            if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; echo "$i"; return 0; fi
-            if why=$(lock_stale "$base$i.lock"); then
-                o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
-                if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
-                    if [ "$(cat "$base$i.lock.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
-                        rm -rf "$base$i.lock.stale.$$"
-                        echo "$(date '+%F %H:%M:%S') $who took over $base$i.lock: $why (owner was: $o)" >> "${LOCK_LOG:-/dev/null}"
-                        echo "gate slot $i: took over a stale lock: $why" >&2
-                    else
-                        mv "$base$i.lock.stale.$$" "$base$i.lock" 2>/dev/null || true
+        [ -d "$t" ] || return 1
+        first=""
+        for f in "$q"/*; do
+            [ -d "$f" ] || continue
+            if [ "$f" != "$t" ] && lock_stale "$f" >/dev/null; then rm -rf "$f"; continue; fi
+            first=$f; break
+        done
+        if [ "$first" = "$t" ]; then
+            for i in $(seq 1 "$n"); do
+                if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; rm -rf "$t"; echo "$i"; return 0; fi
+                if why=$(lock_stale "$base$i.lock"); then
+                    o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
+                    if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
+                        if [ "$(cat "$base$i.lock.stale.$$/owner" 2>/dev/null || echo "-")" = "$o" ]; then
+                            rm -rf "$base$i.lock.stale.$$"
+                            echo "$(date '+%F %H:%M:%S') $who took over $base$i.lock: $why (owner was: $o)" >> "${LOCK_LOG:-/dev/null}"
+                            echo "gate slot $i: took over a stale lock: $why" >&2
+                        else
+                            mv "$base$i.lock.stale.$$" "$base$i.lock" 2>/dev/null || true
+                        fi
                     fi
                 fi
-            fi
-        done
-        sleep 10
+            done
+        fi
+        sleep 2
     done
 }
 
@@ -82,6 +97,47 @@ gate_log_line() {
     printf '{"time":"%s","mode":"%s","branch":"%s","result":"%s","class":"%s","step":"%s","exit":%s,"seconds":%s,"minutes":%s}\n' \
         "$(date '+%Y-%m-%dT%H:%M:%S')" "$mode" "$br" "$res" "$cls" "$step" "$rc" "$secs" "$(awk -v s="$secs" 'BEGIN{printf "%.1f", s/60}')" >> "$f" 2>/dev/null || true
     return 0
+}
+
+# The line a run logs when it exits (2026-12-10: a land-self killed while waiting for a slot logged "pass ... exit 0"
+# from its raw step exit although nothing landed). <v> is the verdict exit code (0 only when the tip is on main):
+# a non-zero verdict logs that code, and class "died" when the step itself returned 0.
+# gate_log_final <file> <mode> <branch> <rc> <v> <class> <step> <seconds>
+gate_log_final() {
+    local rc=$4 v=$5 cls=$6
+    if [ "$v" -ne 0 ]; then [ "$rc" -eq 0 ] && cls=died; rc=$v; fi
+    gate_log_line "$1" "$2" "$3" "$rc" "$cls" "$7" "$8"
+}
+
+# The start line of a run (2026-12-10: two land-selfs were killed outright, so no exit trap ran, no verdict was
+# printed and no line was logged; their callers saw exit 0 from their own wrapper). A start line with no later
+# line for the branch, whose PID is gone, is a run that died. gate_log_start <file> <mode> <branch> <pid>
+gate_log_start() {
+    local f=$1 mode=$2 br=${3//\"/\'} pid=$4
+    printf '{"time":"%s","mode":"%s","branch":"%s","result":"running","pid":%s}\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$mode" "$br" "$pid" >> "$f" 2>/dev/null || true
+    return 0
+}
+
+# land_status <file> [branch...]: the last run of each branch (all branches when none given), one line each:
+# RUNNING (PID alive), DIED (PID gone, no verdict: nothing landed unless main already has the tip; run it again),
+# or the logged result and step. Exit 1 when any of them DIED.
+land_status() {
+    local f=$1 br line pid died=0
+    shift
+    [ -f "$f" ] || { echo "no gate log at $f"; return 0; }
+    if [ $# -eq 0 ]; then set -- $(sed -n 's/.*"branch":"\([^"]*\)".*/\1/p' "$f" | awk '!s[$0]++'); fi
+    for br in "$@"; do
+        line=$(grep -F "\"branch\":\"$br\"," "$f" | tail -n 1)
+        [ -n "$line" ] || { echo "$br: no gate run logged"; continue; }
+        case "$line" in
+            *'"result":"running"'*)
+                pid=$(echo "$line" | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')
+                if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$br: RUNNING (PID $pid) $line"
+                else echo "$br: DIED (PID $pid gone, no verdict; nothing landed unless main has its tip): run just land-self again. $line"; died=1; fi ;;
+            *) echo "$br: $(echo "$line" | sed -n 's/.*"result":"\([^"]*\)".*"step":"\([^"]*\)".*/\1 at \2/p') $line" ;;
+        esac
+    done
+    return $died
 }
 
 # The last line of every gate run (2026-12-08: a land-self exited 0 with no output and its commit was not on
@@ -103,6 +159,14 @@ gate_verdict() {
 }
 
 # No landing without a COMPLETE spec (docs/reverse-engineering.md section 5).
+# spec_line_files: stdin is commit text; prints the spec files named on "Spec:" lines, one per line. The first word
+# is always a file; later words (split on commas and spaces) count when they end in .md, so `Spec: a.md, b.md (R1-R4)`
+# names a.md and b.md.
+spec_line_files() {
+    awk '/^Spec:/ { sub(/^Spec:[ \t]*/, ""); n = split($0, w, /[ ,\t]+/); first = 1
+        for (i = 1; i <= n; i++) { if (w[i] == "") continue; if (first || w[i] ~ /\.md$/) print w[i]; first = 0 } }'
+}
+
 # spec_gate <spec-lint exe|-> <repo> <range> <no-spec reason> [spec...]
 # Specs: the ones given plus every "Spec: <file>" line in the range's commit messages. A branch with no system
 # spec gives a reason instead (--no-spec, or a "No-Spec: <reason>" line). With "-" for the exe only that
@@ -113,10 +177,15 @@ spec_gate() {
     shift 4
     SPEC_NOTE=""
     body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
-    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | sed -n 's/^Spec:[[:space:]]*\([^[:space:]]\{1,\}\).*/\1/p'; } | sort -u | sed '/^$/d')
+    specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | spec_line_files; } | sort -u | sed '/^$/d')
     [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
+    # A batch or partial landing (owner 12-10) names its rule ids in the reason; its commits' Spec: lines are kept
+    # as a record and their specs may still be INCOMPLETE (settled rules may land before COMPLETE).
     if [ -n "$specs" ] && [ -n "$why" ]; then
-        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one"; return 1
+        case "$why" in
+            partial:*|batch:*) SPEC_NOTE="no-spec: $why (specs named: $(echo $specs))"; return 0 ;;
+        esac
+        echo "REFUSED: a no-spec reason (\"$why\") and a spec ($(echo $specs)) together: drop one, or start the reason with \"partial:\" or \"batch:\" and name the rule ids"; return 1
     fi
     if [ -z "$specs" ]; then
         [ -n "${why// /}" ] || { echo "REFUSED: name the spec this implements (--spec <file under A:/dev/wts-re/specs>, or a \"Spec: <file>\" line in a commit), or --no-spec \"<why none applies>\""; return 1; }
@@ -151,4 +220,42 @@ main_clean() {
     echo "main checkout is not clean: tell the coordinator. Changed in A:/dev/world-truck-sim itself (builds and edits belong in a worktree):"
     for f in "${other[@]}"; do echo "  ${f}  last written $(date -r "$m/${f% (staged)}" '+%F %H:%M:%S' 2>/dev/null || echo '?')"; done
     return 1
+}
+
+# Gate class (2026-12-10, gate-fast). Reads changed paths on stdin, run in the checked-out tree. Prints
+#   docs                      only docs/**, root-level *.md (AGENTS.md too): lint + identity scan
+#   tests <crate> <crate>...  only crates/*/tests/** or files that are wholly #[cfg(test)] (named by a
+#                             preceding #[cfg(test)] mod line or starting #![cfg(test)]), plus docs: lint,
+#                             identity scan and cargo test of those crates only
+#   full                      anything else (any other .rs, Cargo.toml/lock, shaders, assets, tools, justfile...)
+# Every doubt is "full": a missing file, no changes, a mod line with other attributes between.
+gate_classify() {
+    local f d stem crate tests=0 n=0 crates=" "
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        n=$((n + 1))
+        case "$f" in
+            docs/*) continue ;;
+            crates/*) ;;
+            */*) echo full; return 0 ;;
+            *.md) continue ;;
+            *) echo full; return 0 ;;
+        esac
+        case "$f" in crates/*/*.md|crates/*/Cargo.toml) echo full; return 0 ;; esac
+        d=${f#crates/}; d=${d%%/*}
+        if [[ "$f" == crates/$d/tests/* ]]; then :
+        elif [[ "$f" == crates/$d/src/*.rs ]] && [ -f "$f" ]; then
+            stem=$(basename "$f" .rs); [ "$stem" = mod ] && stem=$(basename "$(dirname "$f")")
+            if head -n 40 "$f" | grep -qE '^#!\[cfg\(test\)\]'; then :
+            elif rg -qU --glob '*.rs' "#\[cfg\(test\)\]\s*\n\s*(pub(\([a-z]+\))? )?mod $stem;" "crates/$d/src"; then :
+            else echo full; return 0; fi
+        else echo full; return 0; fi
+        tests=1
+        [ -f "crates/$d/Cargo.toml" ] || { echo full; return 0; }
+        crate=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "crates/$d/Cargo.toml" | head -n 1 | tr -d '\r')
+        [ -n "$crate" ] || { echo full; return 0; }
+        case "$crates" in *" $crate "*) ;; *) crates="$crates$crate " ;; esac
+    done
+    [ $n -gt 0 ] || { echo full; return 0; }
+    if [ $tests -eq 1 ]; then echo "tests${crates% }"; else echo docs; fi
 }

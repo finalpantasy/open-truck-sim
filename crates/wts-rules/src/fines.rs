@@ -50,31 +50,38 @@ impl OffenceKind {
     }
 }
 
-/// Hundredths of a def decimal (0.08 -> 8, 2 -> 200), rounded so f32 representation error of the file's
-/// decimals cannot move a step.
-fn hundredths(x: f32) -> i128 {
-    (f64::from(x) * 100.0).round() as i128
-}
-
-/// The fine in whole dollars (tolls-enforcement-complete.md O4), in integer cents, not binary floats:
-/// k = min(20 + 8 x level, 100) hundredths, police factor in hundredths, fine_amounts whole. Binary
-/// doubles give 468 of the 4,368 stock oracle rows wrong. Only the overspeed multiplier is a real number:
-/// a / rounding is rounded to 6 decimals before the ceil.
+/// The fine in whole dollars (tolls-enforcement-complete.md O4 amount).
+/// Single precision end to end (tolls-enforcement-complete.md O4a, RUN RD-FINE-F32):
+/// `k = min(f32(level) x step + base, limit)`, `a = (amount x k) x p`, the overspeed multiplier for ids 3 and 6,
+/// then `ceil(a / d) x d` with `d = max(rounding, 1)`, all f32, left to right.
+/// tolls-enforcement-complete.md A1 A2 A3 fine amounts by level, police near and stored overspeed.
 pub fn fine_amount(d: &RulesDefs, kind: OffenceKind, level: u32, police_near: bool, overspeed_mps: f32) -> i64 {
     let p = &d.police;
     let Some(&base) = p.fine_amounts.get(kind.index()) else { return 0 };
-    let k = (hundredths(p.fine_factor_base) + hundredths(p.fine_factor_step) * i128::from(level)).min(hundredths(p.fine_factor_limit));
-    let police = if police_near { hundredths(p.police_nearby_fine_rate) } else { 100 };
-    // a x 10^4: dollars x (k hundredths) x (police hundredths).
-    let scaled = (base.round() as i128) * k * police;
-    let r = (p.fine_amount_rounding.max(1.0).round() as i128).max(1);
-    if kind.is_speeding() && p.fine_overspeed_step > 0.0 && overspeed_mps >= p.fine_overspeed_step {
-        let m = f64::from(p.fine_overspeed_step_multiplier).powf(f64::from(overspeed_mps / p.fine_overspeed_step)).min(f64::from(p.fine_overspeed_multiplier_limit));
-        let units = scaled as f64 * m / (r as f64 * 10_000.0);
-        return ((units * 1e6).round() / 1e6).ceil() as i64 * r as i64;
+    // O4a 1: f32 multiply, then f32 add; the cap field replaces k when k >= it.
+    let mut k = level as f32 * p.fine_factor_step + p.fine_factor_base;
+    if k >= p.fine_factor_limit {
+        k = p.fine_factor_limit;
     }
-    let step = r * 10_000;
-    (((scaled + step - 1) / step) * r) as i64
+    let police = if police_near { p.police_nearby_fine_rate } else { 1.0 };
+    let mut a = (base * k) * police;
+    // O4a 4: only ids 3 and 6 reach the multiplier, and only from the step upward.
+    if kind.is_speeding() && overspeed_mps >= p.fine_overspeed_step {
+        let r = overspeed_mps / p.fine_overspeed_step;
+        let mut m = f64::from(p.fine_overspeed_step_multiplier).powf(f64::from(r)) as f32;
+        if m >= p.fine_overspeed_multiplier_limit {
+            m = p.fine_overspeed_multiplier_limit;
+        }
+        a *= m;
+    }
+    // O4a 5: ceil to the next whole step, stored unsigned 32-bit.
+    let step = p.fine_amount_rounding.max(1.0);
+    let q = a / step;
+    let mut whole = q.trunc();
+    if q > whole {
+        whole += 1.0;
+    }
+    ((whole * step) as u32) as i64
 }
 
 /// Police speeding threshold (spec 2.4): 10 % or 5 mph over, whichever is more.
@@ -128,6 +135,7 @@ impl Offences {
         truck_speed >= 1.0 && (c.other_speed_mps <= 1.0 || c.truck_toward_mps >= c.other_toward_mps)
     }
 
+    /// tolls-enforcement-complete.md O2 timers, O3 probability gate, O7 crash (0), O11 no lights (4).
     pub fn step(&mut self, d: &RulesDefs, i: &RulesInput, events: &mut Vec<RulesEvent>) {
         if i.autopilot {
             return;
@@ -190,6 +198,7 @@ impl Offences {
             }
             // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
             // special transport job (enforcement.md 9.6).
+            // rules-complete.md FINE-22 special transport job active: wrong way and red light are not fined.
             if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
                 continue;
             }
@@ -197,7 +206,7 @@ impl Offences {
             let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
             self.police_cooldown_s = d.police.police_nearby_offence_timer;
             self.issued.push((k, amount));
-            events.push(RulesEvent::Offence { kind: k, message, amount });
+            events.push(RulesEvent::Offence { kind: k, message, amount, overspeed_mps: over });
             events.push(RulesEvent::Money { reason: MoneyReason::Fine(k), amount });
         }
     }
@@ -232,6 +241,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O4, A1
     fn amounts_match_the_specs_examples() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::WrongWay, 0, false, 0.0), 60, "50 rounds up to the next 20");
@@ -244,7 +254,9 @@ mod tests {
 
     /// Measured in stock at level 6, standing, no police, by console report.
     #[test]
+    // tolls-enforcement-complete A2, O1
     fn reported_offences_match_the_stock_measurement() {
+        // rules-complete.md A1, A2, A3 (camera 140, skipped weighing 480, skipped inspection 2040 at level 6)
         let d = spec_defs();
         let mut o = Offences::default();
         let mut ev = Vec::new();
@@ -255,6 +267,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O4, A3
     fn no_overspeed_multiplier_under_one_step_and_a_cap_above() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::Speeding, 0, false, 2.7), 40);
@@ -279,6 +292,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O2, O11
     fn the_timer_fills_to_the_delay_and_drains_ten_times_slower() {
         let mut d = defs();
         sure(&mut d);
@@ -295,6 +309,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O9
     fn speed_thresholds_of_the_detections() {
         assert!((speeding_threshold(10.0) - 12.2352).abs() < 1e-4, "5 mph over at low limits");
         assert!((speeding_threshold(30.0) - 33.0).abs() < 1e-4, "10 % over at high limits");
@@ -307,6 +322,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O3, O2
     fn police_use_the_shorter_delay_and_then_cool_down() {
         let d = defs();
         let cop = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_near: true, ..Default::default() };
@@ -329,6 +345,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O1
     fn the_fines_setting_and_special_transport_refuse_fines() {
         let mut d = spec_defs();
         sure(&mut d);
@@ -341,6 +358,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O3
     fn speeding_without_police_is_never_fined() {
         let d = defs();
         let mut o = Offences::default();
@@ -349,6 +367,7 @@ mod tests {
     }
 
     #[test]
+    // tolls-enforcement-complete O7
     fn crash_faults_the_faster_side_and_remembers_the_vehicle() {
         let mut o = Offences::default();
         let c = |vehicle, other: f32, mine: f32, theirs: f32| CarContact { vehicle, other_speed_mps: other, truck_toward_mps: mine, other_toward_mps: theirs };
@@ -369,6 +388,7 @@ mod tests {
     /// Vectors generated from the O4 formula in whole-number math (percent and ceil on integers), levels
     /// 0 to 15, police 0/1, every id; no oracle file is copied.
     #[test]
+    // tolls-enforcement-complete O4, O18
     fn integer_cents_hold_on_the_whole_grid_without_overspeed() {
         let d = stock_defs();
         let amounts = [900i64, 500, 250, 200, 250, 700, 200, 700, 1500, 3000, 0, 0, 500, 1500];
@@ -387,6 +407,7 @@ mod tests {
 
     /// Stock table rows quoted in the spec (O4 base fines), and the row binary doubles got wrong.
     #[test]
+    // tolls-enforcement-complete O4, O18
     fn spec_table_rows_and_the_float_trap() {
         let d = stock_defs();
         let row = |kind, no: [i64; 4], po: [i64; 4]| {
@@ -408,11 +429,53 @@ mod tests {
 
     /// A3: level 6, no police, camera 3.0 m/s -> 280, 4.92 -> 420, 11.11 and above -> 1700 (cap).
     #[test]
+    // tolls-enforcement-complete A3, O4
     fn overspeed_anchors_at_level_six() {
         let d = stock_defs();
         assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 3.0), 280);
         assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 4.92), 420);
         assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 11.11), 1700);
         assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, false, 50.0), 1700);
+    }
+
+    /// O4a worked case: id 6, level 18, o = 8.888647: a = 1500.0019 rounds up to 1520, not 1500.
+    #[test]
+    // tolls-enforcement-complete O4a
+    fn power_fine_case_rounds_up_to_the_next_step() {
+        let d = stock_defs();
+        assert_eq!(fine_amount(&d, OffenceKind::Speeding, 18, false, 8.888647), 1520);
+        assert_eq!(crate::fines_rules::fine_amount(6, 18, false, 8.888647), 1520);
+    }
+
+    /// The oracle table of RUN RD-FINE-F32 (19,584 rows: inputs in the .tsv, the paid amount in the .log).
+    /// It stays outside the public repo: the test skips when the files are absent. `OTS_RD_FINE_F32` names the .tsv.
+    #[test]
+    // tolls-enforcement-complete O4a
+    fn oracle_table_f32_matches_every_row() {
+        let tsv = std::env::var("OTS_RD_FINE_F32").unwrap_or_else(|_| "A:/dev/wts-re/oracle/proof/rd-fines-f32.tsv".into());
+        let (Ok(rows), Ok(log)) = (std::fs::read_to_string(&tsv), std::fs::read_to_string(format!("{tsv}.log"))) else {
+            eprintln!("skipped: {tsv} not present");
+            return;
+        };
+        let amounts: std::collections::HashMap<usize, i64> = log
+            .lines()
+            .filter_map(|l| {
+                let n: usize = l.strip_prefix("case ")?.split(':').next()?.parse().ok()?;
+                let v: i64 = l.rsplit("r8=").next()?.trim().parse().ok()?;
+                Some((n, v))
+            })
+            .collect();
+        let d = stock_defs();
+        let mut checked = 0;
+        for (n, line) in rows.lines().skip(1).enumerate() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (id, level, near): (usize, u32, bool) = (f[0].parse().unwrap(), f[1].parse().unwrap(), f[2] == "1");
+            let o: f32 = f[3].parse().unwrap();
+            let want = amounts.get(&n).copied().unwrap_or_else(|| panic!("no log line for case {n}"));
+            assert_eq!(fine_amount(&d, KINDS[id], level, near, o), want, "case {n}: id {id} level {level} near {near} o {o}");
+            assert_eq!(crate::fines_rules::fine_amount(id, level, near, o), want, "rules case {n}");
+            checked += 1;
+        }
+        assert_eq!(checked, 19584);
     }
 }

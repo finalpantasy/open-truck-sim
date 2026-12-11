@@ -31,6 +31,8 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
+use crate::road_look_parts::{is_collision_part, is_overlay_part};
+use crate::road_parts::{copy_t, lateral, mirror_dir, part_width_factor, Slot};
 use crate::bent::{BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo};
 use crate::map::Loaded;
 use crate::terrain::{self, Profile};
@@ -619,7 +621,7 @@ pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
 /// The ground material along the inner edge of a painted side: the key most
 /// cells of the grid's first column carry (`None` without materials).
 pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadInfo) -> Option<String> {
-    let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+    let mats: Vec<String> = terrain_mats(defs, &q.materials);
     let mats = terrain::keyed(&mats, &q.colors);
     let (qx, qy) = (usize::from(q.size_x), usize::from(q.size_y));
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
@@ -639,24 +641,120 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
 /// parts shown: every stock template spans exactly that, only `us_2_freeway`'s optional parts stick
 /// out (to 15.27 m). Neighbouring copies then share end vertices, so a decal strip is drawn once at
 /// a join; parts past the edge clamp onto it. Source: our spec `road-template-joins`.
+// roads-complete R3.1: the copy unit is this fixed 15 m times `template_repeat`, not the model box.
 pub(crate) const COPY_LENGTH: f32 = 15.0;
 
-/// Copies on a road piece of `length` metres: `ceil(length / unit)` (unit = 15 m x `template_repeat`), at least one.
+/// Copies on a road piece of `length` metres: `max(1, ceil(length x 1/15 in f32) div repeat)` (spec road-template-joins correction 2026-12-10; `unit` = 15 m x `template_repeat`).
 pub(crate) fn copy_count(length: f64, unit: f32) -> usize {
-    ((length / f64::from(unit)).ceil() as usize).max(1)
+    crate::road_rules::template_copies(length as f32, (unit / COPY_LENGTH).round().max(1.0) as u32) as usize
+}
+
+
+/// One placement pass of a road side: the copies it covers and the variant it draws them with.
+pub(crate) struct Pass {
+    only: Option<(u32, u32)>,
+    skip: Vec<(u32, u32)>,
+}
+
+impl Pass {
+    pub(crate) fn as_sel(&self) -> CopySel<'_> {
+        CopySel { only: self.only, skip: &self.skip }
+    }
+}
+
+/// Roads-complete R4.4, R5.7: the passes of one side's template: the base pass (copies no override covers, the
+/// item's variant) then one pass per accepted variant override, in list order, each with its own variant.
+/// `list` is the item's `(position, count, variant)` entries. With a hand-over (`handover`, R1.6) a position-0 entry is dropped
+pub(crate) fn variant_passes(list: &[(i16, u16, u64)], copies: u32, base_variant: u64, handover: bool) -> Vec<(Pass, u64)> {
+    use crate::road_parts::{accept_overrides_indexed, Over};
+    let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
+    let accepted = accept_overrides_indexed(&over, copies, true, handover);
+    let mut skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    // Hand-over parts are placed on copy 0 only (R1.6), so the base pass leaves copy 0 to them.
+    if handover {
+        skip.push((0, 1));
+    }
+    let mut passes = vec![(Pass { only: None, skip }, base_variant)];
+    passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, list[i].2)));
+    passes
+}
+
+/// Roads-complete R1.6, R4.4: the hand-over pass of a side: copy 0 only, drawn in the neighbour's model look.
+pub(crate) fn handover_pass() -> Pass {
+    Pass { only: Some((0, 1)), skip: Vec::new() }
+}
+/// Roads-complete R4.4, R5.6: the passes of one edge part: the base pass (copies no accepted edge override covers) then one
+/// pass per accepted override, in list order, tagged with the list entry it came from. `list` is `(position, count)`.
+pub(crate) fn edge_passes(list: &[(i16, u16)], copies: u32) -> Vec<(Pass, Option<usize>)> {
+    use crate::road_parts::{accept_overrides_indexed, Over};
+    let over: Vec<Over> = list.iter().map(|e| Over { position: i32::from(e.0), count: i32::from(e.1) }).collect();
+    let accepted = accept_overrides_indexed(&over, copies, false, false);
+    let skip: Vec<(u32, u32)> = accepted.iter().map(|&(_, a, b)| (a, b)).collect();
+    let mut passes = vec![(Pass { only: None, skip }, None)];
+    passes.extend(accepted.into_iter().filter(|&(_, a, b)| b > a).map(|(i, a, b)| (Pass { only: Some((a, b)), skip: Vec::new() }, Some(i))));
+    passes
+}
+
+/// Roads-complete R5.1-R5.3 (`road_look_parts::drawn_parts`): the model's part indices drawn for one side and variant: the
+/// variant's visible parts plus the item's own add list, never a collision part, no add-list overlay part.
+/// R5.4 (RQ-1211-RD1 open: does the overlay exclusion also cover parts the variant table shows?): current behavior kept, so a
+/// part the variant table shows is drawn even when it is an overlay part; only the add list is held back (O4 stub, none drawn).
+pub(crate) fn drawn_part_set(template: &Model, variant: usize, add: &[u64]) -> Vec<bool> {
+    use crate::road_look_parts::drawn_parts;
+    let names: Vec<String> = template.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let add_names: Vec<String> = add.iter().map(|t| wts_formats::token_text(*t)).collect();
+    let add_refs: Vec<&str> = add_names.iter().map(String::as_str).collect();
+    let visible: Vec<bool> = (0..names.len()).map(|p| template.shows(variant, p)).collect();
+    let mut set = vec![false; names.len()];
+    for p in drawn_parts(&visible, &name_refs, &add_refs) {
+        set[p] = true;
+    }
+    for (p, n) in names.iter().enumerate() {
+        if visible[p] && is_overlay_part(n) && !is_collision_part(n) {
+            set[p] = true;
+        }
+    }
+    set
 }
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
+// roads-complete R3.4: the bending is done once on the CPU when the item builds.
 pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
+    bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
+}
+
+/// Which copies of a template one pass places (roads-complete R4.4): the base pass skips the copies an accepted
+/// override covers; an override pass places only its own range.
+#[derive(Clone, Copy)]
+pub(crate) struct CopySel<'a> {
+    pub(crate) only: Option<(u32, u32)>,
+    pub(crate) skip: &'a [(u32, u32)],
+}
+
+impl CopySel<'_> {
+    pub(crate) const ALL: CopySel<'static> = CopySel { only: None, skip: &[] };
+
+    pub(crate) fn has(&self, k: u32) -> bool {
+        self.only.is_none_or(|(a, b)| k >= a && k < b) && crate::road_parts::base_places(k, self.skip, false)
+    }
+}
+
+/// [`bend_template`] over the copies `sel` picks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, sel: CopySel<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
+    let drawn = drawn_part_set(template, variant, add);
+    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| drawn[p.part]).collect();
     if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
-    let (z0, span, copies) = (0.0_f32, unit, copy_count(length, unit));
+    let copies = copy_count(length, unit);
+    // Slot of the part (roads-complete R4.7): its side and mirror factors give the lateral term and the normal flip.
+    let slot = if side == Side::Left { Slot::LeftTemplate } else { Slot::RightTemplate };
     for piece in shown {
         let Some(mat) = mats.get(piece.material) else { continue };
         let ground = stand_in.ground_for(mat);
@@ -664,20 +762,17 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
             continue;
         }
         let batch = out.batches.entry(ground.map_or_else(|| mat.clone(), str::to_string)).or_default();
-        for k in 0..copies {
+        for k in (0..copies).filter(|k| sel.has(*k as u32)) {
             let base = batch.pos.len() as u32;
             for (i, v) in piece.positions.iter().enumerate() {
                 let n = piece.normals[i];
-                let along = f64::from(((z0 - v[2]) / span).clamp(0.0, 1.0));
-                let (along, x, nx, nz) = if side == Side::Left {
-                    (1.0 - along, -(v[0] + offset), -n[0], -n[2])
-                } else {
-                    (along, v[0] + offset, n[0], n[2])
-                };
-                let t = (k as f64 + along) / copies as f64;
+                // R3.2 (clamped along, O3 interim) and R4.7 (a mirrored part runs backward); R4.3 lateral and normal flip.
+                let t = copy_t(k as u32, copies as u32, f64::from(v[2]), f64::from(unit), slot.mirror() < 0.0);
+                let x = lateral(f64::from(v[0]), slot, part_width_factor(slot, false, 0.0, 0.0, t), f64::from(offset), 0.0);
+                let [nx, _, nz] = mirror_dir([f64::from(n[0]), 0.0, f64::from(n[2])], slot);
                 let (p, right, up, fwd) = frame(a, b, t);
-                let world = p + right * f64::from(x) + up * f64::from(v[1]);
-                let nn = right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz);
+                let world = p + right * x + up * f64::from(v[1]);
+                let nn = right * nx + up * f64::from(n[1]) - fwd * nz;
                 batch.pos.push((world - out.anchor).as_vec3().to_array());
                 batch.nrm.push(nn.as_vec3().to_array());
                 batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
@@ -691,10 +786,17 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
 /// segments in `out.bent` instead of as vertices.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, out: &mut Built) {
+    bend_template_recipe_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, memo, CopySel::ALL, out);
+}
+
+/// [`bend_template_recipe`] over the copies `sel` picks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, sel: CopySel<'_>, out: &mut Built) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
     let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
+    let drawn = drawn_part_set(template, variant, add);
+    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| drawn[template.pieces[*i].part]).collect();
     if shown.iter().all(|i| template.pieces[*i].positions.is_empty()) {
         return;
     }
@@ -717,7 +819,7 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         // Without colour or more UV sets: a road template's second layer is its base texture again
         // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
         let piece = memo.get_plain(template, i);
-        for k in 0..copies {
+        for k in (0..copies).filter(|k| sel.has(*k as u32)) {
             out.bent.add(mat, params, &piece, k as u32);
         }
     }
@@ -782,6 +884,67 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
         hi = hi.max(p[0] + offset);
     }
     (hi, -lo)
+}
+
+/// The extra parts a road item switches on for one side: collision parts and overlay parts (O4, interim: none) left out.
+pub(crate) fn shown_additional_parts(tokens: impl Iterator<Item = u64>, name: &dyn Fn(u64) -> String) -> Vec<u64> {
+    tokens.filter(|t| {
+        let n = name(*t);
+        !is_collision_part(&n) && !is_overlay_part(&n)
+    }).collect()
+}
+
+/// Largest and smallest x of a road template over its shown pieces, model space (terrain-complete.md 3.2: decal and
+/// transparent pieces are left out; the `tran` part is the transparent one, collision parts are not drawn).
+pub(crate) fn template_range(template: &Model, look: u64, variant: u64, is_decal: &dyn Fn(&str) -> bool) -> crate::terrain_rules::TemplateRange {
+    let (look, variant) = (template.look_index(look), template.variant_index(variant));
+    let mats = template.desc.materials.get(look);
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)) {
+        let name = wts_formats::token_text(template.part_names[p.part]);
+        if name.contains("tran") || name.starts_with("coll") || mats.and_then(|m| m.get(p.material)).is_some_and(|m| is_decal(m)) {
+            continue;
+        }
+        for v in &p.positions {
+            lo = lo.min(v[0]);
+            hi = hi.max(v[0]);
+        }
+    }
+    if lo > hi {
+        return crate::terrain_rules::TemplateRange { min_x: 0.0, max_x: 0.0 };
+    }
+    crate::terrain_rules::TemplateRange { min_x: lo, max_x: hi }
+}
+
+/// The shown, non-decal pieces of one road edge model as `[short road, road of 10 m or more]` (variant picked as
+/// [`edge_width_pair`] does), for `terrain_rules::edge_model_extent` (terrain-edges.md round 5).
+pub(crate) fn edge_piece_pair(vfs: &Vfs, edges: &BTreeMap<String, wts_formats::sii::Unit>, key: &str) -> Option<[Vec<crate::terrain_rules::EdgePiece>; 2]> {
+    let u = edges.get(key)?;
+    let m = Model::load(vfs, u.get("model")?).ok()?;
+    let mats = m.desc.materials.first();
+    let pieces = |variant: Option<&str>| -> Vec<crate::terrain_rules::EdgePiece> {
+        let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
+        m.pieces
+            .iter()
+            .filter(|p| m.shows(v, p.part) && crate::terrain_rules::is_shown_edge_part(&wts_formats::token_text(m.part_names[p.part])))
+            .filter(|p| !p.positions.is_empty())
+            .map(|p| crate::terrain_rules::EdgePiece {
+                min_x: p.positions.iter().map(|q| q[0]).fold(f32::INFINITY, f32::min),
+                max_x: p.positions.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max),
+                decal: mats.and_then(|ms| ms.get(p.material)).is_some_and(|mat| is_decal(vfs, mat)),
+            })
+            .collect()
+    };
+    let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
+    Some([pieces(v5.or(v15)), pieces(v15.or(v5))])
+}
+
+/// Where a road's two terrain strips start, `[right, left]` metres from the centre line (terrain-complete.md 3.2 and
+/// 12b): half the median (the look's centre offset) plus the template's outer edge plus the edge model's extent. `None`
+/// without a right template (the left rule reads it too); the caller keeps its own reach then.
+pub(crate) fn strip_starts(half_median: f32, right: Option<crate::terrain_rules::TemplateRange>, left: Option<crate::terrain_rules::TemplateRange>, edge_right_right: Option<&[crate::terrain_rules::EdgePiece]>, edge_left_left: Option<&[crate::terrain_rules::EdgePiece]>, edge_right_left: Option<&[crate::terrain_rules::EdgePiece]>) -> Option<[f32; 2]> {
+    let r = right?;
+    Some([crate::terrain_rules::right_strip_start(half_median, r, edge_right_right), crate::terrain_rules::left_strip_start(half_median, left, r, edge_left_left, edge_right_left)])
 }
 
 /// Whether the material draws a decal layer (`decal` in its effect): a soft strip laid over the ground,
@@ -886,7 +1049,6 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let sign = if side == Side::Right { 1.0 } else { -1.0 };
     let a0 = dpos(a);
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
-    let mut edge_up: Vec<DVec3> = Vec::with_capacity(along + 1);
     // Join (spec terrain-noise.md 3): over the first K stored rows the profile blends from the previous one by
     // smoothstep, column distances linearly; K = 0 (road sides) keeps the strip-long linear blend. Drawn rows map to
     // stored rows by length when the grids differ.
@@ -895,8 +1057,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size as f32).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == cross.len());
     for r in 0..=along {
         let t = r as f64 / along as f64;
-        let (p, right, up, f) = frame(a, b, t);
-        edge_up.push(right.cross(f).try_normalize().unwrap_or(DVec3::Y));
+        let (p, right, up, _) = frame(a, b, t);
         for (c, &(d, h)) in cross.iter().enumerate() {
             let (d, h) = match sec.from {
                 Some((p0, c0)) if k_drawn > 0 => {
@@ -930,45 +1091,27 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             pts.push(w);
         }
     }
-    // Per-vertex normals (spec terrain-edges 2): central differences over this item's own grid, one-sided at the
-    // edges; the first column is averaged 50/50 with the road edge's normal; stored normals win.
+    // Per-vertex normals (spec terrain-complete 5): interior rows by central differences (5.1; side flag 0 on the right
+    // side, 1 on the left, as the columns run the other way), the first and last row from the item's start and end frame
+    // (5.2), stored normals last (5.4). There is no 50/50 average with the road edge's normal (5.4).
     let w1 = across + 1;
-    let mut nrm: Vec<DVec3> = Vec::with_capacity(pts.len());
-    for r in 0..=along {
-        for c in 0..=across {
-            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(along));
-            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(across));
-            let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
-            let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
-            let n = dr.cross(dc);
-            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
-                if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
-            } else {
-                n.normalize()
-            };
-            if v.y < 0.0 {
-                v = -v;
-            }
-            if c == 0 && own_edge {
-                v = (v + edge_up[r]) * 0.5;
-            }
-            nrm.push(v);
-        }
-    }
-    if moved {
-        for o in &quads.normals {
-            let (r, c) = (usize::from(o.x), usize::from(o.y));
-            if r <= along && c <= across {
-                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
-            }
-        }
-    }
+    let stored: Vec<(u32, [f32; 3])> = quads.normals.iter().map(|o| ((u32::from(o.y) << 16) | u32::from(o.x), [o.value.x, o.value.y, o.value.z])).collect();
+    let nrm = grid_normals(&pts, a0, a.rotation, b.rotation, along, across, u8::from(side == Side::Left), &stored);
     // Material and corner colours of each cell from its stored quad word (spec format-unknowns, answers 2026-12-07):
     // A, B or the A+B pair, the corner tints in rgb and the B amount in alpha (`terrain::drawn_cell_paint`).
     let plain = [[128, 128, 128, 0]; 4];
     for r in 0..along {
         for c in 0..across {
-            let (key, col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+            let (key, col) = {
+                let (key, mut col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+                // Terrain-complete 6.3: on a drawn grid equal to the stored one, each corner's alpha is its flag bit.
+                if per_corner && (along, across) == (qy, qx) {
+                    if let Some(&word) = quads.quads.get(r * qx + c) {
+                        corner_alphas(word, &mut col);
+                    }
+                }
+                (key, col)
+            };
             let batch = out.batches.entry(key).or_default();
             // Another builder may have put colourless vertices in the same batch: neutral colour for those.
             batch.col.resize(batch.pos.len(), [128; 4]);
@@ -984,6 +1127,30 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
         }
     }
+}
+
+/// Writes each corner's vertex alpha from the quad word's flag bits (terrain-complete.md 6.3: 255 when the corner takes B,
+/// else 0). `col` is in strip order (row, column) = (0,0), (0,1), (1,0), (1,1), which are corners k0, k2, k1, k3.
+pub(crate) fn corner_alphas(word: u32, col: &mut [[u8; 4]; 4]) {
+    for (c, k) in col.iter_mut().zip([0, 2, 1, 3]) {
+        c[3] = crate::terrain_rules::corner_alpha(word, k, false);
+    }
+}
+
+/// The normals of a strip grid (`pts` row-major, `along + 1` rows of `across + 1`): terrain-complete.md 5.1 for the
+/// interior rows, 5.2 for the first and last row with the start and end node rotations (`[w, x, y, z]`), via
+/// `terrain_rules`, then the stored normals (5.4). Positions are taken relative to `origin` in f32.
+pub(crate) fn grid_normals(pts: &[DVec3], origin: DVec3, start: [f32; 4], end: [f32; 4], along: usize, across: usize, flag: u8, stored: &[(u32, [f32; 3])]) -> Vec<DVec3> {
+    use crate::terrain_rules::{edge_row_normals, interior_normals};
+    let v: Vec<[f32; 3]> = pts.iter().map(|p| (*p - origin).as_vec3().to_array()).collect();
+    let w1 = across + 1;
+    let mut n = interior_normals(&v, along, across, flag);
+    let first = edge_row_normals(&v[..w1], start);
+    let last = edge_row_normals(&v[along * w1..(along + 1) * w1], end);
+    n[..w1].copy_from_slice(&first);
+    n[along * w1..].copy_from_slice(&last);
+    crate::terrain_rules::apply_stored_normals(&mut n, along, across, stored);
+    n.into_iter().map(|x| DVec3::new(f64::from(x[0]), f64::from(x[1]), f64::from(x[2]))).collect()
 }
 
 /// Tessellates a bezier patch into per-material batches.
@@ -1075,6 +1242,18 @@ pub(crate) fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> 
 
 pub(crate) fn terrain_mat(defs: &WorldDefs, token: &str) -> String {
     defs.terrain_materials.get(token).and_then(|u| u.get("path")).map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
+}
+
+/// [`terrain_mat`] with the def `color` folded in as a tint (terrain-complete.md 6.3a, 6.3c: the first-material colour
+/// vec, linear; no `color` is (1, 1, 1)). Per-slot tint: RUN TC-R3d, stays open.
+pub(crate) fn terrain_mat_tinted(defs: &WorldDefs, token: &str) -> String {
+    let c = terrain::def_color_linear(defs.terrain_materials.get(token).and_then(|u| u.get("color")));
+    terrain::tint_key(&terrain_mat(defs, token), [c[0], c[1], c[2]])
+}
+
+/// Keys of an item's materials, each with its own def colour (terrain-complete.md 6.3d TC-R3d.1: slot tint A / B).
+pub(crate) fn terrain_mats(defs: &WorldDefs, materials: &[wts_formats::map::common::QuadMaterial]) -> Vec<String> {
+    materials.iter().map(|m| terrain_mat_tinted(defs, &m.material.to_string())).collect()
 }
 
 /// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn
@@ -1177,11 +1356,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut stage_ms = Vec::new();
     // Side profiles (right, left: token, coefficient) of the road that ends at each node.
     let mut road_ends = HashMap::new();
+    let mut end_looks: HashMap<u64, (u64, [u64; 2])> = HashMap::new();
     {
         wts_trace::zone!("world collect");
         for item in &map.items {
             if let ItemData::Road(r) = &item.data {
                 road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
+                // The look of the road that ends at each node: its template looks (hand-over, roads-complete R1.6).
+                end_looks.insert(r.node1_uid, (r.road_look.0, [r.right_template_look.0, r.left_template_look.0]));
             }
         }
         for item in &map.items {
@@ -1204,7 +1386,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
                     let mut hide = Vec::new();
                     if m.terrain_material.0 != 0 {
-                        let mat = crate::terrain::keyed(&[terrain_mat(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
+                        let mat = crate::terrain::keyed(&[terrain_mat_tinted(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
                         if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
                             hide = mats;
                             if !built.is_empty() {
@@ -1464,6 +1646,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             })
             .collect()
     };
+    // Shown pieces of each road edge model, for the strip start (terrain-complete.md 3.2).
+    let edge_pieces: HashMap<u64, [Vec<crate::terrain_rules::EdgePiece>; 2]> = {
+        let mut toks = HashSet::new();
+        for (r, ..) in &roads {
+            toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
+        }
+        toks.into_iter().filter_map(|t| Some((t.0, edge_piece_pair(vfs, &ground.edges, &t.to_string())?))).collect()
+    };
     let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
         wts_trace::zone!("world roads");
         jobs.map(&roads, 4, &|(r, a, b, data)| {
@@ -1484,7 +1674,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             // `rw_scsmap`). The look's `add_parts_right[]` in `def/world/road_look*.sii` is only the menu
             // the item picks from: drawing the whole menu put every reflector kind on every road and rumble
             // strips on roads that have none. Collision parts are never drawn.
-            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| v.iter().map(|t| t.0).filter(|t| !wts_formats::token_text(*t).starts_with("coll")).collect()));
+            // Overlay parts stay off (roads-complete O4; interim rule of road-template-parts 3: no overlay part is drawn).
+            let add: [Vec<u64>; 2] = data.as_ref().map_or_else(Default::default, |d| [&d.right_additional_parts, &d.left_additional_parts].map(|v| shown_additional_parts(v.iter().map(|t| t.0), &wts_formats::token_text)));
             let unit = COPY_LENGTH * look.get("template_repeat").and_then(|s| s.trim().parse::<f32>().ok()).filter(|r| *r >= 1.0).unwrap_or(1.0);
             let mut half = [0.0f32; 2];
             // Where the templates' own surfaces end, decal strips left out: the ground starts there.
@@ -1495,9 +1686,32 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let side_ground = data.as_ref().map_or([None, None], |d| [inner_ground(defs, &d.right.terrain), inner_ground(defs, &d.left.terrain)]);
             let is = |m: &str| is_stand_in(vfs, m);
             let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
+            // Hand-over (roads-complete R1.6, `road_rules::side_takes_handover`): the neighbour is the road ending at the start
+            // node, its look builds geometry (here: the look is defined; the no-geometry look byte is not read), the template
+            // model looks differ and the stored sample count S (R1.5, = the count of R1.3) exceeds n.
+            let handover_look = |side: usize, own: u64| -> Option<u64> {
+                let (prev_road_look, prev) = end_looks.get(&r.node0_uid)?;
+                let flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
+                let repeat = (unit / COPY_LENGTH).round().max(1.0) as u32;
+                let samples = crate::road_rules::sample_count(r.length, flags, false, true, repeat);
+                let builds = defs.road_looks.contains_key(&prev_road_look.to_string());
+                crate::road_rules::side_takes_handover(true, true, builds, prev[side], own, flags, samples).then_some(prev[side])
+            };
             if let Some(t) = right {
-                bend_template(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.right_template_look.0, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, memo, &mut out);
+                let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
+                // Hand-over (R1.6): the road ending at the start node has another model look on this side.
+                let copies = copy_count(length, unit) as u32;
+                let handover = handover_look(0, r.right_template_look.0);
+                let passes = variant_passes(&list, copies, r.right_template_variant.0, handover.is_some());
+                for (sel, variant) in passes {
+                    bend_template_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, r.right_template_look.0, variant, &add[0], Side::Right, offset, stand(0), unit, memo, sel.as_sel(), &mut out);
+                }
+                if let Some(nl) = handover {
+                    let sel = handover_pass();
+                    bend_template_sel(a, b, length, t, nl, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, nl, r.right_template_variant.0, &add[0], Side::Right, offset, stand(0), unit, memo, sel.as_sel(), &mut out);
+                }
                 inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
                 let (own, across) = template_reach(t, r.right_template_variant.0, offset);
                 half = [half[0].max(own), half[1].max(across)];
@@ -1505,8 +1719,20 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 solid = [solid[0].max(own), solid[1].max(across)];
             }
             if let Some(t) = left {
-                bend_template(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, &mut side_terrain);
-                bend_template_recipe(a, b, length, t, r.left_template_look.0, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, memo, &mut out);
+                let list: Vec<(i16, u16, u64)> = data.as_ref().map_or_else(Vec::new, |d| d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.0)).collect());
+                // Hand-over (R1.6): the road ending at the start node has another model look on this side.
+                let copies = copy_count(length, unit) as u32;
+                let handover = handover_look(1, r.left_template_look.0);
+                let passes = variant_passes(&list, copies, r.left_template_variant.0, handover.is_some());
+                for (sel, variant) in passes {
+                    bend_template_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, r.left_template_look.0, variant, &add[1], Side::Left, offset, stand(1), unit, memo, sel.as_sel(), &mut out);
+                }
+                if let Some(nl) = handover {
+                    let sel = handover_pass();
+                    bend_template_sel(a, b, length, t, nl, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, sel.as_sel(), &mut side_terrain);
+                    bend_template_recipe_sel(a, b, length, t, nl, r.left_template_variant.0, &add[1], Side::Left, offset, stand(1), unit, memo, sel.as_sel(), &mut out);
+                }
                 inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
                 // Laid turned half round: its own side is the road's left.
                 let (own, across) = template_reach(t, r.left_template_variant.0, offset);
@@ -1515,7 +1741,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 solid = [solid[0].max(across), solid[1].max(own)];
             }
             if let (Some(d), true) = (data.as_ref(), offset > 0.0 && inner.iter().all(|x| *x < f32::MAX)) {
-                let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
+                let centre = (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[terrain_mat_tinted(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0));
                 if let Some(mat) = centre.or_else(|| side_ground[0].clone().or(side_ground[1].clone())) {
                     crate::standin::median_ground(a, b, length, inner, &mat, &mut side_terrain);
                 }
@@ -1545,15 +1771,19 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             }
             if let Some(d) = data {
                 // Spec terrain-edges 1: the grid starts at the template's outer edge plus the width of that side's road edge model.
+                // Terrain-complete 3.2 / 12b: start = half median + template outer edge + edge model extent (when the right template exists).
+                let rng = |t: Option<&Model>, look: u64, variant: u64| t.map(|t| template_range(t, look, variant, &|m| is_decal(vfs, m)));
+                let pieces = |t: u64| edge_pieces.get(&t).map(|p| p[usize::from(length >= 10.0)].as_slice());
+                let ruled = strip_starts(offset, rng(right, r.right_template_look.0, r.right_template_variant.0), rng(left, r.left_template_look.0, r.left_template_variant.0), pieces(r.right_edge_right.0), pieces(r.left_edge_left.0), pieces(r.right_edge_left.0));
                 let has = [right.is_some(), left.is_some()];
                 let edge_tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
                 let edge_w = edge_tok.map(|t| edge_widths.get(&t.0).map_or(0.0, |w| w[usize::from(length >= 10.0)]));
-                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, (if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], r.right_profile, r.right_profile_coef), (Side::Left, &d.left, (if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], r.left_profile, r.left_profile_coef)] {
+                for (side, rs, h, prof, coef) in [(Side::Right, &d.right, ruled.map_or((if solid[0] > 0.5 { solid[0] } else { half[0] }) + edge_w[0], |s| s[0]), r.right_profile, r.right_profile_coef), (Side::Left, &d.left, ruled.map_or((if solid[1] > 0.5 { solid[1] } else { half[1] }) + edge_w[1], |s| s[1]), r.left_profile, r.left_profile_coef)] {
                     let profile = terrain_profile(defs, &prof.to_string());
                     let before = road_ends.get(&a.uid).map(|e| e[usize::from(side == Side::Left)]).filter(|&(p, c)| p.0 != prof.0 || c != coef);
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
                     let from = before.map(|(_, c)| (before_profile.as_ref(), c));
-                    let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                    let mats: Vec<String> = terrain_mats(defs, &rs.terrain.materials);
                     // Roads: per-corner quad mode is road_flags bit 17 (format-unknowns A.1); the noise levels stay on the item flags.
                     let flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
                     let noise = terrain::SideNoise::road(flags, side == Side::Left);
@@ -1619,7 +1849,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let length = f64::from(t.length).max(dpos(a).distance(dpos(b)));
             for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
-                let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+                let mats: Vec<String> = terrain_mats(defs, &q.materials);
                 let flags = item_flags.get(&(t.node0_uid, t.node1_uid)).copied().unwrap_or(0);
                 let per_corner = flags & terrain::PER_CORNER_MODE != 0;
                 let noise = terrain::SideNoise::terrain(flags, side == Side::Left);
@@ -1631,7 +1861,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         });
         v.extend(jobs.map(&patches, 8, &|(p, n)| {
             let mut out = Built::new(MeshClass::Patch, dpos(n));
-            let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats: Vec<String> = terrain_mats(defs, &p.terrain.materials);
             let mats = terrain::keyed(&mats, &p.terrain.colors);
             patch(p, n, &mats, &mut out);
             out
@@ -1830,6 +2060,103 @@ mod tests {
         let m = Model { pieces: vec![piece], ..Default::default() };
         assert_eq!(template_reach(&m, 0, 0.0), (7.0, 3.5));
         assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
+    }
+
+    /// Roads-complete O4 interim (road-template-parts 3): overlay-named parts are never added; collision and others as before.
+    #[test]
+    fn overlay_parts_are_dropped() {
+        for n in ["_a", "_z", "_a0", "_aa0", "_bb3", "_cc", "_d9", "_f1", "_n2"] {
+            assert!(is_overlay_part(n), "{n}");
+        }
+        for n in ["rmbl", "refl_a", "vis", "_", "_abc", "coll"] {
+            assert!(!is_overlay_part(n), "{n}");
+        }
+        let name = |t: u64| ["rmbl", "_a0", "coll_x", "refl_y"][t as usize].to_string();
+        assert_eq!(shown_additional_parts(0..4, &name), vec![0, 3]);
+    }
+
+    /// Roads-complete R4.4, R5.7: base pass skips the covered copies, one pass per accepted entry with its own variant;
+    /// Roads-complete R4.4, R5.6: the edge passes use the same clamp, drop and overlap rules; the base pass skips the covered copies.
+    /// Roads-complete R1.6: with a hand-over the base pass leaves copy 0 to the hand-over pass and a position-0 variant
+    /// override is dropped; the hand-over pass covers copy 0 only.
+    #[test]
+    fn handover_follows_r1_6() {
+        let p = variant_passes(&[(0, 2, 9), (3, 1, 8)], 5, 7, true);
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![1, 2, 4], vec![3]]);
+        assert_eq!((0..5).filter(|k| handover_pass().as_sel().has(*k)).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn edge_passes_follow_r4_4_and_r5_6() {
+        let p = edge_passes(&[], 5);
+        assert!(p.len() == 1 && p[0].1.is_none() && (0..5).all(|k| p[0].0.as_sel().has(k)));
+        let p = edge_passes(&[(1, 2), (2, 2), (-1, 2), (0, 0)], 5);
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![3, 4], vec![1, 2], vec![0]]);
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![None, Some(0), Some(2)]);
+    }
+
+    /// an entry overlapping an accepted one is dropped (first wins), a negative position clamps, a range clips to N.
+    #[test]
+    fn variant_passes_follow_r4_4_and_r5_7() {
+        let p = variant_passes(&[], 5, 7, false);
+        assert_eq!(p.len(), 1);
+        assert!((0..5).all(|k| p[0].0.as_sel().has(k)) && p[0].1 == 7);
+        let p = variant_passes(&[(1, 2, 20), (2, 2, 30), (-1, 2, 40), (4, 9, 50), (0, 0, 60)], 5, 7, false);
+        // (2,2) overlaps (1,2): dropped. (-1,2) -> position 0, count 1. (4,9) clips to copy 4. (0,0) dropped.
+        let covered: Vec<Vec<u32>> = p.iter().map(|(s, _)| (0..5).filter(|k| s.as_sel().has(*k)).collect()).collect();
+        assert_eq!(covered, vec![vec![3], vec![1, 2], vec![0], vec![4]]);
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![7, 20, 40, 50]);
+    }
+
+    /// Terrain-complete 3.2 / 12b: us_tmpl12 + `sh` right 8.0 + 1.0 = 9.0, left without a left template |-5.5| + 1.0 = 6.5;
+    /// divided look us_tmpl2343: half median 2.25 + 16.7 + 1.0 = 19.95 right, 2.25 + 12.2 + 1.0 = 15.45 left.
+    #[test]
+    fn strip_start_follows_the_template_and_half_median() {
+        use crate::terrain_rules::{EdgePiece, TemplateRange};
+        let sh = [EdgePiece { min_x: 0.0, max_x: 1.0, decal: false }];
+        let t12 = TemplateRange { min_x: -5.5, max_x: 8.0 };
+        let s = strip_starts(0.0, Some(t12), None, Some(&sh), Some(&sh), Some(&sh)).unwrap();
+        assert!((s[0] - 9.0).abs() < 1e-5 && (s[1] - 6.5).abs() < 1e-5, "{s:?}");
+        let r = TemplateRange { min_x: -1.0, max_x: 16.7 };
+        let l = TemplateRange { min_x: -1.0, max_x: 12.2 };
+        let s = strip_starts(2.25, Some(r), Some(l), Some(&sh), Some(&sh), None).unwrap();
+        assert!((s[0] - 19.95).abs() < 1e-4 && (s[1] - 15.45).abs() < 1e-4, "{s:?}");
+        assert!(strip_starts(0.0, None, None, None, None, None).is_none());
+    }
+
+    /// Terrain-complete 5.1, 5.2, 5.4: a flat 2 x 2 grid. Interior row up for the right side (flag 0), first and last row take
+    /// the frame's up, a stored normal wins.
+    #[test]
+    fn grid_normals_follow_the_spec() {
+        let o = DVec3::ZERO;
+        let id = [1.0, 0.0, 0.0, 0.0];
+        // Rows run toward -Z, columns toward +X (a right side), three rows of three columns.
+        let pts: Vec<DVec3> = (0..3).flat_map(|r| (0..3).map(move |c| DVec3::new(c as f64, 0.0, -(r as f64)))).collect();
+        let n = grid_normals(&pts, o, id, id, 2, 2, 0, &[]);
+        assert!(n.iter().all(|v| v.distance(DVec3::Y) < 1e-6), "{n:?}");
+        // The left side runs the columns the other way: flag 1 keeps the normal up.
+        let left: Vec<DVec3> = pts.iter().map(|p| DVec3::new(-p.x, p.y, p.z)).collect();
+        assert!(grid_normals(&left, o, id, id, 2, 2, 1, &[]).iter().all(|v| v.distance(DVec3::Y) < 1e-6));
+        // Stored normal at row 1, column 2: key = row | column << 16.
+        let n = grid_normals(&pts, o, id, id, 2, 2, 0, &[(1 | 2 << 16, [1.0, 0.0, 0.0])]);
+        assert_eq!(n[1 * 3 + 2], DVec3::X);
+        // First row with a frame rolled 10 degrees about x: (0, cos, sin) 0.985, 0.174 (5.2 example).
+        let q = glam::Quat::from_rotation_x(10f32.to_radians());
+        let n = grid_normals(&pts, o, [q.w, q.x, q.y, q.z], id, 2, 2, 0, &[]);
+        assert!(n[1].distance(DVec3::new(0.0, 0.985, 0.174)) < 1e-3 || n[1].distance(DVec3::new(0.0, 0.985, -0.174)) < 1e-3, "{:?}", n[1]);
+    }
+
+    /// Terrain-complete 6.3: alpha is 255 where the corner's flag bit is set (k0 bit 9, k1 bit 11, k2 bit 8, k3 bit 10).
+    #[test]
+    fn corner_alpha_follows_the_flag_bits() {
+        let mut col = [[0u8; 4]; 4];
+        // Strip order (0,0), (0,1), (1,0), (1,1) = k0, k2, k1, k3. Bits 9 (k0) and 10 (k3) set.
+        corner_alphas(0x600, &mut col);
+        assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
+        corner_alphas(0x800, &mut col);
+        assert_eq!(col.map(|c| c[3]), [0, 0, 255, 0]);
     }
 }
 

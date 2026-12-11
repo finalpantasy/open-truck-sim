@@ -314,7 +314,7 @@ impl World<'_> {
         }
         if c.adr_class != 0 {
             let bit = self.rules.adr_rank_classes.iter().position(|&k| k == c.adr_class);
-            if !bit.is_some_and(|b| self.skills.adr & (1 << b) != 0) {
+            if bit.is_none_or(|b| self.skills.adr & (1 << b) == 0) {
                 return false;
             }
         }
@@ -327,12 +327,7 @@ impl World<'_> {
 
     /// 3.3 step 4: one draw, the soft distance cap.
     fn soft_cap(&self, u: f32) -> Option<f32> {
-        let n = u32::from(self.skills.long_distance);
-        let v = u.powf(self.rules.job_distance.max(0.0001));
-        let i = (v * (n + 1) as f32) as u32;
-        let cap = if i < n { self.rules.max_distance_per_rank.get(i as usize).copied() } else { None };
-        let limit = self.rules.job_distance_limit;
-        if limit > 0.0 && cap.is_none_or(|c| c > limit) { Some(limit) } else { cap }
+        soft_cap_of(u, self.rules.job_distance, self.rules.job_distance_limit, u32::from(self.skills.long_distance), &self.rules.max_distance_per_rank)
     }
 
     /// A 4.3 step 8: weighted cargo draw from `list` (each with its weight); `None` if empty.
@@ -771,7 +766,8 @@ pub fn company_id(c: &CompanyIn) -> String {
 /// `hq_city`, the one whose destination company stands nearest in a straight line
 /// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
 /// `trs_whs` scored 1,000,000 m further (P3.1); ties go
-/// to the earlier company and slot. `None`: stock logs "Error generating first job!" and quits.
+/// to the earlier company and slot (firstjob-complete D R9, D R10, D R11, D R12, D R13, D R14, D-18, D-19, D-20, D-21).
+/// `None`: stock logs "Error generating first job!" and quits (D R23).
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
@@ -1057,6 +1053,7 @@ mod tests {
     }
 
     #[test]
+    // firstjob-complete D R11, D R14: straight-line distance, the earlier candidate wins a tie.
     fn first_job_is_the_nearest_destination_in_the_hq_city() {
         let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
         let mut cos = world(&cargoes);
@@ -1091,7 +1088,7 @@ mod tests {
         let mut m = Market::new(&w, 5, 600);
         m.start(&w);
         let (c, s) = first_job(&w, &m, "hq").unwrap();
-        // D R10: the "no trailer" mark takes it out of the pool.
+        // firstjob-complete D-20 D-21 D 2.2 D 2.3 D R10: the "no trailer" mark takes it out of the pool.
         m.slots[c][s].offer.as_mut().unwrap().no_trailer = true;
         assert_ne!(first_job(&w, &m, "hq"), Some((c, s)));
         m.slots[c][s].offer.as_mut().unwrap().no_trailer = false;
@@ -1330,4 +1327,14 @@ mod tests {
         assert_eq!(flip_at(&m, 0), Some(600 + mt::pick(probe.next(), 2 * roadworks::ON)));
         assert_eq!(m.events().count(), 160);
     }
+}
+
+/// The soft distance draw (job-offers.md 3.3 step 4, oracle `ocv-jobs-softdraw`): `v = u ^ max(exponent, 0.0001)`,
+/// `i = floor(v x (n + 1))`; with `i < n` the cap is `caps[i]`, else none; a limit above 0 replaces a cap above it or no cap.
+/// `n` is the skill's rank count (0 never caps); `u` is `(r >> 9) x 2^-23`.
+pub fn soft_cap_of(u: f32, exponent: f32, limit: f32, n: u32, caps: &[f32]) -> Option<f32> {
+    let v = u.powf(exponent.max(0.0001));
+    let i = (v * (n + 1) as f32) as u32;
+    let cap = if i < n { caps.get(i as usize).copied() } else { None };
+    if limit > 0.0 && cap.is_none_or(|c| c > limit) { Some(limit) } else { cap }
 }

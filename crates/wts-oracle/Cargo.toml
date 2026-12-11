@@ -1,0 +1,17 @@
+[package]
+name = "wts-oracle"
+description = "Test helper: runs one stock function in the private emulator (outside the repo) on generated inputs at test time and returns its outputs, so unit tests can compare our rules row by row. Skips when the emulator or the install is absent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+wts-economy = { path = "../wts-economy" }
+wts-rules = { path = "../wts-rules" }
+wts-traffic = { path = "../wts-traffic" }
+wts-formats = { workspace = true }
+wts-freight = { path = "../wts-freight" }
+wts-drive = { path = "../wts-drive" }
+wts-nav = { path = "../wts-nav" }

@@ -8,22 +8,35 @@
 //! `docs/traffic.md` has the method, what is read from the game and what has
 //! no stock measurement.
 
+pub mod aidrive;
+pub mod attempt;
 pub mod areas;
 pub mod calm;
 pub mod character;
 pub mod conflict;
 pub mod density;
 pub mod follow;
+pub mod gate;
+pub mod gather;
+pub mod lane_change;
+pub mod lane_rules;
+pub mod life;
 pub mod lanes;
+pub mod lights;
 pub mod lateral;
 pub mod mix;
 pub mod limits;
 pub mod params;
 pub mod signals;
 pub mod sim;
+pub mod spawn_check;
+pub mod spawn_cond;
 pub mod speed;
+pub mod timers;
+pub mod train_rules;
 pub mod trains;
 pub mod vehicles;
+pub mod yield_room;
 pub mod zones;
 
 use std::sync::atomic::{AtomicBool, Ordering};

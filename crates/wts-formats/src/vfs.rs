@@ -12,7 +12,7 @@
 //! Lookup order (which archive wins when several hold one path) follows how
 //! the game mounts them: DLC archives over the base ones, so DLC map sectors
 //! replace the base copies at state borders. Within each group, later names
-//! win. This is an assumption checked only by the pictures so far.
+//! win. This is unconfirmed (reader question NG-14) and checked only by the pictures so far.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -127,17 +127,32 @@ impl Archive {
     fn hash(&self, path: &str) -> u64 {
         let path = path.trim_matches('/');
         if self.salt == 0 {
-            rw_hashfs::city_hash64(path.as_bytes())
-        } else {
-            rw_hashfs::city_hash64(format!("{}{path}", self.salt).as_bytes())
+            return rw_hashfs::city_hash64(path.as_bytes());
         }
+        // The salt's decimal digits, then the path, in a stack buffer (lookups run on the frame thread).
+        const CAP: usize = 512;
+        let mut buf = [0u8; CAP];
+        let mut digits = [0u8; 5];
+        let mut d = digits.len();
+        let mut s = self.salt;
+        while s > 0 {
+            d -= 1;
+            digits[d] = b'0' + (s % 10) as u8;
+            s /= 10;
+        }
+        let salt = &digits[d..];
+        if salt.len() + path.len() > CAP {
+            return rw_hashfs::city_hash64(format!("{}{path}", self.salt).as_bytes());
+        }
+        buf[..salt.len()].copy_from_slice(salt);
+        buf[salt.len()..salt.len() + path.len()].copy_from_slice(path.as_bytes());
+        rw_hashfs::city_hash64(&buf[..salt.len() + path.len()])
     }
 
-    fn chunks(&self, e: Entry) -> Vec<(u8, usize)> {
+    fn chunks(&self, e: Entry) -> impl Iterator<Item = (u8, usize)> + '_ {
         (0..usize::from(e.count))
-            .filter_map(|i| self.metadata.get(e.first as usize + i))
+            .filter_map(move |i| self.metadata.get(e.first as usize + i))
             .map(|&r| ((r >> 24) as u8, (r & 0x00ff_ffff) as usize))
-            .collect()
     }
 
     fn payload(&self, at: usize) -> Result<Payload> {
@@ -217,8 +232,14 @@ impl Vfs {
         paths.sort();
         let mut archives = Vec::new();
         let mut skipped = Vec::new();
-        for p in &paths {
-            match Archive::open(p).and_then(|a| a.complete().map(|()| a)) {
+        // Each archive's header and entry table are read on their own thread (independent files); results are taken in
+        // path order, so the archive list is the same as a sequential open.
+        let opened: Vec<Result<Archive>> = std::thread::scope(|s| {
+            let handles: Vec<_> = paths.iter().map(|p| s.spawn(move || Archive::open(p).and_then(|a| a.complete().map(|()| a)))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("archive open panicked")))).collect()
+        });
+        for (p, r) in paths.iter().zip(opened) {
+            match r {
                 Ok(a) => archives.push(a),
                 // Old HashFS v1 archives (none in current releases) and archives
                 // still being downloaded are skipped and named.
@@ -235,6 +256,12 @@ impl Vfs {
         // A map mod folder (`ots --map-mod DIR`, docs/testmap.md) sits in front of the archives.
         let dirs = std::env::var_os("OTS_MOD").map(|d| vec![PathBuf::from(d)]).unwrap_or_default();
         Ok(Vfs { skipped, dirs, archives })
+    }
+
+    /// A tree with no archives, for tests of the loose-folder rules.
+    #[cfg(test)]
+    pub(crate) fn loose_only() -> Self {
+        Vfs { skipped: Vec::new(), dirs: Vec::new(), archives: Vec::new() }
     }
 
     /// One archive on its own (a mod's `.scs`).
@@ -318,7 +345,7 @@ impl Vfs {
         let mut dirs = std::collections::BTreeSet::new();
         for a in &self.archives {
             let Some(e) = a.entries.get(&a.hash(dir)) else { continue };
-            let Some((_, at)) = a.chunks(*e).into_iter().find(|(k, _)| *k == CHUNK_DIRECTORY) else { continue };
+            let Some((_, at)) = a.chunks(*e).find(|(k, _)| *k == CHUNK_DIRECTORY) else { continue };
             let Ok(data) = a.payload(at).and_then(|p| a.bytes(p)) else { continue };
             if data.len() < 4 {
                 continue;
@@ -370,8 +397,8 @@ impl Vfs {
             return from_dds(&self.read(tobj)?);
         }
         let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
-        let chunks = a.chunks(e);
-        let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
+        let chunks = || a.chunks(e);
+        let at = |kind: u8| chunks().find(|(k, _)| *k == kind).map(|(_, at)| at);
         let Some(image) = at(CHUNK_IMAGE) else {
             return from_dds(&self.read(tobj)?);
         };
@@ -391,13 +418,12 @@ impl Vfs {
             let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
             let mut blob = a.packed(p)?;
             for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
-                if k > kind {
-                    if let Some(c) = at(k) {
+                if k > kind
+                    && let Some(c) = at(k) {
                         let pad = blob.len().next_multiple_of(meta.image_align);
                         blob.resize(pad, 0);
                         blob.extend(a.packed(a.payload(c)?)?);
                     }
-                }
             }
             (blob, first)
         } else {
@@ -422,8 +448,8 @@ impl Vfs {
     /// the tight mip chain (top first). Face-major layout, each (face, mip) aligned as in a DDS array.
     pub fn cube(&self, tobj: &str) -> Result<texture::CubeTexture> {
         let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
-        let chunks = a.chunks(e);
-        let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
+        let chunks = || a.chunks(e);
+        let at = |kind: u8| chunks().find(|(k, _)| *k == kind).map(|(_, at)| at);
         let image = at(CHUNK_IMAGE).ok_or_else(|| anyhow!("{tobj}: not a packed texture"))?;
         ensure!(image + 1 < a.metadata.len(), "{tobj}: image chunk out of range");
         let meta = texture::ImageMeta::parse(a.metadata[image], a.metadata[image + 1]);
@@ -437,13 +463,12 @@ impl Vfs {
             let p = a.payload(at(kind).ok_or_else(|| anyhow!("{tobj}: no chunk {kind:#x}"))?)?;
             let mut blob = a.packed(p)?;
             for k in [CHUNK_MIP1, CHUNK_MIPTAIL] {
-                if k > kind {
-                    if let Some(c) = at(k) {
+                if k > kind
+                    && let Some(c) = at(k) {
                         let pad = blob.len().next_multiple_of(meta.image_align);
                         blob.resize(pad, 0);
                         blob.extend(a.packed(a.payload(c)?)?);
                     }
-                }
             }
             (blob, first)
         } else {
@@ -492,5 +517,67 @@ mod tests {
         let r = Archive::open(&p).is_err();
         std::fs::remove_file(&p).ok();
         assert!(r);
+    }
+
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// Counts this thread's heap calls, to prove the lookup paths do not allocate.
+    struct Counting;
+    thread_local! { static COUNT: Cell<usize> = const { Cell::new(0) }; }
+    // SAFETY: forwards to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    fn mapped(name: &str) -> Mmap {
+        let p = std::env::temp_dir().join(format!("wts-vfs-{}-{name}.bin", std::process::id()));
+        std::fs::write(&p, [0u8; 64]).unwrap();
+        let f = std::fs::File::open(&p).unwrap();
+        // SAFETY: a private temp file nobody writes while mapped.
+        let m = unsafe { Mmap::map(&f).unwrap() };
+        std::fs::remove_file(&p).ok();
+        m
+    }
+
+    #[test]
+    fn lookups_do_not_allocate_and_hash_like_the_reference() {
+        for salt in [0u16, 7, 65535] {
+            let mut a = Archive { name: "x".into(), map: mapped(&format!("alloc{salt}")), salt, entries: HashMap::new(), metadata: vec![(1 << 24) | 5, (2 << 24) | 6, 9] };
+            let reference = |p: &str| {
+                let p = p.trim_matches('/');
+                if salt == 0 { rw_hashfs::city_hash64(p.as_bytes()) } else { rw_hashfs::city_hash64(format!("{salt}{p}").as_bytes()) }
+            };
+            let long = format!("/{}", "d/".repeat(300));
+            for p in ["/def/world/sector.def", "def", "", "/", "//a//", long.as_str()] {
+                assert_eq!(a.hash(p), reference(p), "salt {salt} {p:?}");
+            }
+            a.entries.insert(a.hash("/def/world/sector.def"), Entry { first: 0, count: 3 });
+            let vfs = Vfs { skipped: Vec::new(), dirs: Vec::new(), archives: vec![a] };
+            let mut seen = 0usize;
+            let before = COUNT.with(Cell::get);
+            for _ in 0..100 {
+                assert!(vfs.contains("/def/world/sector.def"));
+                assert!(!vfs.contains("/def/world/missing.def"));
+                let (a, e) = vfs.find("def/world/sector.def").unwrap();
+                seen += a.chunks(e).count();
+            }
+            let n = COUNT.with(Cell::get) - before;
+            assert_eq!(seen, 300);
+            assert_eq!(n, 0, "salt {salt}: {n} heap calls in lookups");
+        }
     }
 }

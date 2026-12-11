@@ -83,7 +83,7 @@ pub fn parse(b: &[u8]) -> Option<Vec<NavNode>> {
 }
 
 /// The stored length of the connection a → b: the minimum over every listed a → b connection
-/// (spec 2.5: "If a pair is listed twice, the minimum").
+/// (gps-complete 2.5, 11.2: the table length, not the nav-curve length; "If a pair is listed twice, the minimum").
 pub fn length(nodes: &[NavNode], a: usize, b: usize) -> Option<f32> {
     nodes.get(a)?.connections.iter().filter(|c| usize::from(c.to) == b).map(|c| c.length).reduce(f32::min)
 }
@@ -134,6 +134,7 @@ mod tests {
 
     #[test]
     fn s2_5_nav_table_pair_listed_twice_takes_minimum() {
+        // gps-complete 13.7 (nav-node lookup takes the minimum when a connection is listed twice)
         let nodes = vec![NavNode {
             kind: 0,
             index: 0,

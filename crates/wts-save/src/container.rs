@@ -67,6 +67,7 @@ fn inner_of(b: &[u8]) -> Option<Inner> {
 }
 
 /// Peels the container: returns text or binary inner bytes.
+/// save-format-complete L3: ScsC decode and inflate (no HMAC check: we only read ScsC, never write a checked one).
 pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
     if let Some(inner) = inner_of(bytes) {
         let encoding = match inner {

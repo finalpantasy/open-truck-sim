@@ -25,7 +25,8 @@
 //!   centre (a still's camera);
 //! - a streamed sector keeps the list of its plants ([`sector_plants`]) and the
 //!   app draws the ones near the camera as one mesh that follows it ([`ring`]),
-//!   rebuilt as the camera moves so the sprites keep facing it;
+//!   rebuilt as the camera moves so the sprites keep facing it (R54: the squeezed quad corners expand along the
+//!   camera screen axes; the plant model placement is uniform scale and a yaw about the vertical);
 //! - a Road or Terrain item lets plants grow only between its per-side start
 //!   and end distance ([`Strip`]), and so does the ground of a prefab node
 //!   ([`Strip::along`]). A road's distances count from the edge of its
@@ -60,8 +61,6 @@ use wts_formats::map::kdop::node_position;
 
 use crate::build::{Area, Batch, Built, MeshClass, RoadIndex, hermite, terrain_mat, terrain_profile};
 
-/// `max_distance` of the stock `.grass` block (spec 10.4).
-const GRASS_MAX_DISTANCE: f64 = 105.0;
 /// Cap on plants from one [`scatter`] call.
 pub const MAX_DETAIL: usize = 60_000;
 
@@ -104,7 +103,8 @@ impl DetailDefs {
             }
             if total > 0.0 {
                 by_name.insert(u.short_name().to_ascii_lowercase(), Def { models: models.clone(), map: map.clone(), total, density });
-                by_texture.insert(texture.to_ascii_lowercase(), Def { models, map, total, density });
+                // vegetation-complete R50 (VEG-L1): the first def with a texture wins (BTreeMap unit-name order stands in for load order).
+                by_texture.entry(texture.to_ascii_lowercase()).or_insert(Def { models, map, total, density });
             }
         }
         let global = definitions(vfs, "def/world", "detail_vegetation");
@@ -130,8 +130,13 @@ fn model_jitter(model: &str) -> f64 {
 
 /// Lattice points per square metre of a cell of `density` metres side (spec 10.5: 616 points per cell, setting 2 so
 /// the grass factor is 1; cells aligned to the world origin in stock, ours spread them at random).
+/// The graphics setting of the grass (`g_grass_density`): 2 is the stock default, grass factor 1 (R51).
+const GRASS_SETTING: i32 = 2;
+
 fn lattice_rate(density: f64) -> f64 {
-    616.0 / (density * density)
+    // R51: the cell side is the grass factor times the density.
+    let side = crate::vegetation::grass_factor(GRASS_SETTING) * density;
+    if side > 0.0 { 616.0 / (side * side) } else { 0.0 }
 }
 
 /// The first texture a `.mat` file names (its base texture), as a full path.
@@ -357,6 +362,38 @@ fn srgb_to_linear_byte(b: u32) -> u32 {
 type FarColors = [[f32; 3]; 2];
 
 impl Paint {
+    /// R53 (vegetation-complete): the two materials of the cell under a plant and the interpolated A weight `w`
+    /// there: corner weights 1.0, or 0.0 where the corner's flag bit is set (V0 bit 9, V1 bit 11, V2 bit 8, V3 bit 10
+    /// on the cell word; per-vertex words each use bit 9), bilinear over the cell. `t` and `d` as in [`Paint::tint`].
+    fn blend(&self, t: f64, d: f64) -> Option<(usize, usize, f32)> {
+        let dd = (d - self.edge) as f32;
+        if dd < -0.25 || dd > self.cross[self.cross.len() - 1] + 0.25 {
+            return None;
+        }
+        let across = self.cross.len() - 1;
+        let c = self.cross[1..].iter().position(|&f| dd <= f).unwrap_or(across - 1);
+        let along = t * self.qy as f64;
+        let (row, col) = ((along as usize).min(self.qy - 1), (c * self.qx / across).min(self.qx - 1));
+        let (c0, c1) = (col * across / self.qx, ((col + 1) * across / self.qx).min(across));
+        let (x0, x1) = (self.cross[c0], self.cross[c1.max(c0 + 1).min(across)]);
+        let fu = if x1 > x0 { ((dd - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { 0.0 };
+        let fv = (along - row as f64).clamp(0.0, 1.0) as f32;
+        let per_vertex = self.words.len() >= (self.qx + 1) * (self.qy + 1);
+        let at = row * (self.qx + usize::from(per_vertex)) + col;
+        let word = |i: usize| self.words.get(i).copied().unwrap_or(0);
+        let cell = word(at);
+        let wt = |w: u32, flag: u32| if w & flag != 0 { 0.0f32 } else { 1.0 };
+        let v = if per_vertex {
+            let s = self.qx + 1;
+            [wt(word(at), 0x200), wt(word(at + s), 0x200), wt(word(at + 1), 0x200), wt(word(at + s + 1), 0x200)]
+        } else {
+            [wt(cell, 0x200), wt(cell, 0x800), wt(cell, 0x100), wt(cell, 0x400)]
+        };
+        let fu = fu as f32;
+        let w = (1.0 - fv) * ((1.0 - fu) * v[0] + fu * v[2]) + fv * ((1.0 - fu) * v[1] + fu * v[3]);
+        Some(((cell & 0xf) as usize, ((cell >> 4) & 0xf) as usize, w))
+    }
+
     /// The tint a detail plant carries (spec 11.2 and 11.5): per cell corner the palette colour
     /// (sRGB to linear) when its entry is not 0xffffff, else the material's `far_color` (the
     /// secondary one when the corner's second-material flag is set), rounded to a byte and
@@ -413,8 +450,9 @@ impl Strip {
             })
             .collect();
         // Spec 10.4: start = raw * 0.01 m, end = raw / 1000 * the `.grass` max distance (105 m), from the side edge.
-        let start = |v: u16, side: usize| edge[side] + f64::from(v) * 0.01;
-        let end = |v: u16, side: usize| edge[side] + f64::from(v) / 1000.0 * GRASS_MAX_DISTANCE;
+        // R52 through `tuft_band`: start = raw x 0.01 m, end = raw / 1000 x 105 m, each from its own raw value.
+        let start = |v: u16, side: usize| edge[side] + crate::vegetation::tuft_band(f64::from(v), 0.0).0;
+        let end = |v: u16, side: usize| edge[side] + crate::vegetation::tuft_band(0.0, f64::from(v)).1;
         Strip { line, range: [[start(tenths[0], 0), end(tenths[1], 0)], [start(tenths[2], 1), end(tenths[3], 1)]], paint }
     }
 
@@ -449,6 +487,16 @@ impl Strip {
         let side = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
         let [from, to] = self.range[usize::from(side < 0.0)];
         (from..=to).contains(&side.abs())
+    }
+
+    /// R53: the materials and interpolated A weight of the painted cell under `w` ([`Paint::blend`]); `(side, a, b, weight)`.
+    fn blend_at(&self, i: usize, w: DVec3) -> Option<(usize, usize, usize, f32)> {
+        let (p, right) = self.line[i];
+        let d = (w.x - p.x) * right.x + (w.z - p.z) * right.z;
+        let side = usize::from(d < 0.0);
+        let t = i as f64 / (self.line.len() - 1).max(1) as f64;
+        let (a, b, wt) = self.paint[side].as_ref()?.blend(t, d.abs())?;
+        Some((side, a, b, wt))
     }
 
     /// The side `w` lies on beside sample `i` (0 right, 1 left) and the material shares of the
@@ -560,7 +608,8 @@ fn place<'a>(
         let k = k.strip_prefix("share_").map_or_else(|| k.clone(), |r| format!("shr_{r}"));
         defs.by_name.get(&k)
     };
-    let texture_lookup = std::env::var("WTS_DETAIL_LOOKUP").is_ok_and(|v| v == "texture");
+    // Spec vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1, data): the def is found by TEXTURE match; `WTS_DETAIL_LOOKUP=token` keeps the old name rule to measure.
+    let texture_lookup = texture_rule(std::env::var("WTS_DETAIL_LOOKUP").ok().as_deref());
     let lookup_probe = std::env::var_os("WTS_PROBE_LOOKUP").is_some();
     'all: for (mesh, strip) in meshes {
         // The definitions of the materials each side of the strip mixes: by terrain material token (spec 10.2),
@@ -626,6 +675,13 @@ fn place<'a>(
                 // Spec 10.5: a cell of two materials has the mean of their densities.
                 let weight: f64 = plans.iter().map(|p| p.1).sum();
                 let cell_density = if weight > 0.0 { plans.iter().map(|p| p.0.density * p.1).sum::<f64>() / weight } else { 1.0 };
+                // R53: one stream of points over the cell; each point picks its material from the interpolated corner weight below.
+                let blended = painted && beside.is_some() && plans.len() > 1;
+                if blended {
+                    let first = plans[0];
+                    plans.clear();
+                    plans.push((first.0, weight, first.2));
+                }
                 for &(def, share, stream) in &plans {
                     // Seeded by where the triangle is, so a rebuild grows the same plants.
                     let mut state = (p0.x * 16.0).to_bits() ^ (p0.z * 16.0).to_bits().rotate_left(21) ^ (p1.x * 16.0).to_bits().rotate_left(42) ^ (t as u64).wrapping_mul(0x2545_f491_4f6c_dd1d) ^ stream;
@@ -659,6 +715,20 @@ fn place<'a>(
                         if refused != 0 {
                             continue;
                         }
+                        let def: &Def = def;
+                        // R53 (vegetation-complete): per point, weight > 0.6 = A, 0.4..0.6 with B = one draw (u >= 0.5 A else B), < 0.4 with B = B, no B = dropped.
+                        let def = match beside.filter(|_| painted).and_then(|(s, i)| s.blend_at(i, w)) {
+                            Some((side, a, b, wt)) => {
+                                let (da, db) = (side_defs[side].get(a).copied().flatten(), side_defs[side].get(b).copied().flatten().filter(|_| b != a));
+                                let draw = if (0.4..=0.6).contains(&wt) && db.is_some() { next(&mut state) } else { 0.0 };
+                                match crate::vegetation::blend_material(f64::from(wt), db.is_some(), draw) {
+                                    Some(false) => match da { Some(d) => d, None => continue },
+                                    Some(true) => match db { Some(d) => d, None => continue },
+                                    None => continue,
+                                }
+                            }
+                            None => def,
+                        };
                         // Spec 10.8: with a distribution map the byte under the plant picks the model (0 drops it).
                         let model = match &def.map {
                             Some(map) => {
@@ -713,6 +783,9 @@ fn batch_key(material: &str) -> String {
     if tint_on() { format!("{material}{DETAIL_SUFFIX}") } else { material.to_string() }
 }
 
+/// vegetation-complete R54 (squeezed tuft quads, code, shader text): corner offsets expand along the camera screen
+/// axes (per-draw `leaves_data` row 3), never along model +x; the per-draw axis value is open (RUN VEG-LD3), so the
+/// previous value stays (level, square to the viewer line). Placement keeps uniform scale and yaw.
 /// Adds the sprites of one plant at `w` to `batch`, each facing `viewer`
 /// (level, square to the line from the viewer to the plant). Positions are
 /// stored from `anchor`.
@@ -866,6 +939,19 @@ mod tests {
     }
 
     #[test]
+    // vegetation-complete R53: corner weights 1.0 or 0.0 by the flag bits, interpolated over the cell; a plain cell is all A
+    fn a_point_blends_by_interpolated_corner_weight() {
+        let p = paint(vec![0x011, 0xa21, 0xf10, 0x022]);
+        let (a, b, w) = p.blend(0.25, 9.0).unwrap();
+        assert_eq!((a, b, w), (1, 1, 1.0));
+        let (a, b, w) = p.blend(0.25, 13.0).unwrap();
+        assert_eq!((a, b), (1, 2));
+        assert!(w > 0.0 && w < 1.0, "two flagged corners: {w}");
+        let (_, _, w) = p.blend(0.5, 9.0).unwrap();
+        assert!(w < 1e-6, "all four flagged: {w}");
+        assert!(p.blend(0.5, 7.0).is_none());
+    }
+    #[test]
     fn a_cell_shares_its_two_materials_by_corner_weight() {
         // One value per cell: plain material 1 (B is A), material 1 with B = 2 and two corners flagged (bits 9 and 11),
         // material 0 with B = 1 and all four corners flagged, then plain material 2.
@@ -900,5 +986,22 @@ mod tests {
         assert!(holds(99.0, 33.0));
         assert!(!holds(101.0, 20.0));
         assert!(!holds(-6.0, 20.0));
+    }
+}
+
+/// vegetation-complete R50 (CORRECTED 12-10, RUN VEG-L1): ground materials find their detail def by texture; only `token` selects the old name rule.
+fn texture_rule(env: Option<&str>) -> bool {
+    env != Some("token")
+}
+
+#[cfg(test)]
+mod lookup_rule_tests {
+    use super::texture_rule;
+
+    #[test]
+    fn detail_def_is_found_by_texture_by_default() {
+        // vegetation-complete R50: texture match, so share_37/share_40 gravel with no def grows nothing.
+        assert!(texture_rule(None));
+        assert!(!texture_rule(Some("token")));
     }
 }

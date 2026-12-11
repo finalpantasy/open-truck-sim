@@ -1,0 +1,14 @@
+[package]
+name = "wts-traffic-real"
+description = "Research-based AI traffic (option traffic_model = real): correlated driver traits, IDM+ following, MOBIL lane changes, merging, HCM gap acceptance, recovery and density tiers, with a headless scenario harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "traffic-real-harness"
+path = "src/bin/harness.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

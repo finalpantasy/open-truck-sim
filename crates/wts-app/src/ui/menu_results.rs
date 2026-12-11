@@ -7,7 +7,7 @@
 #![allow(dead_code)] // menus part 2 wires it into front_end.rs
 
 use wts_economy::delivery::{opens_skills, Delivered, DeliveryResult};
-use wts_economy::{level, EconomyDefs, Skills};
+use wts_economy::{level, results, EconomyDefs, Skills};
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
@@ -84,7 +84,7 @@ pub fn rows(v: &View) -> Vec<Row> {
     let (p, x) = (&v.result.parts, &v.result.xp);
     let sub = |key: &str, n: u32| format!("{key} {n}");
     let s = &v.delivered;
-    let mut out = vec![Row { label: "base_reward", sub: String::new(), money: p.fixed + p.base, xp: x.base }];
+    let mut out = vec![Row { label: "base_reward", sub: v.distance.clone(), money: p.fixed + p.base, xp: x.base }];
     if p.level > 0 {
         out.push(Row { label: "level_bonus", sub: sub("@@profile_level@@", v.level), money: p.level, xp: 0 });
     }
@@ -105,7 +105,7 @@ pub fn rows(v: &View) -> Vec<Row> {
         out.push(Row { label: "damage_penalty", sub: format!("{:.1} %", s.cargo_damage_pct), money: -v.result.damage_deduction, xp: -x.damage });
     }
     if v.result.late {
-        out.push(Row { label: "late_penalty", sub: String::new(), money: -v.result.late_deduction, xp: -x.late });
+        out.push(Row { label: "late_penalty", sub: time_text("@@hours_short@@", "@@minutes_short@@", s.minutes_late.max(0.0) as u32), money: -v.result.late_deduction, xp: -x.late });
     }
     out
 }
@@ -150,10 +150,10 @@ pub fn xp_cell(n: i64, xp_word: &str) -> String {
     if n == 0 { String::new() } else { format!("{} {xp_word}", grouped(n)) }
 }
 
-/// "10 h. 45 min." from the locale's short suffixes.
+/// "10 h 45 min" from the locale's short suffixes.
 pub fn time_text(hours: &str, minutes: &str, total_min: u32) -> String {
-    // firstjob-complete E R7: the hours only when not 0.
-    if total_min < 60 { format!("{} {minutes}.", total_min) } else { format!("{} {hours}. {} {minutes}.", total_min / 60, total_min % 60) }
+    // firstjob-complete E R7: the hours only when not 0; en-US "1 h 5 min", no periods (measured).
+    if total_min < 60 { format!("{total_min} {minutes}") } else { format!("{} {hours} {} {minutes}", total_min / 60, total_min % 60) }
 }
 
 /// Where Continue goes (`economy-complete.md` C 2.7 steps 7 and 8). The caller adds the XP first.
@@ -234,17 +234,20 @@ impl Results {
         screen.set_value(vfs, &mut assets, o, r, TOTAL_MONEY, &[&format!("{green}{}", money_cell(v.result.payout.max(0)))]);
         let gained = v.result.xp.gained();
         let xp_color = if gained < 0 { "<color value=@@clr_red@@>" } else { green };
-        screen.set_value(vfs, &mut assets, o, r, TOTAL_XP, &[&format!("{xp_color}{}{}", if gained < 0 { "" } else { "+ " }, xp_cell(gained, &xp_word))]);
+        screen.set_value(vfs, &mut assets, o, r, TOTAL_XP, &[&format!("{xp_color}{}{}", if gained <= 0 { "" } else { "+ " }, if gained == 0 { format!("0 {xp_word}") } else { xp_cell(gained, &xp_word) })]); // E 4.1 measured "0 XP"
 
         let level_word = locale.get("profile_level").unwrap_or("Level").to_string();
-        let now = v.level;
-        screen.set_value(vfs, &mut assets, o, r, LEVEL_LOW, &[&format!("{level_word} <color value=@@clr_white@@>{}", now)]);
-        screen.set_value(vfs, &mut assets, o, r, LEVEL_HIGH, &[&format!("{level_word} <color value=@@clr_white@@>{}", now + 1)]);
+        // firstjob-complete E 3 (measured: "Level 1", 200 / 700 XP, right "Level 2"), economy-complete C 2.5: the bar shows the
+        // level L of XP + X, from the first XP of L to the first XP of L + 1; the text is the XP after the job over that end.
+        let bar = results::level_bar(&v.defs.level_xp, v.xp, v.result.xp.gained());
+        screen.set_value(vfs, &mut assets, o, r, LEVEL_LOW, &[&format!("{level_word} <color value=@@clr_white@@>{}", bar.level)]);
+        screen.set_value(vfs, &mut assets, o, r, LEVEL_HIGH, &[&format!("{level_word} <color value=@@clr_white@@>{}", bar.level + 1)]);
         screen.set_args(NAME_LOW, &[v.level_name]);
         screen.set_args(NAME_HIGH, &[v.next_level_name]);
-        let (frac, _, cost) = bar_fraction(&v.defs.level_xp, v.level, v.xp);
-        let (frac_after, into_after, _) = bar_fraction(&v.defs.level_xp, v.level, (v.xp as i64 + v.result.xp.gained()).max(0) as u64);
-        screen.set_args(BAR_TEXT, &[&format!("{}/{} {xp_word}", grouped(into_after as i64), grouped(cost as i64))]);
+        let span = (bar.to - bar.from).max(1) as f32;
+        let at = |x: u64| (x.saturating_sub(bar.from) as f32 / span).clamp(0.0, 1.0);
+        let (frac, frac_after) = (at(bar.earned_from), at(bar.earned_to));
+        screen.set_args(BAR_TEXT, &[&format!("{}/{} {xp_word}", grouped(bar.earned_to as i64), grouped(bar.to as i64))]);
         // The blue bar (id 416) is the XP this job adds on top of the full bar's colour: it spans the level's
         // progress after the job; the 415 bar underneath is the empty-track colour.
         if let Some(i) = screen.item_mut(BAR_UP) {
@@ -275,6 +278,13 @@ impl Results {
             Action::Offers => OFFERS,
         });
         self.screen.draw(o, &self.assets, fit, id, None);
+    }
+
+    /// Escape on the results screen (desktop-jobs-complete.md R16, 2.7): it presses Continue.
+    pub fn escape_action() -> Action {
+        match super::desktop_rules::results_escape() {
+            super::desktop_rules::ResultsAction::Continue => Action::Continue,
+        }
     }
 
     /// The button under a window point.
@@ -339,6 +349,7 @@ mod tests {
     }
 
     /// Spec 4.2, expected first job: the skip choice shows the base row only.
+    /// firstjob-complete E2, E 2.5.
     #[test]
     fn skipped_parking_shows_the_base_row_only() {
         let d = defs();
@@ -352,6 +363,7 @@ mod tests {
     }
 
     /// Parked by hand on the medium spot: the maneuvering row adds its XP (spec 4.2, 4.3 note).
+    /// firstjob-complete E2, E 2.5.
     #[test]
     fn parking_adds_its_row_after_the_base() {
         let d = defs();
@@ -364,6 +376,7 @@ mod tests {
         assert_eq!(r.xp.gained(), 41 + 40);
     }
 
+    /// firstjob-complete E 2.4, E 2.5.
     #[test]
     fn damage_and_late_rows_are_negative_and_come_last() {
         let d = defs();
@@ -379,6 +392,22 @@ mod tests {
         assert_eq!(t[1].sub, "2.5 %");
         // the table adds up to the payout
         assert_eq!(t.iter().map(|r| r.money).sum::<i64>(), r.payout);
+    }
+
+    /// firstjob-complete E R14 rows 1 and 7, E 4.3: the base row's sub-label is the driven distance, the late row's the time over
+    /// (1401 min = "23 h 21 min", measured); the XP total shows "0 XP" at zero (E 4.1) and the bar counts XP + X (E 3: 199 + 1 = 200 / 700).
+    #[test]
+    fn e_r14_sub_labels_and_the_bar_after_the_job() {
+        let d = defs();
+        let mut de = first_job();
+        de.minutes_late = 1401.0;
+        let r = deliver(&d, &de, 0, &Skills::default());
+        let t = rows(&view(&d, &de, &r));
+        assert_eq!(t[0].sub, "12 mi");
+        assert_eq!(t[1].sub, "23 @@hours_short@@ 21 @@minutes_short@@");
+        let bar = results::level_bar(&d.level_xp, 199, 1);
+        assert_eq!((bar.level, bar.earned_to, bar.to), (1, 200, 700));
+        assert_eq!(results::level_bar(&d.level_xp, 0, 0).to, 200);
     }
 
     /// first-job.md 4.2 worked example: the Bakersfield first job (stones, 7 units, 0.75 per km, 41 km planned,
@@ -403,6 +432,7 @@ mod tests {
     /// first-job.md round 8 (check 11-2, measured in the game): a first job with parking skipped. Base reward
     /// 1,093 yd +$647 +1 XP; damage penalty 2.7 % -$83 -13 XP; Total $564 and 0 XP (gained XP clamps at 0).
     /// 647 = 350 + 297: the pay of a 1,093 yd (1 km driven) job with our own defs reaching it.
+    /// firstjob-complete E2, E 2.4, E 4.2.
     #[test]
     fn measured_first_job_shows_base_and_damage_rows_and_no_level_row() {
         let d = EconomyDefs { fixed_revenue: 350.0, revenue_coef_per_km: 1.0, ..defs() };
@@ -434,6 +464,7 @@ mod tests {
     }
 
     /// The same job with 1.2 % damage and 30 game minutes late: damage $30 / 10 XP, late $5 / 0 XP, Total $459 / 78 XP.
+    /// firstjob-complete E 4.3.
     #[test]
     fn bakersfield_damaged_and_late_is_459_dollars_and_78_xp() {
         let d = worked_defs();
@@ -488,6 +519,8 @@ mod tests {
     }
 
     /// C 2.7 step 8: the skills screen opens when the level changed and not every skill is at its max rank.
+    /// firstjob-complete E19, E 2.8, E29, E31.
+    /// firstjob-complete E 2.7.
     #[test]
     fn c2_continue_opens_the_skills_screen_on_a_level_change_unless_all_are_maxed() {
         use wts_economy::newgame::Start;
@@ -497,11 +530,19 @@ mod tests {
     }
 
     /// C 2.7 step 7: the first delivery's route (Company Branding) takes over before the skills screen.
+    /// firstjob-complete E19, E28, E 2.8.
+    /// firstjob-complete E 2.7.
     #[test]
     fn c2_the_first_delivery_continues_to_company_branding() {
         use wts_economy::newgame::Start;
         assert_eq!(next_screen(0, 0, 0, 36, Start::CompanyBranding), Next::Branding);
         assert_eq!(next_screen(0, 1, 0, 36, Start::CompanyBranding), Next::Branding);
+    }
+
+    /// desktop-jobs-complete.md R16: Escape is Continue.
+    #[test]
+    fn r16_escape_is_continue() {
+        assert_eq!(Results::escape_action(), Action::Continue);
     }
 
     #[test]
@@ -510,8 +551,8 @@ mod tests {
         assert_eq!(money_cell(-1234), "-$1,234");
         assert_eq!(money_cell(0), "");
         assert_eq!(xp_cell(88, "XP"), "88 XP");
-        assert_eq!(time_text("h", "min", 645), "10 h. 45 min.");
-        assert_eq!(time_text("h", "min", 65), "1 h. 5 min.");
-        assert_eq!(time_text("h", "min", 7), "7 min.");
+        assert_eq!(time_text("h", "min", 645), "10 h 45 min");
+        assert_eq!(time_text("h", "min", 65), "1 h 5 min");
+        assert_eq!(time_text("h", "min", 7), "7 min");
     }
 }

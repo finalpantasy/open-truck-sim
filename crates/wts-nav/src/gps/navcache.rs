@@ -121,7 +121,7 @@ fn merge(lists: &mut [Vec<REdge>], protected: &[bool], v: u32) {
     lists[v as usize] = out;
 }
 
-/// The two-run depth-first reduction of 9.3b on `lists` (in place), from the protected states in order.
+/// The two-run depth-first reduction (gps-complete 9.3) of 9.3b on `lists` (in place), from the protected states in order.
 pub fn reduce(lists: &mut [Vec<REdge>], protected: &[u32]) {
     let mut is_prot = vec![false; lists.len()];
     for &p in protected {
@@ -207,7 +207,7 @@ impl Scratch {
     }
 }
 
-/// km from the summed metres: the integer part of the f32 product (d - ferry) x 0.001, at least 1 (9).
+/// Offer km (gps-complete 9): the integer part of the f32 product (d - ferry) x 0.001, at least 1 (9).
 pub fn km(dist: f32, ferry: f32) -> u32 {
     (((dist - ferry) * 0.001f32).trunc() as u32).max(1)
 }
@@ -331,6 +331,20 @@ pub fn read_navcache(b: &[u8]) -> Option<NavCache> {
     (at + 4 == b.len() && u32_at(at)? == 0).then_some(out)
 }
 
+/// The entry distances along the path the last [`flood_metres`] call found to `target` node, target end first
+/// (diagnostics: the order of the f32 sum).
+pub fn path_entries(sc: &Scratch, target: u32) -> Vec<(u32, f32, f32)> {
+    let [f, b] = GpsGraph::states_of(target);
+    let (cf, cb) = (sc.cost.get(f as usize).copied().unwrap_or(f32::INFINITY), sc.cost.get(b as usize).copied().unwrap_or(f32::INFINITY));
+    let mut s = if cb < cf { b } else { f };
+    let mut out = Vec::new();
+    while sc.pred.get(s as usize).is_some_and(|&p| p != NONE) {
+        out.push((s, sc.dist[s as usize], sc.ferry[s as usize]));
+        s = sc.pred[s as usize];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,9 +355,10 @@ mod tests {
 
     #[test]
     fn s9_km_is_trunc_of_f32_product_at_least_1() {
+        // gps-complete 11.5 (offers: km is the truncated f32 sum of section 9), 9.3
         // 9 worked rows: Glendive 389,165.01 -> 389, Barstow 328,926.19 -> 328.
         assert_eq!(km(389_165.01, 0.0), 389);
-        assert_eq!(km(328_926.19, 0.0), 328);
+        assert_eq!(km(328_926.2, 0.0), 328);
         assert_eq!(km(400.0, 0.0), 1, "at least 1");
         // Ferry metres are counted and subtracted again.
         assert_eq!(km(17_067.3 + 3_000.0, 3_000.0), 17);
@@ -363,6 +378,7 @@ mod tests {
 
     #[test]
     fn s9_3b_chain_merges_into_one_edge_with_the_last_edges_closed_byte() {
+        // gps-complete 9.3 (offer-km gaps closed: chain merge)
         let mut l = chain();
         reduce(&mut l, &[0, 1, 6, 7]);
         assert_eq!(l[0], vec![e(6, 6.0, 60.0, 1)], "cost and entry distance summed, byte of the X -> Y edge");
@@ -457,6 +473,7 @@ mod tests {
         assert_eq!(flood(&fg(l), 0, &[2], &mut sc), vec![Some(5)]);
     }
 
+    // gps-complete 5.
     #[test]
     fn s5_navcache_file_layout() {
         let mut b = b"NAVC".to_vec();
@@ -477,18 +494,4 @@ mod tests {
         b.push(0);
         assert!(read_navcache(&b).is_none(), "trailing bytes");
     }
-}
-
-/// The entry distances along the path the last [`flood_metres`] call found to `target` node, target end first
-/// (diagnostics: the order of the f32 sum).
-pub fn path_entries(sc: &Scratch, target: u32) -> Vec<(u32, f32, f32)> {
-    let [f, b] = GpsGraph::states_of(target);
-    let (cf, cb) = (sc.cost.get(f as usize).copied().unwrap_or(f32::INFINITY), sc.cost.get(b as usize).copied().unwrap_or(f32::INFINITY));
-    let mut s = if cb < cf { b } else { f };
-    let mut out = Vec::new();
-    while sc.pred.get(s as usize).is_some_and(|&p| p != NONE) {
-        out.push((s, sc.dist[s as usize], sc.ferry[s as usize]));
-        s = sc.pred[s as usize];
-    }
-    out
 }

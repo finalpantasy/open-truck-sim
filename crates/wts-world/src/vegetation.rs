@@ -37,11 +37,11 @@
 //!   are not used;
 //! - detail vegetation (grass tufts) skips cells whose word has bit 28 set; this module
 //!   places no grass;
-//! - the lattice point table is our own generated set ([`crate::veg_pool`]), so plant counts
-//!   match stock but plant positions do not. One function swaps it;
-//! - the start and end distances are measured from the road edge on a road item (where the
-//!   road look's template models end on that side, [`road_half`]; a look without templates
-//!   takes [`ROAD_HALF_WIDTH`]); a terrain item is measured from its own curve;
+//! - the lattice point table is the stock 616-point table (vegetation-complete R13), so plant counts and positions follow the rule;
+//! - the start and end distances are measured from column 0 of the side's own grid (vegetation-complete R7a, RUN
+//!   ng-road-edge): on a road item that is where the road look's template models end plus the edge model width
+//!   ([`road_start`]); a road look without templates has no such grid in stock, so it gets no plants; a terrain
+//!   item is measured from its own curve;
 //! - terrain height is the curve height (flat terrain, milestone 0).
 
 
@@ -68,7 +68,8 @@ pub const MAX_PLACEMENTS: usize = 20_000;
 pub(crate) const MAX_SECTOR_PLACEMENTS: usize = 400_000;
 /// Cap per item side band, so one huge item cannot eat the whole budget.
 const MAX_PER_BAND: usize = 20_000;
-/// Assumed distance from a road's centre line to its edge, metres.
+/// Detail-strip fallback only (build.rs, grass tufts; not the plant bands). Plant bands have no such constant:
+/// vegetation-complete R7a [code] RUN ng-road-edge. Whether tuft strips need one is a new reader question.
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;
@@ -138,13 +139,30 @@ fn curve_item_path(a: &Node, d: &Node, item_flags: u32) -> CurveRec {
     if item_flags & CURVE_STRAIGHT != 0 { CurveRec::line(node_position(a), node_position(d)) } else { CurveRec::from_nodes(a, d) }
 }
 
+/// Frame axis A of a plant (vegetation-complete R44, RUN VEG-C2s, `[code]`): `(Tz, 0, -Tx) / hypot(Tx, Tz)` for the unit
+/// tangent T taken along increasing spline parameter; zero length gives yaw 0, so (1, 0, 0). Heading -Z gives A = -X, so
+/// positive lateral is the LEFT of travel.
+pub fn frame_axis(tan: DVec3) -> DVec3 {
+    DVec3::new(tan.z, 0.0, -tan.x).try_normalize().unwrap_or(DVec3::X)
+}
+
+/// Frame yaw in degrees (vegetation-complete R45a, RUN VEG-C2s, `[code]`): `atan2(Tx, Tz)` of the tangent, in (-180, 180];
+/// zero length gives 0.
+pub fn frame_yaw_deg(tan: DVec3) -> f64 {
+    if tan.x == 0.0 && tan.z == 0.0 { 0.0 } else { tan.x.atan2(tan.z).to_degrees() }
+}
+
+/// Rotation base of a plant in degrees (vegetation-complete R45 and R45a): yaw + 90, or yaw + 450 when yaw < -90.
+pub fn rotation_base_deg(yaw_deg: f64) -> f64 {
+    if yaw_deg < -90.0 { yaw_deg + 450.0 } else { yaw_deg + 90.0 }
+}
+
 /// Where a curve plant's sample lands (spec yard-rows-14-17 9.2 step 5 and 6, 9.3): the path at
-/// spline parameter `t` (not arc length), moved `lateral - off.0` along the path's horizontal right
-/// and `off.1` up.
+/// spline parameter `t` (not arc length), moved `lateral - off.0` along the frame axis [`frame_axis`] (positive lateral is
+/// the left of travel, vegetation-complete R44) and `off.1` up.
 fn curve_plant_sample(path: &CurveRec, t: f64, lateral: f64, off: (f64, f64)) -> DVec3 {
     let (p, tan) = path.at(t.clamp(0.0, 1.0));
-    let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
-    p + right * (lateral - off.0) + DVec3::Y * off.1
+    p + frame_axis(tan) * (lateral - off.0) + DVec3::Y * off.1
 }
 
 /// Curve sampled to a polyline with cumulative arc length.
@@ -201,7 +219,8 @@ impl Curve {
 /// Everything one band needs besides the curve.
 struct Band<'a> {
     veg: &'a Vegetation,
-    models: &'a [Plant],
+    /// Occurrence weight of each model of `unique` (R19; 1 each without `occurrence[]`).
+    occ: &'a [f64],
     /// The set's models once each, in file order (what a distribution map indexes).
     unique: &'a [Plant],
     /// The set's distribution map, when it has one.
@@ -265,6 +284,7 @@ fn sphere_test(spheres: &[([f64; 3], f64, u32)], pos: DVec3, inclusion: bool) ->
 }
 
 /// A distribution map (`.dmd`): one 8-bit channel, row-major, repeating every `tex_gen` metres.
+// V-12: distribution map sampler.
 pub struct DistMap {
     w: u32,
     h: u32,
@@ -283,6 +303,7 @@ impl DistMap {
     }
 
     /// The byte under world (x, z): nearest texel, repeating, modulo taken on the 32-bit unsigned wrap.
+    // R56: u = wx / tex_gen.x, nearest texel, unsigned wrap; tex_gen < 0.001 -> 1.0.
     pub fn at(&self, x: f64, z: f64) -> u8 {
         let iu = ((x / self.tex_gen[0]) * f64::from(self.w)).floor() as i64 as u32;
         let iv = ((z / self.tex_gen[1]) * f64::from(self.h)).floor() as i64 as u32;
@@ -291,16 +312,19 @@ impl DistMap {
 }
 
 /// Seed of the (side, slot) stream: `((side + 666 + slot + item_seed) * 333) mod 2^32`.
+// R9: ((side + 666 + slot + item_seed) x 333) mod 2^32.
 fn stream_seed(side: u32, slot: u32, item_seed: u32) -> u32 {
     side.wrapping_add(666).wrapping_add(slot).wrapping_add(item_seed).wrapping_mul(333)
 }
 
 /// The engine's side index of a side: left 0, right 1 (spec section 8.2).
+// R1: sides are walked 0 then 1.
 fn side_index(side: f64) -> u32 {
     u32::from(side > 0.0)
 }
 
 /// Barycentric weights of `p` in the triangle (x, z of the corners), when inside.
+// R15: x/z barycentric test, edges inclusive, either winding; quads split on the V1-V2 diagonal.
 fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> {
     let (v0, v1, v2) = ((b.x - a.x, b.z - a.z), (c.x - a.x, c.z - a.z), (p.0 - a.x, p.1 - a.z));
     let den = v0.0 * v1.1 - v1.0 * v0.1;
@@ -314,9 +338,11 @@ fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> 
 }
 
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
+    // R4: a slot is used when its name and density are both non-zero (the early return below).
+    // R5: cell side = density (the density field already carries the x 0.1).
     let cell = band.veg.density.to_f64();
     let length = curve.length();
-    if cell <= 0.0 || (if band.dmap.is_some() { band.unique.is_empty() } else { band.models.is_empty() }) || length <= 0.0 {
+    if cell <= 0.0 || band.unique.is_empty() || length <= 0.0 {
         return;
     }
     let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64());
@@ -388,12 +414,17 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
         }
     }
     let vertex = |r: usize, c: usize| grid[r * (qx + 1) + c];
+    // R9: one stream per side and slot, seeded from `band.seed` (stream_seed).
     let mut mt = Mt19937::new(band.seed);
+    // R6: scale pair = SCALES row of scale_type (nine pairs).
     let (lo, hi) = SCALES[usize::from(band.veg.scale_type).min(8)];
     let mut made = 0usize;
+    // R2: per side, rows 0..size_y-1, then columns 0..size_x-1.
     for r in 0..qy {
         for c in 0..qx {
+            // R2: quad word index is row x stride + col (rows first, then columns).
             let word = if stride > 0 { words.get(r * stride + c).copied().unwrap_or(0) } else { 0 };
+            // R3: quad word bits 30:29 = 0x20000000 means no trees on the cell.
             if word & 0x6000_0000 == NO_VEGETATION {
                 continue;
             }
@@ -407,6 +438,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
             let (e0, e1) = (vertex(r, 0), vertex(r + 1, 0));
             let mid = (e0 + e1) * 0.5;
             let (d0, d1, d2, d3) = (v0.distance_squared(e0), v1.distance_squared(e1), v2.distance_squared(e0), v3.distance_squared(e1));
+            // R7: band clip on squared distances, linear in squared distance.
             if d0 > e2 || d1 > e2 || d2 < s2 || d3 < s2 {
                 continue;
             }
@@ -447,8 +479,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         };
                         let pos = DVec3::new(p.0, y, p.1);
+                        // R18: draw order per kept point is model, scale, rotation.
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
                         // A distribution map picks the model from its byte (0 drops the point before any draw).
+                        // R22: a distribution map replaces the model draw; byte 0 drops the point with no draws.
                         let plant = if let Some(m) = band.dmap {
                             let byte = m.at(p.0, p.1);
                             if byte == 0 {
@@ -456,12 +490,12 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             }
                             &band.unique[((usize::from(byte) + 1) >> 5).min(band.unique.len() - 1)]
                         } else {
-                            let n = band.models.len();
-                            &band.models[((mt.unit() * n as f64) as usize).min(n - 1)]
+                            &band.unique[pick_model(mt.next_u32() >> 9, band.occ)]
                         };
-                        let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
-                        let scale = (scale * 127.5).trunc() / 127.5;
-                        let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
+                        // R20: the byte-space scale from the 23-bit draw (taken only when the range is not one value).
+                        let scale = scale_value(if hi > lo { mt.next_u32() >> 9 } else { 0 }, lo, hi).trunc() / 127.5;
+                        let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
+                        // R23: draws happen before the sphere test.
                         // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
                         let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         if out.len() >= cap {
@@ -474,6 +508,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                             continue;
                         }
+                        // R10: the hi/low flag is evaluated once at generation, no hysteresis.
                         // Hi or sprite, decided once: inside the hi-poly distance of the row's reference point (3D); kinds 2 and 3 override.
                         let inside = (pos - mid).length_squared() < hi_d2;
                         let low = match held {
@@ -489,12 +524,12 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     }
 }
 
-/// A vegetation set's models: each once (file order), each repeated per its occurrence weight,
+/// A vegetation set's models: each once (file order) with its occurrence weight (R19),
 /// and its distribution map file with the tile side in metres.
 #[derive(Clone, Default)]
 struct Models {
     unique: Vec<Plant>,
-    weighted: Vec<Plant>,
+    occ: Vec<f64>,
     dmap: Option<(String, [f64; 2])>,
 }
 
@@ -506,12 +541,12 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
     let mut out = Models::default();
     if let Some(u) = defs.vegetation.get(name) {
         // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
-        let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
+        let weights: Vec<f64> = u.all("occurrence").map(|w| w.trim().parse::<f64>().unwrap_or(1.0)).collect();
         for (i, m) in u.all("model").enumerate() {
             let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
             if let Some(hi) = vm.get("hi_poly_model") {
                 let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
-                out.weighted.extend(std::iter::repeat_n(plant.clone(), weights.get(i).copied().unwrap_or(1)));
+                out.occ.push(weights.get(i).copied().unwrap_or(1.0));
                 out.unique.push(plant);
             }
         }
@@ -575,13 +610,26 @@ fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f6
     pick.map(|v| v[1..].to_vec()).unwrap_or_default()
 }
 
+/// R42: the factor that scales every spacing so they sum to the item length: `L / (L - remaining)`, remaining counted only
+/// when it is negative (the last spacing overshot).
+fn spacing_rescale(length: f64, remaining: f64) -> f64 {
+    length / (length - remaining.min(0.0))
+}
+
+/// R43: the start/end offset pair blended along the item by smoothstep(t): (x amount along the lateral axis, y added to height).
+fn offset_blend(start: [f64; 2], end: [f64; 2], t: f64) -> (f64, f64) {
+    let k = t * t * (3.0 - 2.0 * t);
+    (start[0] + (end[0] - start[0]) * k, start[1] + (end[1] - start[1]) * k)
+}
+
 /// Plants of vegetation-only curve items (a curve model with `vegetation[]` lines and no model file), laid out as in
 /// spec `yard-rows-14-17.md` section 9: one MT19937 stream per subcurve seeded with `random_seed` picks the plants
 /// (weighted variation, then spacing times `stretch_coef`) until the item length is used, the spacings are rescaled to
 /// sum to the length, each plant sits mid-slot; a fresh stream then draws all laterals, then per plant rotation, scale
 /// and one spare draw. Height is the curve's with the start/end offset blend plus `height_offsets[i]`, no terrain
-/// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is the curve's +X, taken
-/// as right of travel (spec: inferred); the frame yaw is not added to the rotation (ours: uniform ranges only).
+/// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is [`frame_axis`] (R44, positive
+/// is the left of travel) and the rotation starts from the frame yaw of the tangent at the slot-end sample (R45, R45a).
+// V-10: curve items with vegetation-only models.
 fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Placement>, cap: usize) {
     wts_trace::zone!("world curve vegetation");
     const SPRITE_FLAG: u32 = 1 << 20;
@@ -602,6 +650,7 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
         if length < 1.0 || !near {
             continue;
         }
+        // R47: level 2 (hi) for every plant unless item flag bit 20 (then the sprite).
         let sprite = item.header.flags & SPRITE_FLAG != 0;
         for sub in &m.subcurves {
             let Some(unit) = defs.curve_models.get(&sub.model.to_string()) else { continue };
@@ -615,6 +664,7 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                 continue;
             }
             // 9.2: the sequence.
+            // R41: one stream per sub-curve, seeded with random_seed exactly.
             let mut mt = Mt19937::new(sub.random_seed);
             let mut seq: Vec<(&CurvePlant, f64)> = Vec::new();
             let mut remaining = length;
@@ -642,15 +692,15 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             if seq.is_empty() {
                 continue;
             }
-            let shrink = length / (length - remaining.min(0.0));
+            let shrink = spacing_rescale(length, remaining);
             // 9.3 and 9.4: the second stream.
+            // R44, R45, R45a (RUN VEG-C2s): lateral axis and frame-yaw rotation base are settled; see frame_axis and rotation_base_deg.
+            // R44: laterals drawn first for all plants from a stream re-seeded with random_seed (0 and no draw when l0 >= l1).
             let mut mt = Mt19937::new(sub.random_seed);
             let laterals: Vec<f64> = seq.iter().map(|(e, _)| if e.lateral.0 < e.lateral.1 { e.lateral.0 + mt.unit() * (e.lateral.1 - e.lateral.0) } else { 0.0 }).collect();
+            // R43: smoothstep blend of the start and end offsets along the item.
             let blend = |t: f64| -> (f64, f64) {
-                let k = t * t * (3.0 - 2.0 * t);
-                let so = sub.start_offset.map(f64::from);
-                let eo = sub.end_offset.map(f64::from);
-                (so[0] + (eo[0] - so[0]) * k, so[1] + (eo[1] - so[1]) * k)
+                offset_blend(sub.start_offset.map(f64::from), sub.end_offset.map(f64::from), t)
             };
             let sample = |cum: f64, lat: f64| -> DVec3 {
                 let t = (cum / length).clamp(0.0, 1.0);
@@ -659,18 +709,20 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             let mut prev = 0.0;
             for (i, (e, sp)) in seq.iter().enumerate() {
                 let cum = prev + sp * shrink;
-                let mut turn = 0.0;
+                // R45a: base from the unit tangent at the slot-end sample (start toward end), then the r0..r1 draw when r0 < r1.
+                let last = i + 1 == seq.len();
+                let end = if last { length } else { cum };
+                let mut turn = rotation_base_deg(frame_yaw_deg(path.at((end / length).clamp(0.0, 1.0)).1));
                 if e.rot.0 < e.rot.1 {
-                    turn = e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
+                    turn += e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
                 }
                 turn = (turn % 360.0 / 360.0 * 255.0).trunc() / 255.0 * 360.0;
                 let mut scale = if e.scale.0 < e.scale.1 { e.scale.0 + mt.unit() * (e.scale.1 - e.scale.0) } else { e.scale.0 };
                 scale = (scale * f64::from(sub.scale) * 127.5).trunc().min(255.0) / 127.5;
                 let _spare = mt.unit();
                 let lat = laterals[i];
-                let last = i + 1 == seq.len();
-                let end = if last { length } else { cum };
                 let mut pos = (sample(prev, lat) + sample(end, lat)) * 0.5;
+                // R46: height = sampled curve y + height_offsets[i], 0 past the list end; no terrain snap, no spheres.
                 pos.y += sub.height_offsets.get(i).map_or(0.0, |h| f64::from(*h));
                 prev = cum;
                 if out.len() >= cap {
@@ -680,8 +732,9 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                     continue;
                 }
                 let Some(vm) = defs.vegetation_models.get(&e.model) else { continue };
-                let hi = vm.get("hi_poly_model").or_else(|| vm.get("med_poly_model")).or_else(|| vm.get("sprite_model"));
-                let Some(hi) = hi else { continue };
+                // R58: the level to draw, hi first (level 2), then med, then the sprite.
+                let paths = [vm.get("sprite_model"), vm.get("med_poly_model"), vm.get("hi_poly_model")];
+                let Some(hi) = pick_level(2, paths.map(|p| p.is_some())).and_then(|i| paths[i]) else { continue };
                 out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: sprite, position: pos.to_array(), yaw: turn.to_radians() as f32, scale: scale as f32 });
             }
         }
@@ -697,6 +750,247 @@ fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64, u32)>) {
 /// Deterministic; at most [`MAX_PLACEMENTS`] results.
 pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Placement> {
     scatter_in(vfs, defs, map, area.into(), MAX_PLACEMENTS)
+}
+
+/// Leaves fade band, metres (spec vegetation-complete R65, `leaves_lod_start` / `leaves_lod_end` of game_data.sii): the
+/// dither factor is 0 at 240 m and 1 at 300 m; vertices are culled 8 m outside the band (232 and 308 m).
+pub const LEAVES_FADE_START: f64 = 240.0;
+pub const LEAVES_FADE_END: f64 = 300.0;
+
+/// Dither factor of a fading leaf vertex at `dist` metres (R61: `sat(dist x lod.x + lod.y)`, lod.x = 1/60, lod.y = -4).
+// V-19: leaves_data fade values.
+pub fn leaves_fade(dist: f64) -> f64 {
+    LeavesFade::default().factor(dist)
+}
+
+/// Class-0 leaves fade band read from `def/game_data.sii` (`leaves_lod_start` and `leaves_lod_end`, x of each vector);
+/// the constants above are the fallback.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeavesFade {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Default for LeavesFade {
+    fn default() -> Self {
+        Self { start: LEAVES_FADE_START, end: LEAVES_FADE_END }
+    }
+}
+
+impl LeavesFade {
+    pub fn load(vfs: &Vfs) -> Self {
+        let mut out = Self::default();
+        for u in wts_formats::defs::units(vfs, "def/game_data.sii") {
+            let x = |k: &str| u.get(k).and_then(|v| v.trim().trim_start_matches('(').split(',').next().and_then(|n| n.trim().parse::<f64>().ok()));
+            if let (Some(s), Some(e)) = (x("leaves_lod_start"), x("leaves_lod_end")) {
+                out = Self { start: s, end: e };
+            }
+        }
+        out
+    }
+
+    /// Dither factor at `dist` metres (R61: `sat(dist x lod.x + lod.y)`).
+    pub fn factor(&self, dist: f64) -> f64 {
+        let w = self.end - self.start;
+        (dist / w - self.start / w).clamp(0.0, 1.0)
+    }
+}
+
+/// Billboard card width factor for an on-screen size of `px` pixels (R64): zero below 1.25 px, full at 1.5 px, cubic ease.
+// V-18: billboard cards.
+pub fn billboard_width(px: f64) -> f64 {
+    let t = ((px - 1.25) * 4.0).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// A card narrower than 1.25 px draws nothing (R64).
+pub fn billboard_visible(px: f64) -> bool {
+    billboard_width(px) > 0.0
+}
+
+/// Plant grey tint byte at world `x`, `z` (R30): `t = min(B[(X & 255) x 256 + (Z & 255)] x 0.2 + 0.5, 1)`, X, Z = floor(+ 0.5),
+/// The table B is the colour table behind [`crate::terrain::grey_factor`] (which returns twice the stored byte / 255).
+// V-06: plant grey tint (noise table B).
+pub fn plant_grey(x: f64, z: f64) -> u8 {
+    (crate::terrain::grey_factor(x, z) * 127.5).round() as u8
+}
+
+/// R16: points kept per polygon; the rest are dropped.
+const POLYGON_POINT_CAP: usize = 12288;
+
+/// Centre strips are on: R32 to R35 are settled (vegetation-complete.md R32 "Correction 12-10 (ocv-csv)", no open lines). Segments
+/// are the item's R1.3 sample count (confirmed by ocv-csv). Not checked against a stock capture of strip plant positions.
+pub const CENTRE_STRIPS: bool = true;
+
+/// R32 (Correction 12-10, ocv-csv): the two shifts from the centre line, `a = road_offset + minx(slot 0) + minx(slot 1) - maxx(slot 1)`
+/// on the right and `b = road_offset + minx(slot 3) + minx(slot 5) - maxx(slot 5)` on the left, over shown pieces; `minx - maxx` of an
+/// edge slot is minus its shown-piece x extent, so the edge slots pass `ext`. An empty slot gives 0 for both.
+fn strip_offsets(road_offset: f32, min0: f32, ext1: f32, min3: f32, ext5: f32) -> (f32, f32) {
+    (road_offset + min0 - ext1, road_offset + min3 - ext5)
+}
+
+/// R32: the 2(n+1) strip points from the n+1 sections `(C, X)` (centre point, unit right axis): `P(2i) = C + X a`,
+/// `P(2i+1) = C - X b`. `heights` = (slot0.v30 + slot1.v34, slot3.v34 + slot5.v34), added to y.
+fn strip_points(frames: &[(DVec3, DVec3)], a: f64, b: f64, h_right: f64, h_left: f64) -> Vec<DVec3> {
+    let mut out = Vec::with_capacity(frames.len() * 2);
+    for &(c, x) in frames {
+        out.push(c + x * a + DVec3::new(0.0, h_right, 0.0));
+        out.push(c - x * b + DVec3::new(0.0, h_left, 0.0));
+    }
+    out
+}
+
+/// R34 corner order: `[P(2i), P(2i+2), P(2i+1), P(2i+3)]` (zigzag strip order; c0-c2 and c1-c3 are the cross pairs).
+fn strip_quad(pts: &[DVec3], i: usize) -> [DVec3; 4] {
+    [pts[2 * i], pts[2 * i + 2], pts[2 * i + 1], pts[2 * i + 3]]
+}
+
+/// R34: each corner moves `off` metres toward its cross partner along the 3D line; a pair closer than 1e-5 m is left alone.
+fn pull_in(mut c: [DVec3; 4], off: f64) -> [DVec3; 4] {
+    if off > 0.0 {
+        for (i, j) in [(0, 2), (1, 3)] {
+            let d = c[i].distance(c[j]);
+            if d > 1e-5 {
+                let u = (c[j] - c[i]) / d;
+                c[i] += u * off;
+                c[j] -= u * off;
+            }
+        }
+    }
+    c
+}
+
+/// R33: the centre strip lattice cell side in metres, `center_veg_density x 0.1`.
+fn centre_cell(density: f64) -> f64 {
+    density * 0.1
+}
+
+/// R35: the centre strip stream seed.
+fn centre_seed(item_seed: u32) -> u32 {
+    item_seed.wrapping_add(673).wrapping_mul(333)
+}
+
+/// Road centre strip plants (R32 to R35): per road item with a `center_vegetation` set and a look `road_offset` > 0, the strip
+/// between the carriageways cut into 4 m segments, one stream `((seed + 673) x 333)` for the whole item, every plant hi.
+/// Open: the engine's segment length (only the draw order across segments depends on it, not which points are kept).
+// V-08: road centre strip vegetation.
+fn centre_strips(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, cache: &mut HashMap<String, Models>, dmaps: &mut HashMap<String, Option<DistMap>>, out: &mut Vec<Placement>, cap: usize) {
+    let mut ground_defs: Option<crate::sidewalk::GroundDefs> = None;
+    for item in &map.items {
+        if out.len() >= cap {
+            return;
+        }
+        let ItemData::Road(r) = &item.data else { continue };
+        let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
+        if d.center_vegetation.0 == 0 || d.center_vegetation_density == 0 {
+            continue;
+        }
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
+        let half = look.get("road_offset").and_then(|o| o.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        if !crate::road_rules::builds_centre_strip(half as f32) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
+        let set = resolve(defs, cache, &d.center_vegetation.to_string());
+        let dmap = set.dmap.as_ref().and_then(|(path, tex)| dmaps.entry(format!("{path}|{tex:?}")).or_insert_with(|| vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))).as_ref());
+        if set.unique.is_empty() {
+            continue;
+        }
+        let curve = Curve::from_nodes(a, b);
+        let near = match area.circle() {
+            Some(c) => curve.pts.iter().any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + half + 20.0),
+            None => area.holds(node_position(a)),
+        };
+        let length = curve.length();
+        if !near || length <= 0.0 {
+            continue;
+        }
+        let mut spheres = Vec::new();
+        spheres_of(&d.vegetation_spheres, &mut spheres);
+        let o = node_position(a);
+        for s in &mut spheres {
+            s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
+        }
+        // R32 (ocv-csv, third pass): the slot extents. Slot 0 template_right, 1 right_edge_left, 3 template_left, 5 left_edge_right.
+        let off = f64::from(d.center_vegetation_offset) * 0.1;
+        let steps = crate::road_rules::sample_count(length as f32, item.header.flags, true, false, 1).max(1) as usize;
+        let decal = |m: &str| crate::build::is_decal(vfs, m);
+        let slot_template = |key: &str, lk: u64, var: u64| {
+            let m = look.get(key).and_then(|p| Model::load(vfs, p).ok());
+            m.map_or(0.0, |m| crate::build::template_range(&m, lk, var, &decal).min_x)
+        };
+        let ground = ground_defs.get_or_insert_with(|| crate::sidewalk::GroundDefs::load(vfs));
+        let long = usize::from(length >= 10.0);
+        let slot_edge = |t: u64| {
+            if t == 0 {
+                return 0.0;
+            }
+            crate::build::edge_piece_pair(vfs, &ground.edges, &wts_formats::token_text(t)).map_or(0.0, |p| crate::terrain_rules::edge_model_extent(&p[long]))
+        };
+        let (min0, ext1) = (slot_template("template_right", r.right_template_look.0, r.right_template_variant.0), slot_edge(r.right_edge_left.0));
+        let (min3, ext5) = (slot_template("template_left", r.left_template_look.0, r.left_template_variant.0), slot_edge(r.left_edge_right.0));
+        let (sa, sb) = strip_offsets(half as f32, min0, ext1, min3, ext5);
+        let frames: Vec<(DVec3, DVec3)> = (0..=steps).map(|i| { let (p, right, _, _) = crate::build::frame(a, b, i as f64 / steps as f64); (p, right) }).collect();
+        // R32 v30 / v34 (ocv-csv): the y of the slot models' `minx_h` / `maxx_h` locators; stock templates and edges have neither,
+        // so both heights are 0. The engine default for a missing locator was not read; taken as 0.
+        let pts = strip_points(&frames, f64::from(sa), f64::from(sb), 0.0, 0.0);
+        let cell = centre_cell(f64::from(d.center_vegetation_density));
+        let (lo, hi) = SCALES[usize::from(d.center_vegetation_scale).min(8)];
+        let mut mt = Mt19937::new(centre_seed(d.random_seed));
+        for i in 0..steps {
+            let corners = pull_in(strip_quad(&pts, i), off);
+            let [v0, v1, v2, v3] = corners;
+            let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
+            let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
+            if spheres.iter().any(|(c, rad, k)| *k == 1 && corners.iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
+                continue;
+            }
+            let mut in_polygon = 0usize;
+            for cx in (min_x / cell).floor() as i64..(max_x / cell).ceil() as i64 {
+                for cz in (min_z / cell).floor() as i64..(max_z / cell).ceil() as i64 {
+                    for j in 0..veg_pool::POINTS {
+                        let (fx, fz) = veg_pool::point(j);
+                        let p = ((cx as f64 + fx) * cell, (cz as f64 + fz) * cell);
+                        if p.0 < min_x || p.0 > max_x || p.1 < min_z || p.1 > max_z {
+                            continue;
+                        }
+                        let y = if let Some(w) = in_triangle(p, v0, v1, v2) {
+                            w[0] * v0.y + w[1] * v1.y + w[2] * v2.y
+                        } else if let Some(w) = in_triangle(p, v3, v1, v2) {
+                            w[0] * v3.y + w[1] * v1.y + w[2] * v2.y
+                        } else {
+                            continue;
+                        };
+                        in_polygon += 1;
+                        if in_polygon > POLYGON_POINT_CAP {
+                            break;
+                        }
+                        let pos = DVec3::new(p.0, y, p.1);
+                        let plant = if let Some(m) = dmap {
+                            let byte = m.at(p.0, p.1);
+                            if byte == 0 {
+                                continue;
+                            }
+                            &set.unique[((usize::from(byte) + 1) >> 5).min(set.unique.len() - 1)]
+                        } else {
+                            &set.unique[pick_model(mt.next_u32() >> 9, &set.occ)]
+                        };
+                        // R20: the byte-space scale from the 23-bit draw (taken only when the range is not one value).
+                        let scale = scale_value(if hi > lo { mt.next_u32() >> 9 } else { 0 }, lo, hi).trunc() / 127.5;
+                        let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
+                        let Some(held) = sphere_test(&spheres, pos, false) else { continue };
+                        if out.len() >= cap {
+                            return;
+                        }
+                        if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
+                            continue;
+                        }
+                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low: held == Some(2), position: pos.to_array(), yaw, scale });
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Distance from a road's centre line to the edge of its surface, right side then left: how
@@ -784,7 +1078,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 if !grows(&data.right.vegetation) && !grows(&data.left.vegetation) {
                     continue;
                 }
-                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [ROAD_HALF_WIDTH; 2]);
+                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [0.0; 2]);
                 sides = [
                     (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
                     (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
@@ -801,7 +1095,11 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         }
         let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
         let base = match &item.data {
-            ItemData::Road(r) => road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges).unwrap_or(base),
+            // R7a: no template models, no side grid, no band.
+            ItemData::Road(r) => match road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges) {
+                Some(b) => b,
+                None => continue,
+            },
             _ => base,
         };
         let reach = sides
@@ -873,7 +1171,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, occ: &set.occ, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -897,6 +1195,9 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             }
         }
     }
+    if CENTRE_STRIPS {
+        centre_strips(vfs, defs, map, &area, &mut cache, &mut dmaps, &mut out, cap);
+    }
     curve_plants(defs, map, &area, &mut out, cap);
     out
 }
@@ -905,6 +1206,64 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // R32 (ocv-csv, third pass): n quads from 2(n+1) points; sums a and b; empty slot 0; zigzag order; R34 pull-in.
+    fn frames(n: usize) -> Vec<(DVec3, DVec3)> {
+        (0..=n).map(|i| (DVec3::new(0.0, 1.0, i as f64 * 10.0), DVec3::X)).collect()
+    }
+
+    // V-08: road centre strip vegetation.
+    #[test]
+    fn r32_points_and_quads() {
+        let n = 4;
+        let pts = strip_points(&frames(n), 1.5, 2.0, 0.0, 0.0);
+        assert_eq!(pts.len(), 2 * (n + 1));
+        assert_eq!(pts[0], DVec3::new(1.5, 1.0, 0.0));
+        assert_eq!(pts[1], DVec3::new(-2.0, 1.0, 0.0));
+        // Zigzag corner order c0 = P(2i), c1 = P(2i+2), c2 = P(2i+1), c3 = P(2i+3).
+        let q = strip_quad(&pts, 1);
+        assert_eq!(q, [pts[2], pts[4], pts[3], pts[5]]);
+        assert_eq!((0..n).map(|i| strip_quad(&pts, i)).count(), n);
+    }
+
+    #[test]
+    fn r32_offset_sums_and_empty_slot() {
+        // a = 2.25 + (-0.5) - 1.0, b = 2.25 + (-0.25) - 0.5
+        assert_eq!(strip_offsets(2.25, -0.5, 1.0, -0.25, 0.5), (0.75, 1.5));
+        // ocv-csv measured: us_tmpl2343 (road_offset 2.25, templates min x -0.5): 0.75 m with `sh` edges (ext 1.0), 1.25 m with `kb_dirt` (0.5).
+        assert_eq!(strip_offsets(2.25, -0.5, 1.0, -0.5, 0.5), (0.75, 1.25));
+        // An empty slot gives minx = ext = 0.
+        assert_eq!(strip_offsets(2.25, 0.0, 0.0, 0.0, 0.0), (2.25, 2.25));
+    }
+
+    #[test]
+    fn r32_no_strip_at_zero_road_offset() {
+        assert!(!crate::road_rules::builds_centre_strip(0.0));
+        assert!(crate::road_rules::builds_centre_strip(2.25));
+    }
+
+    #[test]
+    fn r32_heights_add_slot_terms() {
+        let pts = strip_points(&frames(1), 1.0, 1.0, 0.3, -0.2);
+        assert!((pts[0].y - 1.3).abs() < 1e-12 && (pts[1].y - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn r34_pull_in_moves_each_corner_toward_partner() {
+        let pts = strip_points(&frames(1), 2.0, 2.0, 0.0, 0.0);
+        let c = pull_in(strip_quad(&pts, 0), 0.5);
+        assert!((c[0].x - 1.5).abs() < 1e-12 && (c[2].x + 1.5).abs() < 1e-12);
+        assert!((c[1].x - 1.5).abs() < 1e-12 && (c[3].x + 1.5).abs() < 1e-12);
+        assert_eq!(pull_in(strip_quad(&pts, 0), 0.0), strip_quad(&pts, 0));
+    }
+
+    #[test]
+    fn r34_pull_in_skips_pairs_within_1e5() {
+        let pts = strip_points(&frames(1), 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(pull_in(strip_quad(&pts, 0), 0.5), strip_quad(&pts, 0));
+        let near = strip_points(&frames(1), 2e-6, 2e-6, 0.0, 0.0);
+        assert_eq!(pull_in(strip_quad(&near, 0), 0.5), strip_quad(&near, 0));
+    }
     use wts_formats::map::Node;
     use wts_formats::map::primitives::U16Tenths;
 
@@ -945,7 +1304,7 @@ mod tests {
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, occ: &vec![1.0; models.len()], unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -970,6 +1329,8 @@ mod tests {
 
     /// Spec yard-rows-14-17 9.2 step 5: a plant slot is sampled at the spline parameter `t = c / L`, not at arc
     /// length `c`. On a spline whose speed changes along it the two land metres apart.
+    // R43: plants sit at the spline parameter with lateral and offset moves.
+    // V-10: curve items with vegetation-only models.
     #[test]
     fn curve_plants_sample_the_spline_parameter() {
         let (a, d) = (turned(0.0, 0.0, 90.0), node(0.0, -100.0));
@@ -979,11 +1340,56 @@ mod tests {
         let got = curve_plant_sample(&path, t, 0.0, (0.0, 0.0));
         assert!(got.distance(path.at(t).0) < 1e-9);
         assert!(got.distance(poly.at(t * poly.length()).0) > 0.5, "the arc-length point is not the rule");
-        // Lateral goes right of travel, the start/end offset's x the other way, its y up.
+        // R44: lateral goes left of travel (A = (Tz, 0, -Tx)), the start/end offset's x the other way, its y up.
         let (_, tan) = path.at(t);
-        let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
+        let right = DVec3::new(tan.z, 0.0, -tan.x).normalize();
         let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
         assert!((moved - got).distance(right * 1.5 + DVec3::Y) < 1e-9);
+    }
+
+    /// Rows of an oracle proof table (header skipped), or `None` when the file is absent (no oracle checkout).
+    fn proof_rows(name: &str) -> Option<Vec<Vec<f64>>> {
+        let text = std::fs::read_to_string(format!("A:/dev/wts-re/oracle/proof/{name}.tsv")).ok()?;
+        Some(text.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.split('\t').map(|c| c.trim().parse().unwrap()).collect()).collect())
+    }
+
+    /// vegetation-complete R45a, oracle `ocv-veg-dir2yaw`: heading of the frame built from D = -T is `atan2(Dx, Dz) + pi`
+    /// (0 for zero length); the yaw read back is that wrapped to (-pi, pi], which `frame_yaw_deg` reproduces from T.
+    #[test]
+    fn r45a_dir2yaw_table() {
+        let Some(rows) = proof_rows("ocv-veg-dir2yaw") else { return };
+        assert!(rows.len() >= 20);
+        for r in rows {
+            let (dx, dz, h) = (r[0], r[1], r[2]);
+            let tan = DVec3::new(-dx, 0.0, -dz);
+            let yaw = frame_yaw_deg(tan).to_radians();
+            let wrapped = if h > std::f64::consts::PI { h - std::f64::consts::TAU } else { h };
+            assert!((yaw - wrapped).abs() < 1e-5, "D=({dx},{dz}): heading {h}, yaw {yaw}");
+        }
+    }
+
+    /// vegetation-complete R44, oracle `ocv-veg-frameaxis`: the axis of yaw t is `(cos t, 0, -sin t)`, and `frame_axis` of a
+    /// tangent with yaw t is that axis.
+    #[test]
+    fn r44_frame_axis_table() {
+        let Some(rows) = proof_rows("ocv-veg-frameaxis") else { return };
+        assert!(rows.len() >= 6);
+        for r in rows {
+            let t = r[0];
+            let a = frame_axis(DVec3::new(t.sin(), 0.0, t.cos()));
+            assert!((a.x - r[1]).abs() < 1e-5 && (a.y - r[2]).abs() < 1e-9 && (a.z - r[3]).abs() < 1e-5, "yaw {t}: {a:?} vs {r:?}");
+        }
+    }
+
+    /// vegetation-complete R44, R45a: heading -Z gives A = -X (left of travel), and the rotation base steps.
+    #[test]
+    fn r44_r45a_axis_and_rotation_base() {
+        assert!((frame_axis(DVec3::new(0.0, 0.0, -1.0)) - DVec3::new(-1.0, 0.0, 0.0)).length() < 1e-12);
+        assert_eq!(frame_axis(DVec3::ZERO), DVec3::X);
+        assert_eq!([0.0, 90.0, 180.0, -45.0, -90.0, -90.5, -180.0].map(rotation_base_deg), [90.0, 180.0, 270.0, 45.0, 0.0, 359.5, 270.0]);
+        assert_eq!(frame_yaw_deg(DVec3::new(1.0, 0.0, 0.0)), 90.0);
+        assert_eq!(frame_yaw_deg(DVec3::new(-1.0, 0.0, 0.0)), -90.0);
+        assert_eq!(frame_yaw_deg(DVec3::ZERO), 0.0);
     }
 
     #[test]
@@ -1003,12 +1409,70 @@ mod tests {
         assert!(run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet).iter().all(|p| p.position[1] == 0.0));
     }
 
+    // R1: side 0 is the left side, side 1 the right.
+    #[test]
+    fn side_index_is_left_0_right_1() {
+        assert_eq!(side_index(-1.0), 0);
+        assert_eq!(side_index(1.0), 1);
+    }
+
+    // R4: a slot with density 0 or no models places nothing.
+    #[test]
+    fn an_unused_slot_places_nothing() {
+        assert!(run(&veg(0.0, 0.0, 100.0, 5), vec![0; 25], 1, &[], 1).is_empty());
+    }
+
+    // R15: x/z barycentric test, edges inclusive, either winding, zero area gives none.
+    #[test]
+    fn triangle_test_is_inclusive_and_winding_free() {
+        let (a, b, c) = (DVec3::new(0.0, 0.0, 0.0), DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 0.0, 10.0));
+        assert!(in_triangle((2.0, 2.0), a, b, c).is_some());
+        assert!(in_triangle((2.0, 2.0), a, c, b).is_some());
+        assert!(in_triangle((5.0, 5.0), a, b, c).is_some(), "the far edge is inside");
+        assert!(in_triangle((0.0, 0.0), a, b, c).is_some(), "a corner is inside");
+        assert!(in_triangle((6.0, 6.0), a, b, c).is_none());
+        assert!(in_triangle((1.0, 0.0), a, b, DVec3::new(20.0, 0.0, 0.0)).is_none(), "zero area");
+    }
+
+    // R18, R20, R21: draws per kept point come in the order model, scale (range > 0), rotation, from the one stream.
+    #[test]
+    fn draw_order_is_model_scale_rotation() {
+        let got = run(&veg(20.0, 0.0, 100.0, 0), vec![0; 25], 1, &[], 1);
+        let mut mt = Mt19937::new(1);
+        for p in got.iter().take(30) {
+            let m = pick_model(mt.next_u32() >> 9, &[1.0, 1.0]);
+            assert_eq!(p.model_pmd, if m == 0 { "/a.pmd" } else { "/b.pmd" });
+            let s = scale_value(mt.next_u32() >> 9, 0.8, 1.2).trunc() / 127.5;
+            assert_eq!(p.scale, s);
+            let yaw = ((mt.unit() * 255.0).trunc() / 255.0 * std::f64::consts::TAU) as f32;
+            assert_eq!(p.yaw, yaw);
+        }
+    }
+
+    // R42: the spacings are rescaled to the item length.
+    #[test]
+    fn spacing_rescale_matches_the_length() {
+        assert_eq!(spacing_rescale(100.0, 5.0), 1.0, "positive remaining: no overshoot");
+        assert!((spacing_rescale(100.0, -4.0) - 100.0 / 104.0).abs() < 1e-12);
+    }
+
+    // R43: smoothstep blend of the start and end offsets.
+    #[test]
+    fn offset_blend_is_smoothstep() {
+        assert_eq!(offset_blend([1.0, 2.0], [3.0, 6.0], 0.0), (1.0, 2.0));
+        assert_eq!(offset_blend([1.0, 2.0], [3.0, 6.0], 1.0), (3.0, 6.0));
+        assert_eq!(offset_blend([1.0, 2.0], [3.0, 6.0], 0.5), (2.0, 4.0));
+        assert!(offset_blend([0.0, 0.0], [1.0, 1.0], 0.25).0 < 0.25, "ease in");
+    }
+
+    // R9, R55: stream seed formula.
     #[test]
     fn the_seed_follows_the_formula() {
         assert_eq!(stream_seed(1, 0, 0), (1 + 666) * 333);
         assert_eq!(stream_seed(0, 1, 7), (666 + 1 + 7) * 333);
     }
 
+    // R5, R14, R17: density is the cell side and the count follows the area.
     #[test]
     fn density_is_a_lattice_cell_side_and_count_follows_the_area() {
         // 1000 m2 of grid (100 m x 10 m), cell side 20 m: 616 / 400 per m2 = about 1540 plants.
@@ -1020,6 +1484,7 @@ mod tests {
         assert_eq!(a, run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[], 1));
     }
 
+    // R2, R3: rows walk in order and bit 29 switches a cell off.
     #[test]
     fn bit_29_switches_a_quad_off() {
         let mut words = vec![0u32; 25];
@@ -1034,6 +1499,7 @@ mod tests {
         assert!(b.len() > 1000);
     }
 
+    // R7: start and end clip the band.
     #[test]
     fn start_and_end_clip_the_band() {
         let a = run(&veg(20.0, 3.0, 7.0, 5), vec![0; 25], 1, &[], 1);
@@ -1044,6 +1510,7 @@ mod tests {
         }
     }
 
+    // R23: sphere kind 1 removes the point.
     #[test]
     fn a_kind_1_sphere_removes_and_other_kinds_keep() {
         let c = [5.0, 0.0, -50.0];
@@ -1067,6 +1534,7 @@ mod tests {
         assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
     }
 
+    // R23: sphere kinds 2 and 3 force low and hi.
     #[test]
     fn kind_2_forces_the_sprite_and_kind_3_the_hi_poly_model() {
         let c = [5.0, 0.0, -50.0];
@@ -1096,6 +1564,7 @@ mod tests {
         [0.0, 0.0, -(r * 4.0 + 2.0)]
     }
 
+    // R10: hi or low decided once from the row midpoint.
     #[test]
     fn hi_poly_is_decided_at_build_time_by_the_row_midpoint() {
         let a = run(&hi_veg(5), vec![0; 25], 1, &[], 1);
@@ -1111,6 +1580,7 @@ mod tests {
         assert!(b.iter().filter(|p| !p.low).count() > a.iter().filter(|p| !p.low).count());
     }
 
+    // R3: item bit 13 and the cell word bits 30:29 pick the distance rule.
     #[test]
     fn item_bit_13_and_the_cell_words_switch_the_rule() {
         let v = hi_veg(250);
@@ -1130,6 +1600,8 @@ mod tests {
         assert!(b.iter().filter(|p| p.position[2] < -4.0).all(|p| p.low));
     }
 
+    // R22, R56: map byte 0 drops the point, otherwise model (byte + 1) >> 5.
+    // V-12: distribution map sampler.
     #[test]
     fn a_distribution_map_picks_the_model_and_zero_drops_the_point() {
         // 128 x 128 map: x 5..64 byte 0, the rest byte 40 (model (41 >> 5) = 1), tile 128 m so a texel is 1 m.
@@ -1158,6 +1630,7 @@ mod tests {
         assert!(parse_curve_plant("tree_3 : vegetmodel.x | 1 : 2").is_none());
     }
 
+    // R6: scale_type picks the nine-pair row.
     #[test]
     fn scale_type_picks_its_range() {
         for (t, lo, hi) in [(4u8, 0.35, 0.5), (7, 0.6, 0.6), (8, 1.8, 2.0)] {
@@ -1165,5 +1638,288 @@ mod tests {
             assert!(!a.is_empty());
             assert!(a.iter().all(|p| p.scale >= lo - 0.01 && p.scale <= hi + 0.01), "type {t}");
         }
+    }
+
+    /// vegetation-complete R33 (cell) and R35 (seed).
+    #[test]
+    fn centre_seed_follows_the_spec() {
+        assert_eq!(centre_cell(50.0), 5.0);
+        assert_eq!(centre_seed(0), 673 * 333);
+        assert_eq!(centre_seed(u32::MAX), 672u32.wrapping_mul(333));
+    }
+
+    // V-19: leaves fade band values.
+    #[test]
+    fn leaves_fade_band_is_240_to_300() {
+        assert_eq!(leaves_fade(240.0), 0.0);
+        assert_eq!(leaves_fade(300.0), 1.0);
+        assert!((leaves_fade(270.0) - 0.5).abs() < 1e-12);
+        assert_eq!(leaves_fade(100.0), 0.0);
+        assert!((LeavesFade { start: 100.0, end: 200.0 }.factor(150.0) - 0.5).abs() < 1e-12);
+    }
+
+    // V-18: billboard card width fade.
+    #[test]
+    fn billboard_width_is_zero_at_1_25_and_full_at_1_5() {
+        assert_eq!(billboard_width(1.25), 0.0);
+        assert!(!billboard_visible(1.0));
+        assert!((billboard_width(1.5) - 1.0).abs() < 1e-12);
+        assert!((billboard_width(1.375) - 0.875).abs() < 1e-12);
+    }
+
+    /// Spec R30 acceptance: grey byte 91..166 over the table.
+    // V-06: plant grey tint.
+    #[test]
+    fn plant_grey_matches_the_spec_range() {
+        let (mut sum, mut min, mut max) = (0u64, 255u8, 0u8);
+        for x in 0..256 {
+            for z in 0..256 {
+                let g = plant_grey(f64::from(x), f64::from(z));
+                sum += u64::from(g);
+                min = min.min(g);
+                max = max.max(g);
+            }
+        }
+        let mean = sum as f64 / 65536.0;
+        assert!((mean - 127.66).abs() < 0.2 && min == 91 && max == 166, "{min} {max} {mean}");
+    }
+
+    /// Spec R21: rotation byte / 255 of a turn.
+    #[test]
+    fn yaw_is_a_byte_over_255_of_a_turn() {
+        let out = run(&veg(10.0, 0.0, 40.0, 0), vec![], 4, &[], 1);
+        let step = std::f64::consts::TAU / 255.0;
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|p| {
+            let k = f64::from(p.yaw) / step;
+            (k - k.round()).abs() < 1e-3 && k.round() <= 254.0
+        }));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settled rules of vegetation-complete.md as pure functions with tests (Status INCOMPLETE: open rows R44 sign, R49 runtime
+// bits, R54 rand() order, R57 mesh byte, R66 wind stay stubs; RUN VEG-C1..C6). Wired: R19, R20, R58 (scatter and curve plants),
+// R51 and R52 (detail.rs). Not wired: R53 (detail.rs shares a cell by mean corner weight, no per-point draw), R59 and R63 (shader side).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// R20: scale draw `v = (n * K) * (max - min) + min * 127.5` with `K = 127.5 * 2^-23` in f32; no draw when max <= min.
+/// `n` is the 23-bit value `u >> 9`. Returns the scale byte-space value (127.5 = scale 1.0).
+pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
+    if max <= min {
+        return min * 127.5;
+    }
+    let k = 127.5f32 * (1.0 / 8_388_608.0);
+    (n as f32 * k) * (max - min) + min * 127.5
+}
+
+/// R19: model pick `r = n * 2^-23`, first model whose cumulative occurrence share exceeds r; no weights = 1 each.
+pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
+    let r = n as f64 / 8_388_608.0;
+    let total: f64 = occurrence.iter().sum();
+    let mut sum = 0.0;
+    for (m, o) in occurrence.iter().enumerate() {
+        sum += o;
+        if r < sum / total {
+            return m;
+        }
+    }
+    occurrence.len().saturating_sub(1)
+}
+
+/// R51: grass factor from `g_grass_density`: 0 = none, 1 = 2.0, >= 2 = 1.0.
+pub(crate) fn grass_factor(setting: i32) -> f64 {
+    match setting {
+        i32::MIN..=0 => 0.0,
+        1 => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// R51: tuft cell side in metres: `grassFactor x density`, density the mean of two materials' densities, else the one.
+#[allow(dead_code)]
+pub(crate) fn tuft_cell(setting: i32, a: Option<f64>, b: Option<f64>) -> f64 {
+    let d = match (a, b) {
+        (Some(a), Some(b)) => (a + b) * 0.5,
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => 0.0,
+    };
+    grass_factor(setting) * d
+}
+
+/// R52: tuft band in metres from the `.grass` raw numbers: start = raw x 0.01, end = raw / 1000 x 105.
+// V-11: detail vegetation generator band.
+pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
+    (start_raw * 0.01, end_raw / 1000.0 * 105.0)
+}
+
+/// R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
+/// `None` = dropped. `draw` is the one draw (0..1) taken only in the 0.4..0.6 band with a B material.
+pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
+    if w > 0.6 {
+        Some(false)
+    } else if w >= 0.4 {
+        if !has_b {
+            None
+        } else if draw >= 0.5 {
+            Some(false)
+        } else {
+            Some(true)
+        }
+    } else if has_b {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// R58: which model level to draw. `levels` = [sprite, med, hi] availability; `level` = 0 (low) or 2 (hi). Level 0 picks sprite,
+/// then med, then hi; level 2 picks hi, then med, then sprite. With G = 2 med is never used (R24), so it stays last resort.
+// V-14: model def level choice.
+pub(crate) fn pick_level(level: u8, has: [bool; 3]) -> Option<usize> {
+    let order: [usize; 3] = if level == 0 { [0, 1, 2] } else { [2, 1, 0] };
+    order.into_iter().find(|&i| has[i])
+}
+
+/// R59: decoded leaves vertex colour flags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub(crate) struct LeafColour {
+    pub grey: f32,
+    pub fade_in: bool,
+    pub fade_out: bool,
+    pub wind: f32,
+    pub wind_vertical: f32,
+    pub shadow_off: bool,
+    pub phase: f32,
+    pub wiggle: f32,
+}
+
+/// R59: packed mode (g >= 0.5 and b >= 0.5), else plain mode. Channels are 0..1.
+#[allow(dead_code)]
+// V-15: leaves vertex stage colour decode.
+pub(crate) fn leaf_colour(r: f32, g: f32, b: f32, a: f32) -> LeafColour {
+    let grey = r * 2.0;
+    if g >= 0.5 && b >= 0.5 {
+        let gg = (255.0 * g).round() - 128.0;
+        let band = (gg / 42.0).floor();
+        let wind_vertical = (gg - 42.0 * band) / 41.0 * 1.5;
+        let bb = (255.0 * b).round() - 128.0;
+        let shadow_off = bb >= 64.0;
+        let wind = (bb - if shadow_off { 64.0 } else { 0.0 }) / 63.0 * 1.5;
+        let aa = (255.0 * a).round();
+        LeafColour {
+            grey,
+            fade_in: band == 1.0,
+            fade_out: band == 2.0,
+            wind,
+            wind_vertical,
+            shadow_off,
+            phase: (aa / 16.0).floor() / 15.0 * std::f32::consts::PI,
+            wiggle: (aa % 16.0) / 15.0,
+        }
+    } else {
+        let q = |c: f32| (2.0 * c - 1.004).clamp(0.0, 1.0);
+        LeafColour { grey, fade_in: g >= 0.5, fade_out: b >= 0.5, wind: q(b), wind_vertical: 0.0, shadow_off: false, phase: q(g), wiggle: q(a) }
+    }
+}
+
+/// R63: position of an instanced leaves word from four u16 A.x, A.y, A.z, A.w.
+#[allow(dead_code)]
+// V-17: instanced leaves variants.
+pub(crate) fn instance_position(a: [u16; 4]) -> [f64; 3] {
+    let w = a[3] as f64;
+    let hi = |shift: u32, mask: u32| ((a[3] as u32 >> shift) & mask) as f64 * 65536.0;
+    let _ = w;
+    [
+        (a[0] as f64 + hi(0, 63)) / 512.0 - 4096.0,
+        (a[1] as f64 + hi(6, 15)) / 512.0 - 1024.0,
+        (a[2] as f64 + hi(10, 63)) / 512.0 - 4096.0,
+    ]
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn r20_scale_value() {
+        assert_eq!(scale_value(0, 0.6, 0.6), 0.6 * 127.5);
+        assert_eq!(scale_value(0, 0.35, 0.5), 0.35 * 127.5);
+        let top = scale_value(8_388_607, 0.35, 0.5);
+        assert!((top - 0.5 * 127.5).abs() < 1e-2);
+        assert_eq!(scale_value(5, 1.0, 0.5), 127.5);
+    }
+
+    #[test]
+    fn r19_model_pick() {
+        assert_eq!(pick_model(0, &[1.0, 1.0]), 0);
+        assert_eq!(pick_model(4_194_304, &[1.0, 1.0]), 1);
+        assert_eq!(pick_model(8_388_607, &[1.0, 3.0]), 1);
+        assert_eq!(pick_model(1_000_000, &[1.0, 3.0]), 0);
+    }
+
+    // V-11: detail vegetation generator numbers.
+    #[test]
+    fn r51_r52_tuft_numbers() {
+        // Stock check: share_80 density 35 at setting 2 -> 35 m, setting 1 -> 70 m.
+        assert_eq!(tuft_cell(2, Some(35.0), None), 35.0);
+        assert_eq!(tuft_cell(1, Some(35.0), None), 70.0);
+        assert_eq!(tuft_cell(0, Some(35.0), None), 0.0);
+        assert_eq!(tuft_cell(2, Some(10.0), Some(20.0)), 15.0);
+        assert_eq!(tuft_band(50.0, 2000.0), (0.5, 210.0));
+        assert_eq!(tuft_band(50.0, 1000.0), (0.5, 105.0));
+    }
+
+    #[test]
+    fn r53_blend() {
+        assert_eq!(blend_material(0.9, true, 0.0), Some(false));
+        assert_eq!(blend_material(0.5, true, 0.5), Some(false));
+        assert_eq!(blend_material(0.5, true, 0.49), Some(true));
+        assert_eq!(blend_material(0.5, false, 0.0), None);
+        assert_eq!(blend_material(0.2, true, 0.0), Some(true));
+        assert_eq!(blend_material(0.2, false, 0.0), None);
+    }
+
+    // V-14: vegetation model def level choice.
+    #[test]
+    fn r58_level_choice() {
+        assert_eq!(pick_level(0, [true, true, true]), Some(0));
+        assert_eq!(pick_level(2, [true, true, true]), Some(2));
+        assert_eq!(pick_level(2, [true, true, false]), Some(1));
+        assert_eq!(pick_level(2, [true, false, false]), Some(0));
+        assert_eq!(pick_level(0, [false, false, true]), Some(2));
+        assert_eq!(pick_level(0, [false; 3]), None);
+    }
+
+    // V-15: leaves vertex stage, colour flags.
+    #[test]
+    fn r59_leaf_colour() {
+        // Plain mode: g and b below 0.5 never fade.
+        let p = leaf_colour(0.5, 0.2, 0.2, 0.0);
+        assert!(!p.fade_in && !p.fade_out && p.grey == 1.0);
+        // Plain mode flags.
+        assert!(leaf_colour(0.5, 0.6, 0.1, 0.0).fade_in);
+        assert!(leaf_colour(0.5, 0.1, 0.6, 0.0).fade_out);
+        // Packed: g byte 128 + 42 -> band 1 fade_in; b byte 128 + 64 -> shadow off, wind 0.
+        let k = leaf_colour(0.5, (128.0 + 42.0) / 255.0, (128.0 + 64.0) / 255.0, 0.0);
+        assert!(k.fade_in && !k.fade_out && k.shadow_off);
+        assert!(k.wind.abs() < 1e-6 && k.wind_vertical.abs() < 1e-6);
+        // Packed: g byte 128 + 84 -> band 2 fade_out.
+        assert!(leaf_colour(0.5, (128.0 + 84.0) / 255.0, 1.0, 0.0).fade_out);
+        // Alpha: 255 -> phase 15/15 pi, wiggle 15/15.
+        let a = leaf_colour(0.5, 1.0, 1.0, 1.0);
+        assert!((a.phase - std::f32::consts::PI).abs() < 1e-6 && a.wiggle == 1.0);
+    }
+
+    // V-17: instanced leaves variants, position words.
+    #[test]
+    fn r63_instance_position() {
+        assert_eq!(instance_position([0, 0, 0, 0]), [-4096.0, -1024.0, -4096.0]);
+        assert_eq!(instance_position([512, 1024, 2048, 0]), [-4095.0, -1022.0, -4092.0]);
+        // High bits: A.w & 63 adds 65536/512 = 128 m to x.
+        assert_eq!(instance_position([0, 0, 0, 1])[0], -4096.0 + 128.0);
+        assert_eq!(instance_position([0, 0, 0, 1 << 6])[1], -1024.0 + 128.0);
+        assert_eq!(instance_position([0, 0, 0, 1 << 10])[2], -4096.0 + 128.0);
     }
 }

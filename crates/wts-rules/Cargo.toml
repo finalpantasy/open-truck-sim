@@ -7,3 +7,8 @@ publish.workspace = true
 
 [dependencies]
 wts-formats = { workspace = true }
+wts-damage = { workspace = true }
+
+[dev-dependencies]
+wts-oracle = { path = "../wts-oracle" }
+rw-scsmap = { workspace = true }

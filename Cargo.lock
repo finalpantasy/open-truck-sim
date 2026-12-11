@@ -13406,6 +13406,7 @@ dependencies = [
  "anyhow",
  "backtrace",
  "bcdec_rs",
+ "bytemuck",
  "dhat",
  "fontdue",
  "glam 0.34.3",
@@ -13427,6 +13428,7 @@ dependencies = [
  "wts-input",
  "wts-jobs",
  "wts-nav",
+ "wts-oracle",
  "wts-render",
  "wts-rules",
  "wts-save",
@@ -13486,6 +13488,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-charts"
+version = "0.0.1"
+
+[[package]]
 name = "wts-cook"
 version = "0.0.1"
 dependencies = [
@@ -13507,6 +13513,10 @@ dependencies = [
  "xxhash-rust",
  "zstd 0.14.5",
 ]
+
+[[package]]
+name = "wts-damage"
+version = "0.0.1"
 
 [[package]]
 name = "wts-drive"
@@ -13619,6 +13629,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-oracle"
+version = "0.0.1"
+dependencies = [
+ "wts-drive",
+ "wts-economy",
+ "wts-formats",
+ "wts-freight",
+ "wts-nav",
+ "wts-rules",
+ "wts-traffic",
+]
+
+[[package]]
 name = "wts-parity"
 version = "0.0.1"
 
@@ -13673,7 +13696,10 @@ dependencies = [
 name = "wts-rules"
 version = "0.0.1"
 dependencies = [
+ "rw-scsmap",
+ "wts-damage",
  "wts-formats",
+ "wts-oracle",
 ]
 
 [[package]]
@@ -13683,8 +13709,14 @@ dependencies = [
  "aes",
  "cbc",
  "flate2",
+ "getrandom 0.3.4",
+ "sha1",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "wts-shots"
+version = "0.0.1"
 
 [[package]]
 name = "wts-stock"
@@ -13740,6 +13772,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-traffic-real"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "wts-ui"
 version = "0.0.1"
 dependencies = [
@@ -13763,6 +13803,7 @@ dependencies = [
  "wts-formats",
  "wts-jobs",
  "wts-nav",
+ "wts-oracle",
  "wts-stream",
  "wts-trace",
  "xxhash-rust",

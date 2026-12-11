@@ -89,6 +89,8 @@ pub struct Profile {
     pub user_data4: String,
     /// Number of `active_mods` entries.
     pub active_mods: u32,
+    /// `cached_stats[20]`: a game save's `economy.relations` must equal it (save-format.md 13.1 load rule).
+    pub cached_stats: [u8; 20],
 }
 
 /// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
@@ -139,6 +141,13 @@ impl Profile {
             online_user_name: unquote(get("online_user_name")),
             user_data4: unquote(get("user_data[4]")),
             active_mods: u.array("active_mods").len() as u32,
+            cached_stats: {
+                let mut b = [0u8; 20];
+                for (i, v) in u.array("cached_stats").iter().take(20).enumerate() {
+                    b[i] = v.trim().parse().unwrap_or(0);
+                }
+                b
+            },
         })
     }
 
@@ -155,9 +164,17 @@ impl Profile {
         write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
         write_atomic(&dir.join("config.cfg"), NEW_PROFILE_CONFIG.as_bytes())?;
         // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
-        write_atomic(&dir.join("config_local.cfg"), b"uset g_input_configured \"0\"
-")?;
+        write_atomic(&dir.join("config_local.cfg"), crate::option_files::new_profile_local_cfg().as_bytes())?;
         Profile::open(&dir)
+    }
+
+    /// `user_data[slot]` of `profile.sii` as the file prints it (unquoted); `None` when the slot is absent or empty
+    /// (firstjob-complete A 2.4b: "value missing" shows `N / A`).
+    pub fn user_data(&self, slot: usize) -> Option<String> {
+        let d = read(&self.dir.join("profile.sii")).ok()?;
+        let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let v = unquote(t.unit("user_profile")?.get(&format!("user_data[{slot}]"))?);
+        (!v.is_empty()).then_some(v)
     }
 
     /// Truck Preference confirmed: stores the brand (a `/def/vehicle/truck_desktop/` file name without `.sii`).
@@ -190,6 +207,7 @@ impl Profile {
     /// experience, distance, `customization` (the largest game time any save had), `cached_stats`, and
     /// `user_data` slots 5 to 12 and 16. `save_time` is the info's `file_time`. Slots 4, 20 and the rest keep
     /// their values; no field is added.
+    /// save-format-complete 2, S12: profile.sii mirrors; keys a stock profile lacks are not added (P1: other slots copied unchanged).
     fn refresh_profile(&self, m: &crate::game::ProfileMirror, now_unix: u64) -> Result<(), Error> {
         let path = self.dir.join("profile.sii");
         let d = read(&path)?;
@@ -221,6 +239,10 @@ impl Profile {
             set(format!("user_data[{slot}]"), crate::text::quote_str(v));
         }
         set("save_time".into(), now_unix.to_string());
+        // firstjob-complete E R39: a profile save also stamps `creation_time` when it is -1 (a field the file lacks is not added).
+        if t.units[u].get("creation_time").is_some_and(|v| v.trim() == "-1") {
+            t.set(u, "creation_time", &now_unix.to_string());
+        }
         write_atomic(&path, t.to_string().as_bytes())
     }
 
@@ -314,6 +336,7 @@ impl Profile {
     }
 
     /// Save slots, newest first.
+    /// save-format-complete L1, S9: slots are folders under save/ with an info.sii; a folder without one is not listed.
     pub fn saves(&self) -> Vec<SaveSlot> {
         let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else { return vec![] };
         let mut v: Vec<SaveSlot> = rd
@@ -370,6 +393,7 @@ impl Profile {
     /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
     /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
     /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
+    /// save-format-complete 6, S9, S11: file list of one save (game.sii, profile.sii, info.sii); info mirrors set from the game.
     pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
@@ -386,8 +410,6 @@ impl Profile {
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
-        // `info.sii` is written before `game.sii`, then the profile (firstjob-complete C 5.2: queued in that order on
-        // the one profile file-task queue).
         // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
@@ -401,6 +423,7 @@ impl Profile {
             }
         }
         let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
+        // firstjob-complete C 5.2 `[measured]`: `info.sii` is written first, then `game.sii`, then `profile.sii`.
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         write_atomic(&dir.join("game.sii"), &bytes)?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
@@ -466,6 +489,27 @@ fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
     found.then_some(out)
 }
 
+/// `cached_discovery`: entry 20*i..20*i+19 is SHA-1 of the single byte i, i = 0..39 (spec save-format.md 13.1).
+pub(crate) fn cached_discovery() -> Vec<u8> {
+    use sha1::{Digest, Sha1};
+    (0u8..40).flat_map(|i| Sha1::digest([i]).to_vec()).collect()
+}
+
+/// `cached_stats`: 20 bytes from the OS random source; if it fails, the SHA-1 of an 8-byte value (spec 13.1).
+pub(crate) fn random_cached_stats(seed: u64) -> [u8; 20] {
+    let mut b = [0u8; 20];
+    if getrandom::fill(&mut b).is_err() {
+        b = fallback_cached_stats(seed);
+    }
+    b
+}
+
+/// The fallback when the OS random source fails: the SHA-1 of an 8-byte value (spec 13.1).
+pub(crate) fn fallback_cached_stats(seed: u64) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(seed.to_le_bytes()).into()
+}
+
 /// The text of a fresh `profile.sii`, in the order the game writes its fields.
 fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
     let mut t = String::from("SiiNunit
@@ -494,14 +538,14 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
  customization: 0
  cached_stats: 20
 ");
-    for i in 0..20 {
-        t.push_str(&format!(" cached_stats[{i}]: 0
+    for (i, b) in random_cached_stats(id).iter().enumerate() {
+        t.push_str(&format!(" cached_stats[{i}]: {b}
 "));
     }
     t.push_str(" cached_discovery: 800
 ");
-    for i in 0..800 {
-        t.push_str(&format!(" cached_discovery[{i}]: 0
+    for (i, b) in cached_discovery().iter().enumerate() {
+        t.push_str(&format!(" cached_discovery[{i}]: {b}
 "));
     }
     t.push_str(&format!(" version: 6
@@ -519,11 +563,7 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
 
 /// Writes `<target>.atomic`, then renames it over the target (spec `save-format.md` 9.1).
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut name = p.file_name().unwrap_or_default().to_os_string();
-    name.push(".atomic");
-    let tmp = p.with_file_name(name);
-    std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
-    std::fs::rename(&tmp, p).map_err(|e| Error::Io(p.into(), e))
+    crate::atomic::write_atomic(p, bytes, crate::atomic::Backup::Off).map_err(|e| Error::Io(p.into(), e))
 }
 
 /// The `config.cfg` of a new profile: the values `new-game.md` 2.5 and 3 measured for a fresh one. The game
@@ -536,14 +576,117 @@ uset g_input_configured \"0\"
 uset g_park_brake_init \"0\"
 ";
 
+/// A 2.7: the builds listed in `<home>/backups.txt`: serialized strings (an 8-byte little-endian length, then the bytes;
+/// `[measured]` one entry = 17 bytes for `1.62.2.2s`). Read only when the file exists and is at most 1,048,576 bytes;
+/// otherwise nothing is listed (so the backup runs).
+pub fn backups_listed(home: &Path) -> Vec<String> {
+    let p = home.join("backups.txt");
+    let Ok(md) = std::fs::metadata(&p) else { return vec![] };
+    if md.len() > 1_048_576 {
+        return vec![];
+    }
+    let Ok(b) = std::fs::read(&p) else { return vec![] };
+    let (mut out, mut at) = (vec![], 0usize);
+    while at + 8 <= b.len() {
+        let n = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
+        at += 8;
+        if n > b.len() - at {
+            break;
+        }
+        out.push(String::from_utf8_lossy(&b[at..at + n]).into_owned());
+        at += n;
+    }
+    out
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &t)?;
+        } else {
+            std::fs::copy(e.path(), &t)?;
+        }
+    }
+    Ok(())
+}
+
+/// A 2.7 profiles backup, run each time the title or Career Selection opens: when `version` is not yet listed in
+/// `<home>/backups.txt`, copies `profiles/` to `profiles(<version>).bak/` and `steam_profiles/` to
+/// `steam_profiles(<version>).bak/` (a folder that does not exist is skipped), then records the version. Returns the
+/// log lines. The five `[SAVE MANAGER]` line texts are quoted in save-format.md 8.2 only in part, so only those are written.
+pub fn backup_profiles(home: &Path, version: &str) -> Result<Vec<String>, Error> {
+    let mut listed = backups_listed(home);
+    if listed.iter().any(|v| v == version) {
+        return Ok(vec![]);
+    }
+    let mut log = vec![];
+    for dir in ["profiles", "steam_profiles"] {
+        let src = home.join(dir);
+        if !src.is_dir() {
+            continue;
+        }
+        let dst = home.join(format!("{dir}({version}).bak"));
+        log.push(format!("[SAVE MANAGER] Creating backup of local profiles inside '{}'", dst.display()));
+        copy_tree(&src, &dst).map_err(|e| Error::Io(dst.clone(), e))?;
+        log.push(format!("{dir} backup complete"));
+    }
+    listed.push(version.to_string());
+    let mut bytes = vec![];
+    for v in &listed {
+        bytes.extend_from_slice(&(v.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(v.as_bytes());
+    }
+    write_atomic(&home.join("backups.txt"), &bytes)?;
+    log.push("[SAVE MANAGER] Profiles backup complete".into());
+    Ok(log)
+}
+
 /// Folder name the game uses for a profile name.
+/// save-format-complete 1: profile folder = the name's bytes as uppercase hex.
 pub fn folder_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
+}
+
+/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
+pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
+    let d = read(p)?;
+    if crate::from_text::is_text(&d.bytes) {
+        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
+        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
+        return Ok(GameSave::from_text(doc));
+    }
+    if !d.bytes.starts_with(b"BSII") {
+        return Err(Error::NotBinary(p.to_path_buf()));
+    }
+    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s13_1_cached_discovery_is_sha1_of_bytes_0_to_39() {
+        let d = cached_discovery();
+        assert_eq!(d.len(), 800);
+        // SHA-1(0x00) = 5ba93c9db0cff93f52b521d7420e43f6eda2784f
+        assert_eq!(d[0..20], [0x5b,0xa9,0x3c,0x9d,0xb0,0xcf,0xf9,0x3f,0x52,0xb5,0x21,0xd7,0x42,0x0e,0x43,0xf6,0xed,0xa2,0x78,0x4f]);
+    }
+
+    #[test]
+    fn s13_1_new_profile_writes_discovery_and_random_stats() {
+        let n = NewProfile { name: "A".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() };
+        let t = new_profile_text(&n, 1_796_659_578);
+        let d = cached_discovery();
+        for i in [0usize, 20, 799] {
+            assert!(t.contains(&format!(" cached_discovery[{i}]: {}", d[i])));
+        }
+        assert_ne!(random_cached_stats(1), random_cached_stats(1));
+        assert!(t.contains(" cached_stats: 20"));
+    }
 
     #[test]
     fn new_profile_reads_back_and_refuses_a_second_one() {
@@ -646,6 +789,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// firstjob-complete E R39: the profile save stamps `creation_time` only when it is -1.
+    #[test]
+    fn a_profile_save_stamps_creation_time_only_when_unset() {
+        let (dir, p) = temp_profile("ctime");
+        let m = crate::game::ProfileMirror { experience: 0, distance: 0, game_time: 600, relations: vec![62; 20], deliveries: 0, trucks: 0, garages_small: 0, garages_large: 0, game_minutes: 0, real_minutes: 0, truck_model: String::new(), models_owned: String::new(), trailers: 0 };
+        let before = Profile::open(&p.dir).unwrap().creation_time;
+        p.refresh_profile(&m, before as u64 + 100).unwrap();
+        assert_eq!(Profile::open(&p.dir).unwrap().creation_time, before, "a set creation_time stays");
+        let path = p.dir.join("profile.sii");
+        let text = std::fs::read_to_string(&path).unwrap().replace(&format!(" creation_time: {before}"), " creation_time: -1");
+        std::fs::write(&path, text).unwrap();
+        p.refresh_profile(&m, 1_796_700_000).unwrap();
+        let after = Profile::open(&p.dir).unwrap();
+        assert_eq!((after.creation_time, after.save_time), (1_796_700_000, 1_796_700_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn active_mods_replaced_in_place() {
 
@@ -672,16 +832,25 @@ mod tests {
     }
 }
 
-/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
-pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
-    let d = read(p)?;
-    if crate::from_text::is_text(&d.bytes) {
-        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
-        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
-        return Ok(GameSave::from_text(doc));
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    /// firstjob-complete A 2.7: copy once per version; `backups.txt` = 8-byte length + text (17 bytes for `1.62.2.2s`).
+    #[test]
+    fn backup_runs_once_per_version() {
+        let home = std::env::temp_dir().join(format!("wts-save-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("profiles/4B6B/save")).unwrap();
+        std::fs::write(home.join("profiles/4B6B/profile.sii"), "x").unwrap();
+        let log = backup_profiles(&home, "1.62.2.2s").unwrap();
+        assert!(!log.is_empty());
+        assert_eq!(std::fs::read_to_string(home.join("profiles(1.62.2.2s).bak/4B6B/profile.sii")).unwrap(), "x");
+        assert_eq!(std::fs::read(home.join("backups.txt")).unwrap().len(), 17);
+        assert_eq!(backups_listed(&home), ["1.62.2.2s"]);
+        assert!(backup_profiles(&home, "1.62.2.2s").unwrap().is_empty());
+        backup_profiles(&home, "9.9").unwrap();
+        assert_eq!(backups_listed(&home), ["1.62.2.2s", "9.9"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
-    if !d.bytes.starts_with(b"BSII") {
-        return Err(Error::NotBinary(p.to_path_buf()));
-    }
-    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
 }

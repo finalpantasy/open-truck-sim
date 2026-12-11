@@ -20,12 +20,20 @@ pub mod ferry;
 pub mod graph;
 pub mod length;
 pub mod load;
+pub mod mileage;
+#[cfg(test)]
+mod oracle16;
 pub mod navcache;
 pub mod place;
 pub mod ppdnav;
 pub mod search;
 pub mod shown;
 pub mod snap;
+#[cfg(test)]
+mod toy;
+#[cfg(test)]
+mod parity_sweep;
+pub mod yardstart;
 
 use std::collections::HashMap;
 
@@ -273,6 +281,11 @@ impl GpsGraph {
     /// A* from `starts` to any of `targets` (states), spec 5.
     pub fn search(&self, starts: &[u32], targets: &[u32], scratch: &mut SearchScratch) -> Option<GPath> {
         search::astar(self, starts, targets, scratch)
+    }
+
+    /// [`Self::search`] with avoid pins: states closed to the search except as a start or target (gps-complete 3.2, 5).
+    pub fn search_avoid(&self, starts: &[u32], targets: &[u32], avoid: &[u32], scratch: &mut SearchScratch) -> Option<GPath> {
+        search::astar_avoid(self, starts, targets, avoid, scratch)
     }
 
     /// Both states of a node.

@@ -61,6 +61,9 @@ fn sample() -> Document {
     }
 }
 
+// save-format-complete 4, S10, L4, D1: the BSII tree round-trips byte for byte.
+
+// save-format-complete 7.2: everything in the file as saved comes back after a load (lossless round trip).
 #[test]
 fn bsii_round_trip_is_exact() {
     let d = sample();
@@ -140,6 +143,8 @@ fn summary_and_edits() {
     assert_eq!(g.doc.blocks[13..], sample().blocks[13..]);
 }
 
+// save-format-complete 4, P1: an edit changes only its line; every other byte is written back unchanged.
+
 #[test]
 fn text_doc_edit_keeps_other_bytes() {
     let src = "SiiNunit\r\n{\r\nsave_container : _nameless.1.2 {\r\n name: \"x\"\r\n time: 5\r\n}\r\n\r\n}\r\n";
@@ -148,6 +153,8 @@ fn text_doc_edit_keeps_other_bytes() {
     assert!(d.set(0, "time", "628"));
     assert_eq!(d.to_string(), src.replace("time: 5", "time: 628"));
 }
+
+// save-format-complete 1, 3, S9, S11, L1, D1: hex profile folder, slot list, info name and times, BSII game.sii.
 
 #[test]
 fn profile_folder_write_and_list() {
@@ -166,6 +173,8 @@ fn profile_folder_write_and_list() {
     assert_eq!((saves[0].name.as_str(), saves[0].game_time, saves[0].file_time), ("Quick save", 628, 200));
     assert_eq!(prof.load_game("quicksave").unwrap().doc, sample());
 }
+
+// save-format-complete S2: ten-slot rotation by folder.
 
 #[test]
 fn rotating_autosave_takes_unused_then_oldest() {
@@ -192,6 +201,7 @@ fn rotating_autosave_takes_unused_then_oldest() {
 
 /// Free roam with an odometer at .6: 12.5 km carry 13 whole km; 150 + 13 free-roam km cross 161
 /// once (80 XP, back to 0, then 2 more); the integrity odometer truncates (save-delivery.md 8).
+// save-format-complete 8, S13: per-km counters, odometer carry and free-roam pay.
 #[test]
 fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
     use wts_save::game::{Driven, DrivenResult};
@@ -232,6 +242,7 @@ fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
     assert_eq!(g.get(trl, "odometer").unwrap(), &Value::U32(43)); // 41 + 0.5 + 2 km: 2 whole km carried, 0.5 left
 }
 
+// save-format-complete 7.2, 8, 8.2, 8.3, S20, S21: results build, Continue and job teardown; no assigned vehicle after a delivered quick job.
 #[test]
 fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
@@ -369,6 +380,7 @@ fn delivered_job_with_the_trailer_coupled_empties_the_trailer() {
     assert!(g.first("player_job").is_err());
 }
 
+// save-format-complete 8, S22: cancel clears the job and pays the fine.
 #[test]
 fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
     let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });

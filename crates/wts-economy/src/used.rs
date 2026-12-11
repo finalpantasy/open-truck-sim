@@ -27,9 +27,17 @@ impl Rng {
         }
         lo + (((hi - lo + 1) * u64::from(self.next_u32())) >> 32)
     }
-    /// Uniform float in `[0, 1]`.
+    /// Uniform float in `[0, 1]` (truck-dealer-complete.md 13.1, item 6): `floor(r x (2^24 + 1) / 2^32) / 2^24`.
     pub fn unit(&mut self) -> f64 {
-        f64::from(self.next_u32()) / f64::from(u32::MAX)
+        ((u64::from(self.next_u32()) * ((1 << 24) + 1)) >> 32) as f64 / f64::from(1u32 << 24)
+    }
+    /// The generator state (x, y, z, w).
+    pub fn state(&self) -> [u32; 4] {
+        self.0
+    }
+    /// A generator with the given state (oracle tables, tests).
+    pub fn from_state(s: [u32; 4]) -> Self {
+        Rng(s)
     }
 }
 
@@ -140,6 +148,14 @@ fn comp_index(c: Component) -> Option<usize> {
     }
 }
 
+/// One wear draw (truck-dealer-complete.md 13.2 item 6): `a = min + (max - min) clamp(s - 0.2, 0, 1)`, `b` the same with `s + 0.2`,
+/// value `a + (b - a) v` with `v` from [`Rng::unit`].
+pub fn wear_value(s: f64, min: f64, max: f64, v: f64) -> f64 {
+    let a = min + (max - min) * (s - 0.2).clamp(0.0, 1.0);
+    let b = min + (max - min) * (s + 0.2).clamp(0.0, 1.0);
+    a + (b - a) * v
+}
+
 /// Step 7: the sale value V over all parts.
 pub fn value(parts: &[Part], odometer: u64, wear: &[f64; 5], unfixable: &[f64; 5]) -> u64 {
     let a = odometer as f64 * 2e-7;
@@ -156,6 +172,7 @@ pub fn value(parts: &[Part], odometer: u64, wear: &[f64; 5], unfixable: &[f64; 5
         .sum()
 }
 
+/// truck-dealer-complete.md 4.5, 13.2, R14 (generation, kinds, wear, price range).
 /// Steps 1-9 for one offer. `dealer` and `used` are the eligible candidate pools; `now` is the game minute.
 pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64) -> Option<Offer> {
     // 1 kind
@@ -183,12 +200,7 @@ pub fn generate_offer(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &
     let color = if c.paint_unlocked && cfg.color_count > 0 { Some(((cfg.color_count * u64::from(rng.next_u32())) >> 32) as usize) } else { None };
     // 5 wear scalar and ten draws (step 4 above)
     let s = rng.unit() * (2e-6 * odometer as f64).min(cfg.unfixable_limit);
-    let mut draw = |min: f64, max: f64| {
-        let v = rng.unit();
-        let a = min + (max - min) * (s - 0.2).clamp(0.0, 1.0);
-        let b = min + (max - min) * (s + 0.2).clamp(0.0, 1.0);
-        a + (b - a) * v
-    };
+    let mut draw = |min: f64, max: f64| wear_value(s, min, max, rng.unit());
     let mut wear = [0.0; 5];
     let mut wear_unfixable = [0.0; 5];
     for w in &mut wear {
@@ -236,6 +248,7 @@ pub struct Stock {
     pub preferred_failed: bool,
 }
 
+/// truck-dealer-complete.md 4.5, R14 (12 to 18 offers; refresh and expiry, R15, are not built here).
 /// Target N = 12 + floor(7 x r / 2^32); fills N slots. With a `preferred` (brand, model) its slot goes first, then each slot goes to the next brand of
 /// [`BRAND_ORDER`] with no offer yet, then to any brand (C 2.8 step 3, truck-dealer.md 2.5). A slot that finds no candidate is lost.
 pub fn build_at_yes(cfg: &Config, rng: &mut Rng, dealer: &[Candidate], used: &[Candidate], now: u64, preferred: Option<(&str, &str)>) -> Stock {

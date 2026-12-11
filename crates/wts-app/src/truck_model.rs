@@ -78,6 +78,8 @@ struct Part {
     look: String,
     place: Place,
     when: When,
+    /// A5 (cameras-complete 4.1b): the vehicle's own models (chassis, cabin, interior units), not accessories.
+    own: bool,
 }
 
 /// A model cooked for drawing, with what placing it needs.
@@ -274,7 +276,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         let key = |k: &str, d: &str| u.get(k).map_or(d, str::trim).trim_matches('"').to_string();
         let mut add = |model_key: &str, variant: String, look: String, place: Place, when: When| {
             if let Some(m) = u.get(model_key).map(|m| m.trim().trim_matches('"').trim_start_matches('/').to_string()).filter(|m| !m.is_empty()) {
-                parts.push(Part { source: source.clone(), pmd: m, variant, look, place, when });
+                parts.push(Part { source: source.clone(), pmd: m, variant, look, place, when, own: matches!(u.kind.as_str(), "accessory_chassis_data" | "accessory_cabin_data" | "accessory_interior_data") });
             }
         };
         let (variant, look) = (key("variant", "default"), key("look", "default"));
@@ -317,7 +319,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     }
     // Plates and dash screen hooks (plates.rs, dash.rs, docs/truck-model.md).
     if !extra.foreign {
-        super::plates::add_parts(&mut |source, locator| parts.push(Part { source, pmd: "vehicle/truck/share/lp_proxy.pmd".into(), variant: "default".into(), look: "default".into(), place: Place::Locator(locator.into()), when: When::Always }));
+        super::plates::add_parts(&mut |source, locator| parts.push(Part { source, pmd: "vehicle/truck/share/lp_proxy.pmd".into(), variant: "default".into(), look: "default".into(), place: Place::Locator(locator.into()), when: When::Always, own: false }));
         if let Some((_, u)) = set.units.get("interior")
             && let Some(p) = u.get("dashboard_path")
         {
@@ -394,8 +396,10 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
 
     // ---- placing: chassis and cabin first, then whatever finds its locator
     let mut locators: HashMap<String, (Vec3, Quat)> = HashMap::new();
+    let mut eye_order: Vec<(String, (Vec3, Quat))> = Vec::new(); // own models only, file order, visible parts (ICAM-2, A5) for the prefix-match eye lookup (interior_eye.rs)
     let mut placed: Vec<Placed> = Vec::new();
     let mut wheel_at: Vec<(Vec3, Quat)> = Vec::new();
+    let mut cam_cabin: Vec<(usize, Vec3)> = Vec::new(); // chase camera hook (chase_cam.rs, N1)
     let mut lamp_parts = Vec::new(); // flares hook (crate::flares): the models that may carry lamps
     let mut waiting: Vec<&Part> = parts.iter().collect();
     let mut triangles = [0usize; 3];
@@ -446,6 +450,9 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                         Place::Truck => Some((Vec3::ZERO, Quat::IDENTITY)),
                         // ETS2 cabs name some locators after the cab type (`mirror_s`, `doorhndl_s`, `f_logo_s`):
                         // once the exact name had its chance, a short suffix is accepted.
+                        // A11: `interior` is one lookup (ICAM-1..3, interior_eye.rs) for the model placement, cab_anim and the eye.
+                        Place::Locator(name) if name == "interior" => super::interior_eye::first_hit(&eye_order, "interior"),
+                        // OPEN A11: for other names the suffix rule below is not in the spec; left as it was, not extended.
                         Place::Locator(name) => name.split('|').find_map(|n| locators.get(n).copied()).or_else(|| {
                             let mut close: Vec<&String> = locators.keys().filter(|k| pass >= 2 && k.strip_prefix(name.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| !r.is_empty() && r.len() <= 3 && !r.contains('_'))).collect();
                             close.sort();
@@ -462,6 +469,17 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                     }
                     for l in &c.locators {
                         let (lp, lr) = frame(l);
+                        // cameras-complete ICAM-1, ICAM-2 (12-10 late correction of N1): a prefix match, so cam_cabin_a to _c count, and only in a part visible in the instance variant.
+                        let shown_variant = c.variants.iter().position(|&t| t == wts_formats::token(&part.variant)).unwrap_or(0);
+                        let visible_here = c.visible.get(shown_variant).and_then(|r| r.get(l.part)).copied().unwrap_or(true); // CAM-C2: the W900 day cab variant is unread, so no start height is chosen here
+                        if visible_here && super::interior_eye::matches(&l.name, "cam_cabin") {
+                            cam_cabin.push((parts.iter().position(|q| std::ptr::eq(q, part)).unwrap_or(usize::MAX), pos + rot * lp)); // chase camera hook: N1, accessory order
+                        }
+                        let shown = c.variants.iter().position(|&t| t == wts_formats::token(&part.variant)).unwrap_or(0);
+                        if part.own && c.visible.get(shown).and_then(|r| r.get(l.part)).copied().unwrap_or(true) {
+                            // OPEN A4: the cross-model group order (ICAM-3) is not known for our chassis/cabin/interior; placement order here.
+                            eye_order.push((l.name.clone(), (pos + rot * lp, (rot * lr).normalize())));
+                        }
                         locators.entry(l.name.clone()).or_insert((pos + rot * lp, (rot * lr).normalize()));
                         if matches!(place, Place::Locator(n) if n == "r_bumper") {
                             // The bumper carries its own rear plate locator; the chassis one sits inside it.
@@ -469,7 +487,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
                         }
                     }
                     // ETS2 cabs number the seat spot (`interior1`, `interior2`) and call the wheel `swheel`.
-                    for (plain, other) in [("interior", "interior1"), ("steering_w", "swheel")] {
+                    for (plain, other) in [("steering_w", "swheel")] { // `interior1` is covered by the ICAM-1 prefix match (A11)
                         if !locators.contains_key(plain)
                             && let Some(&at) = locators.get(other)
                         {
@@ -542,7 +560,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
     }
 
     // Cab instruments hook (cab_anim.rs): the interior's animated model, cut by bone, in the same chunk.
-    out.cab = set.units.get("interior").and_then(|(_, u)| super::cab_anim::load(vfs, jobs, u, locators.get("interior").copied(), paint, &mut chunk));
+    out.cab = set.units.get("interior").and_then(|(_, u)| super::cab_anim::load(vfs, jobs, u, super::interior_eye::first_hit(&eye_order, "interior").map(|h| (h.0, h.1)), paint, &mut chunk));
     // Wipers hook (wipers.rs): exterior wipers, cab wiper bones, and windshield droplet sim.
     let int_pair = set.units.get("interior");
     out.wipers = set.units.get("cabin").map(|(_, cabin_u)| {
@@ -562,14 +580,19 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TruckSpec, chassis: Option<&st
         }
         None => notes.push(format!("interior camera unit '{camera_name}' not found under def/camera/units: 70 degrees, no head offset")),
     }
-    match locators.get("interior") {
-        Some(&(p, r)) => out.eye = p + r * offset,
-        None => notes.push(format!("no 'interior' locator on the cabin ({}): the seat view has no place", head.unwrap_or_default())),
+    // ICAM-1..4 + B1/B2/B5: one prefix match over the vehicle's own models; a true miss gives a zero locator term (no fallback eye).
+    let hit = super::interior_eye::first_hit(&eye_order, "interior");
+    if hit.is_none() {
+        notes.push(format!("no locator starting with 'interior' on the vehicle's own models ({}): stock result, the eye sits at the origin sum (locator term zero, head_offset only)", head.unwrap_or_default()));
     }
+    // B6 (4.1): a plain vehicle-space sum, no locator rotation; the vehicle rotates it at use.
+    // OPEN B6: the cab displacement, range shift and seat offset terms of 4.1 are added by the camera code, not here. OPEN B4: miss rotation not stated.
+    out.eye = super::interior_eye::eye_sum(hit.map(|h| h.0), offset);
     // chase camera hook (chase_cam.rs): the pull-in sweep starts at the exact `cam_cabin` locator; a model without
     // one (the W900 has only cam_cabin_a/b/c) starts it at the vehicle origin, as stock does.
-    println!("truck model: cam_cabin {:?}", locators.get("cam_cabin").map(|l| l.0));
-    super::chase_cam::set_cab_point(locators.get("cam_cabin").map(|l| l.0));
+    let cab_point = super::chase_cam::pick_cab_point(&cam_cabin);
+    println!("truck model: cam_cabin {cab_point:?}");
+    super::chase_cam::set_cab_point(cab_point);
     // interior camera hook (interior_cam.rs): the unit's fov, mouse sensitivity and look limits
     {
         let num = |k: &str, d: f64| camera.as_ref().and_then(|u| u.get(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(d);

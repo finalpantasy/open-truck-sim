@@ -42,6 +42,14 @@ mkdir "$T/s1.lock" "$T/s2.lock"; echo "$$ $(date +%s) $boot live" > "$T/s1.lock/
 got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/s' 2 tester" 2>/dev/null)
 check "slots: the stale slot 2 is taken" '[ "$got" = 2 ] && grep -q live "$T/s1.lock/owner"'
 
+# 6b. slots are served in arrival order: an older live waiter's ticket blocks a free slot; a dead waiter's does not
+rm -rf "$T"/q*; mkdir -p "$T/q.queue/0000000000000000001-1"; echo "$$ $(date +%s) $boot older" > "$T/q.queue/0000000000000000001-1/owner"
+timeout 5 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/q' 1 tester" >/dev/null 2>&1; rc=$?
+check "slot queue: an older live waiter goes first" '[ $rc -eq 124 ] && [ ! -d "$T/q1.lock" ]'
+echo "$dead $(date +%s) $boot older" > "$T/q.queue/0000000000000000001-1/owner"
+got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/q' 1 tester" 2>/dev/null)
+check "slot queue: a dead waiter's ticket is dropped, the slot taken" '[ "$got" = 1 ] && [ -z "$(ls "$T/q.queue")" ]'
+
 # 7. verdict: a run that "succeeded" but left the tip off main must fail (the GPS lane's silent exit 0)
 R="$T/repo"; git init -q -b main "$R"; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
 git -C "$R" checkout -q -b lane; git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; tip=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q main
@@ -81,10 +89,12 @@ branch() { g checkout -q main; g checkout -q -b "$1"; g commit -q --allow-empty 
 branch plain "work"
 branch says-open "$(printf 'work\n\nSpec: open.md\n\nCo-Authored-By: t <t@t>')"
 branch says-done "$(printf 'work\n\nSpec: done.md')"
+branch says-two "$(printf 'work\n\nSpec: done.md, open.md (R1-R4)')"
 g checkout -q main
 sg() { spec_gate "$lint" "$R" "main..$1" "${@:2}"; }
 out=$(sg says-open ""); rc=$?
 check "spec: INCOMPLETE trailer refused with the reason" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: spec open.md:2 is not COMPLETE"'
+check "spec: a comma list names every file" 'out=$(sg says-two ""); [ $? -ne 0 ] && echo "$out" | grep -q "spec open.md" && echo "$out" | grep -q "done.md"'
 check "spec: COMPLETE trailer passes" 'sg says-done "" >/dev/null && [ "$SPEC_NOTE" = "spec: done.md COMPLETE" ]'
 check "spec: --spec COMPLETE passes" 'sg plain "" done.md >/dev/null'
 check "spec: --spec INCOMPLETE refused" '! sg plain "" open.md >/dev/null'
@@ -95,6 +105,8 @@ check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate
 out=$(sg plain ""); rc=$?
 check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
 check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
+check "spec: a partial: reason lands over an INCOMPLETE Spec: line and names it" 'sg says-open "partial: open.md R1 R2" >/dev/null && [ "$SPEC_NOTE" = "no-spec: partial: open.md R1 R2 (specs named: open.md)" ]'
+check "spec: a batch: reason lands over Spec: lines" 'sg says-open "batch: a b c" >/dev/null'
 check "spec: a missing file is refused" '! sg plain "" nope.md >/dev/null'
 printf 'Status: COMPLETE\n' > "$T/outside.md"
 check "spec: a file outside the spec folder is refused" '! sg plain "" ../outside.md >/dev/null'
@@ -134,12 +146,37 @@ gate_log_line "$GL" land claude/x 0 "" lint 125; gate_log_line "$GL" land claude
 check "gate log: pass line" 'sed -n 1p "$GL" | grep -q "\"result\":\"pass\",\"class\":\"pass\",\"step\":\"lint\",\"exit\":0,\"seconds\":125,\"minutes\":2.1"'
 check "gate log: fail class and minutes" 'sed -n 2p "$GL" | grep -q "\"result\":\"fail\",\"class\":\"killed\".*\"minutes\":10.0"'
 check "gate log: each line is one JSON object" '[ $(wc -l < "$GL") -eq 2 ] && ! grep -v "^{.*}$" "$GL" | grep -q .'
+gate_log_final "$T/final.jsonl" land claude/w 0 1 "" slot-wait 5; gate_log_final "$T/final.jsonl" land claude/v 3 3 killed build 9; gate_log_final "$T/final.jsonl" land claude/u 0 0 "" lint 7
+check "gate log: exit 0 but tip off main logs died and the verdict code" 'tail -n 3 "$T/final.jsonl" | sed -n 1p | grep -q "\"result\":\"fail\",\"class\":\"died\",\"step\":\"slot-wait\",\"exit\":1"'
+check "gate log: a failed step keeps its class and code" 'tail -n 3 "$T/final.jsonl" | sed -n 2p | grep -q "\"class\":\"killed\".*\"exit\":3"'
+check "gate log: a landed run still logs pass" 'tail -n 1 "$T/final.jsonl" | grep -q "\"result\":\"pass\",\"class\":\"pass\""'
+gate_log_start "$GL" land claude/dead "$dead"; gate_log_start "$GL" land claude/live $$
+gate_log_start "$GL" land claude/x $$; gate_log_line "$GL" land claude/x 0 "" main-watch 300
+out=$(land_status "$GL" claude/dead); rc=$?
+check "land status: start line, PID gone, no verdict = DIED, exit 1" '[ $rc -eq 1 ] && echo "$out" | grep -q "claude/dead: DIED (PID $dead gone"'
+check "land status: start line, PID alive = RUNNING" 'land_status "$GL" claude/live | grep -q "claude/live: RUNNING"'
+check "land status: a verdict after the start line wins" 'land_status "$GL" claude/x | grep -q "claude/x: pass at main-watch"'
+check "land status: all branches, one line each" '[ $(land_status "$GL" | wc -l) -eq 4 ]'
 mkdir "$T/i.lock"; echo "$dead $(( $(date +%s) - 7200 )) $boot old-dead" > "$T/i.lock/owner"
 timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/i.lock' tester 1" >/dev/null
 check "2 h old lock, dead PID: released" '[ "$(awk "{print \$4}" "$T/i.lock/owner")" = tester ]'
 mkdir "$T/j.lock"; echo "$$ $(( $(date +%s) - 7200 )) $boot old-live" > "$T/j.lock/owner"
 timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/j.lock' tester 1" >/dev/null; rc=$?
 check "2 h old lock, live PID: never deleted" '[ $rc -eq 124 ] && grep -q old-live "$T/j.lock/owner"'
+
+# 14. gate class (fast path): docs-only and tests-only skip the build; any other code, manifest, shader or asset does not
+K="$T/class"; mkdir -p "$K/crates/wts-x/src" "$K/crates/wts-x/tests" "$K/docs"
+printf '[package]\nname = "wts-x"\n' > "$K/crates/wts-x/Cargo.toml"
+printf '#[cfg(test)]\nmod t_tests;\npub fn f() {}\n' > "$K/crates/wts-x/src/lib.rs"
+printf '#[test] fn a() {}\n' > "$K/crates/wts-x/src/t_tests.rs"; printf 'x\n' > "$K/crates/wts-x/src/other.rs"
+printf '#![cfg(test)]\n' > "$K/crates/wts-x/src/inner.rs"
+cls() { (cd "$K" && printf '%s\n' "$@" | gate_classify); }
+check "class: docs, root md, AGENTS.md" '[ "$(cls docs/a.md AGENTS.md README.md docs/x.png)" = docs ]'
+check "class: a test dir file names its crate" '[ "$(cls docs/a.md crates/wts-x/tests/a.rs)" = "tests wts-x" ]'
+check "class: cfg(test) mod file and #![cfg(test)] file" '[ "$(cls crates/wts-x/src/t_tests.rs crates/wts-x/src/inner.rs)" = "tests wts-x" ]'
+check "class: a .rs outside tests is full" '[ "$(cls crates/wts-x/src/other.rs)" = full ] && [ "$(cls crates/wts-x/src/lib.rs docs/a.md)" = full ]'
+check "class: Cargo.toml, lock, shader, asset, tools, justfile, nothing are full" '[ "$(cls crates/wts-x/Cargo.toml)" = full ] && [ "$(cls Cargo.lock)" = full ] && [ "$(cls crates/wts-x/shaders/a.glsl)" = full ] && [ "$(cls assets/a.png)" = full ] && [ "$(cls tools/gate/lib.sh)" = full ] && [ "$(cls justfile)" = full ] && [ "$(cls)" = full ]'
+check "class: a deleted test-looking file is full" '[ "$(cls crates/wts-x/src/gone.rs)" = full ]'
 
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1

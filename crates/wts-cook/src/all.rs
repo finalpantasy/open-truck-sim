@@ -41,6 +41,7 @@ fn still_valid(e: &IndexEntry) -> bool {
     e.status == STATUS_OK || e.key[0] == READER_REVISION
 }
 
+/// Development-PC default for examples; the runtime default is `wts_formats::cache_root::dir("wts-cook-3002")`.
 pub const DEFAULT_CACHE: &str = "A:/dev/cache/wts-cook-3002";
 
 /// Source-format code in a texture entry's `aux[0]` for a two-channel 16-bit
@@ -79,7 +80,7 @@ impl Default for Options {
         // The fast setting: cold cook time counts for more than disk (owner
         // 2026-12-05). `small()` is the measured smaller one.
         Options {
-            cache: PathBuf::from(DEFAULT_CACHE),
+            cache: wts_formats::cache_root::dir("wts-cook-3002"),
             budget: Duration::from_secs(540),
             level: 3,
             mesh_level: 3,
@@ -438,11 +439,10 @@ impl<'a> Cooker<'a> {
                 }
                 return Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.mesh_level)?));
             }
-            if kind == KIND_TEXTURE && self.opts.tex_shuffle {
-                if let Some(stream) = crate::codec::tex_shuffle(&raw) {
+            if kind == KIND_TEXTURE && self.opts.tex_shuffle
+                && let Some(stream) = crate::codec::tex_shuffle(&raw) {
                     return Ok((raw.len(), store::CODEC_TEX, zstd::bulk::compress(&stream, self.opts.level)?));
                 }
-            }
             Ok((raw.len(), CODEC_ZSTD, zstd::bulk::compress(&raw, self.opts.level)?))
         });
         let (raw_len, codec, bytes) = match packed {
@@ -599,7 +599,7 @@ impl<'a> Cooker<'a> {
             None => None,
         };
         let key = key_of(KIND_MESH, crate::billboard::REV, &[name.as_bytes(), &pmd, &pmg, clip.as_deref().unwrap_or(&[]), &if clip.is_some() { crate::posed::REV.to_le_bytes().to_vec() } else { Vec::new() }]);
-        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(&self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
+        (self.put(name, KIND_MESH, stamp, key, [0; 2], || blob::cook_model_blob(pmd_path, &pmd, &pmg, clip.as_deref(), &|m| wts_formats::material::Material::load(self.vfs, &blob::resolve_material(pmd_path, m)).is_ok_and(|m| crate::billboard::is_leaf_effect(&m.effect)))), materials)
     }
 
     /// One material. Also returns the textures it uses.
@@ -841,7 +841,7 @@ fn cook_stages(vfs: &Vfs, cooker: &Cooker, roots: &[String], start: Instant, pro
 }
 
 /// Why a named path is not in the tree, from what the archives' own folder
-/// listings hold next to it. Nothing is guessed about the file itself.
+/// listings hold next to it. Nothing about the file itself is invented.
 pub fn missing_cause(vfs: &Vfs, path: &str) -> String {
     let (dir, name) = path.trim_start_matches('/').rsplit_once('/').unwrap_or(("", path));
     let (files, dirs) = vfs.list(dir);

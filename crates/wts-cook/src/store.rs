@@ -276,6 +276,20 @@ impl Decoder {
         }
         Ok(&bytemuck::cast_slice::<u128, u8>(&self.buf)[..raw_len])
     }
+
+    /// A [`CODEC_TEX`] entry decoded straight into a [`crate::texture::CookedTexture`]: zstd into the scratch
+    /// stream, then each mip level unshuffled once into its own vector. Same texture as
+    /// [`Decoder::decode`] followed by reading the blob; errors for anything else (use `decode` then).
+    pub fn decode_texture(&mut self, src: &[u8], raw_len: usize) -> Result<crate::texture::CookedTexture> {
+        wts_trace::span!("cache decode");
+        let _load = wts_trace::load::scope("zstd").values(src.len() as u64, raw_len as u64, 0);
+        if self.tmp.len() < raw_len {
+            self.tmp.resize(raw_len, 0);
+        }
+        let n = self.ctx.decompress_to_buffer(src, &mut self.tmp[..raw_len])?;
+        ensure!(n == raw_len, "decoded {n} bytes, index says {raw_len}");
+        crate::codec::tex_unshuffle_levels(&self.tmp[..raw_len])
+    }
 }
 
 /// The cache, opened for reading: the index and every pack memory-mapped.

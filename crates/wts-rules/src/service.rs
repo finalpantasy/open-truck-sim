@@ -15,6 +15,7 @@ use crate::events::{MoneyReason, RulesEvent};
 use crate::fuel::{EngineKind, Fuel};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// tolls-enforcement-complete.md B2 per-country looked-up values (fuel price, petrol price, driving_tired_offence).
 pub struct Country {
     pub fuel_price: f32,
     pub petrol_price: f32,
@@ -27,6 +28,7 @@ impl Country {
         Country { fuel_price: num("fuel_price"), petrol_price: num("petrol_price"), driving_tired_offence: u.get("driving_tired_offence") == Some("true") }
     }
 
+    /// rules-complete.md F6 price per liter by country.
     pub fn price(&self, kind: EngineKind) -> f32 {
         if kind == EngineKind::Petrol { self.petrol_price } else { self.fuel_price }
     }
@@ -64,7 +66,20 @@ impl StationRefuel {
         StationRefuel { price_per_liter, total: 0.0, timer_s: 0.0, steps: 0 }
     }
 
+    /// One frame at the pump (R5-4): fills only while the interaction key is held and the engine is off; otherwise the step counter
+    /// and the timer reset to 0. No speed test. Returns false once the tank is full.
+    /// rules-complete.md F4 interaction key handler for refuel (R5-4).
+    pub fn hold(&mut self, fuel: &mut Fuel, dt: f32, key_held: bool, engine_running: bool) -> bool {
+        if !key_held || engine_running {
+            self.steps = 0;
+            self.timer_s = 0.0;
+            return fuel.fraction < 1.0;
+        }
+        self.pump(fuel, dt)
+    }
+
     /// One frame of holding the pump. Returns false once the tank is full.
+    /// rules-complete.md F5 refuel step controller (R5-5).
     pub fn pump(&mut self, fuel: &mut Fuel, dt: f32) -> bool {
         self.timer_s += dt;
         while self.timer_s >= STEP_S && fuel.fraction < 1.0 {
@@ -88,17 +103,28 @@ impl StationRefuel {
     }
 
     /// Pushes the payment (whole dollars, half up) and returns the liters paid for.
+    /// rules-complete.md FUEL-48 refuel mode exit: payment on exit.
     pub fn finish(self, employer_pays: bool, events: &mut Vec<RulesEvent>) -> i64 {
         if employer_pays {
             events.push(RulesEvent::Message("@@fuel_paid_by_employer@@"));
             return 0;
         }
-        let amount = (self.total + 0.5).floor() as i64;
+        let (amount, liters) = refuel_bill(self.total as f32, self.price_per_liter);
         if amount > 0 {
             events.push(RulesEvent::Money { reason: MoneyReason::Fuel, amount });
         }
-        if self.price_per_liter > 0.0 { (self.total / f64::from(self.price_per_liter)).round() as i64 } else { 0 }
+        liters
     }
+}
+
+/// The bill of one pump stop (rules-complete.md 9.2 b8, oracle `money-fuelpay`): `money = floor(total + 0.5)` and
+/// `liters = floor(total / price + 0.5)`, both in single precision; a stop whose money is 0 charges nothing and adds no liters.
+pub fn refuel_bill(total: f32, price: f32) -> (i64, i64) {
+    let money = (total + 0.5).floor() as i64;
+    if money == 0 {
+        return (0, 0);
+    }
+    (money, (total / price + 0.5).floor() as i64)
 }
 
 /// Pushes the payment and returns the game seconds it takes (spec 1.7; a tank under 100 l gets `refuel_fuel_small`).
@@ -130,6 +156,7 @@ mod tests {
 
     #[test]
     fn a_country_reads_its_prices() {
+        // tolls-enforcement-complete.md B2 a state line changes only looked-up values: fuel price and driving_tired_offence come from the country def
         let u = parse("SiiNunit\n{\ncountry_data : country.data.test {\n fuel_price: 2.16938\n petrol_price: 1.5\n driving_tired_offence: true\n}\n}\n");
         let c = Country::from_unit(&u[0]);
         assert_eq!((c.price(EngineKind::Diesel), c.price(EngineKind::Petrol), c.driving_tired_offence), (2.16938, 1.5, true));
@@ -216,5 +243,112 @@ mod autosave_tests {
         for s in [PaidService::Refuel, PaidService::Recharge, PaidService::AssistanceCall, PaidService::Recover, PaidService::AssistancePortal] {
             assert!(autosaves(s), "{s:?}");
         }
+    }
+}
+
+/// Whether a mode (the prompt the item area asks for) is allowed for the vehicle (R5-3). `mask` is the vehicle-mode mask of the
+/// vehicle kind (bit `1 << mode` set forbids), `kind` 0 truck / 1 bus / 2 car / 3 none (RUN RQ-1211-RT3), `job_object` a pending job object on the player.
+/// Refuel (24) and the service prompt (1) have no further test: no speed or engine test on entering the area.
+/// rules-complete.md F3 mode allowed for the vehicle (R5-3).
+pub fn mode_allowed(mask: u32, kind: u32, mode: u32, job_object: bool) -> bool {
+    if mode < 32 && mask & (1 << mode) != 0 {
+        return false;
+    }
+    match mode {
+        1 | 8 | 10 | 12 | 24 | 27 => true,
+        2 | 14 => kind != 1,
+        3 => !(kind == 1 && job_object),
+        // Modes 29 and 30 were not read (rules-complete R5-3); the oracle (ocv-svc-modeallowed) shows them allowed for every kind: stub.
+        29 | 30 => true,
+        16 | 31 => kind == 1,
+        _ => kind == 0,
+    }
+}
+
+#[cfg(test)]
+mod r5_tests {
+    use crate::fuel::FuelDefs;
+    use super::*;
+
+    #[test]
+    fn r5_3_mode_allowed_per_kind() {
+        // rules-complete.md R5-3 mode allowed (section 9.1 row F3)
+        for kind in [0, 1] {
+            assert!(mode_allowed(0, kind, 24, false) && mode_allowed(0, kind, 1, false));
+        }
+        assert!(mode_allowed(0, 0, 15, false) && !mode_allowed(0, 1, 15, false));
+        assert!(mode_allowed(0, 0, 2, false) && !mode_allowed(0, 1, 14, false));
+        assert!(mode_allowed(0, 1, 3, false) && !mode_allowed(0, 1, 3, true) && mode_allowed(0, 0, 3, false) && mode_allowed(0, 0, 3, true));
+        assert!(mode_allowed(0, 1, 16, false) && !mode_allowed(0, 0, 31, false));
+        assert!(!mode_allowed(1 << 24, 0, 24, false));
+    }
+
+    #[test]
+    fn r5_4_refuel_needs_the_key_held_with_the_engine_off() {
+        let mut tank = Fuel::new(FuelDefs { tank_liters: 400.0, ..Default::default() }, 0.0);
+        let mut s = StationRefuel::new(1.0);
+        // key not held: nothing fills and the counters stay at 0
+        for _ in 0..100 {
+            assert!(s.hold(&mut tank, 0.01, false, false));
+        }
+        assert_eq!(tank.liters(), 0.0);
+        // engine running: nothing fills even with the key held
+        for _ in 0..100 {
+            assert!(s.hold(&mut tank, 0.01, true, true));
+        }
+        assert_eq!(tank.liters(), 0.0);
+        // held, engine off: the first step comes at 0.3 s
+        for _ in 0..30 {
+            s.hold(&mut tank, 0.0101, true, false);
+        }
+        assert!((tank.liters() - 0.618_034).abs() < 1e-4, "{}", tank.liters());
+        // releasing resets the step counter to the slow steps
+        for _ in 0..12 {
+            s.hold(&mut tank, 0.3, true, false);
+        }
+        // the timer was mid-way (0.2 s), so a release must clear it, not only the steps
+        s.hold(&mut tank, 0.2, true, false);
+        s.hold(&mut tank, 0.01, false, false);
+        s.hold(&mut tank, 0.3, false, false);
+        let before = tank.liters();
+        // 0.2 s of carried timer would make this 0.2 + 0.1 = 0.3 s step; after a reset it must not
+        s.hold(&mut tank, 0.1, true, false);
+        assert_eq!(tank.liters(), before);
+        s.hold(&mut tank, 0.21, true, false);
+        assert!((tank.liters() - before - 0.618_034).abs() < 1e-4);
+    }
+}
+
+/// The sleep key (R5-4): the player's driving state is not 1 or 2 and |speed| <= 0.1 m/s, either sign (0.1 passes, 0.11 refuses).
+/// rules-complete.md F9 time-skip offer and sleep key (R5-7).
+pub fn sleep_key_ok(driving_state: i32, speed_mps: f32) -> bool {
+    driving_state != 1 && driving_state != 2 && speed_mps.abs() <= 0.1
+}
+
+#[cfg(test)]
+mod ocv_svc_tests {
+    use super::*;
+
+    #[test]
+    fn r5_3_ocv_svc_modeallowed_rows() {
+        let mut n = 0;
+        for l in include_str!("../tests/data/ocv-svc-modeallowed.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<u32> = l.trim().split('\t').map(|v| v.parse().unwrap()).collect();
+            assert_eq!(mode_allowed(f[3], f[1], f[0], f[2] != 0), f[4] != 0, "row {l}");
+            n += 1;
+        }
+        assert_eq!(n, 528);
+    }
+
+    #[test]
+    fn r5_4_ocv_svc_sleepkey_rows() {
+        let mut n = 0;
+        for l in include_str!("../tests/data/ocv-svc-sleepkey.tsv").lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = l.trim().split('\t').collect();
+            let req: i32 = f[2].parse().unwrap();
+            assert_eq!(sleep_key_ok(f[0].parse().unwrap(), f[1].parse().unwrap()), req == 22, "row {l}");
+            n += 1;
+        }
+        assert_eq!(n, 60);
     }
 }

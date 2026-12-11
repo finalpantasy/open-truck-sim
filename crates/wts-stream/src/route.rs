@@ -3,7 +3,7 @@
 //! [`Streamer::set_route`](crate::Streamer::set_route) takes the player's
 //! planned route as a polyline of map positions (`[x, z]`, metres, `f64`, in
 //! travel order). While the camera is on the route the streamer loads the
-//! sectors the route will reach before the velocity guess can see them.
+//! sectors the route will reach before the velocity estimate can see them.
 //!
 //! # How it works
 //!
@@ -20,7 +20,7 @@
 //!   are queued; marked sectors stay loaded.
 //! - Loads start in this order: sectors within the load radius of the camera
 //!   (nearest first), then route sectors (the one the route reaches first,
-//!   first), then sectors only the velocity guess wants. The velocity guess
+//!   first), then sectors only the velocity estimate wants. The velocity estimate
 //!   keeps running, so a wrong route costs memory, never a late sector.
 //! - Off the route (farther than `corridor_m`) the marks are kept for
 //!   `leave_grace_s`, then dropped, and the streamer is exactly the velocity
@@ -38,7 +38,7 @@
 //!   brings at most one row of four new sectors, so 2 s covers the loads. The
 //!   distance is set by what is free to hold, not by load time: 5 km is 167 s
 //!   at highway speed (30 m/s) and 55 s at the gate flight's 91 m/s, against
-//!   16 s from the velocity guess, and it is the most that keeps every loaded
+//!   16 s from the velocity estimate, and it is the most that keeps every loaded
 //!   sector within the `f32` render limit (5,000 + 750 corridor + 6,000 keep
 //!   radius + one 4,000 m sector = 15,750 m of 16,000 m).
 //! - `behind_m` 2,000 m, kept within 6,000 m of the route: a sector behind is
@@ -62,7 +62,7 @@
 //! | route, 3 km detour from km 18 to km 30 | 0 | 0 | 8.5 s | 0.0079 ms | 0.042 ms | 950 MiB |
 //!
 //! Update times are on-core time of `Streamer::update`. On the detour the
-//! head start falls back to what the velocity guess gives, as it should; the
+//! head start falls back to what the velocity estimate gives, as it should; the
 //! slowest update in the 2 s after leaving ran 0.023 ms and after rejoining
 //! 0.039 ms.
 
@@ -181,5 +181,44 @@ mod tests {
         }
         p.set(&[[0.0, 0.0]]);
         assert_eq!(p.segs(), 0);
+    }
+
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+    thread_local! { static COUNT: Cell<usize> = const { Cell::new(0) }; }
+    // SAFETY: forwards to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            COUNT.with(|c| c.set(c.get() + 1));
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    /// Setting a route again (same or shorter) reuses the path's buffers: only a longer route than any before grows them.
+    #[test]
+    fn set_reuses_buffers_after_warm_up() {
+        let long: Vec<[f64; 2]> = (0..=2000).map(|i| [f64::from(i) * 10.0, 0.0]).collect();
+        let short: Vec<[f64; 2]> = (0..=500).map(|i| [f64::from(i) * 10.0, 5.0]).collect();
+        let mut p = Path::default();
+        p.set(&long);
+        let before = COUNT.with(Cell::get);
+        for _ in 0..20 {
+            p.set(&short);
+            p.set(&long);
+        }
+        let n = COUNT.with(Cell::get) - before;
+        assert_eq!(n, 0, "Path::set allocated {n} times after warm-up");
     }
 }

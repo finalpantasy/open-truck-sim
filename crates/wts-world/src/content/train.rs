@@ -20,6 +20,7 @@ use super::{Placer, Registry, Vehicle, chance};
 use wts_formats::vfs::Vfs;
 use crate::map::Loaded;
 use crate::rail::{Kind, RailLane, rail_lanes};
+use crate::train_rng::{ConsistGen, ConsistRng, derived_seed, group_count, pick};
 
 /// `s_train_dp`: chance per area and at most one train alive per area.
 const DEPOT_FREQUENCY: f32 = 0.02;
@@ -33,7 +34,7 @@ const CARGO_FREQUENCY: f64 = 0.015;
 /// despawns) at the locomotive's 72 km/h.
 const CARGO_LIFETIME_S: f64 = 850.0 / 20.0;
 /// Sectors with rail one train is spread over: stock allows one live train of a type in the whole world, and a
-/// view reaches about this many rail sectors. A guess.
+/// view reaches about this many rail sectors. Open: reader question NG-3.
 const RAIL_SECTORS_IN_VIEW: f64 = 3.0;
 /// Lane ends closer than this are one track continuing (the navigation graph's strict link distance).
 const JOIN_M: f64 = 2.25;
@@ -170,22 +171,30 @@ fn parse_chain(chain: &str) -> Vec<Group<'_>> {
         .collect()
 }
 
-/// The cars of a chain, front to back: for each group one design drawn at random from those that pass
-/// their area conditions, then a count in the group's range of that design.
-fn chain_cars<'v>(chain: &str, pool: &'v [Vehicle], cargo_pool: &'v [Vehicle], area: &[String], key: [f64; 3], salt: u64) -> Option<Vec<&'v Vehicle>> {
+/// A random 32-bit draw for this consist from its position: stands in for the traffic manager's clock-seeded
+/// generator (`train-spawning.md` TR-RNG4), so a spot always makes the same consist.
+fn manager_draw(key: [f64; 3]) -> u32 {
+    ((chance(key, 901) * 16_777_216.0) as u32) << 8 | (chance(key, 902) * 256.0) as u32 & 0xff
+}
+
+/// The cars of a chain, front to back (`train-spawning.md` Answers 3, TR-RNG3, TR-GRP): for each group one design,
+/// found by starting at a random index of the type's designs and moving on until one passes its area
+/// conditions, then a count of that design (`min + floor(r x (max - min + 1) / 2^32)`, no draw when min >= max).
+/// All draws come from generator B.
+fn chain_cars<'v>(chain: &str, pool: &'v [Vehicle], cargo_pool: &'v [Vehicle], area: &[String], any_tag: bool, b: &mut ConsistGen) -> Option<Vec<&'v Vehicle>> {
     let mut out = Vec::new();
-    for (gi, g) in parse_chain(chain).iter().enumerate() {
-        let fit: Vec<&Vehicle> = if g.name == "train_cargo" {
-            cargo_pool.iter().filter(|v| !v.tags.last().is_some_and(|n| n.starts_with("train_car.cargo.rack")) && car_allowed(v, area)).collect()
+    for g in parse_chain(chain).iter() {
+        let designs: Vec<&Vehicle> = if g.name == "train_cargo" {
+            cargo_pool.iter().filter(|v| !v.tags.last().is_some_and(|n| n.starts_with("train_car.cargo.rack"))).collect()
         } else {
-            pool.iter().chain(cargo_pool).filter(|v| v.tags.last().is_some_and(|n| n == g.name) && car_allowed(v, area)).collect()
+            pool.iter().chain(cargo_pool).filter(|v| if any_tag { v.tags.iter().any(|n| n == g.name) } else { v.tags.last().is_some_and(|n| n == g.name) }).collect()
         };
-        if fit.is_empty() {
+        if designs.is_empty() {
             return None;
         }
-        let s = salt + 100 * gi as u64;
-        let v = fit[(chance(key, s) * fit.len() as f32) as usize % fit.len()];
-        let n = g.lo + ((chance(key, s + 1) * (g.hi - g.lo + 1) as f32) as usize).min(g.hi - g.lo);
+        let start = pick(b.next(), designs.len());
+        let v = (0..designs.len()).map(|k| designs[(start + k) % designs.len()]).find(|v| car_allowed(v, area))?;
+        let n = if g.lo >= g.hi { g.lo } else { group_count(g.lo, g.hi, b.next()) };
         for _ in 0..n {
             out.push(v);
         }
@@ -195,6 +204,7 @@ fn chain_cars<'v>(chain: &str, pool: &'v [Vehicle], cargo_pool: &'v [Vehicle], a
 
 /// The locomotive and cars of one consist, front to back: a locomotive of type `loco_kind` (`train`,
 /// `train_wire`) with the tag, then the cars the rule asks for. `Err` names what could not be built.
+/// Generator A picks the locomotive and the chain, B everything after (TR-RNG4).
 fn pick_units(reg: &Registry, vfs: &Vfs, rule: Rule, loco_kind: &str, loco_tag: &str, area: &[String], key: [f64; 3]) -> Result<Vec<Vehicle>, &'static str> {
     let loco_all = reg.vehicles(vfs, loco_kind);
     let locos: Vec<&Vehicle> = loco_all.iter().filter(|v| v.tags.iter().any(|t| t == loco_tag)).collect();
@@ -203,38 +213,29 @@ fn pick_units(reg: &Registry, vfs: &Vfs, rule: Rule, loco_kind: &str, loco_tag: 
     if locos.is_empty() {
         return Err("train: no locomotive");
     }
-    let loco = locos[(chance(key, 13) * locos.len() as f32) as usize % locos.len()];
+    let mut rng = ConsistRng::new(manager_draw(key));
+    let loco = locos[if locos.len() > 1 { pick(rng.a.next(), locos.len()) } else { 0 }];
     let mut units: Vec<Vehicle> = vec![loco.clone()];
-    match rule {
-        Rule::Depot => {
-            // `depot 5-8` and `depot_short 2-3`: the group that has a car allowed here.
-            let groups: Vec<(&str, usize, usize)> = [("depot", 5, 8), ("depot_short", 2, 3)].into_iter().filter(|(tag, ..)| car_all.iter().any(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))).collect();
-            if groups.is_empty() {
-                return Err("train: no depot car allowed here");
+    // Candidate chains: the rule's own (`s_train_dp`: `depot 5-8`, `depot_short 2-3`), else the locomotive's.
+    let own = ["depot 5-8".to_string(), "depot_short 2-3".to_string()];
+    let chains: &[String] = if rule == Rule::Depot { &own } else { &loco.chains };
+    let n = chains.len();
+    if n == 0 {
+        return Err("train: locomotive has no chain");
+    }
+    // One chain uniformly (no draw for one), the next ones in order with wrap if it cannot be built.
+    let first = if n > 1 { pick(rng.a.next(), n) } else { 0 };
+    // One more draw of A seeds B.
+    let mut b = ConsistGen::seed(derived_seed(rng.a.next()));
+    let Some(cars) = (0..n).find_map(|k| chain_cars(&chains[(first + k) % n], &car_all, &cargo_all, area, rule == Rule::Depot, &mut b)) else {
+        return Err("train: no chain could be built");
+    };
+    for car in cars {
+        units.push(car.clone());
+        if rule == Rule::Depot {
+            if let Some(slave) = car.slave.as_deref().and_then(|name| car_all.iter().find(|v| v.tags.last().is_some_and(|t| t == name))) {
+                units.push(slave.clone());
             }
-            let (tag, lo, hi) = groups[(chance(key, 11) * groups.len() as f32) as usize % groups.len()];
-            let n = lo + ((chance(key, 12) * (hi - lo + 1) as f32) as usize).min(hi - lo);
-            let cars: Vec<&Vehicle> = car_all.iter().filter(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area)).collect();
-            // One car design for the whole group.
-            let car = cars[(chance(key, 20) * cars.len() as f32) as usize % cars.len()];
-            for _ in 0..n {
-                units.push(car.clone());
-                if let Some(slave) = car.slave.as_deref().and_then(|name| car_all.iter().find(|v| v.tags.last().is_some_and(|t| t == name))) {
-                    units.push(slave.clone());
-                }
-            }
-        }
-        Rule::Cargo => {
-            // One of the locomotive's chains, uniformly; the next ones if it cannot be built.
-            let n = loco.chains.len();
-            if n == 0 {
-                return Err("train: locomotive has no chain");
-            }
-            let first = (chance(key, 14) * n as f32) as usize % n;
-            let Some(cars) = (0..n).find_map(|k| chain_cars(&loco.chains[(first + k) % n], &car_all, &cargo_all, area, key, 200 + 1000 * k as u64)) else {
-                return Err("train: no chain could be built");
-            };
-            units.extend(cars.into_iter().cloned());
         }
     }
     Ok(units)
@@ -256,7 +257,7 @@ impl Placer<'_> {
             }
             let m = self.reg.model(self.vfs, &v.chassis);
             let Some(e) = self.reg.ends(self.vfs, &v.chassis) else { return self.count("train: model does not read") };
-            // Where the data has none (`couplers` empty) the body ends stand in, with the guessed gap.
+            // Where the data has none (`couplers` empty) the body ends stand in, with the gap constant (open: reader question NG-4).
             let (f, r) = if k == 0 { (e.0, m.couplers[2].unwrap_or(e.1)) } else { (m.couplers[0].unwrap_or(e.0 - COUPLER_GAP_M as f32 / 2.0), m.couplers[1].unwrap_or(e.1 + COUPLER_GAP_M as f32 / 2.0)) };
             hooks.push((f, r));
         }

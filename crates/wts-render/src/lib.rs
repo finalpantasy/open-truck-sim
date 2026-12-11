@@ -36,6 +36,7 @@ mod cube;
 mod ssao;
 pub mod movers;
 pub mod present;
+pub mod rain_streaks;
 pub mod ctx;
 pub mod glass_drops;
 pub mod gpu_types;
@@ -166,9 +167,26 @@ pub struct Camera {
     /// Vertical field of view, degrees.
     pub fov_y: f32,
     pub near: f32,
+    /// Degrees about the view direction; positive tilts the top of the picture toward the viewer's right (cameras-complete 4.7
+    /// horizon lock leaves a residual roll). 0 keeps the horizon level.
+    pub roll: f64,
 }
 
 impl Camera {
+    /// Up vector of the view: world up, rolled about the view direction by `roll`.
+    pub fn up(&self) -> DVec3 {
+        let f = self.forward();
+        let y = self.yaw.to_radians();
+        let right = DVec3::new(y.cos(), 0.0, y.sin());
+        let up = right.cross(f).normalize_or(DVec3::Y);
+        if self.roll == 0.0 { return up; }
+        let r = self.roll.to_radians();
+        up * r.cos() + right * r.sin()
+    }
+    /// View matrix at the origin (positions are made camera-relative by the caller).
+    pub fn view(&self) -> glam::Mat4 {
+        glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward().as_vec3(), self.up().as_vec3())
+    }
     pub fn forward(&self) -> DVec3 {
         let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
         DVec3::new(y.sin() * p.cos(), -p.sin(), -y.cos() * p.cos())
@@ -384,6 +402,7 @@ pub struct Renderer {
     daylight: Option<daylight::Daylight>,
     /// Weather state (wetness, rain streaks, overcast shadow scale).
     weather: weather::WeatherState,
+    rain_streaks: rain_streaks::RainStreaks,
     /// Headlights.
     spots: [daylight::SpotLight; 2],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
@@ -407,6 +426,9 @@ pub struct Renderer {
     /// The light meter and the exposure of the frame last handed to the GPU (meter.rs).
     meter: meter::Meter,
     exposure_used: f32,
+    /// Stops of the applied exposure scale after the last frame (exposure.md section 3 step 6: S0 of the next), and its clock.
+    adapt_stops: Option<f32>,
+    adapt_last: Instant,
     /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame, when given.
     fixed_grade: Option<daylight::Grade>,
     frame_ubo: Buf,
@@ -766,6 +788,7 @@ impl Renderer {
             sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
             daylight: None,
             weather: weather::WeatherState::default(),
+            rain_streaks: rain_streaks::RainStreaks::default(),
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
             map_light_n: 0,
@@ -780,6 +803,8 @@ impl Renderer {
             readback,
             meter,
             exposure_used: EXPOSURE,
+            adapt_stops: None,
+            adapt_last: Instant::now(),
             fixed_grade: None,
             frame_ubo,
             queries,
@@ -2417,10 +2442,10 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
-            if self.weather.rain_intensity > 0.01 && self.weather.rain_tex != NO_TEXTURE {
+            if self.rain_streaks.count() > 0 && self.weather.rain_tex != NO_TEXTURE {
                 // Rain streaks before additive flares, depth tested against the scene.
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.rain);
-                d.cmd_draw(cb, 6, 2048, 0, 0);
+                d.cmd_draw(cb, 3, self.rain_streaks.count(), 0, 0); // one triangle per live particle (P2, P5)
                 binds.pipelines += 1;
                 binds.direct_draws += 1;
             }
@@ -2468,10 +2493,9 @@ impl Renderer {
 
     fn frame_data(&self, cam: &Camera, cascade_mask: u32) -> Frame {
         let (w, h) = (self.opts.width as f32, self.opts.height as f32);
-        let fwd = cam.forward().as_vec3();
         // glam 0.34 camera module: right-handed Y-up view; the Vulkan projection
         // is reverse-Z (near -> 1, infinity -> 0) and already flips Y down.
-        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, fwd, Vec3::Y);
+        let view = cam.view();
         let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), w / h, cam.near);
         let vp = proj * view;
         let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
@@ -2532,7 +2556,7 @@ impl Renderer {
             ],
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            cam_hi: [hx, hy, hz, 0.0],
+            cam_hi: [hx, hy, hz, self.rain_streaks.fall()],
             cam_lo: [lx, ly, lz, 0.0],
             planes,
             sun: [sun.x, sun.y, sun.z, day.night],
@@ -2638,6 +2662,12 @@ impl Renderer {
             return e;
         }
         if meter_spec() {
+            // Stock adaptation rows (exposure.md X1-X4): the soft limits and weights of the mixed keyframe.
+            if let (Some(s), Some(d)) = (self.adapt_stops, self.daylight) {
+                if d.grade.scale[1] > 0.0 {
+                    return s.exp2() * d.target_gray;
+                }
+            }
             if let Some(a) = self.meter.spec_adapted() {
                 return a * self.daylight.map_or(meter::spec::SCALE, |d| d.target_gray);
             }
@@ -2650,9 +2680,51 @@ impl Renderer {
         }
     }
 
+    /// Exposure.md section 3 steps 5-8 with the uploaded rows (X1-X4, X7): the metered target `S` (stops) gets
+    /// the soft limits `lo`, `hi`, `k` (row 0), then blends with last frame's applied stops by `wd` when
+    /// `S > S0` and `wb` otherwise (row 1, `dt` = frame time). The first frame, and stills (`snap`), take `S`.
+    /// Open: the target still comes from the CPU grid meter, which clamps it to its measured -11..3 stops
+    /// (meter.rs `spec`, not a stock rule); the first-frame time step is the wall clock (cap 0.25 s).
+    fn adapt_exposure(&mut self) {
+        let dt = self.adapt_last.elapsed().as_secs_f32().min(0.25);
+        self.adapt_last = Instant::now();
+        let Some(d) = self.daylight else { return };
+        let g = d.grade;
+        if g.scale[1] <= 0.0 || !meter_spec() {
+            return;
+        }
+        let kf = meter::adapt::Keyframe {
+            min_scale: g.scale[0],
+            max_scale: g.scale[1],
+            scale_override: g.scale[2],
+            dark_speed: g.adapt[1],
+            bright_speed: g.adapt[0],
+            target_gray: d.target_gray,
+            contrast: 0.0,
+            shoulder: 0.0,
+        };
+        let [[lo, hi, k, _], [wd, wb, _, _]] = meter::adapt::upload(Some(&kf), dt);
+        let mut s = self.meter.spec().0.max(1e-30).log2();
+        if s < lo {
+            s = lo + (s - lo) * k;
+        }
+        if s > hi {
+            s = hi + (s - hi) * k;
+        }
+        let s0 = match self.adapt_stops {
+            Some(p) if !self.meter.snap => p,
+            _ => s,
+        };
+        let w = if s > s0 { wd } else { wb };
+        self.adapt_stops = Some(s + w * (s0 - s));
+    }
+
     /// Sets weather parameters (clear weather by default).
     pub fn set_weather(&mut self, w: weather::WeatherState) {
         self.weather = w;
+        // Sky batch 4 (sky-weather-complete P2, P4): live count and accumulated fall.
+        self.rain_streaks.accept(w.rain_intensity);
+        self.rain_streaks.step_clock(w.time_s);
     }
 
     /// Uploads windshield raindrops for the coming frame (zero allocation; empty hides them).
@@ -2937,6 +3009,7 @@ impl Renderer {
         let adapt = self.grade().adapt;
         let curve = self.tone_curve();
         self.meter.read(self.exposure_used, adapt, &curve);
+        self.adapt_exposure();
         if let Some(path) = std::env::var_os("WTS_SSAO_DUMP") {
             let at = std::env::var("WTS_SSAO_DUMP_FRAME").ok().and_then(|v| v.parse::<u32>().ok());
             if at.is_none_or(|n| n == self.ssao.frames()) {
@@ -3153,6 +3226,23 @@ const FOG: [f32; 3] = [1.233, 2.220, 4.723];
 const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
 /// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
 const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
+/// One adaptation step (exposure.md section 3 steps 5-6): the target `s` in stops gets the soft limits of
+/// row 0 `(lo, hi, k, k)`, then blends with the previous applied stops `s0` (`None`: first frame, take `s`)
+/// by row 1 `(wd, wb)`: `wd` when `s > s0` (the scene got darker), else `wb`.
+fn adapt_step(s: f32, s0: Option<f32>, rows: &[[f32; 4]; 2]) -> f32 {
+    let [lo, hi, k, _] = rows[0];
+    let mut s = s;
+    if s < lo {
+        s = lo + (s - lo) * k;
+    }
+    if s > hi {
+        s = hi + (s - hi) * k;
+    }
+    let s0 = s0.unwrap_or(s);
+    let w = if s > s0 { rows[1][0] } else { rows[1][1] };
+    s + w * (s0 - s)
+}
+
 /// Exposure for the day frame, fixed: the stock game adapts it to the picture and our spec
 /// does not have the adapted value, so this one is fitted to the lit road, wall, plants and gravel at the Barstow
 /// compare spot. Env `WTS_EXPOSURE` overrides it.
@@ -3235,4 +3325,68 @@ fn far_shadow_override() -> Option<bool> {
 fn cascade_override() -> Option<u32> {
     static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("WTS_CASCADES").ok().and_then(|v| v.parse().ok()))
+}
+
+#[cfg(test)]
+mod camera_roll_tests {
+    use super::*;
+    fn cam(yaw: f64, pitch: f64, roll: f64) -> Camera {
+        Camera { position: [0.0; 3], yaw, pitch, fov_y: 55.0, near: 0.1, roll }
+    }
+    #[test]
+    fn zero_roll_matches_the_world_up_view() {
+        let c = cam(35.0, 12.0, 0.0);
+        let old = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, c.forward().as_vec3(), Vec3::Y);
+        assert!(c.view().abs_diff_eq(old, 1e-6));
+    }
+    #[test]
+    fn roll_tilts_up_about_the_view_direction() {
+        let c = cam(0.0, 0.0, 30.0);
+        let (up, f) = (c.up(), c.forward());
+        assert!(up.dot(f).abs() < 1e-9 && (up.length() - 1.0).abs() < 1e-9);
+        // yaw 0 faces -Z, right is +X: positive roll leans the top toward +X.
+        assert!((up.x - 0.5).abs() < 1e-9 && (up.y - 30f64.to_radians().cos()).abs() < 1e-9);
+        // A world point to the viewer's right-up lands lower in the picture as the view rolls clockwise.
+        let p = c.view().transform_point3(Vec3::new(0.0, 1.0, -5.0));
+        assert!(p.x < 0.0, "{p:?}");
+    }
+}
+
+#[cfg(test)]
+mod adapt_step_tests {
+    use super::*;
+
+    /// Noon, Nice entry 0 (exposure.md X4 worked row): min 0.372, max 0.657, k 0.36, speeds 0.376 / 0.902 at 1/60 s.
+    fn noon() -> [[f32; 4]; 2] {
+        let kf = meter::adapt::Keyframe { min_scale: 0.372, max_scale: 0.657, scale_override: 0.36, dark_speed: 0.376, bright_speed: 0.902, target_gray: 0.2645, contrast: 0.0, shoulder: 0.0 };
+        meter::adapt::upload(Some(&kf), 1.0 / 60.0)
+    }
+
+    #[test]
+    fn first_frame_takes_the_soft_limited_target() {
+        let r = noon();
+        // 2 stops above hi (-0.6060): hi + 2.606 * 0.36
+        let got = adapt_step(2.0, None, &r);
+        assert!((got - (r[0][1] + (2.0 - r[0][1]) * 0.36)).abs() < 1e-5);
+        // inside the limits: unchanged
+        assert!((adapt_step(-1.0, None, &r) + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn darker_scene_uses_wd_and_brighter_uses_wb() {
+        let r = noon();
+        // target above the previous stops (exposure rises): weight wd 0.99217
+        let up = adapt_step(-1.0, Some(-1.2), &r);
+        assert!((up - (-1.0 + 0.99217 * -0.2)).abs() < 2e-5, "{up}");
+        // target below (exposure falls): weight wb 0.96203
+        let down = adapt_step(-1.2, Some(-1.0), &r);
+        assert!((down - (-1.2 + 0.96203 * 0.2)).abs() < 2e-5, "{down}");
+    }
+
+    #[test]
+    fn zero_time_frame_does_not_move() {
+        let kf = meter::adapt::Keyframe { min_scale: 0.372, max_scale: 0.657, scale_override: 0.36, dark_speed: 0.376, bright_speed: 0.902, target_gray: 0.2645, contrast: 0.0, shoulder: 0.0 };
+        let r = meter::adapt::upload(Some(&kf), 0.0);
+        assert_eq!(adapt_step(-1.0, Some(-1.2), &r), -1.2);
+    }
 }

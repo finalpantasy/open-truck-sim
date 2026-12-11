@@ -20,7 +20,7 @@ use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
 use wts_freight::route::{GpsRequest, GpsRoute, GpsStart, GpsTarget, Line, Route, Tracker};
-use wts_freight::gps_locate::TruckIn;
+use wts_freight::gps_locate::{TruckIn, Under};
 use wts_freight::sites::{self, Site, Spot};
 use wts_input::Controls;
 use wts_jobs::{Handle, Jobs};
@@ -306,6 +306,14 @@ pub(super) struct GpsStrip {
     want: Option<GpsStart>,
     /// The item the truck stands on (15.1).
     ground: ground_item::GroundItem,
+    /// The player's avoid pins as GPS states (gps-complete 3.2, 5, 6): closed to the search except as start or target.
+    /// `set_avoid` replaces them; `OTS_GPS_AVOID=<state>,<state>` seeds them (the pin editor is not in the app yet).
+    avoid: Arc<Vec<u32>>,
+}
+
+/// `OTS_GPS_AVOID`: comma-separated GPS states to close (gps-complete 3.2, 5); empty when unset.
+fn avoid_from_env() -> Vec<u32> {
+    std::env::var("OTS_GPS_AVOID").map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()).unwrap_or_default()
 }
 
 /// A job that ends takes its route off the navigation channel (8.5: 0 / 0 with no route).
@@ -320,13 +328,49 @@ impl GpsStrip {
     pub fn new(vfs: &Vfs, jobs: &Jobs, source: &Site, dest: &Site, target: GpsTarget) -> Option<Self> {
         let gps = wts_freight::route::gps_graph(vfs, jobs)?;
         ground_item::prepare(vfs);
-        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None, ground: Default::default() })
+        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None, ground: Default::default(), avoid: Arc::new(avoid_from_env()) })
     }
 
     /// Asks for a new search (3.2), made on the next frame from where the truck is then; the route in use stays
     /// until it is in.
     pub fn search(&mut self, start: GpsStart) {
         self.want = Some(start);
+    }
+
+    /// The route as stock's save keeps it (LR7): the search start (entry 0 of the route) and the target (its last entry),
+    /// as saved points. None while no route is in.
+    pub fn saved_route(&self) -> Option<crate::save::GpsSave> {
+        use wts_freight::route::{waypoint_of, SavedLists};
+        let r = self.route.as_ref()?;
+        let (first, last) = (r.entries.first()?, r.entries.last()?);
+        let at = |s: u32| waypoint_of(&self.gps, wts_nav::gps::GpsGraph::node_of(s));
+        Some(crate::save::GpsSave { kind: 1, lists: SavedLists { behind: vec![at(first.state)], ahead: vec![at(last.state)], ..SavedLists::default() } })
+    }
+
+    /// A save load (LR1-LR4, LR11): the saved lists become the route state's lists, and the first search starts from
+    /// behind[0] as restored, not from the truck. Behind empty after the restore: the search starts from the truck's
+    /// graph location (`GpsStart::Truck`, LR12). Route kind 0 clears the route.
+    pub fn restore_lists(&mut self, saved: &crate::save::GpsSave, truck: [f64; 3]) {
+        use wts_freight::route::LoadStart;
+        let r = wts_freight::route::restore(&self.gps, saved.kind, &saved.lists);
+        match r.start {
+            LoadStart::None => {
+                self.route = None;
+                self.want = None;
+            }
+            LoadStart::Stored(s) => self.search(s),
+            LoadStart::Truck => self.search(GpsStart::Truck(truck)),
+        }
+        if r.applied {
+            println!("job: route restored from the save: {} behind, {} ahead, {} avoid, {} history (LR1-LR4); first search from {:?}", r.lists.behind.len(), r.lists.ahead.len(), r.lists.avoid.len(), r.lists.history.len(), r.start);
+        }
+    }
+
+    /// Replaces the avoid pins (gps-complete 6) and asks for a new search (3.2: the avoid editor).
+    #[allow(dead_code)] // the pin editor calls this once it exists
+    pub fn set_avoid(&mut self, states: Vec<u32>, from: GpsStart) {
+        self.avoid = Arc::new(states);
+        self.search(from);
     }
 
     /// The truck as the GPS location rule reads it (7.8 step 3): the item under it (15.1: the drive's downward ray and
@@ -337,6 +381,12 @@ impl GpsStrip {
         let under = self.ground.under(graph, truck);
         let f = Quat::from_array(truck.orientation) * Vec3::NEG_Z;
         TruckIn { pos, heading: [f64::from(f.x), f64::from(f.y), f64::from(f.z)], speed: f64::from(truck.speed), under, on_ferry: false }
+    }
+
+    /// The item under the truck as of the drive's last ground test (gps-complete.md 15.1; firstjob-complete.md LR19-LR21), for
+    /// the route searches the callers start from the truck ([`wts_freight::route::search_from_under`]).
+    pub fn under(&mut self, graph: &Graph, truck: &TruckState) -> Option<Under> {
+        self.ground.under(graph, truck)
     }
 
     /// This frame's shown pair (game metres, seconds; 8.2), None until a route is in. A route the truck left
@@ -351,13 +401,14 @@ impl GpsStrip {
         let (tin, pos) = (self.truck_in(graph, truck), truck.position);
         let (item, prefab) = tin.under.map_or((0, false), |u| (u.uid, u.prefab));
         if let Some(start) = self.want.take() {
-            let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
+            let start = start_at_truck(start, tin); // 17.1, 17.4, Y1
+            let (gps, sites, scratch, avoid) = (self.gps.clone(), self.sites.clone(), self.scratch.clone(), self.avoid.clone());
             let req = GpsRequest { start, target: self.target };
             // 7.3: the request stores the item under the truck, a prefab's only (0 for none or a road).
             let plan_item = if prefab { item } else { 0 };
             self.pending = Some(jobs.spawn(move || {
                 let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
-                let mut r = wts_freight::route::gps_search(&gps, &sites, &req, &mut sc)?;
+                let mut r = wts_freight::route::gps_search_avoid(&gps, &sites, &req, &avoid, &mut sc)?;
                 r.plan_item = plan_item;
                 Some(r)
             }));
@@ -416,6 +467,15 @@ pub(super) struct Job {
     /// The destination's unloading places, and the one the route leads to.
     unload: Vec<Spot>,
     aim: Option<Spot>,
+    /// trailer-parking.md 0.3, 0.4 (skip parking): the pose the rig is put at, asked for once by the scripted run.
+    autopark_req: Option<([f64; 3], [f64; 2])>,
+    autoparked: bool,
+    /// Set by the window run (play.rs), which can put the rig on the spot; the job simulations back in as before.
+    autopark_on: bool,
+    /// Seconds the scripted run has driven on towards the spot to open the skip window.
+    skip_drive_s: f64,
+    /// Truck origin to the trailer's rear end along a straight rig (set while driving straight).
+    straight_tail_d: f64,
     dest_at: [f64; 3],
     to: Hit,
     /// Z of the trailer's rear end in the trailer's own frame (the tail goes on a place's node).
@@ -450,6 +510,8 @@ pub(super) struct Job {
     tail: [f64; 2],
     /// Frames the way out has waited for the trailer to be read (its tail is 0, 0 until it is).
     tail_wait: u16,
+    /// A route start after a load waits for the drive's first ground test: the frames waited so far.
+    load_wait: Option<u16>,
     nose: [f64; 2],
     /// Metres from the route's end to the unloading place's node: the part of the line the lanes do not cover.
     yard_m: f64,
@@ -505,6 +567,9 @@ const LEAVE_AHEAD_M: f64 = 35.0;
 const LEAVE_CLEAR_M: f64 = 2.0;
 /// The same with less room, when no point has that much.
 const LEAVE_TIGHT_M: f64 = 1.5;
+/// Frames a route start after a load waits for the drive's first ground test (ours; stock tests at once on placement, 15.1).
+const LOAD_RAY_FRAMES: u16 = 120;
+
 /// Frames the scripted run waits for the drive ground before it leaves without it.
 const LEAVE_GROUND_WAIT: u32 = 120;
 /// The line is looked at from this far in front of the truck's position.
@@ -536,6 +601,7 @@ const TRAILER_CLEAR_M: f64 = 1.3;
 /// The trailer's body behind its axles: the way-out checks turn it about a point this far short of its tail
 /// (a 53 ft trailer's tandem stands about 12 m behind the kingpin), not about the tail, which would cut
 /// every corner as a 15 m wheelbase does.
+// ours: not a stock rule and not a parity claim (reader-questions NG-7): stock trailers always carry axle data, this is the fallback for one without.
 const TRAILER_OVERHANG_M: f64 = 3.0;
 /// The trailer test of `leave_way` without `strict`, the previous round's: a rod pulled from its tail and
 /// every cell in a square of this half width (`YardGrid::clear_line`). It got Bitumen's 10:2 out by its
@@ -836,7 +902,7 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
     let (me, f, tail) = at;
     let axle = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
-    // The trailer turns about the middle of its axles (its data); without them, a guess short of its tail.
+    // The trailer turns about the middle of its axles (its data); without them, a fallback short of its tail (open: reader question NG-7).
     let pivot = if rig.turn > 0.0 { rig.turn.min(len) } else { (len - TRAILER_OVERHANG_M).max(len * 0.6) };
     match std::mem::replace(way, RigWay::None) {
         RigWay::None => RigStep::Off,
@@ -966,7 +1032,7 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
                 let psi_want = v_tail.atan2(look).clamp(-PSI_MAX, PSI_MAX);
                 let phi_want = (phi_plan + (-2.0 * (psi_want - nose)).clamp(-PHI_MAX, PHI_MAX)).clamp(-hitch_max, hitch_max);
                 let delta = (steer_plan + 1.6 * (phi - phi_want)).clamp(-rig.max_steer, rig.max_steer);
-                if s.tick % 30 == 0 && std::env::var_os("OTS_RIG_TRACE").is_some() {
+                if s.tick.is_multiple_of(30) && std::env::var_os("OTS_RIG_TRACE").is_some() {
                     println!(
                         "rig trace: {near}/{end} axles {:.2} m off, tail {:+.2} m right of its line, {:.0} m to go; nose {:+.1}, hitch {:+.1} wanted {:+.1} planned {:+.1}; plan steers {:+.1}; wheel {:+.1} asked {:+.1} degrees; {:.2} m/s",
                         dist(pts[near].q),
@@ -1175,6 +1241,7 @@ impl Job {
             dt: 0.016,
             tail: [0.0; 2],
             tail_wait: 0,
+            load_wait: None,
             nose: [0.0, -1.0],
             yard_m: 0.0,
             gps: GpsStrip::new(vfs, jobs, source, dest, GpsTarget::Site(1, true)),
@@ -1182,6 +1249,11 @@ impl Job {
             metric,
             avg_kph: l.defs.economy.avg_speed_kph.max(1.0),
             script,
+            autopark_req: None,
+            autoparked: false,
+            autopark_on: false,
+            skip_drive_s: 0.0,
+            straight_tail_d: 0.0,
             scratch: Arc::new(Mutex::new(RouteScratch::default())),
             pending: None,
             line: None,
@@ -1210,7 +1282,7 @@ impl Job {
             recovers: 0,
             back_plans: 0,
         };
-        job.search(jobs, Some(o.from), start.0);
+        job.search(jobs, Some(o.from), start.0, None);
         if let Some(g) = job.gps.as_mut() {
             g.search(GpsStart::Yard(0)); // 3.3, 7.1: the job starts in the source yard
         }
@@ -1218,13 +1290,20 @@ impl Job {
     }
 
     /// Starts a route search on a worker: from a lane position, or from the lane nearest to `position`.
-    fn search(&mut self, jobs: &Jobs, from: Option<Hit>, position: [f64; 3]) {
+    /// With no lane position the start is the item under the truck (`under`, LR21; none: LR22), never a lane picked by nearness.
+    fn search(&mut self, jobs: &Jobs, from: Option<Hit>, position: [f64; 3], under: Option<Under>) {
         let (graph, scratch, to) = (self.graph.clone(), self.scratch.clone(), self.to);
+        if from.is_none() {
+            match under {
+                Some(u) => println!("job: the route starts on the lane of the item under the truck ({} {:016x})", if u.prefab { "prefab" } else { "road" }, u.uid),
+                None => println!("job: no item under the truck; the route starts at the nearest map node (LR22)"),
+            }
+        }
         self.pending = Some(jobs.spawn(move || {
             let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
             match from {
                 Some(from) => wts_freight::route::search(&graph, from, to, &mut scratch),
-                None => wts_freight::route::search_from(&graph, position, to, &mut scratch),
+                None => wts_freight::route::search_from_under(&graph, position, under, to, &mut scratch),
             }
         }));
     }
@@ -1260,6 +1339,7 @@ impl Job {
                 stage: stage.into(),
                 driven_m: self.driven_m,
                 stock: Some(self.stock.clone()),
+                gps: self.gps.as_ref().and_then(|g| g.saved_route()),
             },
             crate::save::DestinationSave {
                 name: self.dest_name.clone(),
@@ -1271,7 +1351,7 @@ impl Job {
     }
 
     /// Restores job progress & re-routes from a loaded save's truck position (`save` hook).
-    pub fn restore_from_save(&mut self, jobs: &Jobs, truck_pos: [f64; 3], saved: &crate::save::JobSave) {
+    pub fn restore_from_save(&mut self, _jobs: &Jobs, truck_pos: [f64; 3], saved: &crate::save::JobSave) {
         self.stage = match saved.stage.as_str() {
             "arrived" => Stage::Arrived,
             "parked" => Stage::Parked,
@@ -1279,12 +1359,16 @@ impl Job {
             _ => Stage::Driving,
         };
         self.driven_m = saved.driven_m;
+        if let (Some(g), Some(s)) = (self.gps.as_mut(), saved.gps.as_ref()) {
+            g.restore_lists(s, truck_pos); // LR1-LR4, LR11: the first GPS search starts at the restored behind[0]
+        }
         self.last_at = Some(truck_pos);
         if self.stage == Stage::Driving {
             if self.script {
                 self.leg = Leg::Road;
             }
-            self.search(jobs, None, truck_pos);
+            // The drive has not run yet: the route starts at its first ground test (`frame`), the stock order (LR21).
+            self.load_wait = Some(0);
         } else {
             self.pending = None;
             self.line = None;
@@ -1328,7 +1412,25 @@ impl Job {
     }
 
     /// The scripted run's controls for this frame.
+    /// The pose (truck origin, heading) the scripted run asks the sim to put the rig at (autopark, trailer-parking.md 0.4).
+    pub fn enable_autopark(&mut self) {
+        self.autopark_on = true;
+    }
+
+    pub fn take_autopark(&mut self) -> Option<([f64; 3], [f64; 2])> {
+        self.autopark_req.take()
+    }
+
     pub fn drive(&mut self, graph: &Graph, s: &TruckState, ap: &mut Autopilot) -> Option<Controls> {
+        // A job taken from the desktop leaves the engine off (desktop-jobs-complete.md R26): the scripted run turns the
+        // key as a player does, and stands (no throttle, not pushing) until the engine runs. (`drive` is only called by a script.)
+        if !crate::brakes::engine_running() {
+            if !crate::brakes::cranking() {
+                crate::brakes::engine_key();
+            }
+            self.pushing_s = 0.0;
+            return self.drive_leg(graph, s, ap).map(|c| Controls { throttle: 0.0, ..c });
+        }
         let c = self.drive_leg(graph, s, ap);
         self.pushing_s = if c.is_some_and(|c| c.throttle > 0.05) && s.speed.abs() < 0.2 { self.pushing_s + self.dt } else { 0.0 };
         c
@@ -1422,7 +1524,7 @@ impl Job {
                     self.tail_wait += 1;
                     return Some(stand);
                 }
-                let grid = self.leave_grid.get_or_insert_with(|| None);
+                let grid = self.leave_grid.get_or_insert(None);
                 if let Some(g) = grid.as_ref() {
                     let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
                     let rig = RigShape { rear: self.rear_axle_m, front: self.front_m, wb: f64::from(wheelbase), max_steer: f64::from(max_steer), turn: self.trailer_turn_m };
@@ -1500,11 +1602,10 @@ impl Job {
                             self.leave_back = Some(LeaveBack { from: me, f, back, presses: 0, wait: 0.0, backed: false });
                         }
                         self.leave_turn = Some(plan.map(|(_, d, right, sw, end)| (me, f, d, right, sw, end.1.then_some(end.0))));
-                        if behind && plan.is_none() {
-                            if self.rig_plans < RIG_PLANS {
+                        if behind && plan.is_none()
+                            && self.rig_plans < RIG_PLANS {
                                 (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
                             }
-                        }
                     }
                     // Standing against something with the throttle open: straight back a few metres, then the way
                     // out is planned again from where the rig stands.
@@ -1628,11 +1729,10 @@ impl Job {
                             (false, None) => "not open, and no point on the lane's axis before it is either".to_string(),
                         });
                         println!("job: the lane starts at {:.1}, {:.1} along {:.2}, {:.2}; the truck is at {:.1}, {:.1} facing {:.2}, {:.2}, its trailer's tail at {:.1}, {:.1}", a[0], a[1], dx, dz, me[0], me[1], f[0], f[1], self.tail[0], self.tail[1]);
-                        if !open && stage.is_none() {
-                            if self.rig_plans < RIG_PLANS {
+                        if !open && stage.is_none()
+                            && self.rig_plans < RIG_PLANS {
                                 (self.rig_plans, self.rig_way) = (self.rig_plans + 1, RigWay::Want);
                             }
-                        }
                         self.leave_stage = Some(stage);
                         if std::env::var_os("OTS_JOB_DEBUG").is_some() {
                             println!("{}", g.text([a[0], a[1]], 36.0, &[("Truck", me), ("tail", self.tail), ("Lane", [a[0], a[1]]), ("2", [a[0] + dx * 6.0, a[1] + dz * 6.0]), ("Stage", stage.unwrap_or(me))]));
@@ -1682,11 +1782,10 @@ impl Job {
                             // grid of the way out), and only as far out as the truck's way stays clear: at
                             // American Lines (1:1) a full swing put the truck's side on a bollard outside the turn.
                             let behind = line.at((self.tracker.along - 2.0).max(0.0)).unwrap_or(me);
-                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M) {
-                                if let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
+                            if !g.clear_line(out(behind, -off), out(p1, -off), TRAILER_CLEAR_M)
+                                && let Some(target) = [1.0, 0.75, 0.5].iter().map(|k| out(p1, off * k)).find(|t| g.clear_line(me, *t, TRAILER_CLEAR_M)) {
                                     return Some(pursue(target, WIDE_SPEED));
                                 }
-                            }
                         }
                     }
                 }
@@ -1723,12 +1822,11 @@ impl Job {
                     self.leg = match self.aim {
                         Some(spot) => {
                             let grid = self.yard_grid.take().flatten();
-                            if std::env::var_os("OTS_JOB_DEBUG").is_some() {
-                                if let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
+                            if std::env::var_os("OTS_JOB_DEBUG").is_some()
+                                && let Some(g) = crate::fly::play::collide_view::yard_grid_fine(spot.position, 50.0, 0.5) {
                                     let ax = spot.axis();
                                     println!("{}", g.text([spot.position[0], spot.position[2]], 40.0, &[("Truck", [s.position[0], s.position[2]]), ("tail", self.tail), ("Place", [spot.position[0], spot.position[2]]), ("axis", [spot.position[0] + ax[0] * 10.0, spot.position[2] + ax[1] * 10.0])]));
                                 }
-                            }
                             self.back_grid = grid.clone();
                             self.backing = Some(YardDriver::new([spot.position[0], spot.position[2]], spot.axis(), [s.position[0], s.position[2]], BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) }, grid));
                             Leg::Back
@@ -1740,7 +1838,17 @@ impl Job {
                 line.at(self.tracker.along + 8.0).map(|t| pursue(t, 2.5))
             }
             Leg::Back => {
+                if self.autoparked {
+                    return Some(stand);
+                }
                 let spot = self.aim?;
+                // The skip row shows within 35 m of the placement (trailer-parking.md 0.3 rule 4): the lane follower hands
+                // over farther out, so the scripted run first drives on towards the spot until the window opens.
+                // Only a short stretch, and not against something (the yard driver takes over from wherever it ends).
+                if self.script && self.autopark_on && (s.position[0] - spot.position[0]).hypot(s.position[2] - spot.position[2]) >= 33.0 && self.skip_drive_s < 8.0 && !(self.skip_drive_s > 2.0 && s.speed.abs() < 0.3) {
+                    self.skip_drive_s += self.dt;
+                    return Some(pursue([spot.position[0], spot.position[2]], 2.5));
+                }
                 let (n, ax) = ([spot.position[0], spot.position[2]], spot.axis());
                 let (me, f) = ([s.position[0], s.position[2]], forward_xz(s.orientation));
                 let params = BackParams { wheelbase: f64::from(wheelbase), max_steer: f64::from(max_steer) };
@@ -1798,11 +1906,10 @@ impl Job {
                     if l.contains("-> Recover") {
                         self.recovers += 1;
                     }
-                    if l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall") {
-                        if let Some(map) = b.trace_map() {
+                    if (l.contains("-> Reverse") || l.contains("-> Hold") || l.contains("forward stall"))
+                        && let Some(map) = b.trace_map() {
                             println!("{map}");
                         }
-                    }
                 }
                 // The yard driver goes round the same recovery (American Lines, 9:1: blocked 48.8 m out every
                 // time), or stands against something: a way with the trailer from where the rig stands.
@@ -1829,6 +1936,16 @@ impl Job {
     /// Returns the name of a picture the scripted run wants of this frame.
     pub fn frame(&mut self, jobs: &Jobs, truck: &TruckState, trailer: &TrailerState, coupled: bool, time_s: f64, dt: f64) -> Option<&'static str> {
         self.dt = dt;
+        if let Some(n) = self.load_wait {
+            // Ours: a drive with no ground view never tests; the start then takes no item (LR22) after LOAD_RAY_FRAMES.
+            if truck.ground_checks > 0 || n >= LOAD_RAY_FRAMES {
+                self.load_wait = None;
+                let under = self.gps.as_mut().and_then(|g| g.under(&self.graph, truck));
+                self.search(jobs, None, truck.position, under);
+            } else {
+                self.load_wait = Some(n + 1);
+            }
+        }
         // ---- a finished search
         if self.pending.as_ref().is_some_and(|h| self.lockstep || h.is_done()) {
             match self.pending.take().and_then(Handle::join) {
@@ -1895,7 +2012,8 @@ impl Job {
             }
         }
         if search_again {
-            self.search(jobs, None, truck.position);
+            let under = self.gps.as_mut().and_then(|g| g.under(&self.graph, truck));
+            self.search(jobs, None, truck.position, under);
         }
         // ---- the trailer against the unloading places
         let mut to_place = f64::MAX;
@@ -1911,7 +2029,26 @@ impl Job {
             let z = f64::from(self.tail_z);
             let tail = [trailer.position[0] - f[0] * z, trailer.position[2] - f[1] * z];
             (self.tail, self.nose) = (tail, f);
+            let tf = forward_xz(truck.orientation);
+            if tf[0] * f[0] + tf[1] * f[1] > 0.998 {
+                self.straight_tail_d = (tail[0] - truck.position[0]).hypot(tail[1] - truck.position[2]);
+            }
             self.fit = self.unload.iter().map(|s| Fit::of(s, tail, f)).min_by(|a, b| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
+        }
+        // trailer-parking.md 0.3 rule 4 (skip row only within 35 m of the placement, strictly less, 3D) and 0.4
+        // (the autopark executor puts the rig straight onto the spot, the job is paid as normal): the scripted
+        // run skips the parking after arriving instead of backing in.
+        if self.script && self.autopark_on && self.stage == Stage::Arrived && !self.autoparked && coupled && self.straight_tail_d > 1.0
+            && let Some(spot) = self.aim
+        {
+            let d2 = (truck.position[0] - spot.position[0]).powi(2) + (truck.position[2] - spot.position[2]).powi(2);
+            if d2 < 1225.0 {
+                let ax = spot.axis();
+                let d = self.straight_tail_d;
+                self.autopark_req = Some(([spot.position[0] + ax[0] * d, spot.position[1], spot.position[2] + ax[1] * d], ax));
+                self.autoparked = true;
+                println!("job: autopark (trailer-parking.md 0.3 skip window, 0.4 skip effect): the rig goes onto the spot, parking XP 0");
+            }
         }
         let was = self.stage;
         self.stage = step(was, to_place, self.fit, coupled, truck.speed, &TOLERANCE);
@@ -2054,4 +2191,28 @@ pub(crate) fn route_points(c: &Common, city: &str, seed: u64, n: usize, step: f6
     }
     pool.shutdown();
     Ok(out)
+}
+
+/// gps-complete.md 17.1, 17.4, Y1: a search that starts "from the truck" starts at the truck's graph location (the map item under it,
+/// else the 200 m map-node snap), not at a bare 50 m snap. Other starts (a yard, a stored state or node) are kept.
+fn start_at_truck(start: GpsStart, tin: TruckIn) -> GpsStart {
+    match start {
+        GpsStart::Truck(_) => GpsStart::Located(tin),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// gps-complete.md 17.1, 17.4: only the bare-truck start becomes the located start.
+    #[test]
+    fn g_17_4_truck_start_becomes_located() {
+        let tin = TruckIn { pos: [1.0, 2.0, 3.0], ..Default::default() };
+        assert!(matches!(start_at_truck(GpsStart::Truck([0.0; 3]), tin), GpsStart::Located(t) if t.pos == [1.0, 2.0, 3.0]));
+        assert!(matches!(start_at_truck(GpsStart::Yard(0), tin), GpsStart::Yard(0)));
+        assert!(matches!(start_at_truck(GpsStart::State(4), tin), GpsStart::State(4)));
+        assert!(matches!(start_at_truck(GpsStart::Node(2), tin), GpsStart::Node(2)));
+    }
 }

@@ -1,3 +1,4 @@
+//! Rules: economy-complete.md D01, D02, D03, D04, D07, D08, D15, D 3.2, D 3.3, D 3.4, D 3.5, D 4, D 5, D12, D13.
 //! Bank: balance, history, loans (spec `economy.md` section 5) and the money events of the rules lane.
 
 use crate::defs::{EconomyDefs, LoanOffer};
@@ -6,12 +7,19 @@ use wts_rules::{MoneyReason, RulesEvent};
 /// Game minutes in a day.
 pub const DAY_MIN: u32 = 1440;
 
+/// f32 of 1/7: the stock daily-payment routine multiplies by it instead of dividing (economy-complete.md D 3.4).
+const ONE_SEVENTH: f32 = 0.142_857_15;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     JobPay,
+    /// A truck bought at a dealer (`truck-dealer-complete.md` 7.7).
+    TruckPurchase,
     LoanTaken,
     /// One line for all loans of the day (`@@bank_msg_payment@@`).
     LoanPayment,
+    /// The fine for abandoning a job (economy-complete.md B84).
+    AbandonedJob,
     Rules(MoneyReason),
 }
 
@@ -54,7 +62,8 @@ impl Loan {
         (self.principal as f32 / self.weeks.max(1) as f32).round()
     }
 
-    /// Weekly annuity `W`.
+    /// Weekly annuity `W` (economy-complete.md D 3.4): above rate 0.001, r = rate / 52, W = ceil(A r P / (P - 1)) with
+    /// P = (1 + r)^n in f32; otherwise floor(A / n + 0.5).
     pub fn weekly(&self) -> i64 {
         let a = self.principal as f32;
         if self.interest_rate <= 0.001 {
@@ -65,17 +74,17 @@ impl Loan {
         (a * r * g / (g - 1.0)).ceil() as i64
     }
 
-    /// Daily charge `Q`.
+    /// Daily charge `Q` = ceil(W x f32(1/7)) (economy-complete.md D 3.4: a multiple of 7 lands just above the integer, so W 7000 pays 1001).
     pub fn daily(&self) -> i64 {
-        (self.weekly() as f32 / 7.0).ceil() as i64
+        (self.weekly() as f32 * ONE_SEVENTH).ceil() as i64
     }
 
-    /// Daily principal `Qp`.
+    /// Daily principal `Qp` = ceil(round(A / n) x f32(1/7)) (economy-complete.md D 3.4).
     pub fn daily_principal(&self) -> i64 {
-        (self.principal_week() / 7.0).ceil() as i64
+        (self.principal_week() * ONE_SEVENTH).ceil() as i64
     }
 
-    /// One day's payment against this loan's own amount (D 3.5): the money paid, and whether the loan goes.
+    /// One day's payment against this loan's own amount (economy-complete.md D 3.5): the money paid, and whether the loan goes.
     /// A loan paid down to exactly 0 stays listed; the next run pays 0 and removes it.
     fn pay_day(&mut self) -> (i64, bool) {
         let (q, qp) = (self.daily(), self.daily_principal());
@@ -90,12 +99,12 @@ impl Loan {
     }
 }
 
-/// What can still be borrowed (D 3.3): the limit less the amounts owed.
+/// What can still be borrowed (economy-complete.md D 3.3): the limit less the amounts owed.
 pub fn available(loan_limit: i64, loans: &[Loan]) -> i64 {
     (loan_limit - loans.iter().map(|l| l.remaining).sum::<i64>()).max(0)
 }
 
-/// The bank screen's "You can borrow" (D 3.3): the largest sum of base offer amounts, repeats allowed, that is
+/// The bank screen's "You can borrow" (economy-complete.md D 3.3): the largest sum of base offer amounts, repeats allowed, that is
 /// at most `available`. A base amount is one no other offer amount divides (stock: only 10,000).
 pub fn borrow_shown(offers: &[LoanOffer], available: i64) -> i64 {
     let amounts: Vec<i64> = offers.iter().map(|o| o.amount).filter(|&a| a > 0).collect();
@@ -114,6 +123,18 @@ pub fn borrow_shown(offers: &[LoanOffer], available: i64) -> i64 {
         reach[i] = base.iter().any(|&b| (b / step) as usize <= i && reach[i - (b / step) as usize]);
     }
     (0..=top).rev().find(|&i| reach[i]).map_or(0, |i| i as i64 * step)
+}
+
+/// Whole days a loan shows as elapsed (economy-complete.md D 3.3, proven on 420 oracle rows): 0 when the stamp is
+/// before minute 720; otherwise e = minutes from the stamp to the next noon strictly after it, and the days are
+/// 0 while now - stamp < e, else floor((now - stamp - e) / 1440). A loan taken exactly at noon shows one day low.
+pub fn elapsed_days(time_stamp: u32, now_min: u32) -> u32 {
+    if time_stamp < 720 || now_min < time_stamp {
+        return 0;
+    }
+    let e = next_noon(time_stamp) - time_stamp;
+    let elapsed = now_min - time_stamp;
+    if elapsed < e { 0 } else { (elapsed - e) / DAY_MIN }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,7 +163,8 @@ impl Bank {
         Bank { balance, history: Vec::with_capacity(256), ..Default::default() }
     }
 
-    /// Money in or out with the overdraft flag (D 3.2).
+    /// Money in or out with the overdraft flag (economy-complete.md D 3.2: withdraw below zero starts the overdraft,
+    /// a deposit back to zero or more ends it).
     fn money_moves(&mut self, amount: i64) {
         self.balance += amount;
         if amount < 0 && !self.overdraft && self.balance < 0 {
@@ -154,6 +176,10 @@ impl Bank {
 
     pub fn book(&mut self, game_min: u32, amount: i64, reason: Reason) {
         if amount == 0 {
+            // economy-complete.md D02: a deposit of 0 still ends an overdraft whose balance is back at 0 or more (oracle).
+            if self.overdraft && self.balance >= 0 {
+                self.overdraft = false;
+            }
             return;
         }
         self.money_moves(amount);
@@ -167,7 +193,8 @@ impl Bank {
         }
     }
 
-    /// Takes loan offer `i` of `bank_data`.
+    /// Takes loan offer `i` of `bank_data` (economy-complete.md D 3.3 take): a new loan with the offer's amount, rate
+    /// and weeks, time stamp = the take minute, then a deposit of the amount.
     pub fn take_loan(&mut self, d: &EconomyDefs, i: usize, now_min: u32) -> Option<&Loan> {
         let offer = d.loans.get(i)?;
         self.loans.push(Loan::new(offer, now_min));
@@ -202,7 +229,7 @@ mod tests {
     use super::*;
     use crate::defs::fixture::defs;
 
-    /// Spec 5 example: 10000 at 0.23 for 4 weeks: W 2528, Q 362, Qp 358; 27 full days, then 337.
+    /// economy-complete.md D07, D08, D 3.5: 10000 at 0.23 for 4 weeks: W 2528, Q 362, Qp 358; 27 full days, then 337.
     /// Taken at 10:00, so the first noon (120 min old) skips and day n pays at noon of day n.
     #[test]
     fn spec_loan_example() {
@@ -240,7 +267,7 @@ mod tests {
         assert_eq!(b.balance, 10000 - 362);
     }
 
-    /// D 3.4, the four stock offers: Q = 362, 1207, 1814 and 5788 (D-R1), Qp 358, 1191, 1786, 5715.
+    /// economy-complete.md D07, D 3.4, the four stock offers: Q = 362, 1207, 1814 and 5788 (D-R1), Qp 358, 1191, 1786, 5715.
     #[test]
     fn d3_4_the_four_stock_loans_cost_362_1207_1814_and_5788_a_day() {
         let d = defs();
@@ -248,7 +275,7 @@ mod tests {
         assert_eq!(got, [(2528, 362, 358), (8446, 1207, 1191), (12696, 1814, 1786), (40511, 5788, 5715)]);
     }
 
-    /// D 3.5 and D-R3: a loan whose amount equals Qp pays Q, stays listed at 0, and the next run pays 0 and
+    /// economy-complete.md D 3.5 and D-R3: a loan whose amount equals Qp pays Q, stays listed at 0, and the next run pays 0 and
     /// removes it.
     #[test]
     fn d3_5_a_loan_paid_to_exactly_zero_stays_one_more_day() {
@@ -262,7 +289,7 @@ mod tests {
         assert_eq!((b.balance, b.loans.len()), (10_000 - 362, 0));
     }
 
-    /// D 3.2: the withdrawal that crosses zero starts the overdraft with timer and warn count at 0; a deposit
+    /// economy-complete.md D02, D03, D 3.2: the withdrawal that crosses zero starts the overdraft with timer and warn count at 0; a deposit
     /// back to zero or more ends it.
     #[test]
     fn d3_2_overdraft_start_zeroes_timer_and_warn_count() {
@@ -279,7 +306,7 @@ mod tests {
         assert!(!b.overdraft);
     }
 
-    /// D 3.3 and D-R5: 700,000 less 580,234 owed leaves 119,766, shown as $110,000; 130,000 shows as it is.
+    /// economy-complete.md D04, D 3.3 and D-R5: 700,000 less 580,234 owed leaves 119,766, shown as $110,000; 130,000 shows as it is.
     #[test]
     fn d3_3_you_can_borrow_rounds_down_to_the_base_amounts() {
         let d = defs();
@@ -298,5 +325,51 @@ mod tests {
         b.book_rules(5, &RulesEvent::OutOfFuel);
         assert_eq!(b.balance, 750);
         assert_eq!(b.history.len(), 1);
+    }
+
+    /// economy-complete.md D 3.4: W 7000 (multiple of 7) pays 1001 a day, not 1000; the stock four are unaffected.
+    #[test]
+    fn d3_4_a_weekly_payment_that_is_a_multiple_of_seven_rounds_up() {
+        let l = Loan { principal: 7000, interest_rate: 0.0, weeks: 1, remaining: 7000, time_stamp: 0 };
+        assert_eq!((l.weekly(), l.daily(), l.daily_principal()), (7000, 1001, 1001));
+    }
+
+    /// economy-complete.md D15, D 3.3 elapsed days: rows from the oracle table (stamp, now) = days.
+    #[test]
+    fn d3_3_elapsed_days_follow_the_noon_rule() {
+        assert_eq!(elapsed_days(719, 100_000), 0, "a stamp below minute 720 counts nothing");
+        assert_eq!(elapsed_days(720, 720 + 1440), 0, "taken exactly at noon shows one day low");
+        assert_eq!(elapsed_days(720, 720 + 2880), 1);
+        assert_eq!(elapsed_days(800, 800 + 1360 - 1), 0);
+        assert_eq!(elapsed_days(800, 800 + 1360), 0);
+        assert_eq!(elapsed_days(800, 800 + 1360 + 1440), 1);
+        assert_eq!(elapsed_days(2000, 1000), 0, "now before the stamp");
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    /// economy-complete.md D 4, D 5: a withdrawal during a payment run can start the overdraft mid-run, and the 400,000
+    /// offer costs 5,788 a day, not 5,768.
+    #[test]
+    fn d4_withdraw_starts_the_overdraft_and_d5_the_big_loan() {
+        let mut b = Bank::new(100);
+        b.book(10, -150, Reason::LoanPayment);
+        assert!(b.overdraft);
+        assert_eq!((b.overdraft_timer_s, b.overdraft_warn_count), (0.0, 0));
+        let big = Loan::new(&LoanOffer { amount: 400_000, interest_rate: 0.23, duration_weeks: 26 }, 0);
+        assert_ne!(big.daily(), 5768);
+    }
+
+    /// economy-complete.md D12, D13: the bank screen's greyed offer (borrow cell) and the repay confirm gate.
+    #[test]
+    fn d12_d13_borrow_cell_and_repay_gate() {
+        let offers = [LoanOffer { amount: 10_000, interest_rate: 0.05, duration_weeks: 4 }];
+        assert_eq!(borrow_shown(&offers, 25_000), 20_000);
+        assert_eq!(borrow_shown(&offers, 9_999), 0);
+        assert!(crate::bankevents::can_repay(0, 5_000, 5_000));
+        assert!(!crate::bankevents::can_repay(0, 5_001, 5_000));
     }
 }

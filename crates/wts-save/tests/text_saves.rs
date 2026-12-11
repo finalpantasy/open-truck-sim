@@ -86,3 +86,27 @@ fn game_text_save_reads_prints_and_edits() {
     assert_eq!(after.money, 123_456);
     assert!(after.game_time_min >= before.game_time_min);
 }
+
+/// save-format-complete.md 6.5: `game.sii` is written first and `info.sii` last, so a slot whose write stops
+/// partway (here the profile refresh fails: profile.sii is gone) has the new game but no `info.sii`.
+// save-format-complete 6, S9, S14: write order, game.sii first and info.sii last.
+#[test]
+fn write_game_puts_game_first_and_info_last() {
+    let dir = std::env::temp_dir().join(format!("wts-save-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("save/1")).unwrap();
+    std::fs::write(dir.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n brand: kenworth\r\n map_path: \"/map/usa.mbd\"\r\n company_name: \"Co\"\r\n cached_experience: 0\r\n cached_distance: 0\r\n profile_name: \"T\"\r\n}\r\n\r\n}\r\n").unwrap();
+    std::fs::write(dir.join("save/1/info.sii"), wts_save::first::info_text()).unwrap();
+    let at = wts_save::game::Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+    let start = wts_save::first::CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+    let game = GameSave::from_text(from_text::to_document(&wts_save::first::game_text(&start)).unwrap());
+    let prof = wts_save::profile::Profile::open(&dir).expect("profile opens");
+    // Remove the profile after opening so the refresh in the middle of the write fails.
+    std::fs::remove_file(dir.join("profile.sii")).unwrap();
+    let r = prof.write_game("2", "1", &game, "x", 5);
+    let wrote_game = dir.join("save/2/game.sii").is_file();
+    let wrote_info = dir.join("save/2/info.sii").is_file();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(r.is_err(), "the profile refresh must fail in this setup");
+    assert!(wrote_game && !wrote_info, "game.sii first, info.sii last (6.5)");
+}

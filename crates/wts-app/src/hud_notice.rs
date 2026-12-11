@@ -31,10 +31,12 @@ pub fn job(on: bool) {
 pub struct Notices {
     centre: f32,
     tutorial: f32,
-    /// The hint is up (started, not yet faded) and how long since its condition was met (None while waiting).
+    /// The hint is up (first_hints.rs says which card) and how long the engine has run since (None while waiting).
     active: bool,
     done_for: Option<f64>,
-    used: bool,
+    /// Index of the card in the driver and its (title, body); read again only when the card changes.
+    idx: Option<usize>,
+    card: Option<(String, String)>,
 }
 
 fn blend(a: [u8; 4], k: f32) -> [u8; 4] {
@@ -51,7 +53,7 @@ const MAX_LINES: usize = 8;
 /// Greedy word wrap of `text` (words split by single spaces) without allocation: the byte ranges
 /// of its lines and their count. `too_wide` says whether a candidate line overflows; a single
 /// word that overflows still gets its own line.
-fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
+pub(crate) fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
     let mut lines = [(0, 0); MAX_LINES];
     let (mut n, mut start, mut end) = (0, 0, 0);
     let mut at = 0;
@@ -75,19 +77,16 @@ impl Notices {
         // The two settings, read once: this runs every frame, and `var_os` allocates on Windows.
         static SETTINGS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
         let (hints, notices) = *SETTINGS.get_or_init(|| (std::env::var_os("OTS_HINTS").is_none_or(|v| v != "0"), std::env::var_os("OTS_NOTICES").is_none_or(|v| v != "0")));
-        if !self.used && !engine && hints && JOB_ON.load(Ordering::Relaxed) {
-            self.active = true;
-            self.used = true;
+        // The card is the install's hint data run by first_hints.rs (D 2.7 R27-R31): which hint, when it starts, completes or cancels.
+        let idx = crate::first_hints::tick(dt, engine, JOB_ON.load(Ordering::Relaxed), hints);
+        if idx != self.idx {
+            self.idx = idx;
+            self.card = idx.and_then(crate::first_hints::card);
+            self.done_for = None;
         }
-        if self.active && engine && self.done_for.is_none() {
-            self.done_for = Some(0.0);
-        }
-        if let Some(t) = self.done_for.as_mut() {
-            *t += dt;
-            if *t >= LINGER {
-                self.active = false;
-                self.done_for = None;
-            }
+        self.active = self.card.is_some();
+        if self.active && engine {
+            *self.done_for.get_or_insert(0.0) += dt;
         }
         let f = dt as f32;
         self.centre = step(self.centre, !engine && notices, f);
@@ -119,11 +118,10 @@ impl Notices {
             o.rect(27.0 * u, top + 15.0 * u, 36.0 * u, 36.0 * u, blend(AMBER, k));
             let iw = o.text_width(medium, "i");
             o.text(medium, 27.0 * u + (36.0 * u - iw) / 2.0, top + 15.0 * u + 4.0 * u, blend(BG_MAIN, k), "i");
-            let hint = crate::first_hints::card_hint();
-            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), hint.title());
+            let (title, body) = self.card.as_ref().map_or(("", ""), |(t, b)| (t.as_str(), b.as_str()));
+            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), title);
             // Body: wrapped to 336 design units.
             let mut y = top + 80.0 * u;
-            let body = hint.body();
             let (lines, n) = wrap(body, |s| o.text_width(small, s) > 336.0 * u);
             for &(a, b) in &lines[..n] {
                 o.text(small, 27.0 * u, y, blend(TEXT, k), &body[a..b]);

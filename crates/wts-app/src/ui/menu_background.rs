@@ -1,4 +1,4 @@
-//! The picture slideshow behind the menus before a career is loaded (firstjob spec A 2.5): stock draws no 3D scene
+//! The picture slideshow behind the menus before a career is loaded (firstjob-complete.md A 2.5): stock draws no 3D scene
 //! there, only the stills of `/material/ui/launcher/backgrounds`, each fading in, growing slowly and fading out.
 //! The pictures are read from the player's install.
 
@@ -103,11 +103,11 @@ impl Background {
         Background { loaded: vec![None; n], index: 0, slide: Slide::new(n), names, last: Instant::now() }
     }
 
-    /// The next picture, from its fade-in (a refresh of the menu background: every refresh advances).
-    pub fn next(&mut self) {
-        if self.names.len() > 1 {
-            self.index = (self.index + 1) % self.names.len();
-        }
+    /// The next picture, from its fade-in (A 2.5 "Pick next"). Called only when a fade-out ends (A 2.5 "Tick" 2). Stock also picks
+    /// on a backdrop refresh, but the spec names no refresh point past the first show (reader-questions.md, fj-b2), so no page
+    /// change advances the picture.
+    fn pick_next(&mut self) {
+        self.index = next_index(self.index, self.names.len());
         self.slide = Slide::new(self.names.len());
     }
 
@@ -119,7 +119,7 @@ impl Background {
             return;
         }
         if self.slide.tick(dt) {
-            self.next();
+            self.pick_next();
         }
         let i = self.index;
         let fresh = self.loaded[i].is_none();
@@ -136,6 +136,11 @@ impl Background {
         let [x, y, rw, rh] = picture_rect(window, self.slide.size, o.atlas_size(atlas));
         o.image(atlas, x, y, rw, rh, PICTURE_UV,[255, 255, 255, (self.slide.opacity * 255.0) as u8]);
     }
+}
+
+/// A 2.5 "Pick next": index = (index + 1) mod n; one picture stays itself.
+fn next_index(index: usize, n: usize) -> usize {
+    if n > 1 { (index + 1) % n } else { index }
 }
 
 /// Only texels 0..3277 x 0..2048 of the 4096 x 2048 texture are drawn: `txt.launcher.image` has `right=p3277 bottom=p2048` (A 2.5 "Picture fit" 2).
@@ -168,6 +173,7 @@ fn shuffle(names: &mut [String]) {
 mod tests {
     use super::*;
 
+    /// A 2.5, A56, A60: the MT19937 seed 1953781 and the swap shuffle give the stock order of the 14 pictures.
     #[test]
     fn shuffled_order_is_the_specs() {
         let mut names: Vec<String> = (1..=14).map(|i| i.to_string()).collect();
@@ -176,7 +182,7 @@ mod tests {
         assert_eq!(got, [12, 8, 7, 10, 1, 9, 11, 4, 5, 13, 3, 14, 2, 6]);
     }
 
-    /// A 2.5 picture fit 3-4: at the start box the image is 1152 x 720 px at 1280 x 720 (columns 0..63 black); at s = 1.047 the
+    /// A 2.5 picture fit 3-4, A57: at the start box the image is 1152 x 720 px at 1280 x 720 (columns 0..63 black); at s = 1.047 the
     /// left edge is 67 px (stock: columns 0..66 exactly 0, 67 onward not).
     #[test]
     fn picture_fit_leaves_the_black_band() {
@@ -200,7 +206,7 @@ mod tests {
         }
     }
 
-    /// A 5 worked example 9: opacity 0.5 at 1.5 s, 1 at 3 s.
+    /// A 2.5, A57, A 5 worked example 9: opacity 0.5 at 1.5 s, 1 at 3 s.
     #[test]
     fn fade_in_follows_the_worked_example() {
         let mut s = Slide::new(14);
@@ -210,7 +216,7 @@ mod tests {
         assert_eq!(s.opacity, 1.0);
     }
 
-    /// A 5 worked example 9: the box at t = 10 s is p = 10/21, size 1514.1 x 946.3, y = -23.1.
+    /// A 2.5, A57, A 5 worked example 9: the box at t = 10 s is p = 10/21, size 1514.1 x 946.3, y = -23.1.
     #[test]
     fn box_at_ten_seconds_is_the_specs() {
         let mut s = Slide::new(14);
@@ -219,7 +225,7 @@ mod tests {
         assert!((s.box_y() + 23.1).abs() < 0.2, "{}", s.box_y());
     }
 
-    /// A 5 worked example 9: the fade-out starts just over 17 s, 0.5 at 18.5 s, and the next picture is due at about 20 s.
+    /// A 2.5, A57, A58, A 5 worked example 9: the fade-out starts just over 17 s, 0.5 at 18.5 s, and the next picture is due at about 20 s.
     #[test]
     fn fade_out_and_advance_at_the_fade_end() {
         let mut s = Slide::new(14);
@@ -239,7 +245,15 @@ mod tests {
         assert!((19_900_000..=20_100_000).contains(&at), "{at}");
     }
 
-    /// The zoom target is 1440 x 900 x 1.108 and a lone picture never ends.
+    /// A 2.5 "Pick next": the index wraps at n, a lone picture stays.
+    #[test]
+    fn next_index_wraps() {
+        assert_eq!(next_index(13, 14), 0);
+        assert_eq!(next_index(3, 14), 4);
+        assert_eq!(next_index(0, 1), 0);
+    }
+
+    /// A 2.5, A55, A57: the zoom target is 1440 x 900 x 1.108 and a lone picture never ends.
     #[test]
     fn zoom_target_and_endless_single_picture() {
         assert!((GROWN[0] - 1440.0 * 1.108).abs() < 0.01 && (GROWN[1] - 900.0 * 1.108).abs() < 0.01);

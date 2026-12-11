@@ -11,7 +11,7 @@
 //! ```
 //! `--game` defaults to env `WTS_GAME`, else the Steam ATS folder. Positions
 //! are `x,z` (height ignored) or `x,y,z`. The graph is cached under
-//! `A:/dev/cache/wts-nav` (env `WTS_NAV_CACHE`), keyed by the game's archives.
+//! `wts-nav` under the cache root (env `WTS_NAV_CACHE`), keyed by the game's archives.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -153,7 +153,7 @@ fn run() -> Result<()> {
             for (name, h) in [("from", &from), ("to  ", &to)] {
                 println!("{name} lane {} at {:.1} m along it, {:.2} m from the position, x {:.1} z {:.1}", h.edge, h.s, h.distance, h.position[0], h.position[2]);
             }
-            let mut scratch = RouteScratch::default();
+            let mut scratch = if std::env::var_os("WTS_NAV_HIDDEN").is_some() { RouteScratch::allowing_hidden() } else { RouteScratch::default() };
             let mut path = Vec::new();
             let t = Instant::now();
             let mut found = g.route(from, to, &mut scratch, &mut path);

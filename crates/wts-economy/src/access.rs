@@ -1,4 +1,5 @@
 //! Which desktop screens are locked: `economy.screen_access_list` of a save (spec `job-offers.md` 5a).
+//! Rules: economy-complete.md A 7, C39, C44, C 2.7.
 //!
 //! The list holds the locked screen ids. A new profile starts with 38 locked ids; every save load locks
 //! 12 of them again and then reapplies the own-vehicle rules; closing the results screen after a
@@ -14,6 +15,9 @@ pub const NEW_PROFILE: [&str; 38] = [
     "truck.upgrades", "trailer.upgrades", "jobs.bus.company", "jobs.bus.tourist.company", "jobs.car_dispatch", "bus.garage",
     "car.garage", "trailer.config", "screen.bus_mode", "screen.car_mode",
 ];
+
+/// The screens the trailer lock and unlock events move (E R42, R43).
+pub const TRAILER_SCREENS: [&str; 2] = ["trailer.dealer", "trailer.eshop"];
 
 /// How many of [`NEW_PROFILE`] the install's initial save lists (C 2.7); the load-time refresh adds 6, the first desktop 2.
 pub const INITIAL_COUNT: usize = 30;
@@ -58,6 +62,14 @@ impl Access {
     /// The initial save's 30 locked ids (firstjob-complete C 2.7), before any load refresh.
     pub fn initial() -> Access {
         Access::from_saved(&NEW_PROFILE[..INITIAL_COUNT].iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// A new career after the load-time refresh and before any desktop: the initial 30 plus the 6 a career with no own bus, car
+    /// or trailer gets (36, firstjob-complete C 2.7 table: first-load autosave, HQ Confirm, `autosave_job`, first control).
+    pub fn after_load() -> Access {
+        let mut a = Access::initial();
+        a.on_load(OwnVehicles::default());
+        a
     }
 
     /// A new career at its first desktop: the initial 30, the 6 the load refresh adds (no own bus, car or trailer),
@@ -142,6 +154,26 @@ impl Access {
         self.set(&["screen.garageman", "screen.driverman"], false);
     }
 
+    /// Trailer lock event run (firstjob-complete E R42): `trailer.dealer` and `trailer.eshop` are added, each only if absent.
+    pub fn trailer_lock(&mut self) {
+        self.set(&TRAILER_SCREENS, true);
+    }
+
+    /// Trailer unlock event run (E R43): both screens leave the list.
+    pub fn trailer_unlock(&mut self) {
+        self.set(&TRAILER_SCREENS, false);
+    }
+
+    /// Real-estate countdown ended (E R44): `screen.real_estate` opens (the caller sends `mail.real_estate`).
+    pub fn real_estate_open(&mut self) {
+        self.unlock("screen.real_estate");
+    }
+
+    /// The two trailer screens' locked state, for the special-event tests (R42, R43).
+    pub fn trailer_screens_locked(&self) -> [bool; 2] {
+        [self.is_locked(TRAILER_SCREENS[0]), self.is_locked(TRAILER_SCREENS[1])]
+    }
+
     /// The bank opens after exactly this many deliveries (spec `truck-dealer.md` 7, `economy.md` 7.4a).
     pub fn deliveries_done(&mut self, count: u32) {
         if count >= BANK_AFTER_DELIVERIES {
@@ -176,7 +208,7 @@ pub fn first_job_past(flags: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// C 2.7: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
+    /// economy-complete.md C39, C44: 30 in the initial save, 36 after the load refresh (the 6 in stock order), 38 after the first desktop.
     #[test]
     fn locks_count_30_then_36_then_38() {
         let mut a = Access::initial();
@@ -189,6 +221,7 @@ mod tests {
         assert_eq!(a.saved().len(), 38);
         assert_eq!(a.saved()[36..], ["screen.bus_mode", "screen.car_mode"]);
         assert_eq!(a, Access::new_profile());
+        assert_eq!(Access::after_load().saved().len(), 36);
         // bit 3 set: a mode is locked only when unavailable (Ford car DLC installed, no bus).
         let mut b = Access::initial();
         b.desktop_built(true, false, true);
@@ -203,7 +236,7 @@ mod tests {
         assert!(a.is_locked("jobs.quick") && a.is_locked("jobs.company") && a.is_locked("jobs.cargo.market"));
     }
 
-    /// economy-complete A 7: after the first delivery the second job comes from Quick Jobs only.
+    /// economy-complete.md A 7, C39: after the first delivery the second job comes from Quick Jobs only.
     #[test]
     fn a7_after_the_first_delivery_only_quick_jobs_is_open() {
         let mut a = Access::new_profile();
@@ -274,6 +307,21 @@ mod tests {
         assert!(!a.is_locked("jobs.quick"));
         assert_eq!(flags, FLAG_INTRO_DONE | FLAG_FIRST_JOB_PAST);
         assert!(!first_job_due(flags, false));
+    }
+
+    /// firstjob-complete.md E R42, R43, R44: the trailer events move both screens, a second lock adds nothing.
+    #[test]
+    fn e_trailer_events_and_real_estate() {
+        let mut a = Access::new_profile();
+        a.trailer_unlock();
+        assert_eq!(a.trailer_screens_locked(), [false, false]);
+        a.trailer_lock();
+        a.trailer_lock();
+        assert_eq!(a.trailer_screens_locked(), [true, true]);
+        assert_eq!(a.saved().iter().filter(|s| *s == "trailer.dealer" || *s == "trailer.eshop").count(), 2);
+        assert!(a.is_locked("screen.real_estate"));
+        a.real_estate_open();
+        assert!(!a.is_locked("screen.real_estate"));
     }
 
     #[test]

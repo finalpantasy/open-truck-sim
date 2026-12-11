@@ -18,16 +18,19 @@ use crate::bsii::{self, Block, Document, Id, Value};
 
 #[path = "take.rs"]
 mod take;
-pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake, Take, TextUnit};
+pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake, RuntimeOffer, Take, TextUnit};
 #[path = "take_parts.rs"]
 mod take_parts;
-pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed, unit_tree, MemberJob, TruckWear};
+pub use take_parts::{chain_members, draw_trailer_pair, ferry_table, ferry_time_price, fill_chain, flatten_chain, job_trailer, quick_fill_ratio, quick_units, seed as take_seed, unit_tree, unload_spot, FerryEntry, MemberJob, TruckWear};
 #[path = "select.rs"]
 mod select;
 pub use select::JobPick;
 #[path = "buy.rs"]
 mod buy;
 pub use buy::{Purchase, TrailerPurchase};
+#[path = "gps_lists.rs"]
+mod gps_lists;
+pub use gps_lists::{GpsLists, GpsPoint, NONE_POS};
 #[path = "cheat.rs"]
 mod cheat;
 pub use cheat::{facing, SKILLS};
@@ -521,11 +524,10 @@ impl GameSave {
     fn truck_def(&self, vehicle: usize) -> Result<Option<String>, Error> {
         for a in self.ids(vehicle, "accessories")? {
             let Ok(b) = self.block_of(&a) else { continue };
-            if let Ok(p) = self.text(b, "data_path") {
-                if p.starts_with("/def/vehicle/truck/") && p.ends_with("/data.sii") {
+            if let Ok(p) = self.text(b, "data_path")
+                && p.starts_with("/def/vehicle/truck/") && p.ends_with("/data.sii") {
                     return Ok(Some(p));
                 }
-            }
         }
         Ok(None)
     }
@@ -636,8 +638,8 @@ impl GameSave {
                     let from = self.place(p, "trailer_placement")?;
                     self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
                     // The rest of a chain keeps its layout behind the head trailer.
-                    if self.has(p, "slave_trailer_placements") {
-                        if let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
+                    if self.has(p, "slave_trailer_placements")
+                        && let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
                             let turn = qmul(to.rot, qconj(from.rot));
                             let moved: Vec<_> = a
                                 .iter()
@@ -649,20 +651,18 @@ impl GameSave {
                                 .collect();
                             self.set(p, "slave_trailer_placements", Value::PlaceArr(moved))?;
                         }
-                    }
                     self.set(p, "assigned_trailer_connected", Value::Bool(attached as u8))?;
                 }
                 return Ok(());
             }
             Poses::Stored(pv) => pv,
         };
-        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone() {
-            if let Some(first) = a.first_mut() {
+        if let Value::PlaceArr(mut a) = self.get(pv, "stored_trailer_placements")?.clone()
+            && let Some(first) = a.first_mut() {
                 *first = self.encode_place(to.pos, to.rot);
                 self.set(pv, "stored_trailer_placements", Value::PlaceArr(a))?;
                 self.set(pv, "stored_trailer_attached", Value::Bool(attached as u8))?;
             }
-        }
         Ok(())
     }
 
@@ -764,7 +764,7 @@ impl GameSave {
     }
 
     /// What a save writes into `profile.sii` (spec `save-format.md` 9.2). Needs the units a career has from
-    /// its first load; a missing one is an error, not a guess.
+    /// its first load; a missing one is an error, not a default.
     pub fn profile_mirror(&self) -> Result<ProfileMirror, Error> {
         let econ = self.first("economy")?;
         let player = self.first("player")?;
@@ -799,11 +799,10 @@ impl GameSave {
         // The own truck of the truck mode: `my_vehicles[0].vehicle`.
         if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
             let pv = self.block_of(first)?;
-            if let Some(v) = self.id(pv, "vehicle")? {
-                if let Some(path) = self.truck_def(self.block_of(&v)?)? {
+            if let Some(v) = self.id(pv, "vehicle")?
+                && let Some(path) = self.truck_def(self.block_of(&v)?)? {
                     mirror.truck_model = model_of(&path);
                 }
-            }
         }
         let mut owned: Vec<(String, u32)> = Vec::new();
         for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
@@ -941,11 +940,10 @@ impl GameSave {
         };
         let mut paths = vec![];
         for a in self.ids(t, "accessories").unwrap_or_default() {
-            if let Ok(b) = self.block_of(&a) {
-                if let Ok(p) = self.text(b, "data_path") {
+            if let Ok(b) = self.block_of(&a)
+                && let Ok(p) = self.text(b, "data_path") {
                     paths.push(p);
                 }
-            }
         }
         Ok(Some((rel, paths)))
     }
@@ -1113,11 +1111,10 @@ impl GameSave {
                         Value::Place(x) => vec![x.clone()],
                         _ => vec![],
                     };
-                    if self.has(p, "slave_trailer_placements") {
-                        if let Value::PlaceArr(s) = self.get(p, "slave_trailer_placements")? {
+                    if self.has(p, "slave_trailer_placements")
+                        && let Value::PlaceArr(s) = self.get(p, "slave_trailer_placements")? {
                             a.extend(s.iter().cloned());
                         }
-                    }
                     vec![Value::PlaceArr(a)]
                 }
                 _ => vec![],
@@ -1222,11 +1219,10 @@ impl GameSave {
             self.set_ordinal(player, "assigned_vehicles_mode", "none")?;
             let econ = self.first("economy")?;
             for (f, v) in [("stored_camera_mode", 2), ("stored_actor_state", 0), ("stored_high_beam_style", 0), ("stored_actor_wiper_mode", 0), ("stored_actor_retarder", 0), ("stored_display_mode_on_dashboard", 0), ("stored_display_mode_on_gps", 0), ("stored_dashboard_map_mode", 1)] {
-                if self.has(econ, f) {
-                    if let Some(nv) = like(self.get(econ, f)?, v) {
+                if self.has(econ, f)
+                    && let Some(nv) = like(self.get(econ, f)?, v) {
                         self.set(econ, f, nv)?;
                     }
-                }
             }
             if self.has(econ, "stored_actor_windows_state") {
                 let zero = match self.get(econ, "stored_actor_windows_state")? {
@@ -1239,11 +1235,10 @@ impl GameSave {
                 }
             }
             let mut gone = vec![tr.clone()];
-            if let Ok(b) = self.block_of(tr) {
-                if self.has(b, "accessories") {
+            if let Ok(b) = self.block_of(tr)
+                && self.has(b, "accessories") {
                     gone.extend(self.ids(b, "accessories")?);
                 }
-            }
             self.remove_units(&gone);
         }
         let player = self.first("player")?;
@@ -1467,11 +1462,10 @@ impl GameSave {
         if let (Some(t), true, true) = (self.driven_truck()?, self.has(player, "trucks"), self.has(player, "truck_profit_logs")) {
             let Block::Unit(u) = &self.doc.blocks[t] else { unreachable!() };
             let tid = u.id.clone();
-            if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid) {
-                if let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
+            if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid)
+                && let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
                     logs.push((l.clone(), false));
                 }
-            }
         }
         let today = self.game_time()? / 1440;
         let mut n = 0;
@@ -1638,7 +1632,7 @@ impl GameSave {
     }
 
     /// Rebuilds the id and structure indices after blocks were added or removed.
-    fn reindex(&mut self) {
+    pub(super) fn reindex(&mut self) {
         let text = self.text;
         let doc = std::mem::replace(&mut self.doc, Document { version: 0, blocks: vec![], trailer: vec![] });
         *self = GameSave::new(doc);
@@ -1646,7 +1640,7 @@ impl GameSave {
     }
 
     /// Empties an array field, keeping its type.
-    fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
+    pub(super) fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
         let empty = match self.get(block, field)? {
             Value::PlaceArr(_) => Value::PlaceArr(vec![]),
             Value::V3Arr(_) => Value::V3Arr(vec![]),
@@ -1668,6 +1662,62 @@ impl GameSave {
     /// or no such text.
     /// Removes `screen` from `economy.screen_access_list`, the list of LOCKED screens (economy.md 7,
     /// first-job.md 1.2). Returns whether it was there.
+    /// Sets `value` under `key` in the economy's `registry` unit (firstjob-complete.md LR16: the position `i` with `keys[i] == key`
+    /// selects `data[index[i]]`). A key the registry lacks is appended to all four arrays (data, valid, keys, index) with
+    /// `valid` true and its `index` the new `data` slot. Ok(false) when the save has no registry unit (nothing written).
+    pub fn set_registry(&mut self, key: i32, value: i32) -> Result<bool, Error> {
+        let Ok(reg) = self.first("registry") else { return Ok(false) };
+        let ints = |v: &Value| -> Option<Vec<i64>> {
+            Some(match v {
+                Value::I32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
+                Value::U32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
+                Value::I64Arr(a) => a.clone(),
+                // A text save writes an empty array as `field: 0`, which reads as a scalar.
+                Value::I32(0) | Value::U32(0) | Value::I64(0) => vec![],
+                _ => return None,
+            })
+        };
+        let like = |old: &Value, v: Vec<i64>| match old {
+            Value::U32Arr(_) => Value::U32Arr(v.iter().map(|&x| x as u32).collect()),
+            Value::I64Arr(_) => Value::I64Arr(v),
+            _ => Value::I32Arr(v.iter().map(|&x| x as i32).collect()),
+        };
+        let mut data = ints(self.get(reg, "data")?).ok_or(Error::Type("registry".into(), "data"))?;
+        let mut keys = ints(self.get(reg, "keys")?).ok_or(Error::Type("registry".into(), "keys"))?;
+        let mut index = ints(self.get(reg, "index")?).ok_or(Error::Type("registry".into(), "index"))?;
+        let mut valid = match self.get(reg, "valid")? {
+            Value::BoolArr(a) => a.clone(),
+            Value::I32(0) | Value::U32(0) => vec![],
+            _ => return Err(Error::Type("registry".into(), "valid")),
+        };
+        match keys.iter().position(|&k| k == i64::from(key)) {
+            Some(i) => {
+                let slot = usize::try_from(index.get(i).copied().unwrap_or(-1)).ok().filter(|&s| s < data.len()).ok_or(Error::Type("registry".into(), "index"))?;
+                data[slot] = i64::from(value);
+            }
+            None => {
+                index.push(data.len() as i64);
+                data.push(i64::from(value));
+                valid.push(1);
+                keys.push(i64::from(key));
+            }
+        }
+        let (od, ok, oi) = (self.get(reg, "data")?.clone(), self.get(reg, "keys")?.clone(), self.get(reg, "index")?.clone());
+        self.set(reg, "data", like(&od, data))?;
+        self.set(reg, "valid", Value::BoolArr(valid))?;
+        self.set(reg, "keys", like(&ok, keys))?;
+        self.set(reg, "index", like(&oi, index))?;
+        Ok(true)
+    }
+
+    /// The route kind the save handler writes at every save (LR17, LR18): registry key 2 = 1 while the player holds a job (the
+    /// job route), 0 with none. Ok(false) without a registry or a player unit.
+    pub fn set_route_kind(&mut self) -> Result<bool, Error> {
+        let Ok(player) = self.first("player") else { return Ok(false) };
+        let job = self.has(player, "current_job") && self.id(player, "current_job")?.is_some();
+        self.set_registry(2, i32::from(job))
+    }
+
     pub fn unlock_screen(&mut self, screen: &str) -> Result<bool, Error> {
         let econ = self.first("economy")?;
         if !self.has(econ, "screen_access_list") {
@@ -1735,11 +1785,10 @@ impl GameSave {
         };
         let n = n as i64;
         self.set(econ, "visited_cities", v)?;
-        if self.has(econ, "visited_cities_count") {
-            if let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
+        if self.has(econ, "visited_cities_count")
+            && let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
                 self.set(econ, "visited_cities_count", nv)?;
             }
-        }
         Ok(())
     }
 
