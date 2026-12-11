@@ -343,7 +343,7 @@ pub fn left_strip_start(half_median: f32, left_template: Option<TemplateRange>, 
     base + TC_R2B_ADDITIVE_TERMS
 }
 
-// Spec stubs, no code here (no numbers guessed):
+// Spec stubs, no code here (no numbers invented):
 // terrain-complete.md 5.3: prefab node column-0 normals from the border array, source open, RUN TC-R6.
 // terrain-complete.md 8: UVs are world-space texgen in the shader (ground vertices carry none); whether the QuadMaterial
 // rotation turns the texture is open, RUN TC-R4.

@@ -306,6 +306,14 @@ pub(super) struct GpsStrip {
     want: Option<GpsStart>,
     /// The item the truck stands on (15.1).
     ground: ground_item::GroundItem,
+    /// The player's avoid pins as GPS states (gps-complete 3.2, 5, 6): closed to the search except as start or target.
+    /// `set_avoid` replaces them; `OTS_GPS_AVOID=<state>,<state>` seeds them (the pin editor is not in the app yet).
+    avoid: Arc<Vec<u32>>,
+}
+
+/// `OTS_GPS_AVOID`: comma-separated GPS states to close (gps-complete 3.2, 5); empty when unset.
+fn avoid_from_env() -> Vec<u32> {
+    std::env::var("OTS_GPS_AVOID").map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()).unwrap_or_default()
 }
 
 /// A job that ends takes its route off the navigation channel (8.5: 0 / 0 with no route).
@@ -320,13 +328,20 @@ impl GpsStrip {
     pub fn new(vfs: &Vfs, jobs: &Jobs, source: &Site, dest: &Site, target: GpsTarget) -> Option<Self> {
         let gps = wts_freight::route::gps_graph(vfs, jobs)?;
         ground_item::prepare(vfs);
-        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None, ground: Default::default() })
+        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None, ground: Default::default(), avoid: Arc::new(avoid_from_env()) })
     }
 
     /// Asks for a new search (3.2), made on the next frame from where the truck is then; the route in use stays
     /// until it is in.
     pub fn search(&mut self, start: GpsStart) {
         self.want = Some(start);
+    }
+
+    /// Replaces the avoid pins (gps-complete 6) and asks for a new search (3.2: the avoid editor).
+    #[allow(dead_code)] // the pin editor calls this once it exists
+    pub fn set_avoid(&mut self, states: Vec<u32>, from: GpsStart) {
+        self.avoid = Arc::new(states);
+        self.search(from);
     }
 
     /// The truck as the GPS location rule reads it (7.8 step 3): the item under it (15.1: the drive's downward ray and
@@ -351,13 +366,13 @@ impl GpsStrip {
         let (tin, pos) = (self.truck_in(graph, truck), truck.position);
         let (item, prefab) = tin.under.map_or((0, false), |u| (u.uid, u.prefab));
         if let Some(start) = self.want.take() {
-            let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
+            let (gps, sites, scratch, avoid) = (self.gps.clone(), self.sites.clone(), self.scratch.clone(), self.avoid.clone());
             let req = GpsRequest { start, target: self.target };
             // 7.3: the request stores the item under the truck, a prefab's only (0 for none or a road).
             let plan_item = if prefab { item } else { 0 };
             self.pending = Some(jobs.spawn(move || {
                 let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
-                let mut r = wts_freight::route::gps_search(&gps, &sites, &req, &mut sc)?;
+                let mut r = wts_freight::route::gps_search_avoid(&gps, &sites, &req, &avoid, &mut sc)?;
                 r.plan_item = plan_item;
                 Some(r)
             }));
@@ -845,7 +860,7 @@ fn rig_way_step(way: &mut RigWay, lockstep: bool, g: &wts_freight::yard::YardGri
     let (me, f, tail) = at;
     let axle = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
     let len = (axle[0] - tail[0]).hypot(axle[1] - tail[1]).max(1.0);
-    // The trailer turns about the middle of its axles (its data); without them, a guess short of its tail.
+    // The trailer turns about the middle of its axles (its data); without them, a fallback short of its tail (open: reader question NG-7).
     let pivot = if rig.turn > 0.0 { rig.turn.min(len) } else { (len - TRAILER_OVERHANG_M).max(len * 0.6) };
     match std::mem::replace(way, RigWay::None) {
         RigWay::None => RigStep::Off,

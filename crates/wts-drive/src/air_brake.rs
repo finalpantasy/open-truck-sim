@@ -394,6 +394,7 @@ mod tests {
 
     #[test]
     fn s9_5_parking_release_and_apply() {
+        // driving-controls-complete 3, 3.1, 3.2: release costs 0.071 (needs more than that); apply happens at pressure 0.24 or less.
         let (mut s, mut i) = base();
         i.engine_running = false;
         s.park_latch = 0.0;

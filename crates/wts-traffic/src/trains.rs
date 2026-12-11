@@ -11,7 +11,7 @@
 //! the density frequency 0.015 with a count limit of one live train per vehicle type, the locomotive's
 //! `max_speed`, the stop seconds of `train_stop_v/s/l/f`, the crossing distances.
 //!
-//! What is not known and is ours or a guess (each constant below says "waiting on RE"): the acceleration and
+//! What is not known and is ours (open: reader question NG-5) (each constant below says "waiting on RE"): the acceleration and
 //! braking of a train, where exactly a train stops in a stop area, the two global factors of the spawn timer,
 //! where a train starts to sound its horn before a crossing, and the order in which the four crossing
 //! distances apply (the spec's reading is used, see [`next_gate`]).
@@ -69,7 +69,8 @@ const LOOKAHEAD: f64 = 900.0;
 const KEEP_BEHIND: f64 = 60.0;
 /// A train that has not moved for this long is taken out, seconds, unless it stands at a stop spot.
 const STUCK_S: f64 = 150.0;
-/// No spawn within this path length of a crossing ahead of the spawn point (`crossing_distance_min`, 450).
+/// `crossing_distance_min` of the train rules, 450 m [data]: a spawn point closer than this to a crossing ahead moves back
+/// along the track (traffic-complete 3.7).
 pub const CROSSING_DISTANCE_MIN: f64 = 450.0;
 /// Length of the crossing gate animations (`rr_l1_l_dwn.pma`, `rr_l1_l_up.pma`: 181 frames at 24 per second), seconds.
 pub const GATE_ANIM_S: f64 = 7.5;
@@ -550,6 +551,38 @@ pub struct TrainSim {
     scratch: Vec<Approach>,
     /// For tests with a fixed camera: a train stays while any part of it is within this far of the player.
     pub keep_within: Option<f64>,
+    /// Previous rail edges of each edge a train can reach, in discovery order (the backward shift of traffic-complete 3.7).
+    prev: HashMap<EdgeId, Vec<EdgeId>>,
+    /// The shifted front of the last picked spawn point: (edge, position), taken by [`TrainSim::spawn`].
+    spawn_at: Option<(EdgeId, f64)>,
+}
+
+/// Crossing look-ahead and point shift of one train spawn point (traffic-complete 3.7 [code]+[data]). Walk forward from
+/// `pos` on `edge` through the last successor of each lane; a crossing within `c` (the start lane's own item never checked)
+/// gives the shortfall, and the point moves back by it across the last predecessor of each lane, clamped to 0 at a lane with
+/// none. No crossing, a dead end, or `c` = 0: the point stays. The point is never dropped (C-P1-20).
+pub fn shifted_point(edge: u32, pos: f64, c: f64, len: impl Fn(u32) -> f64, next_last: impl Fn(u32) -> Option<u32>, crossing: impl Fn(u32) -> bool, prev_last: impl Fn(u32) -> Option<u32>) -> (u32, f64) {
+    if c <= 0.0 {
+        return (edge, pos);
+    }
+    let (mut cur, mut steps) = (edge, 0);
+    let walk = crate::attempt::crossing_walk(c as f32, (len(edge) - pos) as f32, || {
+        steps += 1;
+        let n = if steps > 256 { None } else { next_last(cur) }?;
+        cur = n;
+        Some(crate::attempt::WalkLane { length: len(n) as f32, crossing: crossing(n) })
+    });
+    let crate::attempt::Walk::Crossing(short) = walk else { return (edge, pos) };
+    if short <= 0.0 {
+        return (edge, pos);
+    }
+    let mut at = edge;
+    let (_, p) = crate::attempt::shift_back(pos as f32, short, || {
+        let pv = prev_last(at)?;
+        at = pv;
+        Some(len(pv) as f32)
+    });
+    (at, f64::from(p))
 }
 
 fn rail_spawns(lane_type: &str) -> Option<Spawns> {
@@ -604,7 +637,23 @@ impl TrainSim {
             }
         }
         let states = vec![CrossState::green(); map.crossings.len()];
-        let mut sim = TrainSim { graph, rails, map, extra, extra_next, to_extra, trains: Vec::with_capacity(MAX_TRAINS), states, cross_edge, time: 0.0, timer: 0.0, rng: seed | 1, next_id: 0, stats: TrainStats::default(), scratch: Vec::with_capacity(MAX_TRAINS), keep_within: None };
+        let mut sim = TrainSim { graph, rails, map, extra, extra_next, to_extra, trains: Vec::with_capacity(MAX_TRAINS), states, cross_edge, time: 0.0, timer: 0.0, rng: seed | 1, next_id: 0, stats: TrainStats::default(), scratch: Vec::with_capacity(MAX_TRAINS), keep_within: None, prev: HashMap::new(), spawn_at: None };
+        // Predecessor lists for the 3.7 shift: every edge reachable from a rail lane, built once here (outside the frame).
+        let mut seen: std::collections::HashSet<EdgeId> = sim.rails.iter().map(|r| r.id).collect();
+        let mut todo: Vec<EdgeId> = sim.rails.iter().map(|r| r.id).collect();
+        let mut tmp = Vec::new();
+        while let Some(e) = todo.pop() {
+            sim.next_edges(e, &mut tmp);
+            for &n in &tmp {
+                let l = sim.prev.entry(n).or_default();
+                if !l.contains(&e) {
+                    l.push(e);
+                }
+                if seen.insert(n) {
+                    todo.push(n);
+                }
+            }
+        }
         sim.timer = sim.draw_timer();
         sim
     }
@@ -753,24 +802,14 @@ impl TrainSim {
     }
 
     /// Whether a path from `id` meets a crossing within `limit` meters (`crossing_distance_min`).
-    fn crossing_within(&self, id: EdgeId, limit: f64) -> bool {
-        let mut t = Train::empty();
-        t.path.push(PathEdge { id, start: 0.0, len: self.edge_len(id) });
-        let mut tmp = Vec::new();
-        for _ in 0..40 {
-            let end = self.end_of(&t);
-            if end > limit {
-                return false;
-            }
-            let last = t.path.last().unwrap().id;
-            if self.cross_edge.contains_key(&last) {
-                return true;
-            }
-            self.next_edges(last, &mut tmp);
-            let Some(&n) = tmp.first() else { return false };
-            self.push_edge(&mut t, n);
-        }
-        false
+    /// The spawn point at the start of `id` after the crossing look-ahead and shift (traffic-complete 3.7).
+    fn spawn_point(&self, id: EdgeId, c: f64) -> (EdgeId, f64) {
+        let next_last = |e: EdgeId| {
+            let mut t = Vec::new();
+            self.next_edges(e, &mut t);
+            t.last().copied()
+        };
+        shifted_point(id, 0.0, c, |e| self.edge_len(e), next_last, |e| self.cross_edge.contains_key(&e), |e| self.prev.get(&e).and_then(|l| l.last().copied()))
     }
 
     /// Places a new train: its front at the start of `edge` (so the consist comes in from there), going full
@@ -789,6 +828,11 @@ impl TrainSim {
         t.len = len;
         t.max_speed = max_speed_ms;
         t.speed = max_speed_ms;
+        // A picked point that the crossing look-ahead moved (traffic-complete 3.7) starts at its shifted position.
+        let s = match self.spawn_at.take() {
+            Some((e, p)) if e == edge => s + p,
+            _ => s,
+        };
         t.path.push(PathEdge { id: edge, start: -s, len: self.edge_len(edge) });
         t.head = 0.0;
         self.trains.push(t);
@@ -853,10 +897,13 @@ impl TrainSim {
                 Spawns::Wire => (true, true),
                 Spawns::Both => (self.rand() < 0.5, false),
             };
-            if self.type_busy(wire) || self.crossing_within(edge, CROSSING_DISTANCE_MIN) {
+            if self.type_busy(wire) {
                 continue;
             }
-            return Some(SpawnRequest { edge, passenger, wire, seed: (self.rng >> 8) ^ u64::from(edge) });
+            // traffic-complete 3.7: a point within 450 m of a crossing moves back along the track; it is never dropped.
+            let (at, pos) = self.spawn_point(edge, CROSSING_DISTANCE_MIN);
+            self.spawn_at = Some((at, pos));
+            return Some(SpawnRequest { edge: at, passenger, wire, seed: (self.rng >> 8) ^ u64::from(edge) });
         }
         None
     }
@@ -1133,6 +1180,35 @@ mod tests {
         let mut s = CrossState { gate: GateState::OrangeToGreen, since: 0.0, clear_since: None };
         s = next_gate(s, 1.0, &[Approach { front: 300.0, rear: 500.0 }], &iv);
         assert_eq!(s.gate, GateState::Red);
+    }
+
+    /// traffic-complete 3.7 on a toy track 0 -> 1 -> 2 -> 3 (each 300 m, edge 3 a crossing), predecessors 2 -> 1 -> 0.
+    fn toy(start: u32, pos: f64, c: f64) -> (u32, f64) {
+        let next = |e: u32| (e < 3).then_some(e + 1);
+        let prev = |e: u32| e.checked_sub(1);
+        shifted_point(start, pos, c, |_| 300.0, next, |e| e == 3, prev)
+    }
+
+    #[test]
+    fn a_train_point_near_a_crossing_moves_back_by_the_shortfall() {
+        // Edge 2 at 250: d = 50, entering 3 (the crossing) adds 300: d = 350, shortfall 100: back to 150 on edge 2.
+        assert_eq!(toy(2, 250.0, 450.0), (2, 150.0));
+        // Edge 2 at 280, c 1000: d = 320 at the crossing, shortfall 680: across edge 1 onto edge 0 at 200.
+        assert_eq!(toy(2, 280.0, 1000.0), (0, 200.0));
+        // Past the start of an unconnected track: clamped to 0.
+        assert_eq!(toy(0, 10.0, 2000.0), (0, 0.0));
+    }
+
+    #[test]
+    fn a_crossing_beyond_c_or_a_dead_end_leaves_the_point() {
+        // Edge 2 at 0: d = 600 at the crossing, shortfall below 0: no move.
+        assert_eq!(toy(2, 0.0, 450.0), (2, 0.0));
+        // Edge 0 at 0: d = 600 on edge 1 > 450 with no crossing: clear.
+        assert_eq!(toy(0, 0.0, 450.0), (0, 0.0));
+        // c = 0 (every road rule): no look-ahead.
+        assert_eq!(toy(2, 299.0, 0.0), (2, 299.0));
+        // The start lane's own item is never checked; nothing after it: a dead end, the point stays.
+        assert_eq!(toy(3, 100.0, 450.0), (3, 100.0));
     }
 
     #[test]

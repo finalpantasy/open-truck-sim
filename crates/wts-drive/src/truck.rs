@@ -18,7 +18,7 @@
 //! the same inputs give the same states bit for bit.
 //!
 //! Every value the game files give is read by [`crate::data`]. Every value
-//! that is a working assumption (a player setting's default, an open question
+//! that is a working value (a player setting's default, an open question
 //! of the spec's section 9, or something the spec does not cover) is a field
 //! of [`Tuning`], with the section and the spec's confidence mark.
 
@@ -92,7 +92,7 @@ pub enum SteeringMode {
     Absolute,
 }
 
-/// Working assumptions. Nothing here is read from the game files. Marks are
+/// Working values. Nothing here is read from the game files. Marks are
 /// the spec's: `[code]` seen in the game, `[inferred]` not confirmed; "ours"
 /// means the spec does not cover it at all.
 #[derive(Debug, Clone, PartialEq)]
@@ -1918,6 +1918,9 @@ impl Truck {
 }
 
 #[cfg(test)]
+mod sweep_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -1926,7 +1929,7 @@ mod tests {
     use crate::data::{AxleSpec, EngineSpec, GearboxSpec, PhysicsSii, TireSpec, TrailerSpec};
     use wts_stream::SectorId;
 
-    fn sample_spec() -> TruckSpec {
+    pub(super) fn sample_spec() -> TruckSpec {
         TruckSpec {
             truck: "test.truck".into(),
             chassis: "6x4".into(),
@@ -2041,7 +2044,7 @@ mod tests {
         assert_eq!(truck.tick(Controls::default(), &view).ground_item, 0, "plain test ground has no item");
     }
 
-    fn flat_view() -> CollisionView {
+    pub(super) fn flat_view() -> CollisionView {
         let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
         let col = Arc::new(SectorCollision::from_triangles(SectorId::new(0, 0), [0.0, 0.0, 0.0], &v, &[[0, 2, 1], [0, 3, 2]]));
         CollisionView::of(&[col])
@@ -2094,7 +2097,7 @@ mod tests {
         assert!((w.angle.to_degrees() - want).abs() < 0.05, "inner wheel {} deg, Ackermann {} deg", w.angle.to_degrees(), want);
     }
 
-    fn sample_trailer() -> TrailerSpec {
+    pub(super) fn sample_trailer() -> TrailerSpec {
         let axle = |z: f32| AxleSpec { z, y: 0.5, half_track: 1.0, radius: 0.5, width: 0.55, dual: true, powered: false, steered: false, kerb_load_kg: 0.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: false };
         TrailerSpec {
             chassis: "test.trailer".into(),

@@ -1670,7 +1670,7 @@ mod world_items_parity {
     }
 }
 
-// Spec stubs, no code (open rules keep their RUN ids, no numbers guessed):
+// Spec stubs, no code (open rules keep their RUN ids, no numbers invented):
 // world-items-complete.md V7: the dynamic LOD distance compare is not located, RUN WI-3.
 // world-items-complete.md V14: whether g_lod_factor_pedestrian scales the four mover `lod_distances`, RUN WI-6.
 // world-items-complete.md V15: the parked LOD distance and g_lod_factor_parked consumer, RUN WI-7.

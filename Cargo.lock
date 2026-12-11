@@ -13631,7 +13631,10 @@ dependencies = [
 name = "wts-oracle"
 version = "0.0.1"
 dependencies = [
+ "wts-drive",
  "wts-economy",
+ "wts-formats",
+ "wts-freight",
  "wts-rules",
  "wts-traffic",
 ]

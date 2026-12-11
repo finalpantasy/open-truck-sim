@@ -81,7 +81,7 @@ pub fn map_block(v: f32, l: f32, cache: i32, warning: i32, f: f32) -> MapBlock {
 }
 
 /// O-F1 (6.1): a money amount as the adviser writes it: grouped digits below 1,000,000; from there one decimal in
-/// millions ("1.2M"), rounded to nearest. `plus` writes "+" before a positive amount (the change display).
+/// millions ("1.2M"), f32 rounding per hud-complete 6.1, B and T units. `plus` writes "+" before a positive amount (the change display).
 pub fn write_money<W: Write>(out: &mut W, v: i64, plus: bool) {
     if v < 0 {
         let _ = out.write_char('-');
@@ -89,13 +89,19 @@ pub fn write_money<W: Write>(out: &mut W, v: i64, plus: bool) {
         let _ = out.write_char('+');
     }
     let a = v.unsigned_abs();
-    if a >= 1_000_000 {
-        let tenths = (a + 50_000) / 100_000;
-        write_grouped(out, tenths / 10);
-        let _ = write!(out, ".{}M", tenths % 10);
-    } else {
-        write_grouped(out, a);
-    }
+    // hud-complete.md 6.1 (reader pass 2026-12-10, oracle ocv-hud-finance-bt): unit from |v| before rounding, then
+    // q = f32(|v|) / f32(divisor), f = q + 0.05 (f32), integer part trunc(f), digit trunc(10 x (f - n)) (f32).
+    let (div, unit) = match a {
+        0..=999_999 => return write_grouped(out, a),
+        1_000_000..=999_999_999 => (1e6_f32, 'M'),
+        1_000_000_000..=999_999_999_999 => (1e9_f32, 'B'),
+        _ => (1e12_f32, 'T'),
+    };
+    let f = a as f32 / div + 0.05_f32;
+    let n = f.trunc();
+    let digit = (10.0_f32 * (f - n)).trunc() as u64;
+    write_grouped(out, n as u64);
+    let _ = write!(out, ".{digit}{unit}");
 }
 
 /// The ABGR hex the stock ramp writes ("ff4c4cfc"), lower case.
@@ -270,6 +276,20 @@ mod tests {
         assert_eq!(t(999_999_999, false), "1,000.0M");
         assert_eq!(t(-10_296, false), "-10,296");
         assert_eq!(t(-1_234_567, false), "-1.2M");
+        // hud-complete.md 6.1 reader pass 2026-12-10 (ocv-hud-finance-bt): f32 rounding, B and T units
+        assert_eq!(t(1_049_999, false), "1.0M");
+        assert_eq!(t(1_050_000, false), "1.0M");
+        assert_eq!(t(1_099_999, false), "1.1M");
+        assert_eq!(t(999_949_999, false), "1,000.0M");
+        assert_eq!(t(1_000_000_000, false), "1.0B");
+        assert_eq!(t(1_050_000_000, false), "1.0B");
+        assert_eq!(t(999_999_999_999, false), "1,000.0B");
+        assert_eq!(t(1_000_000_000_000, false), "1.0T");
+        assert_eq!(t(1_500_000_000_000, false), "1.5T");
+        assert_eq!(t(1_000_000_000_000_000, false), "1,000.0T");
+        assert_eq!(t(1_000_000_000_000_000_000, false), "1,000,000.0T");
+        assert_eq!(t(-1_000_000_000, false), "-1.0B");
+        assert_eq!(t(-1_000_000_000_000, false), "-1.0T");
         let _ = (WHITE, RED, blend([0; 4], [0; 4], 0.0));
     }
 }

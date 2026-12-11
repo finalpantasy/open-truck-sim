@@ -232,6 +232,40 @@ pub fn check_native_cpu(path: &str, text: &str) -> Vec<Violation> {
         .collect()
 }
 
+/// `no-guess`: a Rust source line under `crates/` must not say a value was guessed, assumed or chosen
+/// because a test passes. The one escape is an `open:` stub comment that names a RUN id or reader
+/// question and carries no number.
+pub fn check_no_guess(path: &str, text: &str) -> Vec<Violation> {
+    if !path.starts_with("crates/") || ext(path) != "rs" {
+        return Vec::new();
+    }
+    const WORDS: [&str; 14] = [
+        "guess", "guesses", "guessed", "guessing", "assume", "assumes", "assumed", "assuming", "assumption",
+        "assumptions", "probably", "presumably", "unguessed", "guesswork",
+    ];
+    const PHRASES: [&str; 3] = ["picked because", "chosen because it passes", "best fit"];
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        let hit = lower.split(|c: char| !(c.is_ascii_alphabetic() || c == '_')).any(|w| WORDS.contains(&w))
+            || PHRASES.iter().any(|p| lower.contains(p));
+        if hit && !is_open_stub(&lower) {
+            out.push(v("no-guess", path, i + 1, "guess marker: cite a spec rule, or write `// open: <RUN id or reader question>` with no number."));
+        }
+    }
+    out
+}
+
+/// `// open: <id>` comment whose words after `open:` hold no bare number.
+fn is_open_stub(lower: &str) -> bool {
+    let Some(at) = lower.find("// open:").or_else(|| lower.find("//! open:")).or_else(|| lower.find("/// open:")) else {
+        return false;
+    };
+    let rest = &lower[at..];
+    let rest = &rest[rest.find("open:").unwrap_or(0) + 5..];
+    !rest.split_whitespace().any(|t| t.trim_matches(|c: char| ",.;:()".contains(c)).parse::<f64>().is_ok())
+}
+
 /// `doc-link`: repo paths named in backticks (or `@` imports) in a root file must exist.
 /// `exists` answers for a repo-relative path (a tracked file or a folder that holds one).
 pub fn check_doc_links(path: &str, text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Violation> {
@@ -289,6 +323,7 @@ pub fn check_file(path: &str, text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<
     }
     out.extend(check_parser_source(path, text));
     out.extend(check_native_cpu(path, text));
+    out.extend(check_no_guess(path, text));
     if ROOT_FILES.contains(&path) || path == "docs/goal.md" {
         out.extend(check_doc_links(path, text, exists));
     }
@@ -317,6 +352,18 @@ mod tests {
 
     fn rules(vs: &[Violation]) -> Vec<&'static str> {
         vs.iter().map(|v| v.rule).collect()
+    }
+
+    #[test]
+    fn guess_markers_fail_unless_open_stub() {
+        let p = "crates/x/src/a.rs";
+        assert_eq!(check_no_guess(p, "let a = 1;\n// a guess\n/// Assumed length\n// probably so\n// best fit\n").len(), 4);
+        assert_eq!(check_no_guess(p, "// chosen because it passes the table").len(), 1);
+        assert!(check_no_guess(p, "// open: reader question urban-bit, RUN-3").is_empty());
+        assert_eq!(check_no_guess(p, "// open: a guess of 20 here").len(), 1);
+        assert!(check_no_guess("docs/a.md", "a guess").is_empty());
+        assert_eq!(check_no_guess(p, "// it was guessed").len(), 1);
+        assert!(check_no_guess(p, "let guesser_id = 1; // ok").is_empty());
     }
 
     #[test]
