@@ -257,7 +257,7 @@ pub const CVARS: &[Cvar] = &[
     ("g_steer_autocenter", Ty::Int, "1", File::Local, false),
     ("i_controller_cursor_speed", Ty::Float, "800.0", File::Home, true),
     ("c_asteersens", Ty::Float, "2.4", File::Controls, false),
-    ("c_rsteersens", Ty::Float, "2.4", File::Controls, false),
+    ("c_rsteersens", Ty::Float, "0.4", File::Controls, false),
     ("c_steer_func", Ty::Float, "0.0", File::Controls, false),
     ("g_steer_anim_range", Ty::Int, "900", File::Local, false),
     ("c_ff_enabled", Ty::Float, "1.0", File::Controls, false),
@@ -324,6 +324,238 @@ pub const CVARS: &[Cvar] = &[
     ("g_force_economy_reset", Ty::Int, "0", File::Local, false),
     ("g_input_configured", Ty::Int, "0", File::Local, false),
 ];
+
+
+/// Row text rules of the Options screens that live at the cvar level (options-complete 0.4, 0.5, 11.2, 12.3,
+/// 12.4, 12.6, 14.1, 14.3, 14.4, 15.5). Screens in `wts-app` call these; each is tested below.
+pub mod rows {
+    use super::{find, File};
+
+    /// options-complete 0.4: a whole value prints as `%d`.
+    pub fn int_text(v: i64) -> String {
+        v.to_string()
+    }
+
+    /// options-complete 0.4 and 12.6: `%g`-style text (shortest form, no trailing zeros, no exponent for these ranges).
+    pub fn g_text(v: f64) -> String {
+        let r = (v * 1e6).round() / 1e6;
+        let s = format!("{r}");
+        if s == "-0" { "0".into() } else { s }
+    }
+
+    /// options-complete 0.5: "Reset to defaults" writes each listed cvar's default text; `None` for a name outside the table.
+    pub fn reset_text(name: &str) -> Option<&'static str> {
+        find(name).map(|c| c.2)
+    }
+
+    /// options-complete 11.2: the Online reset (id 1103) writes `g_news`, `g_online_loading_screens`, `g_online_billboards`
+    /// as -1, -1, 1; the toggles (1000, 1001, 1002) write 0 or 1.
+    pub const ONLINE_RESET: [(&str, &str); 3] = [("g_news", "-1"), ("g_online_loading_screens", "-1"), ("g_online_billboards", "1")];
+    pub fn online_toggle(id: u32, on: bool) -> Option<(&'static str, &'static str)> {
+        let name = match id {
+            1000 => "g_news",
+            1001 => "g_online_loading_screens",
+            1002 => "g_online_billboards",
+            _ => return None,
+        };
+        Some((name, if on { "1" } else { "0" }))
+    }
+
+    /// options-complete 12.4: code defaults of the HDR, peak-brightness and eye cvars (not rows of the NGO table).
+    pub const HDR_EYE_DEFAULTS: [(&str, &str); 6] = [
+        ("r_hdr_display_black", "-1.0"),
+        ("r_hdr_display_white", "-1.0"),
+        ("r_hdr_display_gray_offset", "0.0"),
+        ("r_peak_brightness", "1.0"),
+        ("g_eye_pause", "0"),
+        ("g_eye_pause_gaze", "3000"),
+    ];
+    /// options-complete 12.4: HDR white preview scale.
+    pub const HDR_WHITE_PREVIEW_SCALE: f64 = 0.0125;
+    /// options-complete 12.4: seconds the keep-settings prompt counts down from.
+    pub const KEEP_SETTINGS_SECONDS: u32 = 20;
+
+    /// options-complete 15.5: the eye screen Reset (id 1100) writes the defaults of `g_eye_pause` and `g_eye_pause_gaze` only
+    /// (whether it clears the presets and `g_eye_enable` is not read: RUN OC-4e).
+    pub fn eye_reset() -> [(&'static str, &'static str); 2] {
+        [("g_eye_pause", "0"), ("g_eye_pause_gaze", "3000")]
+    }
+    /// options-complete 15.5: slider 110 is enabled only while `g_eye_pause` is above 1; it holds 0..300.
+    pub fn eye_gaze_slider_enabled(g_eye_pause: i32) -> bool {
+        g_eye_pause > 1
+    }
+
+    /// options-complete 12.3: weight unit entries (kg and tonnes, lb and long tons, lb and short tons, lb only).
+    pub const WEIGHT_TEXTS: [&str; 4] = ["kg", "lb", "lb_short", "lb_only"];
+    /// options-complete 12.3: reading back, any other text is entry 0.
+    pub fn weight_entry(text: &str) -> usize {
+        WEIGHT_TEXTS.iter().position(|t| *t == text).unwrap_or(0)
+    }
+
+    /// options-complete 12.3: parking difficulty list index 0..3 (Always select, Safe, Skilled, Random) is the cvar text.
+    pub fn parking_text(index: i32) -> String {
+        int_text(i64::from(index.clamp(0, 3)))
+    }
+
+    /// options-complete 14.4: cursor speed row 610 range.
+    pub const CURSOR_SPEED_RANGE: (i32, i32) = (200, 1000);
+
+    /// options-complete 14.1: Controls tab slider rows as `(row id, min, max, scale)`; the cvar text is `s x scale`.
+    pub const CONTROL_SLIDERS: [(u32, i32, i32, f64); 8] = [
+        (110, 5, 150, 0.01),  // steering sensitivity, see `steering_sens`
+        (120, 0, 200, 0.01),  // c_steer_func 0..2.0
+        (125, 0, 252, 10.0),  // g_steer_anim_range 0..2520
+        (132, 0, 200, 0.05),  // c_ff_gain 0..10.0
+        (134, 0, 100, 0.01),  // FFB centering to assist 0..1.0
+        (143, 0, 200, 0.01),  // c_vff_surfac, c_vff_bumps, c_vff_collis 0..2.0
+        (271, 0, 200, 0.01),  // c_atr_* 0..2.0
+        (160, 0, 100, 0.01),  // six deadzones 0..1.0
+    ];
+    /// Slider position to cvar value for a row of [`CONTROL_SLIDERS`] (rows 134..=142 and 146 share the 134 entry,
+    /// 143..=145 the 143 entry, 271..=276 the 271 entry, deadzones 160..=260 the 160 entry).
+    pub fn control_slider_value(row: u32, s: i32) -> Option<f64> {
+        let key = match row {
+            134..=142 | 146 => 134,
+            143..=145 => 143,
+            271..=276 => 271,
+            160..=260 => 160,
+            r => r,
+        };
+        let &(_, lo, hi, scale) = CONTROL_SLIDERS.iter().find(|e| e.0 == key)?;
+        Some(f64::from(s.clamp(lo, hi)) * scale)
+    }
+    /// options-complete 14.1 and 12.5: steering sensitivity s (5..150) writes `c_rsteersens` = s x 0.01 and
+    /// `c_asteersens` = six times that, both at once.
+    pub fn steering_sens(s: i32) -> [(&'static str, String); 2] {
+        let r = f64::from(s.clamp(5, 150)) * 0.01;
+        [("c_rsteersens", g_text(r)), ("c_asteersens", g_text(r * 6.0))]
+    }
+
+    /// options-complete 14.3: an audio volume slider (0..100) writes `s x 0.01`.
+    pub fn volume_text(percent: i32) -> String {
+        g_text(f64::from(percent.clamp(0, 100)) * 0.01)
+    }
+    /// options-complete 14.3: the screen loads `trunc(float(cvar) x 100)` in single precision, so stored 0.53 and 0.59 read one lower.
+    pub fn volume_load(text: &str) -> i32 {
+        (text.parse::<f32>().unwrap_or(0.0) * 100.0) as i32
+    }
+
+    /// options-complete 12.6: Brightness slider s writes `clamp(s / 100, 0, 1) x 8 - 4`; the cvar is the HDR one on an HDR display.
+    pub fn gray_offset(s: i32, hdr: bool) -> (&'static str, String) {
+        let name = if hdr { "r_hdr_display_gray_offset" } else { "r_sdr_display_gray_offset" };
+        (name, g_text((f64::from(s) / 100.0).clamp(0.0, 1.0) * 8.0 - 4.0))
+    }
+
+    /// options-complete 14.1: steering and force-feedback rows are constants in the profile `controls.sii`.
+    pub fn is_controls_constant(name: &str) -> bool {
+        find(name).is_some_and(|c| c.3 == File::Controls)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn options_complete_0_4_text_formats() {
+            assert_eq!(int_text(-1), "-1");
+            assert_eq!(g_text(2.4000000000000004), "2.4");
+            assert_eq!(g_text(-0.0), "0");
+            assert_eq!(g_text(-4.0), "-4");
+        }
+
+        #[test]
+        fn options_complete_0_5_reset_writes_defaults() {
+            assert_eq!(reset_text("g_pounds"), Some("kg"));
+            assert_eq!(reset_text("s_master_volume"), Some("0.75"));
+            assert_eq!(reset_text("not_a_cvar"), None);
+        }
+
+        #[test]
+        fn options_complete_11_2_online() {
+            assert_eq!(online_toggle(1000, true), Some(("g_news", "1")));
+            assert_eq!(online_toggle(1001, false), Some(("g_online_loading_screens", "0")));
+            assert_eq!(online_toggle(1002, true), Some(("g_online_billboards", "1")));
+            assert_eq!(online_toggle(1101, true), None, "1101, 1102, 1201 only raise an event");
+            // the reset triple equals the table defaults
+            for (n, v) in ONLINE_RESET {
+                assert_eq!(reset_text(n), Some(v), "{n}");
+            }
+        }
+
+        #[test]
+        fn options_complete_12_4_defaults_and_prompt() {
+            assert_eq!(HDR_EYE_DEFAULTS[0], ("r_hdr_display_black", "-1.0"));
+            assert_eq!(HDR_EYE_DEFAULTS[3], ("r_peak_brightness", "1.0"));
+            assert_eq!(KEEP_SETTINGS_SECONDS, 20);
+            assert!((HDR_WHITE_PREVIEW_SCALE - 0.0125).abs() < 1e-12);
+            // the eye cvars of the table keep their stated defaults
+            assert_eq!(reset_text("g_eye_enable"), Some("0"));
+            assert_eq!(reset_text("g_eye_preset_1"), Some(""));
+        }
+
+        #[test]
+        fn options_complete_15_5_eye() {
+            assert_eq!(eye_reset(), [("g_eye_pause", "0"), ("g_eye_pause_gaze", "3000")]);
+            assert!(!eye_gaze_slider_enabled(1));
+            assert!(eye_gaze_slider_enabled(2));
+        }
+
+        #[test]
+        fn options_complete_12_3_lists() {
+            assert_eq!(weight_entry("lb"), 1);
+            assert_eq!(weight_entry("lb_short"), 2);
+            assert_eq!(weight_entry("lb_only"), 3);
+            assert_eq!(weight_entry("kg"), 0);
+            assert_eq!(weight_entry("stone"), 0);
+            assert_eq!(parking_text(3), "3");
+            assert_eq!(parking_text(9), "3");
+        }
+
+        #[test]
+        fn options_complete_14_1_slider_ranges() {
+            assert_eq!(steering_sens(40), [("c_rsteersens", "0.4".to_string()), ("c_asteersens", "2.4".to_string())]);
+            assert_eq!(steering_sens(5)[1].1, "0.3");
+            assert_eq!(steering_sens(150)[0].1, "1.5");
+            assert_eq!(steering_sens(150)[1].1, "9");
+            assert_eq!(steering_sens(0)[0].1, "0.05", "clamped to the row minimum");
+            assert_eq!(control_slider_value(125, 252), Some(2520.0));
+            assert_eq!(control_slider_value(132, 200), Some(10.0));
+            assert_eq!(control_slider_value(140, 100), Some(1.0));
+            assert_eq!(control_slider_value(145, 200), Some(2.0));
+            assert_eq!(control_slider_value(274, 200), Some(2.0));
+            assert_eq!(control_slider_value(200, 100), Some(1.0));
+            assert_eq!(control_slider_value(999, 1), None);
+            assert!(is_controls_constant("c_steer_func") && !is_controls_constant("g_mph"));
+        }
+
+        #[test]
+        fn options_complete_14_3_volume_round_trip() {
+            assert_eq!(volume_text(75), "0.75");
+            assert_eq!(volume_text(120), "1");
+            let bad: Vec<i32> = (0..=100).filter(|&p| volume_load(&volume_text(p)) != p).collect();
+            assert_eq!(bad, vec![53, 59], "stock quirk: 99 of 101 round trip");
+            assert_eq!(volume_load(&volume_text(53)), 52);
+            assert_eq!(volume_load(&volume_text(59)), 58);
+        }
+
+        #[test]
+        fn options_complete_14_4_cursor_speed() {
+            assert_eq!(CURSOR_SPEED_RANGE, (200, 1000));
+            let d: f64 = reset_text("i_controller_cursor_speed").unwrap().parse().unwrap();
+            assert!(d >= 200.0 && d <= 1000.0);
+        }
+
+        #[test]
+        fn options_complete_12_6_brightness() {
+            assert_eq!(gray_offset(0, false), ("r_sdr_display_gray_offset", "-4".to_string()));
+            assert_eq!(gray_offset(50, false).1, "0");
+            assert_eq!(gray_offset(100, true), ("r_hdr_display_gray_offset", "4".to_string()));
+            assert_eq!(gray_offset(-20, false).1, "-4");
+            assert_eq!(gray_offset(150, false).1, "4");
+            assert_eq!(gray_offset(25, false).1, "-2");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
