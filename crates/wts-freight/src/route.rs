@@ -195,33 +195,58 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
     Some(Route { path, line, length: info.length, from, to, expanded: info.expanded, search_ms: t.elapsed().as_secs_f64() * 1e3 })
 }
 
-/// The route from where the truck's graph location puts the start (gps-complete.md 17.1, 17.4): the truck's location
-/// is read from the item graph (7.8; with no item under the truck, the truck position snapped to the nearest map
-/// node in a 200 m box), the lane nearest that node starts the one search. No node in the box: no start and no route
-/// (17.1 step 5, firstjob-complete.md LR9): no second lane is tried. The item under the truck (the road end node of
-/// 7.8, the prefab curve of 3a) is the nearest road or prefab lane within 2 m of the truck (15.1's fallback; the
-/// drive's ground ray is not passed in). Without the item graph the truck position stands in.
-pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
-    // The item under the truck (gps-complete.md 15.1, invisible-item fallback: the nearest road or prefab lane). Its
-    // location is a state on that item (7.8 step 3: the road end the truck's side drives to, or the prefab curve), so
-    // the search starts on the item's own lane under the truck, not on the lane that leaves the end node, which on a
-    // prefab or in a yard can be a dead end (loaded save at -108535, -9329: the node 8 m ahead led only into one).
-    let under_lane = graph
-        .nearest_by(position, 1.0, |e| (e.kind == wts_nav::kind::ROAD || e.kind == wts_nav::kind::PREFAB) && e.flags & eflag::MAIN == eflag::MAIN)
-        .filter(|h| h.distance < 2.0);
-    let under = under_lane.map(|h| {
-        let e = &graph.edges[h.edge as usize];
-        gps_locate::Under { uid: graph.items[e.item as usize].uid, prefab: e.kind == wts_nav::kind::PREFAB }
-    });
+/// What the drive's down ray found under the truck (firstjob-complete.md LR19): a road or prefab not hidden from the
+/// map, any other item or a hidden road or prefab, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RayHit {
+    Item(gps_locate::Under),
+    Other,
+    Nothing,
+}
+
+/// The item the truck stands on (LR19, LR20): the ray's item; when the ray hit something else, the nearest road or
+/// prefab within the 3 m query (`near`, with its look's `invisible` flag), kept only when invisible; when the ray hit
+/// nothing, the previous value stays.
+pub fn pick_under(ray: RayHit, near: Option<(gps_locate::Under, bool)>, previous: Option<gps_locate::Under>) -> Option<gps_locate::Under> {
+    match ray {
+        RayHit::Item(u) => Some(u),
+        RayHit::Other => near.filter(|n| n.1).map(|n| n.0),
+        RayHit::Nothing => previous,
+    }
+}
+
+/// The route from where the truck's graph location puts the start (gps-complete.md 17.1, 17.4; firstjob-complete.md
+/// LR9, LR12, LR21). `under` is the item the drive's ray found ([`pick_under`]). With an item the location is a state
+/// on it (7.8 step 3: the road end the truck's side drives to, or the prefab curve), so the one search starts on that
+/// item's own lane nearest the truck, not on a lane leaving the end node (which can be a dead end: loaded save at
+/// -108535.8, 6.2, -9329.3). With no item (LR22): the truck position snapped by the filtered 200 m map-node query, and the
+/// lane nearest that node. No second lane is tried. Without the item graph the truck position stands in.
+pub fn search_from_under(graph: &Graph, position: [f64; 3], under: Option<gps_locate::Under>, to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
+    let under_lane = under.and_then(|u| graph.nearest_by(position, 1.0, |e| e.flags & eflag::MAIN == eflag::MAIN && graph.items.get(e.item as usize).is_some_and(|it| it.uid == u.uid)));
+    if let Some(lane) = under_lane {
+        return search(graph, lane, to, scratch);
+    }
+    // LR22: no item under the truck: the 200 m map-node query of the company end (3.3 step 3, with all its filters:
+    // hidden items and isolated prefabs skipped), smallest 3D distance.
     let at = match GPS.get().and_then(Option::as_ref) {
-        Some(gps) => match gps_locate::locate(gps, &TruckIn { pos: position, under, ..TruckIn::default() }) {
-            gps_locate::Loc::Node { dir: Some(_), .. } if under_lane.is_some() => return search(graph, under_lane?, to, scratch),
-            gps_locate::Loc::Node { node, .. } => gps.node_pos(node),
-            gps_locate::Loc::None => position,
-        },
+        Some(gps) => gps.snap(position, SNAP_ITEM_M, vehicle::TRUCK).map_or(position, |(node, _)| gps.node_pos(node)),
         None => position,
     };
     search(graph, graph.nearest_with(at, 1.0, eflag::MAIN)?, to, scratch)
+}
+
+/// [`search_from_under`] for callers that have no ground ray yet (a load before the drive has run): the item is the
+/// nearest road or prefab lane within 2 m. Not the stock rule (LR21); callers with the drive's `ground_item` use
+/// [`search_from_under`] and [`pick_under`].
+pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
+    let under = graph
+        .nearest_by(position, 1.0, |e| (e.kind == wts_nav::kind::ROAD || e.kind == wts_nav::kind::PREFAB) && e.flags & eflag::MAIN == eflag::MAIN)
+        .filter(|h| h.distance < 2.0)
+        .map(|h| {
+            let e = &graph.edges[h.edge as usize];
+            gps_locate::Under { uid: graph.items[e.item as usize].uid, prefab: e.kind == wts_nav::kind::PREFAB }
+        });
+    search_from_under(graph, position, under, to, scratch)
 }
 
 /// Where the truck is on a [`Line`].
@@ -512,9 +537,22 @@ mod tests {
         let truck = [-108535.8, 6.2, -9329.3];
         let to = Hit { edge: 76707, s: 16.234894, distance: 2.249883, position: [-108253.7119140625, 6.2109375, -8546.234619140625] };
         let mut scratch = RouteScratch::default();
-        let route = search_from(&g, truck, to, &mut scratch).expect("a route from the loaded truck's lane");
+        let ray = pick_under(RayHit::Item(gps_locate::Under { uid: 0x4e1c1c54a59a9177, prefab: false }), None, None);
+        let route = search_from_under(&g, truck, ray, to, &mut scratch).expect("a route from the loaded truck's lane");
         assert_eq!(route.from.edge, 77100, "the lane under the truck starts it");
         assert!(route.path.len() > 20, "{} lanes", route.path.len());
+    }
+
+    /// firstjob-complete.md LR19, LR20: the ray's visible item wins; another hit keeps the near item only when invisible;
+    /// no hit keeps the previous item.
+    #[test]
+    fn the_item_under_the_truck_follows_the_ray() {
+        let u = |uid| gps_locate::Under { uid, prefab: false };
+        assert_eq!(pick_under(RayHit::Item(u(1)), Some((u(2), true)), Some(u(3))), Some(u(1)));
+        assert_eq!(pick_under(RayHit::Other, Some((u(2), false)), Some(u(3))), None);
+        assert_eq!(pick_under(RayHit::Other, Some((u(2), true)), Some(u(3))), Some(u(2)));
+        assert_eq!(pick_under(RayHit::Other, None, Some(u(3))), None);
+        assert_eq!(pick_under(RayHit::Nothing, Some((u(2), true)), Some(u(3))), Some(u(3)));
     }
 
     fn bent() -> Line {
