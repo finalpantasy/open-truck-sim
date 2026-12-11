@@ -349,14 +349,14 @@ mod absent_save {
 
     /// An `ots` first save (text) with wear on the driven truck and trailer reloads with that damage.
     #[test]
-    fn a_save_written_by_ots_reloads_with_its_damage() {
+    fn live_drive_restores_rank_fuel_break_counters_and_damage() {
         use wts_save::first::{self, CareerStart};
         use wts_save::game::Placement;
         let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("scs.flatbed.single_53_4.flatbed".into(), at, true)), job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
         let mut text = first::game_text(&start);
         text = text.replacen(" assigned_vehicles_mode: truck\n", " assigned_vehicles_mode: truck\n driving_time: 8\n time_since_mandatory_break: 6\n", 1);
-        text = text.replacen(" stored_camera_mode: 2\n", " stored_camera_mode: 2\n mechanical: 4\n", 1);
+        text = text.replacen(" mechanical: 0\n", " mechanical: 4\n", 1);
         let truck_wear = " cabin_wear: 0.25\n chassis_wear: 0.125\n engine_wear: 0.5\n transmission_wear: 0.0625\n cabin_wear_unfixable: 0.03125\n engine_wear_unfixable: 0.015625\n wheels_wear: 2\n wheels_wear[0]: 0.25\n wheels_wear[1]: 0.75\n integrity_odometer: 120\n";
         assert!(text.contains(" fuel_relative: 1\n") && text.contains(" cargo_damage: 0\n"));
         text = text.replacen(" fuel_relative: 1\n", &format!(" fuel_relative: 0.75\n{truck_wear}"), 1);
