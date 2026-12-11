@@ -68,7 +68,7 @@ pub struct Program {
 
 impl Program {
     pub fn total(&self) -> f32 {
-        self.intervals.iter().sum()
+        wts_world::items::item_rules_more::signal_cycle(self.intervals.map(f64::from)) as f32
     }
 
     pub fn lamp(&self, t: f64) -> Lamp {
