@@ -907,7 +907,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     crate::first_hints::set_truck(spec.engine.electric); // hints hook (first_hints.rs)
     let peak_torque = spec.engine.torque_nm.max(1.0);
-    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit };
+    let sound_engine = crate::sound_extra::Engine { peak: peak_torque, resistance: spec.engine.resistance_torque, rpm_limit: spec.engine.rpm_limit, eb_enabled: spec.engine.engine_brake_positions > 0 };
     let mut map_sound = crate::sound_extra::MapSound::start(vfs.clone(), &c.map, wts_world::map::MapIndex::open(&vfs, &c.map).sectors.into_iter().map(|s| (s.x, s.z, s.stem)).collect()); // map sound hook 1 of 2 (sound_extra.rs)
 
     let view = ViewDistance::from_step(view_step);
