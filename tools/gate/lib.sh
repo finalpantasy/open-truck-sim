@@ -221,3 +221,41 @@ main_clean() {
     for f in "${other[@]}"; do echo "  ${f}  last written $(date -r "$m/${f% (staged)}" '+%F %H:%M:%S' 2>/dev/null || echo '?')"; done
     return 1
 }
+
+# Gate class (2026-12-10, gate-fast). Reads changed paths on stdin, run in the checked-out tree. Prints
+#   docs                      only docs/**, root-level *.md (AGENTS.md too): lint + identity scan
+#   tests <crate> <crate>...  only crates/*/tests/** or files that are wholly #[cfg(test)] (named by a
+#                             preceding #[cfg(test)] mod line or starting #![cfg(test)]), plus docs: lint,
+#                             identity scan and cargo test of those crates only
+#   full                      anything else (any other .rs, Cargo.toml/lock, shaders, assets, tools, justfile...)
+# Every doubt is "full": a missing file, no changes, a mod line with other attributes between.
+gate_classify() {
+    local f d stem crate tests=0 n=0 crates=" "
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        n=$((n + 1))
+        case "$f" in
+            docs/*) continue ;;
+            crates/*) ;;
+            */*) echo full; return 0 ;;
+            *.md) continue ;;
+            *) echo full; return 0 ;;
+        esac
+        case "$f" in crates/*/*.md|crates/*/Cargo.toml) echo full; return 0 ;; esac
+        d=${f#crates/}; d=${d%%/*}
+        if [[ "$f" == crates/$d/tests/* ]]; then :
+        elif [[ "$f" == crates/$d/src/*.rs ]] && [ -f "$f" ]; then
+            stem=$(basename "$f" .rs); [ "$stem" = mod ] && stem=$(basename "$(dirname "$f")")
+            if head -n 40 "$f" | grep -qE '^#!\[cfg\(test\)\]'; then :
+            elif rg -qU --glob '*.rs' "#\[cfg\(test\)\]\s*\n\s*(pub(\([a-z]+\))? )?mod $stem;" "crates/$d/src"; then :
+            else echo full; return 0; fi
+        else echo full; return 0; fi
+        tests=1
+        [ -f "crates/$d/Cargo.toml" ] || { echo full; return 0; }
+        crate=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "crates/$d/Cargo.toml" | head -n 1 | tr -d '\r')
+        [ -n "$crate" ] || { echo full; return 0; }
+        case "$crates" in *" $crate "*) ;; *) crates="$crates$crate " ;; esac
+    done
+    [ $n -gt 0 ] || { echo full; return 0; }
+    if [ $tests -eq 1 ]; then echo "tests${crates% }"; else echo docs; fi
+}
