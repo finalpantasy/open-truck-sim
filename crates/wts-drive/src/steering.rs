@@ -42,7 +42,7 @@ pub struct CtlIn {
     pub relative: bool,
     /// The axis value is not clamped to -1..1 (table column `d89`, which setting it is: RUN TP-18).
     pub raw_axis: bool,
-    /// `g_steer_autocenter` as 7.3 assumes (table column `ac`, `[RUN TP-18]`).
+    /// `g_steer_autocenter` named in 7.3 (table column `ac`, `[RUN TP-18]`).
     pub autocenter: bool,
     /// Player sensitivity option `S`.
     pub sensitivity: f32,
@@ -285,7 +285,7 @@ pub fn reference_radius(l: f32, s: f32, n_deg: f32) -> f32 {
 mod tests {
     use super::*;
 
-    // 7.6 worked example, as arithmetic only: the wheel positions are the spec's assumed values (`[RUN TP-18]`).
+    // 7.6 worked example, as arithmetic only: the wheel positions are the ones the spec example gives (`[RUN TP-18]`).
     #[test]
     fn full_lock_example_formula() {
         let (n, l) = (40.0f32, 6.2f32);
