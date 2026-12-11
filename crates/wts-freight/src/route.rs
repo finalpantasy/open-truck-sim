@@ -364,6 +364,8 @@ pub enum GpsStart {
     Yard(usize),
     /// One state: a checkpoint segment starts from the route's next entry.
     State(u32),
+    /// Both states of one graph node: a restored route point with direction `any` (firstjob-complete.md LR11).
+    Node(u32),
 }
 
 /// What a GPS search is asked for.
@@ -452,6 +454,124 @@ pub fn curve_t(c: &[[f64; 3]; 4], p: [f64; 3]) -> f64 {
     best((t - 1.0 / 64.0).max(0.0), (t + 1.0 / 64.0).min(1.0))
 }
 
+/// Direction of a saved route point (`gps_waypoint_storage.direction`, route-advisor.md 11.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WpDir {
+    Any,
+    Forward,
+    Backward,
+}
+
+impl WpDir {
+    /// The save's word; None for any other word.
+    pub fn parse(word: &str) -> Option<WpDir> {
+        match word {
+            "any" => Some(WpDir::Any),
+            "forward" => Some(WpDir::Forward),
+            "backward" => Some(WpDir::Backward),
+            _ => None,
+        }
+    }
+}
+
+/// A saved route point as read from the save: `nav_node_position` (1/256 m) and its direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waypoint {
+    pub pos: [i32; 3],
+    pub dir: WpDir,
+}
+
+/// The four saved lists (firstjob-complete.md LR1; the save reader applies the fallbacks and the "none" rule).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedLists {
+    pub behind: Vec<Waypoint>,
+    pub ahead: Vec<Waypoint>,
+    pub avoid: Vec<Waypoint>,
+    pub history: Vec<Waypoint>,
+}
+
+/// A restored route point: its graph node and direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub node: u32,
+    pub dir: WpDir,
+}
+
+impl Stored {
+    /// The search start this point gives: both states of the node for `any`, one state otherwise. The state of a node is
+    /// `node * 2 + d` with d = 0 leaving along the node's forward item and 1 along its backward item
+    /// (`wts_nav::gps` graph.rs); `forward` and `backward` are taken as d = 0 and 1 (reader-questions.md FJ-5: the save
+    /// writes `any` only, so no stock save checks it).
+    pub fn start(&self) -> GpsStart {
+        match self.dir {
+            WpDir::Any => GpsStart::Node(self.node),
+            WpDir::Forward => GpsStart::State(self.node * 2),
+            WpDir::Backward => GpsStart::State(self.node * 2 + 1),
+        }
+    }
+}
+
+/// The route state's four lists after a load.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteLists {
+    pub behind: Vec<Stored>,
+    pub ahead: Vec<Stored>,
+    pub avoid: Vec<Stored>,
+    pub history: Vec<Stored>,
+}
+
+/// Where the first search after a load starts (LR11).
+#[derive(Clone, Copy, Debug)]
+pub enum LoadStart {
+    /// Route kind 0: the route is cleared and no search runs (LR4).
+    None,
+    /// behind[0] as restored; the truck's position is not used (LR11).
+    Stored(GpsStart),
+    /// behind is empty after the restore: the truck's graph location is entry 0 (LR11, LR12).
+    Truck,
+}
+
+/// What a save load does to the route state (LR1 to LR4, LR11).
+#[derive(Clone, Debug)]
+pub struct Restored {
+    pub lists: RouteLists,
+    /// The lists were applied: the route revision goes up by 1, "arrived" is cleared, the request time stamp is renewed
+    /// and a search starts at once (LR4).
+    pub applied: bool,
+    pub start: LoadStart,
+}
+
+/// The exact-node lookup of a saved point (LR3, route-advisor.md 11.2): the node whose position equals the stored one in
+/// all three fixed-point coordinates (1/256 m); the first in node order (map nodes before prefab nodes). None when no
+/// node is there (the point is dropped).
+pub fn node_at(gps: &GpsGraph, pos: [i32; 3]) -> Option<u32> {
+    let near = |q: f64, s: i32| (q * 256.0).round() as i64 == i64::from(s);
+    gps.nodes.iter().position(|n| near(n.pos[0], pos[0]) && near(n.pos[1], pos[1]) && near(n.pos[2], pos[2])).map(|i| i as u32)
+}
+
+/// [`restore`] with the node lookup given.
+pub fn restore_with(lookup: impl Fn([i32; 3]) -> Option<u32>, kind: i32, saved: &SavedLists) -> Restored {
+    if kind == 0 {
+        return Restored { lists: RouteLists::default(), applied: false, start: LoadStart::None };
+    }
+    let map = |l: &[Waypoint]| l.iter().filter_map(|w| lookup(w.pos).map(|node| Stored { node, dir: w.dir })).collect::<Vec<_>>();
+    let lists = RouteLists { behind: map(&saved.behind), ahead: map(&saved.ahead), avoid: map(&saved.avoid), history: map(&saved.history) };
+    let start = lists.behind.first().map_or(LoadStart::Truck, |b| LoadStart::Stored(b.start()));
+    Restored { lists, applied: true, start }
+}
+
+/// What a save load does to the job route (LR1 to LR4, LR11). `kind` is the route kind of the career session, registry
+/// key 2 (LR16; a save without it is 0). `saved` holds the lists the save reader built (LR1, LR2).
+pub fn restore(gps: &GpsGraph, kind: i32, saved: &SavedLists) -> Restored {
+    restore_with(|p| node_at(gps, p), kind, saved)
+}
+
+/// The saved point of a graph node (LR7: direction `any`, position in 1/256 m).
+pub fn waypoint_of(gps: &GpsGraph, node: u32) -> Waypoint {
+    let p = gps.node_pos(node);
+    Waypoint { pos: [(p[0] * 256.0).round() as i32, (p[1] * 256.0).round() as i32, (p[2] * 256.0).round() as i32], dir: WpDir::Any }
+}
+
 /// Runs a GPS search (3.2, 5) and makes its entries; `start_item` is the snapped item of a start with no edges.
 pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mut SearchScratch) -> Option<GpsRoute> {
     gps_search_avoid(gps, sites, req, &[], scratch)
@@ -471,6 +591,7 @@ pub fn gps_search_avoid(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, avoid:
         }
         GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
         GpsStart::State(s) => (vec![s], gps.edges_from(s).first().map_or(wts_nav::gps::NONE, |e| e.item)),
+        GpsStart::Node(n) => (GpsGraph::states_of(n).to_vec(), GpsGraph::states_of(n).iter().find_map(|&s| gps.edges_from(s).first()).map_or(wts_nav::gps::NONE, |e| e.item)),
     };
     let (to, _) = match req.target {
         GpsTarget::Site(s, unloading) => company_node(gps, sites.get(s)?, unloading)?,
@@ -625,5 +746,62 @@ mod tests {
         assert_eq!(line.at(0.0), Some([0.0, 0.0]));
         assert_eq!(line.at(125.0), Some([100.0, 25.0]));
         assert_eq!(line.at(900.0), Some([100.0, 50.0]));
+    }
+
+    fn wp(x: i32, dir: WpDir) -> Waypoint {
+        Waypoint { pos: [x, 0, 0], dir }
+    }
+    /// A lookup that knows the nodes at x = 10, 20, 30 (nodes 1, 2, 3); every other point has no exact node.
+    fn known(p: [i32; 3]) -> Option<u32> {
+        (p[1] == 0 && p[2] == 0 && p[0] % 10 == 0 && (10..=30).contains(&p[0])).then(|| (p[0] / 10) as u32)
+    }
+
+    /// LR3: a point with no exact node is dropped silently; the others keep their order and direction.
+    #[test]
+    fn lr3_points_without_a_node_are_dropped() {
+        let saved = SavedLists { behind: vec![wp(15, WpDir::Any), wp(20, WpDir::Backward)], ahead: vec![wp(30, WpDir::Any), wp(99, WpDir::Any)], ..SavedLists::default() };
+        let r = restore_with(known, 1, &saved);
+        assert_eq!(r.lists.behind, vec![Stored { node: 2, dir: WpDir::Backward }]);
+        assert_eq!(r.lists.ahead, vec![Stored { node: 3, dir: WpDir::Any }]);
+    }
+
+    /// LR4: route kind 0 clears the route (nothing applied, no search); a non-zero kind applies the lists.
+    #[test]
+    fn lr4_kind_zero_clears_the_route() {
+        let saved = SavedLists { behind: vec![wp(10, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], avoid: vec![wp(30, WpDir::Any)], ..SavedLists::default() };
+        let r0 = restore_with(known, 0, &saved);
+        assert!(r0.lists == RouteLists::default() && !r0.applied && matches!(r0.start, LoadStart::None));
+        let r1 = restore_with(known, 1, &saved);
+        assert!(r1.applied);
+        assert_eq!((r1.lists.behind.len(), r1.lists.ahead.len(), r1.lists.avoid.len(), r1.lists.history.len()), (1, 1, 1, 0));
+    }
+
+    /// LR11: the first search starts from behind[0] as restored (`any` = both states of its node); a direction keeps its
+    /// one state; with behind empty after the restore (nothing stored, or every point dropped by LR3) the truck's graph
+    /// location is the start.
+    #[test]
+    fn lr11_first_search_starts_at_restored_behind_zero() {
+        let any = SavedLists { behind: vec![wp(20, WpDir::Any), wp(10, WpDir::Any)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &any).start, LoadStart::Stored(GpsStart::Node(2))));
+        let back = SavedLists { behind: vec![wp(30, WpDir::Backward)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &back).start, LoadStart::Stored(GpsStart::State(7))));
+        let dropped = SavedLists { behind: vec![wp(15, WpDir::Any)], ahead: vec![wp(20, WpDir::Any)], ..SavedLists::default() };
+        assert!(matches!(restore_with(known, 1, &dropped).start, LoadStart::Truck));
+        assert!(matches!(restore_with(known, 1, &SavedLists::default()).start, LoadStart::Truck));
+    }
+
+    /// LR3, LR7 on the real map: a node's saved point (1/256 m) finds that node again, and a point beside it finds none.
+    /// Reads the player's game; skipped without it.
+    #[test]
+    fn lr3_node_at_finds_the_stored_node() {
+        let game = std::path::PathBuf::from(std::env::var_os("WTS_GAME").unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(&game) else { return };
+        let Some(gps) = gps_graph(&vfs, &wts_jobs::Jobs::new(0)) else { return };
+        for node in [0u32, 1000, (gps.map_nodes / 2) as u32] {
+            let w = waypoint_of(&gps, node);
+            let found = node_at(&gps, w.pos).expect("the node's own point");
+            assert_eq!(gps.node_pos(found), gps.node_pos(node), "node {node}: an equal position");
+            assert!(node_at(&gps, [w.pos[0] + 1, w.pos[1], w.pos[2]]).is_none_or(|n| n != node));
+        }
     }
 }
