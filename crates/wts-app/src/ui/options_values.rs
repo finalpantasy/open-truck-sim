@@ -3,6 +3,8 @@
 //! (`options_gfx::fmt_g`). Controls-tab values are `controls.sii` constants, not cvars (NGO-F4).
 
 use super::options_gfx::fmt_g;
+// options-complete 0.4, 0.5, 11.2, 12.3, 12.4, 12.6, 14.1, 14.3, 14.4: the cvar-level row rules live in `wts-save`; this screen calls them.
+pub use wts_save::options::rows::{self, steering_sens, volume_load, volume_text, weight_entry};
 
 /// Gameplay and Interface change handler, toggles (options-complete 4, OP-06): 1 if checked else 0, except Smart throttle
 /// control `g_throttle_double_tap`, which writes 2.
@@ -88,23 +90,6 @@ pub fn cam_move_entry(speed: f32) -> Option<usize> {
 #[allow(dead_code)]
 pub const PARKING: [&str; 4] = ["Always select", "Safe parking", "Skilled parking", "Random parking"];
 
-/// Weight unit list entries write these texts (options-complete 5, 12.3).
-#[allow(dead_code)]
-pub const WEIGHT_TEXT: [&str; 4] = ["kg", "lb", "lb_short", "lb_only"];
-/// Reading back: `lb` 1, `lb_short` 2, `lb_only` 3, anything else 0 (12.3).
-#[allow(dead_code)]
-pub fn weight_entry(text: &str) -> usize {
-    match text {
-        "lb" => 1,
-        "lb_short" => 2,
-        "lb_only" => 3,
-        _ => 0,
-    }
-}
-/// The other unit rows write the list index as integer text (12.3, 5): `g_mph`, `g_fahrenheit`, `g_psi`, `g_gallon`, `g_mpg`, `g_clock_24`.
-pub fn unit_text(index: usize) -> String {
-    index.to_string()
-}
 
 /// Shifter Toggles use Switch Mode (options-complete 15.4, row 2110) is a binding style, not a cvar: checked = 2 (switch, the input drives the
 /// on/off pair), unchecked = 1 (toggle, the input drives `...tgl`). It never touches `g_hshifter_synchronized`.
@@ -128,14 +113,6 @@ pub fn shifter_box_load(toggle1: Option<u8>) -> Option<bool> {
     toggle1.map(|v| v == 2)
 }
 
-/// Audio (options-complete 3, 11.1, 14.3): a volume slider is whole percent 0..100 and writes `s x 0.01`.
-pub fn volume_text(percent: i32) -> String {
-    fmt_g(f64::from(percent.clamp(0, 100)) * 0.01)
-}
-/// Load truncates `float(cvar) x 100` (14.3); stored 0.53 and 0.59 read one lower (the float product loses a unit).
-pub fn volume_load(text: &str) -> i32 {
-    (text.parse::<f32>().unwrap_or(0.0) * 100.0) as i32
-}
 /// Audio toggles of 11.1 (OP-09): (cvar, text) for control id `id` set to `on`. 309 is inverted: checked writes 0.
 #[allow(dead_code)]
 pub fn audio_toggle(id: i32, on: bool) -> Option<(&'static str, String)> {
@@ -167,20 +144,6 @@ pub fn cb_beep_text(entry: usize, name: &str) -> String {
 pub fn audio_driver_text(entry: usize, text: &str) -> String {
     if entry == 0 { String::new() } else { text.to_string() }
 }
-
-/// Online tab (options-complete 11.2, OP-11): ids 1000, 1001, 1002 write 0/1; 1103 resets the three to -1, -1, 1.
-#[allow(dead_code)]
-pub fn online_toggle(id: i32, on: bool) -> Option<(&'static str, &'static str)> {
-    let t = if on { "1" } else { "0" };
-    match id {
-        1000 => Some(("g_news", t)),
-        1001 => Some(("g_online_loading_screens", t)),
-        1002 => Some(("g_online_billboards", t)),
-        _ => None,
-    }
-}
-#[allow(dead_code)]
-pub const ONLINE_RESET: [(&str, &str); 3] = [("g_news", "-1"), ("g_online_loading_screens", "-1"), ("g_online_billboards", "1")];
 
 /// Controller axis modes (options-complete 11.3, OP-10): the pair (`c_jz<axis>` centered, `c_ji<axis>` inverted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,11 +188,6 @@ pub const STOCK_CLUTCH: AxisMode = AxisMode::Inverted;
 #[allow(dead_code)]
 pub const STOCK_DEADZONES: [(&str, f32); 6] = [("c_steer_dz", 0.0), ("c_throt_dz", 0.1), ("c_brake_dz", 0.1), ("c_clutch_dz", 0.1), ("c_ud_dz", 0.1), ("c_lr_dz", 0.1)];
 
-/// Controls tab (options-complete 12.5, OP-10): steering sensitivity slider s writes `c_rsteersens` = s x 0.01 and `c_asteersens` = x 6.
-pub fn steering_sens(s: i32) -> [(&'static str, String); 2] {
-    let r = f64::from(s) * 0.01;
-    [("c_rsteersens", fmt_g(r)), ("c_asteersens", fmt_g(r * 6.0))]
-}
 /// The loader shows round(100 x `c_rsteersens`).
 #[allow(dead_code)]
 pub fn steering_sens_load(c_rsteersens: f64) -> i32 {
@@ -246,35 +204,20 @@ pub fn controls_text(row: i32, s: i32) -> Option<(&'static str, String)> {
         _ => None,
     }
 }
-/// Slider ranges of the Controls tab (options-complete 14.1; new-game-options-complete 6, NGO-R1 points here): row id to (min, max).
+/// Slider ranges of the Controls tab (options-complete 14.1; new-game-options-complete 6, NGO-R1 points here): row id to (min, max),
+/// read from the `wts-save` table `rows::CONTROL_SLIDERS`.
 pub fn controls_range(row: i32) -> Option<(i32, i32)> {
-    match row {
-        110 => Some((5, 150)),
-        120 => Some((0, 200)),
-        125 => Some((0, 252)),
-        132 => Some((0, 200)),
-        134..=142 | 146 => Some((0, 100)),
-        143..=145 => Some((0, 200)),
-        271..=276 => Some((0, 200)),
-        160 | 180 | 200 | 220 | 240 | 260 => Some((0, 100)),
-        _ => None,
-    }
+    let key = match row {
+        110 | 120 | 125 | 132 => row,
+        134..=142 | 146 => 134,
+        143..=145 => 143,
+        271..=276 => 271,
+        160 | 180 | 200 | 220 | 240 | 260 => 160,
+        _ => return None,
+    };
+    let key = u32::try_from(key).ok()?;
+    rows::CONTROL_SLIDERS.iter().find(|e| e.0 == key).map(|e| (e.1, e.2))
 }
-/// Cursor speed row 610 (options-complete 14.4): integer slider 200..1000.
-#[allow(dead_code)]
-pub const CURSOR_SPEED: (i32, i32) = (200, 1000);
-
-/// Brightness (options-complete 12.6): slider s writes the gray offset `clamp(s / 100, 0, 1) x 8 - 4`, printed `%g`.
-#[allow(dead_code)]
-pub fn gray_offset_text(s: i32) -> String {
-    fmt_g((f64::from(s) / 100.0).clamp(0.0, 1.0) * 8.0 - 4.0)
-}
-/// The cvar that receives it: the HDR pair on an HDR display (12.6).
-#[allow(dead_code)]
-pub fn gray_offset_cvar(hdr: bool) -> &'static str {
-    if hdr { "r_hdr_display_gray_offset" } else { "r_sdr_display_gray_offset" }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,8 +265,9 @@ mod tests {
         assert_eq!(cam_move_entry(0.3), None);
         assert_eq!(PARKING[3], "Random parking");
         assert_eq!((weight_entry("lb"), weight_entry("lb_short"), weight_entry("lb_only"), weight_entry("tons")), (1, 2, 3, 0));
-        assert_eq!(WEIGHT_TEXT[3], "lb_only");
-        assert_eq!(unit_text(2), "2");
+        assert_eq!(rows::WEIGHT_TEXTS[3], "lb_only");
+        assert_eq!(rows::int_text(2), "2");
+        assert_eq!(rows::parking_text(3), "3");
     }
 
     #[test]
@@ -339,9 +283,9 @@ mod tests {
         assert_eq!(cb_beep_text(0, "x"), "roger01");
         assert_eq!(audio_driver_text(0, "dev"), "");
         // options-complete 11.2, OP-11: online toggles and reset
-        assert_eq!(online_toggle(1002, true), Some(("g_online_billboards", "1")));
-        assert_eq!(ONLINE_RESET[1], ("g_online_loading_screens", "-1"));
-        assert!(online_toggle(1101, true).is_none(), "the page buttons write no cvar");
+        assert_eq!(rows::online_toggle(1002, true), Some(("g_online_billboards", "1")));
+        assert_eq!(rows::ONLINE_RESET[1], ("g_online_loading_screens", "-1"));
+        assert!(rows::online_toggle(1101, true).is_none(), "the page buttons write no cvar");
     }
 
     #[test]
@@ -362,9 +306,9 @@ mod tests {
         assert_eq!(controls_range(110), Some((5, 150)));
         assert_eq!(controls_range(143), Some((0, 200)));
         assert_eq!(controls_range(240), Some((0, 100)));
-        assert_eq!(CURSOR_SPEED, (200, 1000));
-        assert_eq!((gray_offset_text(0), gray_offset_text(50), gray_offset_text(100), gray_offset_text(150), gray_offset_text(-20)), ("-4".into(), "0".into(), "4".into(), "4".into(), "-4".into()));
-        assert_eq!(gray_offset_cvar(true), "r_hdr_display_gray_offset");
+        assert_eq!(rows::CURSOR_SPEED_RANGE, (200, 1000));
+        assert_eq!((rows::gray_offset(0, false).1, rows::gray_offset(50, false).1, rows::gray_offset(150, false).1, rows::gray_offset(-20, false).1), ("-4".to_string(), "0".to_string(), "4".to_string(), "-4".to_string()));
+        assert_eq!(rows::gray_offset(50, true).0, "r_hdr_display_gray_offset");
     }
 
     #[test]
@@ -399,5 +343,16 @@ mod tests {
         assert_eq!((volume_text(0), volume_text(100)), ("0".to_string(), "1".to_string()));
         assert_eq!(slider_text("g_cam_fov_speed", 200).as_deref(), Some("2"));
         assert_eq!(cv.file_text(File::Home).lines().count(), 2, "header and blank line only: no home cvar was set");
+    }
+
+    #[test]
+    fn options_wire_steering_default_is_point_four_from_wts_save() {
+        // options-complete 0.5, 14.1: the Reset default of `c_rsteersens` is 0.4 (wts-save table) and the screen shows slider 40 for it;
+        // the writes come from `wts_save::options::rows`, not a local copy.
+        let d = rows::reset_text("c_rsteersens").expect("row exists");
+        assert_eq!(d, "0.4");
+        assert_eq!(steering_sens_load(d.parse().unwrap()), 40);
+        assert_eq!(steering_sens(40), rows::steering_sens(40));
+        assert_eq!(rows::reset_text("c_asteersens"), Some("2.4"));
     }
 }
