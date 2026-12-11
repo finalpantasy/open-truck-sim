@@ -513,7 +513,7 @@ impl Menu {
         if self.visited.is_empty() {
             self.visited.push(city.to_string());
         }
-        let (visited, used, now) = (self.visited.clone(), self.used.clone(), super::econ_hook::minute());
+        let (visited, used, now, skills) = (self.visited.clone(), self.used.clone(), super::econ_hook::minute(), super::econ_hook::offer_skills());
         self.loading = std::thread::Builder::new()
             .name("job-list".into())
             .spawn(move || {
@@ -523,7 +523,7 @@ impl Menu {
                 let mut slots = Vec::new();
                 if from_slots() {
                     let nav_path = wts_nav::cache::path_for(&common.game)?;
-                    let mut market = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed)?;
+                    let mut market = super::stock_jobs::StockMarket::new_career_with_skills(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed, skills)?;
                     market.resume(&used, visited.len(), now);
                     let rows = market.quick_jobs(&graph, &l.sites, &visited);
                     slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry, r.offer.truck.clone())).collect();
