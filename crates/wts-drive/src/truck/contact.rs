@@ -793,7 +793,8 @@ pub fn wheel_contact_point(wheel_pos: [f32; 3], lateral_offset: f32, radius: f32
 }
 
 /// N8.2: contact-point world transform: pose position plus the pose rotation (row-major 3x3) applied to the local
-/// point, carried into 512 m sectors. Returns the in-sector position and the sector step of x and z.
+/// point. STUB (reader question 2026-12-11 tp-b7 (2)): the 512 m sector wrap origin is open, so x and z come back
+/// unwrapped with sector step 0 (via `rest_anchor::wrap_sector`).
 pub fn contact_world(pos: [f32; 3], rot: [[f32; 3]; 3], local: [f32; 3]) -> ([f32; 3], [i32; 2]) {
     let w = |i: usize| pos[i] + rot[i][0] * local[0] + rot[i][1] * local[1] + rot[i][2] * local[2];
     let (x, sx) = crate::rest_anchor::wrap_sector(w(0));
@@ -855,14 +856,14 @@ mod n8_2_tests {
     use super::*;
 
     // truck-physics-complete N8.2: contact point = wheel position + lateral offset on x - radius on y; the
-    // transform rotates it by the pose and carries x, z into 512 m sectors.
+    // transform rotates it by the pose; the sector wrap is an open reader question (tp-b7 (2)), so no wrap.
     #[test]
     fn n8_2_contact_point_and_world_transform() {
         assert_eq!(wheel_contact_point([1.0, 0.5, -3.0], 0.2, 0.5), [1.2, 0.0, -3.0]);
         // 90 degrees about y: local +x maps to world -z.
         let ry = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
         let (p, s) = contact_world([10.0, 1.0, 600.0], ry, [2.0, 0.5, 0.0]);
-        assert_eq!(s, [0, 1]);
-        assert!((p[0] - 10.0).abs() < 1e-4 && (p[1] - 1.5).abs() < 1e-6 && (p[2] - 86.0).abs() < 1e-3);
+        assert_eq!(s, [0, 0]);
+        assert!((p[0] - 10.0).abs() < 1e-4 && (p[1] - 1.5).abs() < 1e-6 && (p[2] - 598.0).abs() < 1e-3);
     }
 }
