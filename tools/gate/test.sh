@@ -164,5 +164,19 @@ mkdir "$T/j.lock"; echo "$$ $(( $(date +%s) - 7200 )) $boot old-live" > "$T/j.lo
 timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/j.lock' tester 1" >/dev/null; rc=$?
 check "2 h old lock, live PID: never deleted" '[ $rc -eq 124 ] && grep -q old-live "$T/j.lock/owner"'
 
+# 14. gate class (fast path): docs-only and tests-only skip the build; any other code, manifest, shader or asset does not
+K="$T/class"; mkdir -p "$K/crates/wts-x/src" "$K/crates/wts-x/tests" "$K/docs"
+printf '[package]\nname = "wts-x"\n' > "$K/crates/wts-x/Cargo.toml"
+printf '#[cfg(test)]\nmod t_tests;\npub fn f() {}\n' > "$K/crates/wts-x/src/lib.rs"
+printf '#[test] fn a() {}\n' > "$K/crates/wts-x/src/t_tests.rs"; printf 'x\n' > "$K/crates/wts-x/src/other.rs"
+printf '#![cfg(test)]\n' > "$K/crates/wts-x/src/inner.rs"
+cls() { (cd "$K" && printf '%s\n' "$@" | gate_classify); }
+check "class: docs, root md, AGENTS.md" '[ "$(cls docs/a.md AGENTS.md README.md docs/x.png)" = docs ]'
+check "class: a test dir file names its crate" '[ "$(cls docs/a.md crates/wts-x/tests/a.rs)" = "tests wts-x" ]'
+check "class: cfg(test) mod file and #![cfg(test)] file" '[ "$(cls crates/wts-x/src/t_tests.rs crates/wts-x/src/inner.rs)" = "tests wts-x" ]'
+check "class: a .rs outside tests is full" '[ "$(cls crates/wts-x/src/other.rs)" = full ] && [ "$(cls crates/wts-x/src/lib.rs docs/a.md)" = full ]'
+check "class: Cargo.toml, lock, shader, asset, tools, justfile, nothing are full" '[ "$(cls crates/wts-x/Cargo.toml)" = full ] && [ "$(cls Cargo.lock)" = full ] && [ "$(cls crates/wts-x/shaders/a.glsl)" = full ] && [ "$(cls assets/a.png)" = full ] && [ "$(cls tools/gate/lib.sh)" = full ] && [ "$(cls justfile)" = full ] && [ "$(cls)" = full ]'
+check "class: a deleted test-looking file is full" '[ "$(cls crates/wts-x/src/gone.rs)" = full ]'
+
 [ $fails -eq 0 ] && { echo "PASS gate tests"; exit 0; }
 echo "$fails gate test(s) failed"; exit 1

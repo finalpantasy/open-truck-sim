@@ -597,7 +597,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         Phase::Driving | Phase::Done => {}
         Phase::Results(res, b) => {
             res.draw(o, window, Some(Action::Continue));
-            let pressed = (click && res.action_at(window, cursor) == Some(Action::Continue)) || enter || (auto && t > 2.0);
+            // Escape presses Continue (desktop-jobs-complete.md R16, 2.7).
+            let escape = keys.contains(&KeyCode::Escape) && Results::escape_action() == Action::Continue;
+            let pressed = (click && res.action_at(window, cursor) == Some(Action::Continue)) || enter || escape || (auto && t > 2.0);
             if pressed {
                 then = Then::ResultsContinue(b.levels);
             }
