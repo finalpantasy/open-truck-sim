@@ -240,7 +240,7 @@ impl Controls {
                 Page::Gearbox if self.mode != MODE_CONTROLLER => self.show(Page::Method),
                 Page::Gearbox => self.show(Page::Type),
                 Page::Layout => self.show(Page::Gearbox),
-                Page::Method => return Event::Cancel, // R32: forced wizard, the shared screen handler (assumed: back to the title)
+                Page::Method => return Event::Cancel, // R32: forced wizard, the shared screen handler (back to the title is open: reader question NG-6)
             },
             _ => {}
         }
@@ -252,6 +252,7 @@ impl Controls {
 mod tests {
     use super::*;
 
+    /// firstjob-complete B 2.3.
     #[test]
     fn keyboard_goes_method_gearbox_summary() {
         assert_eq!(page_after(Page::Method, KEYBOARD), Some(Page::Gearbox));

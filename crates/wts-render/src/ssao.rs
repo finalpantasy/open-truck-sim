@@ -140,8 +140,8 @@ impl Ssao {
             return None;
         }
         let fwd = cam.forward().as_vec3();
-        let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
-        let up = right.cross(fwd);
+        let up = cam.up().as_vec3();
+        let right = fwd.cross(up).normalize_or(Vec3::X);
         // View space looks down -z: view to world is (right, up, -fwd).
         let basis = Mat3::from_cols(right, up, -fwd);
         let pos = DVec3::from_array(cam.position);

@@ -16,6 +16,7 @@ pub mod from_text;
 pub mod option_files;
 pub mod options;
 pub mod game;
+pub mod load_rules;
 pub mod profile;
 pub mod rules;
 pub mod text;

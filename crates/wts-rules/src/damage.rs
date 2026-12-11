@@ -148,8 +148,10 @@ impl DamageState {
 
     /// The truck's `d` for one contact (DC-01 steps 2 to 8), 0.0 when skipped. Gates 1 (ignore) and the hit timer
     /// are the caller's (`step`).
+    /// rules-complete.md DMG-5 truck contact damage.
     pub fn contact_size(d: &RulesDefs, _coef: f32, c: &Contact) -> f32 {
-        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], false) {
+        // The hit timer is the caller's (`step`): here it stands open (below 0), DC-01 step 1.
+        if wts_damage::contact_skipped(false, wts_damage::HIT_TIMER_SPAWN, [c.a.group.into(), c.b.group.into()], false) {
             return 0.0;
         }
         let Some((light, soft)) = Self::factors(c) else { return 0.0 };
@@ -157,8 +159,9 @@ impl DamageState {
     }
 
     /// The trailer's `d_t` for one contact (DC-02): no speed gate, group 16 not skipped, `e` carries the coefficient.
+    /// rules-complete.md DMG-6 trailer contact damage.
     pub fn trailer_contact_size(d: &RulesDefs, c: &Contact) -> f32 {
-        if wts_damage::contact_skipped(false, 0.0, [c.a.group.into(), c.b.group.into()], true) {
+        if wts_damage::contact_skipped(false, wts_damage::HIT_TIMER_SPAWN, [c.a.group.into(), c.b.group.into()], true) {
             return 0.0;
         }
         let Some((light, soft)) = Self::factors(c) else { return 0.0 };
@@ -214,6 +217,7 @@ impl DamageState {
     fn contact(&mut self, d: &RulesDefs, c: &Contact, i: &RulesInput, events: &mut Vec<RulesEvent>) {
         let (truck, trailer);
         let mut cargo = 0.0;
+        // rules-complete.md DMG-8 dragged trailer damage.
         if let Some(w) = c.drag_speed_mps {
             // 15.1 rule 9: `d_t = km/h * 2e-5` per call, only above 1 km/h.
             trailer = wts_damage::dragged_trailer_damage(&Self::data(d), w.abs() * 3.6);
@@ -256,6 +260,7 @@ impl DamageState {
     /// `wheel_wear_steps`; stock is 1). The trailer wears with its own `g`.
     /// TODO(RUN DW-1): what raises this call and with which `n` is open (damage-effects.md 15.5 item 1); `step` calls it
     /// once per whole km crossed with `n` = the km crossed, which is a placeholder cadence, not a settled rule.
+    /// rules-complete.md DMG-17 wear caller wrapper: the distance step calls the truck and trailer wear.
     pub fn wear(&mut self, d: &RulesDefs, n: u32, trailer: bool, wheel_steps: u32) {
         let g = self.age();
         let mut t = self.truck_parts();
@@ -305,6 +310,7 @@ impl DamageState {
 
     /// Confirms a repair of the truck rows and, when `trailer_cost` is above 0, the trailer rows: damage goes,
     /// unfixable wear stays, and the insurance applies once to the sum. No balance check and no autosave.
+    /// rules-complete.md DMG-41 service apply.
     pub fn repair(&mut self, prices: [f32; 4], wheel_prices: &[f32], trailer_cost: i64, insurance: &Coinsurance, events: &mut Vec<RulesEvent>) {
         let amount = insurance.pays(self.repair_cost(prices, wheel_prices) + trailer_cost);
         self.truck = [0.0; 5];
@@ -517,6 +523,7 @@ mod tests {
 
     #[test]
     fn hit_timer_strictly_below_zero_and_dragged_trailer_floor() {
+        // rules-complete.md DMG-5 truck contact damage, DMG-8 dragged trailer damage
         let d = spec_defs();
         let mut s = DamageState::default();
         let mut ev = Vec::new();
@@ -615,6 +622,7 @@ mod tests {
 
     #[test]
     fn repair_charges_parts_over_one_percent_and_keeps_unfixable() {
+        // rules-complete.md DMG-41 service apply (charge, wear reset, unfixable kept)
         let mut s = DamageState { truck: [0.5, 0.005, 0.0, 0.0, 0.1], truck_unfixable: [0.0, 0.0, 0.0, 0.0, 0.05], ..Default::default() };
         let mut ev = Vec::new();
         s.repair([1000.0, 2000.0, 3000.0, 4000.0], &[100.0, 100.0], 0, &Coinsurance::default(), &mut ev);
@@ -626,6 +634,7 @@ mod tests {
     /// damage-complete.md DC-02: a trailer contact has no 1.38 m/s gate and `d_t = s * v^2 * coef * coef`.
     #[test]
     fn trailer_contact_has_no_speed_gate_and_squares_the_coefficient() {
+        // rules-complete.md DMG-6 trailer contact damage
         let d = spec_defs();
         let c = Contact { on_trailer: true, ..upright(1.0) };
         let dt = DamageState::trailer_contact_size(&d, &c);

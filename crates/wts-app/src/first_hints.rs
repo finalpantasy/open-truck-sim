@@ -132,6 +132,7 @@ mod tests {
     use super::*;
 
     /// D R28, R31: M0 (engine without electrics) shows engine.a; h1 (needs the ignition) shows ignition.a; no job, no hint.
+    /// firstjob-complete D49.
     #[test]
     fn the_truck_decides_which_hint() {
         let m0 = Inputs { engine_ele_without: true, job: true, ..Inputs::default() };
@@ -142,6 +143,7 @@ mod tests {
     }
 
     /// Each hint completes on its own condition and shows once.
+    /// firstjob-complete D49.
     #[test]
     fn shows_once_and_completes() {
         let mut r = Run::default();

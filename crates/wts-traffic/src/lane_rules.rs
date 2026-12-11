@@ -82,8 +82,8 @@ fn within(n: &[f32; 4], e: &[f32; 4]) -> bool {
 }
 
 /// Overlap pass: the new record `n` against every kept record. Returns true when `n` was added. traffic-complete 3.5 (rules 1
-/// to 4, in order, per kept record). "Same class" is read as the same `context` flag, because rule 4 also runs against a
-/// ranged-only record (the spec's own note), so the inside flag cannot be part of the class.
+/// to 4, in order, per kept record). "Same class" is not a separate test (RQ-T1): rule 4 runs for every inside N that rules
+/// 1 and 3 left alone.
 pub fn add_area(kept: &mut Vec<AreaRec>, n: AreaRec) -> bool {
     let mut i = 0;
     while i < kept.len() {
@@ -92,26 +92,25 @@ pub fn add_area(kept: &mut Vec<AreaRec>, n: AreaRec) -> bool {
         if e.inside && e.context && !(n.inside && n.context) {
             return false;
         }
-        // 2
+        // 2: a ranged-only N skips rules 3 and 4 for this E; the next E can still drop it by rule 1.
         if !n.inside {
-            break;
+            i += 1;
+            continue;
         }
         // 3
-        if n.inside && n.context && !(e.inside && e.context) {
+        if n.context && !(e.inside && e.context) {
             kept.remove(i);
             continue;
         }
-        // 4
-        if n.context == e.context {
-            if within(&n.bbox, &e.bbox) {
-                kept.remove(i);
-                continue;
-            }
-            let (nb, eb) = (n.bbox, e.bbox);
-            let larger = nb[2] > eb[2] || (nb[2] == eb[2] && (nb[3] > eb[3] || (nb[3] == eb[3] && e.inside)));
-            if nb[0] <= eb[0] && nb[1] <= eb[1] && larger {
-                return false;
-            }
+        // 4: every pair that reaches it (no separate "same class" test, RQ-T1; the `context` flag alone is never compared).
+        if within(&n.bbox, &e.bbox) {
+            kept.remove(i);
+            continue;
+        }
+        let (nb, eb) = (n.bbox, e.bbox);
+        let larger = nb[2] > eb[2] || (nb[2] == eb[2] && (nb[3] > eb[3] || (nb[3] == eb[3] && e.inside)));
+        if nb[0] <= eb[0] && nb[1] <= eb[1] && larger {
+            return false;
         }
         i += 1;
     }
@@ -229,6 +228,15 @@ mod tests {
         let mut k = vec![small];
         assert!(add_area(&mut k, rec(6, false, false, [0.0, 0.0, 100.0, 100.0])));
         assert_eq!(k.len(), 2);
+        // RQ-T1: E ranged-only with context true against N inside with context false runs rule 4 (no context comparison):
+        // N's box within E's removes E.
+        let e = rec(7, false, true, [0.0, 0.0, 100.0, 100.0]);
+        let mut k = vec![e];
+        assert!(add_area(&mut k, small));
+        assert_eq!(k.iter().map(|r| r.rule).collect::<Vec<_>>(), vec![2]);
+        // Rule 2 goes on to the next E: a ranged-only N after a non-context E still meets an inside context E (rule 1).
+        let mut k = vec![rec(5, true, false, [50.0, 50.0, 60.0, 60.0]), ctx];
+        assert!(!add_area(&mut k, rec(6, false, false, [0.0, 0.0, 100.0, 100.0])));
     }
 
     #[test]

@@ -10,3 +10,7 @@ publish.workspace = true
 [dev-dependencies]
 wts-economy = { path = "../wts-economy" }
 wts-rules = { path = "../wts-rules" }
+wts-traffic = { path = "../wts-traffic" }
+wts-formats = { workspace = true }
+wts-freight = { path = "../wts-freight" }
+wts-drive = { path = "../wts-drive" }

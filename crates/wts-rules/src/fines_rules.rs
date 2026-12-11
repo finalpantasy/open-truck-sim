@@ -115,16 +115,29 @@ pub fn attempt_overspeed(id: usize, limit: f32, speed: f32) -> Option<f32> {
     if (id == 3 || id == 6) && limit > 0.0 { Some(speed.abs() - limit) } else { None }
 }
 
-/// rules-complete.md FINE-02 (amount, b.5): `k = min(0.2 + 0.08 L, 1)`, `p = 2` with police near, `a = amount * k * p`; ids 3
-/// and 6 with `o >= 2.777778` multiply by `min(1.877^(o/2.777778), 12.5)`; `fine = ceil(a / R) * R`, `R = 20`.
+/// tolls-enforcement-complete.md O4a (RUN RD-FINE-F32), single precision end to end: `k = f32(L) x 0.08 + 0.2`, capped at 1.0;
+/// `a = (amount x k) x p`, `p = 2` with police near; ids 3 and 6 with `o >= 2.777778` multiply by `min(1.877^(o/2.777778), 12.5)`;
+/// `fine = ceil(a / d) x d`, `d = 20`, stored unsigned 32-bit.
 pub fn fine_amount(id: usize, level: u32, police_near: bool, overspeed: f32) -> i64 {
-    let k = (0.2 + 0.08 * level as f32).min(1.0);
-    let p = if police_near { 2.0 } else { 1.0 };
-    let mut a = AMOUNT[id] * k * p;
-    if (id == 3 || id == 6) && overspeed >= 2.777778 {
-        a *= 1.877f32.powf(overspeed / 2.777778).min(12.5);
+    let mut k = level as f32 * 0.08 + 0.2;
+    if k >= 1.0 {
+        k = 1.0;
     }
-    ((a / 20.0).ceil() * 20.0) as i64
+    let p = if police_near { 2.0 } else { 1.0 };
+    let mut a = (AMOUNT[id] * k) * p;
+    if (id == 3 || id == 6) && overspeed >= 2.777778 {
+        let mut m = f64::from(1.877f32).powf(f64::from(overspeed / 2.777778)) as f32;
+        if m >= 12.5 {
+            m = 12.5;
+        }
+        a *= m;
+    }
+    let q = a / 20.0;
+    let mut whole = q.trunc();
+    if q > whole {
+        whole += 1.0;
+    }
+    ((whole * 20.0) as u32) as i64
 }
 
 /// rules-complete.md FINE-05 and FINE-07: police near for an attempt. With the none-region item (or the list only), near when
@@ -245,6 +258,7 @@ pub fn weigh_required(qualifies: bool, r: f32) -> bool {
 }
 
 /// rules-complete.md FINE-25: the mandatory-break report (id 1, hold 0): mode not car, overdue, and the country flag true.
+/// tolls-enforcement-complete.md FINE25 and O13 mandatory break (1) report.
 pub fn break_offence(car_mode: bool, overdue: bool, country_flag: Option<bool>) -> bool {
     !car_mode && overdue && country_flag == Some(true)
 }
@@ -278,6 +292,7 @@ pub fn police_leaves(listed: bool, still_passes: bool) -> bool {
 }
 
 /// rules-complete.md FINE-28: alert time counts down by dt; at 0 the light flag clears.
+/// tolls-enforcement-complete.md O6 police alert: light flag on while the alert time runs.
 pub fn alert_frame(alert: f32, dt: f32) -> (f32, bool) {
     if alert > 0.0 { let a = (alert - dt).max(0.0); (a, a > 0.0) } else { (0.0, false) }
 }
@@ -379,6 +394,7 @@ mod tests {
 
     #[test]
     fn fine_03_04_timers() {
+        // tolls-enforcement-complete.md A4 inactive timer drains 0.1 per second (5.0 to 4.0 over 10 s)
         // rules-complete.md FINE-03, FINE-04: id 6 active, check delay 60 s.
         let mut t = Timer { t: 0.0, hold: 100.0, active: true };
         assert!(!timer_frame(&mut t, 6, 59.0, false, 0.0));
@@ -450,6 +466,7 @@ mod tests {
 
     #[test]
     fn fine_23_to_27_actions() {
+        // tolls-enforcement-complete.md FINE25, O13 mandatory break report
         // rules-complete.md FINE-23, FINE-24, FINE-25, FINE-26, FINE-27.
         assert_eq!(offence_action(3, Some(5.0)), Some((3, 5.0)));
         assert_eq!(offence_action(14, None), None);
@@ -466,6 +483,9 @@ mod tests {
 
     #[test]
     fn fine_28_29_35_police() {
+        // tolls-enforcement-complete.md B4 no border checkpoint source: offence 10 has a 0 fine
+        // tolls-enforcement-complete.md O6 police alert countdown
+        // rules-complete.md FINE-33 compiled police_data values and FINE-36 14-entry arrays (constants asserted below)
         // rules-complete.md FINE-28, FINE-29, FINE-35.
         assert!(police_joins(true, 1.0, 5.0, 2.0, 10.0, -1.0, 0.0));
         assert!(!police_joins(true, 6.0, 5.0, 2.0, 10.0, -1.0, 0.0));
@@ -476,6 +496,7 @@ mod tests {
         assert_eq!(alert_frame(0.5, 1.0), (0.0, false));
         assert!((reciprocal_rate(10.0) - 0.1).abs() < 1e-7);
         assert_eq!((OFFENCES, PROBABILITY[3], AMOUNT[9], TIMER_DECREASE_RATE), (14, 1.0, 3000.0, 10.0));
+        assert_eq!(AMOUNT[10], 0.0, "border offence 10 has a 0 fine");
     }
 
     #[test]

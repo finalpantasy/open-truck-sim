@@ -11,6 +11,7 @@ fn rows(file: &str) -> Vec<Vec<f64>> {
 
 #[test]
 fn s3_1_node_euler_matches_oracle() {
+    // roads-complete R2.1
     let mut worst = 0.0f64;
     for r in rows("roadroll-euler.tsv") {
         let e = node_euler([r[1] as f32, r[2] as f32, r[3] as f32, r[4] as f32]);
@@ -76,6 +77,7 @@ fn modulo(v: f64) -> f64 {
 
 #[test]
 fn s6_frame_position_and_heading_match_oracle() {
+    // roads-complete R2.2, R2.4
     let mut worst = 0.0f64;
     let mut count = 0;
     for r in rows("roadroll-frame.tsv") {
@@ -121,6 +123,7 @@ fn s6_objects_get_heading_only_and_reverse_at_nonpositive_offset() {
 
 #[test]
 fn s6_t_is_not_clamped_and_positive_roll_raises_plus_x() {
+    // roads-complete R2.3
     let c = RoadCurve::new(DVec3::ZERO, DVec3::NEG_Z, 0.0, DVec3::new(0.0, 0.0, -100.0), DVec3::NEG_Z, 12f64.to_radians(), 100.0);
     assert!(c.place(1.1, 0.0, 0.0).z < -100.0);
     assert!(c.place(-0.1, 0.0, 0.0).z > 0.0);
@@ -179,3 +182,34 @@ fn open_o_rl1_legacy_surface() {}
 #[test]
 #[ignore = "open O6 / RD-1: collision follows the roll on roads"]
 fn open_o6_collision_follows_roll() {}
+
+#[test]
+fn r2_5_sample_parameter_is_index_over_count_last_exactly_one() {
+    // roads-complete R2.5
+    assert_eq!(sample_t(0, 4), 0.0);
+    assert_eq!(sample_t(1, 4), 0.25);
+    assert_eq!(sample_t(3, 3), 1.0);
+    let n = 7;
+    assert_eq!(sample_t(n, n), 1.0);
+    assert!((0..n).all(|i| sample_t(i, n) < sample_t(i + 1, n)));
+}
+
+#[test]
+fn r2_6_no_cap_on_the_roll() {
+    // roads-complete R2.6: a 37.8 degree roll (the census maximum) is used as given, a 90 degree one too.
+    for deg in [37.8f64, 90.0, 200.0] {
+        let c = RoadCurve::new(DVec3::ZERO, DVec3::NEG_Z, deg.to_radians(), DVec3::new(0.0, 0.0, -100.0), DVec3::NEG_Z, deg.to_radians(), 100.0);
+        assert!((c.roll(0.3) - deg.to_radians()).abs() < 1e-12);
+        let p = c.place(0.5, 10.0, 0.0);
+        assert!((p.x - 10.0 * deg.to_radians().cos()).abs() < 1e-9 && (p.y - 10.0 * deg.to_radians().sin()).abs() < 1e-9, "{deg}: {p:?}");
+    }
+}
+
+#[test]
+fn r4_8d_edge_variant_follows_flag_bit_24() {
+    // roads-complete R4.8d
+    assert_eq!(edge_variant_key(1 << 24), "variant_5");
+    assert_eq!(edge_variant_key(0), "variant_15");
+    assert_eq!(edge_variant_key(!(1u32 << 24)), "variant_15");
+    assert_eq!(edge_variant_key(u32::MAX), "variant_5");
+}

@@ -12,6 +12,7 @@ pub struct Route {
 }
 
 /// The stock routes (tolls-enforcement-complete F1); no train data exists in stock (F7).
+/// tolls-enforcement-complete.md G8 ferry_data rows.
 pub const ROUTES: [Route; 5] = [
     Route { name: "Galveston-Bolivar", price: 0, minutes: 18, km: 4.0 },
     Route { name: "Cameron-Holly Beach", price: 5, minutes: 15, km: 0.5 },
@@ -62,6 +63,7 @@ pub struct CrossingTime {
     pub job_timer_s: u32,
 }
 
+/// rules-complete.md A17 ferry crossing: game minutes, timers and counters.
 pub fn crossing_time(m: u32, car_mode: bool) -> CrossingTime {
     CrossingTime { clock_min: m, fatigue_sub_min: m, car_rest_min: if car_mode { m } else { 0 }, reroll_weather: m > 60, job_timer_s: 60 * m }
 }
@@ -90,6 +92,8 @@ mod tests {
 
     #[test]
     fn routes_prices_and_crossing_effects_follow_the_spec() {
+        // tolls-enforcement-complete.md G8 ferry route rows
+        // rules-complete.md A17 (ferry: 0 dollars, +18 game minutes, timers -18, arrival offset 17, 0, -6)
         // tolls-enforcement-complete F1, F3, F4, F5, F6, F7, A8
         assert_eq!(ROUTES.map(|r| (r.price, r.minutes)), [(0, 18), (5, 15), (0, 18), (0, 10), (100, 35)]);
         assert_eq!(price(100, None, None, Class::Truck, false), 100);

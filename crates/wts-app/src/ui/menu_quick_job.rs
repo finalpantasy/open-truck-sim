@@ -392,6 +392,13 @@ pub struct QuickJob {
     pub drop_open: bool,
 }
 
+/// desktop-jobs-complete.md QJ-02, QJ-01, 3.2: only offers the list collector would show stay (cargo held, expiry after the
+/// list's start minute, flag 0, destination not closed). Expiry 0 is a row from the lane-graph list that has no slot.
+fn retain_listed(o: &mut Vec<Offer>, now: u32) {
+    use super::desktop_rules::{offer_listed, OfferFacts};
+    o.retain(|x| x.expiry == 0 || offer_listed(&OfferFacts { has_cargo: true, expiration: x.expiry, reserved_flag: 0, search_matches: true, destination_state: None }, now));
+}
+
 impl QuickJob {
     pub fn new(now: u32, bit3: bool, job_held: bool) -> QuickJob {
         QuickJob { offers: Vec::new(), page: 0, selected: None, now, bit3, job_held, loaded: false, sort: 0, drop_open: false }
@@ -399,12 +406,14 @@ impl QuickJob {
     /// Takes the job menu's offers once they are there, sorted (`g_cargo_sort` 0).
     pub fn poll(&mut self) {
         if !self.loaded && let Some(mut o) = offers() {
+            retain_listed(&mut o, self.now);
             sort_offers(&mut o, self.sort);
             self.offers = o;
             self.loaded = true;
         }
     }
     pub fn set_offers(&mut self, mut o: Vec<Offer>) {
+        retain_listed(&mut o, self.now);
         sort_offers(&mut o, self.sort);
         self.offers = o;
         self.loaded = true;
@@ -570,6 +579,15 @@ mod tests {
     use super::*;
 
     /// The oracle table of the stock row comparator (economy-sort.tsv): pay a and b, the name words (8 bytes each, low byte first), expiries, result sign.
+    #[test]
+    fn expired_offers_are_not_listed() {
+        // desktop-jobs-complete.md QJ-02: expiration must be after the list start minute; expiry 0 is a slotless row.
+        let mut q = QuickJob::new(100, true, false);
+        q.set_offers(vec![offer(0, 1.0, "A", 99), offer(1, 2.0, "B", 100), offer(2, 3.0, "C", 101), offer(3, 4.0, "D", 0)]);
+        let ids: Vec<_> = q.offers().iter().map(|o| o.id).collect();
+        assert_eq!(ids, vec![3, 2]);
+    }
+
     #[test]
     fn the_price_sort_matches_the_stock_comparator_oracle_rows() {
         // desktop-jobs-complete.md R21, R21a, QJ3: mode 0 on the stock comparator's rows.

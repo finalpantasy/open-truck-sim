@@ -81,7 +81,7 @@ pub struct ClassDrivers {
 }
 
 fn default_profiles() -> Vec<Profile> {
-    // Shares are the plan's starting guess (15-20 % aggressive, 60-70 % normal, 15-20 % cautious), to fit
+    // Shares are our own starting values, open: reader question NG-11 (15-20 % aggressive, 60-70 % normal, 15-20 % cautious), to fit
     // later against the highD speed and headway spread.
     vec![
         Profile { name: "aggressive".into(), share: 0.175, latent_mean: 1.0 },
@@ -114,7 +114,7 @@ impl ClassDrivers {
             // Green 2000: median expected brake reaction 0.7 s.
             reaction: Dist::new(0.7, 0.15, 0.4, 1.3, -0.3),
             gap_mult: Dist::new(1.0, 0.1, 0.7, 1.4, -0.5),
-            // Yellow dilemma-zone studies: half stop at ~3.5 s from the line (guess, fit later).
+            // Yellow dilemma-zone studies: half stop at ~3.5 s from the line (open: reader question NG-11).
             yellow_t50: Dist::new(3.5, 0.4, 2.0, 5.0, -0.4),
             yellow_slope: Dist::new(1.5, 0.3, 0.5, 4.0, 0.0),
             red_runner_prob: 0.001, // plan §3.6
@@ -131,7 +131,7 @@ impl ClassDrivers {
             s0: Dist::new(3.0, 0.5, 1.5, 5.0, -0.4),
             a_max: Dist::new(1.1, 0.15, 0.6, 1.6, 0.4), // launch value
             b_comf: Dist::new(1.5, 0.25, 0.8, 2.5, 0.3),
-            // Higher than cars: trucks yield to lane changers more readily (plan guess).
+            // Higher than cars: trucks yield to lane changers more readily (open: reader question NG-11).
             politeness: Dist::new(0.35, 0.12, 0.0, 0.5, -0.4),
             lc_threshold: Dist::new(0.3, 0.05, 0.1, 0.6, 0.0),
             reaction: Dist::new(0.8, 0.15, 0.5, 1.4, -0.3),
@@ -139,7 +139,7 @@ impl ClassDrivers {
             yellow_t50: Dist::new(4.0, 0.4, 2.5, 5.5, -0.4),
             yellow_slope: Dist::new(1.5, 0.3, 0.5, 4.0, 0.0),
             red_runner_prob: 0.001,
-            // Shares are a guess to fit later; no US federal limiter rule since 2025, fleets vary.
+            // Shares are open (reader question NG-11); no US federal limiter rule since 2025, fleets vary.
             governed: vec![
                 GovernedEntry { mph: 62.0, share: 0.10 },
                 GovernedEntry { mph: 65.0, share: 0.20 },
@@ -194,13 +194,13 @@ pub struct DriverTable {
     pub reaction_expected: f32,
     pub reaction_unexpected: f32,
     pub reaction_surprise: f32,
-    /// Log-space sigma of the lognormal reaction time (guess, ~0.3).
+    /// Log-space sigma of the lognormal reaction time (open: reader question NG-11).
     pub reaction_sigma: f32,
     /// Driver `reaction` that counts as the reference (Green 2000 expected median).
     pub reaction_ref: f32,
     /// Discretionary lane change signal timing: Gothenburg naturalistic study, 60 / 33 / 7 %.
     pub signal_discretionary: SignalShares,
-    /// Forced changes (ramp end, route): signalled earlier more often. 80 / 17 / 3 is a guess.
+    /// Forced changes (ramp end, route): signalled earlier more often. 80 / 17 / 3 is open: reader question NG-11.
     pub signal_forced: SignalShares,
 }
 

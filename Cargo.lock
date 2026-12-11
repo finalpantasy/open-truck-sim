@@ -13631,8 +13631,12 @@ dependencies = [
 name = "wts-oracle"
 version = "0.0.1"
 dependencies = [
+ "wts-drive",
  "wts-economy",
+ "wts-formats",
+ "wts-freight",
  "wts-rules",
+ "wts-traffic",
 ]
 
 [[package]]
@@ -13706,6 +13710,10 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "wts-shots"
+version = "0.0.1"
 
 [[package]]
 name = "wts-stock"

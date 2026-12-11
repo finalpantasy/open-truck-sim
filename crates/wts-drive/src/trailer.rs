@@ -221,13 +221,13 @@ impl Trailer {
         let com = Vec3::new(o[0], o[1], o[2]);
 
         // Inertia, 6.7: the truck's box with a = |y_cg - H|. The spec did not
-        // read the length and assumes 1.5 times the axle span (`[inferred]`,
+        // read the length; 1.5 times the axle span (`[inferred]`,
         // section 9 row 26). On a semi-trailer the axles sit together at the
         // back (1.4 m apart on the 53 ft van), which makes a 2 m box of a
         // 16 m body: a loaded trailer then turns so easily about its centre
         // that its own dampers throw it off the road at rest. Until the real
         // length is read, the body's own length from its model is used, and
-        // the spec's assumption only when it is longer.
+        // the spec value only when it is longer.
         let a = (com.y - spec.cog_height).abs();
         let (first, last) = (spec.axles[0].z, spec.axles[spec.axles.len() - 1].z);
         let len = (spec.body_max[2] - spec.body_min[2]).max(1.5 * (last - first));
@@ -531,6 +531,7 @@ mod tests {
     // truck-physics-complete 8.3, 8.4
     #[test]
     fn down_loads_add_up_and_match_the_kingpin_lever() {
+        // truck-physics-complete TP21
         let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
         assert!((l[0] + l[1] + l[2] + pin - 20000.0).abs() < 1.0, "{l:?} {pin}");
         assert!((l[0] - l[1]).abs() < 1e-3 && (l[1] - l[2]).abs() < 1e-3);

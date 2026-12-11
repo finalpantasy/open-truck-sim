@@ -527,7 +527,7 @@ mod tests {
         d
     }
 
-    /// economy-complete.md C13, C 3: the medal index of every row of the oracle table (25 rows, medal count and
+    /// economy-complete.md C13, C 3, C 4: the medal index of every row of the oracle table (25 rows, medal count and
     /// level count varied).
     #[test]
     fn c13_medal_index_matches_the_oracle_table() {
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(time_left(815, 1406).text(), "<color value=W>9 @@hours_short@@ 51 @@minutes_short@@");
     }
 
-    /// economy-complete.md C 2.2: exactly at the deadline is on time; the late fraction is over / overtime max
+    /// economy-complete.md C 2, C 2.1, C 2.2: exactly at the deadline is on time; the late fraction is over / overtime max
     /// clamped; online state 1 is never late and state 2 is late with `over` 10 and margin -1.
     #[test]
     fn c2_2_timing_edges_and_online_states() {
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!((s2.late, s2.over, s2.margin, s2.late_fraction), (true, 10, -1, 1.5));
     }
 
-    /// economy-complete.md C 2.2 and C 5 (#18, #12): type tokens, cached count for types 2 to 5.
+    /// economy-complete.md C 2.2, C 5 (#18, #12), C28: type tokens, cached count for types 2 to 5.
     #[test]
     fn c5_entry_types_and_flag_12() {
         assert_eq!(entry_type(false, false, false).token(), "quick");
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!((undamaged_row(4, 0.01), undamaged_row(4, 0.0100001), undamaged_row(0, 0.0)), (5, 0, 1));
     }
 
-    /// economy-complete.md C 4.2, C36, C37, D27: points from level less ranks; unlocks at the exact level; a jump over
+    /// economy-complete.md C 4, C 4.2, C36, C37, D27: points from level less ranks; unlocks at the exact level; a jump over
     /// several levels marks only the final one; empty lists lock the upgrade screens.
     #[test]
     fn c4_2_level_change_unlocks() {
