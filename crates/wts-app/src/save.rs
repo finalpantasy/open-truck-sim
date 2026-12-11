@@ -289,7 +289,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         // The first job is picked in the HQ city.
         hq_city: job.city.clone(),
         money,
-        locked_screens: crate::career_saves::locked_after_load(&locked_screens),
+        locked_screens: crate::career_hook::access().unwrap_or_else(|| crate::career_saves::locked_after_load(&locked_screens)), // C 2.7: 36 until the first desktop, then 38
         game_time: 600,
         truck: state.truck.name.clone(),
         truck_at: place(state.truck.position, state.truck.orientation),
