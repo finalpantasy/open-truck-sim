@@ -10,6 +10,7 @@ use rapier3d::math::{Rotation as Quat, Vector as Vec3};
 
 use crate::brake_torque;
 use crate::collision::CollisionView;
+use crate::phys_rules;
 use crate::state::MAX_WHEELS;
 use crate::tire_slip;
 
@@ -219,7 +220,6 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     let mut spring_f = [0.0f32; MAX_WHEELS];
     let mut damper_f = [0.0f32; MAX_WHEELS];
     let mut hit_d = [1.0f32; MAX_WHEELS];
-    let mut rate = [0.0f32; MAX_WHEELS];
     for i in 0..n {
         let w = &mut wheels[i];
         let from = pos + rot * w.mount + up * (w.travel + RAY_HEAD);
@@ -237,18 +237,11 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
             w.air = 0;
             let v_c = w.rates.iter().sum::<f32>() / 5.0;
             // Damper, 6.3.
-            let mut v = v_c.abs();
-            if v > 0.05 {
-                v = 0.05 + (v - 0.05) * c.high_speed;
-            }
-            if v_c < 0.0 {
-                v *= c.rebound;
-            }
-            damper_f[i] = w.damper * v.min(5.0).copysign(v_c);
-            spring_f[i] = spring_curve(x) * w.spring;
+            damper_f[i] = phys_rules::damper_force(w.damper, v_c, c.rebound, c.high_speed);
+            // `S_end` 1 and `B` 0 until the ride-height factor and the road bump value are built (N8.5, RUN TP-15).
+            spring_f[i] = phys_rules::spring_part(x, w.spring, 1.0, 1.0, 0.0);
             normal[i] = Vec3::from(hit.normal);
             hit_d[i] = d;
-            rate[i] = v_c;
         } else {
             w.rates = [0.0; 5];
             w.x = 0.0;
@@ -257,26 +250,25 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
     }
     // Anti-roll bar, first axle only (6.5).
     if c.sway != 0.0 && n >= 2 && wheels[0].contact && wheels[1].contact {
-        let ratio = (5.0 * (wheels[0].x - wheels[1].x).abs() * c.sway).min(0.6);
-        let (small, big) = if spring_f[0] <= spring_f[1] { (0, 1) } else { (1, 0) };
-        let moved = ratio * spring_f[small].max(0.0);
-        spring_f[small] -= moved;
-        spring_f[big] += moved;
+        // `c.sway` is the chassis stiffness times the global factor (6.5).
+        let ratio = phys_rules::anti_roll_ratio(wheels[0].x, wheels[1].x, c.sway, 1.0);
+        (spring_f[0], spring_f[1]) = phys_rules::anti_roll_transfer(spring_f[0], spring_f[1], ratio);
     }
-    let susp_fade = (1.0 - (p.tilt_deg - 50.0) / 30.0).clamp(0.0, 1.0);
     for i in 0..n {
         let w = &mut wheels[i];
         if w.contact {
-            let mut f = (spring_f[i] + damper_f[i]).max(0.0);
-            if hit_d[i] < 0.2 && rate[i] > 0.0 {
-                f *= (1.0 + 2.5 * (0.2 - hit_d[i])).powi(2).min(2.25);
-            }
-            f *= susp_fade;
-            acc.add(normal[i] * f, pos + rot * w.mount);
+            // SP-3: the boost reads the wheel point's vertical velocity along the body's up axis (the point where the
+            // force acts: the wheel mount; which point the game reads is not stated, reader question 12-10).
+            let mount = pos + rot * w.mount;
+            let vertical = p.vel_at(mount).dot(up);
+            // A lifted axle has its spring and damper zeroed by its owner, so the lift cut (fraction above 0.9) is 0 here.
+            let f = phys_rules::wheel_force(spring_f[i], damper_f[i], hit_d[i], vertical, 0.0, p.tilt_deg);
+            acc.add(normal[i] * f.body_force, mount);
+            // SP-3: the tire's load is the full F (damper and boost in, tilt fade out).
+            w.load = f.stored_load;
+        } else {
+            w.load = 0.0;
         }
-        // The tire's load is the spring part after the anti-roll transfer. The damper, the
-        // bump-stop boost and the tilt fade act on the chassis only (`mass-and-centre` 6).
-        w.load = if w.contact { spring_f[i].max(0.0) } else { 0.0 };
     }
     normal
 }
