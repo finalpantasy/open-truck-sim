@@ -140,6 +140,10 @@ pub struct Tuning {
     pub adaptive_shift: f32,
     /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
     pub clutch_range: f32,
+    /// `g_hill_brake_assist` (driving-controls-complete 2.2 [code]): stock default on.
+    pub hill_brake_assist: bool,
+    /// `g_clutch_brake` (driving-controls-complete 8.4a DRV-02 [code]): stock default 0.
+    pub clutch_brake: f32,
     /// Starting gear (brakes-shifts-coupling 2.5): the highest gear whose acceleration at full torque
     /// (half the engine's peak torque through the gear and final drive, over the rig's mass) is above
     /// this, m/s2, with a trailer coupled.
@@ -233,6 +237,8 @@ impl Default for Tuning {
             abs: true,
             adaptive_shift: 0.0,
             clutch_range: 1.0,
+            hill_brake_assist: true,
+            clutch_brake: 0.0,
             start_accel_trailer: 3.0,
             start_accel_bobtail: 5.0,
             throttle_follow: 0.5,
@@ -416,6 +422,13 @@ pub struct Truck {
     w_cf: f32,
     drive_torque: f32,
     engine_brake_level: f32,
+    /// The engine-brake level that counts this tick: `engine_brake_level` when the throttle, clutch and gear tests pass (driving-controls-complete 5), else 0.
+    engine_brake_eff: f32,
+    /// Hill-brake latch `H` (driving-controls-complete 2.2).
+    hill_latch: f32,
+    /// H-shifter clutch input `c` and clutch-brake input `u` of this tick (driving-controls-complete 8.4a, DRV-02).
+    clutch_c: f32,
+    clutch_u: f32,
     retarder_level: f32,
     // Gearbox.
     range: Range,
@@ -750,6 +763,10 @@ impl Truck {
             w_cf: 0.0,
             drive_torque: 0.0,
             engine_brake_level: 0.0,
+            engine_brake_eff: 0.0,
+            hill_latch: 0.0,
+            clutch_c: 0.0,
+            clutch_u: 0.0,
             retarder_level: 0.0,
             range: Range::Drive,
             gear: 0,
@@ -1373,7 +1390,7 @@ impl Truck {
         let converter = self.spec.gearbox.stall_torque_ratio > 0.0;
         let (down, mut up) = self.window(n, f, grade.1);
         // GB-D1: the raise applies to the trigger only.
-        if self.engine_brake_level > 0.0 {
+        if self.engine_brake_eff > 0.0 {
             up = up.max(e.rpm_range_engine_brake.1);
         }
         let can_acc = self.can_accelerate(n, f, sin_grade);
@@ -1383,7 +1400,7 @@ impl Truck {
             || (converter && adaptive && expired && n != hi && f < 0.4)
             || (rpm > up && can_acc)
             || (rpm > up && !can_acc && standard)
-            || (rpm < down && n >= 2 && (self.engine_brake_level > 0.0 || self.accel < 0.0 || (standard && expired)));
+            || (rpm < down && n >= 2 && (self.engine_brake_eff > 0.0 || self.accel < 0.0 || (standard && expired)));
         if !trigger {
             return;
         }
@@ -1403,6 +1420,41 @@ impl Truck {
         if found != n {
             self.begin_shift(found);
         }
+    }
+
+    /// Driver-side control rules, once a tick before the controller (`controls`, driving-controls-complete): the clutch inputs
+    /// `c` and `u` of 8.4a from the clutch axis, the engine-brake candidate test of 5, and the hill-brake latch of 2.2 (DRV-06,
+    /// settled [measured]: it fires nose up). The brake in `input` becomes the level sent to the brakes (2.2 step 3).
+    /// Open: the W/S role exchange (truck-physics 4.10) is not applied to the throttle and brake given here; `c` and `u` have no
+    /// reader yet because the H-shifter gearbox is not built (RUN DRV-02 for the input mode).
+    fn driver_inputs(&mut self, input: &mut Controls, speed: f32, fwd_y: f32) {
+        let a = input.clutch.clamp(0.0, 1.0);
+        let range = self.tuning.clutch_range;
+        self.clutch_c = crate::controls::hshifter_clutch_input(a, range);
+        self.clutch_u = crate::controls::hshifter_clutch_brake_input(a, self.tuning.clutch_brake);
+        self.engine_brake_eff = if crate::controls::engine_brake_candidate(input.throttle, a, range, self.gear) { self.engine_brake_level } else { 0.0 };
+        let assist = self.tuning.hill_brake_assist;
+        // Hold flag: with the assist on only speed and throttle count; the two brake values of the assist-off case are unused here
+        // (the latch cannot set with the assist off), so the pedal stands in for both.
+        let hold = crate::controls::standstill_hold(speed, assist, input.throttle, input.brake, input.brake);
+        let pitch_deg = fwd_y.clamp(-1.0, 1.0).asin().to_degrees();
+        self.hill_latch = crate::controls::hill_latch_step(self.hill_latch, assist, hold, input.brake, pitch_deg, DT);
+        input.brake = crate::controls::latched_service_level(input.brake, self.hill_latch, assist, self.trailer.is_some());
+    }
+
+    /// Hill-brake latch `H` (driving-controls-complete 2.2), for logs and tests.
+    pub fn hill_latch(&self) -> f32 {
+        self.hill_latch
+    }
+
+    /// The H-shifter clutch inputs `(c, u)` of the last tick (driving-controls-complete 8.4a), for logs and tests.
+    pub fn clutch_inputs(&self) -> (f32, f32) {
+        (self.clutch_c, self.clutch_u)
+    }
+
+    /// The engine-brake level that counted in the last tick (driving-controls-complete 5), for logs and tests.
+    pub fn engine_brake_effective(&self) -> f32 {
+        self.engine_brake_eff
     }
 
     /// Advances one step with `input` against the ground in `view`.
@@ -1433,6 +1485,7 @@ impl Truck {
         }
         let fwd = self.rot * Vec3::NEG_Z;
         let speed = self.linvel.dot(fwd);
+        self.driver_inputs(&mut input, speed, fwd.y);
         self.controller(&input, speed, fwd.y);
         // N2, N6.1, N6.3: the automatic lock and the engine temperature, once a tick.
         {
@@ -1689,7 +1742,7 @@ impl Truck {
         let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
         // `brake-torque` BT-8: 0 when the clutch pedal is above 0 (p > 0 here). Gaps: the cold boost needs an engine temperature the truck lacks (0 now), and
         // the electric helper `T_e` is open (9.3). Fade is unclamped, K_b is max(0, intensity) and the ambient floor is in the tick: already in.
-        let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_level, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
+        let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_eff, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
         // 4.4: what the driven wheels get. The guard of 4.4 (first reading,
