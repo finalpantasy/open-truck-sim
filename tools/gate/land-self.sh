@@ -45,7 +45,6 @@ identity_scan() {
 }
 
 # Paths no build or job simulation reads (the lint still checks them).
-no_build_path() { case "$1" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE|tools/gate/*) return 0 ;; esac; return 1; }
 
 # Scope: the crates the branch changes, every crate that depends on them, and always wts-app (the job
 # simulation runs in it). A change outside any crate that can reach the build (root Cargo.toml, Cargo.lock,
@@ -191,7 +190,15 @@ gate_job() {
 }
 
 # The light checks (no queue: one small std-only crate, seconds).
-gate_lint() { ( cd "$S" && cargo run -q --profile land -p wts-lint --bin wts-lint && cargo run -q --profile land -p wts-lint --bin bvcheck && cargo build -q --profile land -p wts-lint --bin spec-lint ); }
+# One cargo call builds the three tools, then they run directly. Before, three `cargo run -q` calls each took cargo's
+# file locks (-q hid any "Blocking waiting for file lock"), and 3 of 70 landings spent 148 to 299 s here instead of 3 s.
+gate_lint() {
+    ( cd "$S" && t=$SECONDS && t1=$SECONDS && d="$CARGO_TARGET_DIR/land" \
+      && cargo build -q --profile land -p wts-lint --bins && t1=$SECONDS \
+      && "$d/wts-lint.exe" && "$d/bvcheck.exe"; rc=$?; t2=$SECONDS
+      [ $((t2 - t)) -le 10 ] || echo "GATE LINT SLOW: cargo build of the lint tools $((t1 - t)) s, running them $((t2 - t1)) s"
+      exit $rc )
+}
 spec_exe() { echo "$CARGO_TARGET_DIR/land/spec-lint.exe"; }
 
 # A gate job is source@city/cargo/target@city:seed (or the old number:seed); OTS_SIM_JOBS overrides the list.
@@ -245,19 +252,40 @@ run_gate_fast() {
 # everything main changed since the branch last had it is outside the build (no_build_path), the merged code is
 # the code just gated: lint only, no build.
 catch_up() {
-    local base f code=0
+    local base f code=0 bf mf
     base=$(git merge-base main HEAD)
+    bf=$(git diff --name-only "$base" HEAD)   # what the branch changed, before main is merged in
     git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
     tips=("$(git rev-parse HEAD)")
-    for f in $(git diff --name-only "$base" main); do no_build_path "$f" || { code=1; break; }; done
+    mf=$(git diff --name-only "$base" main)
+    for f in $mf; do no_build_path "$f" || { code=1; break; }; done
     slot_checkout "$(git rev-parse HEAD)"
-    if [ $code -eq 1 ]; then
+    if [ $code -eq 1 ] && crates_disjoint "$(meta_cached)" "$bf" "$mf"; then
+        echo "main changed only crates the branch's crates neither use nor are used by: both sides were built already, no rebuild; lint only"
+        built=0
+    elif [ $code -eq 1 ]; then
         scope=$(land_scope); gate_job "$1" 0 || fail_exit; built=1
     else
         echo "main changed only files outside the build since this branch last had it: lint only"
     fi
     gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
 }
+
+# Crate graph (name, dir, path deps of every crate), cached per main hash in run/gate-meta/. Valid for the merged
+# tree because catchup_disjoint refuses any change to a Cargo.toml.
+meta_cached() {
+    local f="$M/run/gate-meta/$(git rev-parse main).txt"
+    if [ ! -s "$f" ]; then
+        mkdir -p "$M/run/gate-meta"; land_meta | tr -d '\r' > "$f.$$" && mv -f "$f.$$" "$f"
+        find "$M/run/gate-meta" -name '*.txt' -mtime +2 -delete 2>/dev/null || true
+    fi
+    cat "$f"
+}
+
+# Is what main changed ($2, file list) independent of what the branch changed ($1)? True only when every changed
+# file belongs to a crate, no Cargo.toml or Cargo.lock moved, no crate changed on both sides, and neither side's
+# crates are in the other side's dependency closure (dependencies, dev-dependencies, path deps). wts-app depends
+# on nearly everything, so a branch touching it, or main touching anything it uses, rebuilds.
 
 # After a landing at $h: the desktop build (the gate already built the land ots.exe of this tree), then the
 # main watch. The window drive check runs on main only when what landed since the last watched commit touches
