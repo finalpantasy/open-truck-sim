@@ -73,6 +73,7 @@ impl YardGrid {
         let (mut pos, mut hd) = (p, h);
         let (sin, cos) = (turn / r).sin_cos();
         let mut straight = 0;
+        let mut turned = 0.0;
         for _ in 0..(std::f64::consts::TAU * r) as usize + 8 {
             if hd[0] * axis[0] + hd[1] * axis[1] > 0.95 {
                 straight += 1;
@@ -81,6 +82,10 @@ impl YardGrid {
                 }
             } else {
                 // Towards the right of a direction (x, z) is (-z, x).
+                turned += 1.0 / r;
+                if turned > MAX_TURN_RAD {
+                    return false;
+                }
                 hd = [hd[0] * cos - hd[1] * sin, hd[1] * cos + hd[0] * sin];
             }
             pos = [pos[0] + hd[0], pos[1] + hd[1]];
@@ -304,6 +309,8 @@ pub struct YardDriver {
     trace: Option<Vec<(&'static str, [f64; 2])>>,
 }
 
+/// The longest turn round at full lock the yard driver plans: past about half a circle the trailer folds beyond what the cab clears.
+const MAX_TURN_RAD: f64 = 3.4;
 const APPROACH_SPEED: f64 = 4.0;
 /// A short lot's leaning line crosses the place's axis this far out, metres.
 const KNEE_M: f64 = 18.0;
