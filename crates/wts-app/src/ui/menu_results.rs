@@ -277,6 +277,13 @@ impl Results {
         self.screen.draw(o, &self.assets, fit, id, None);
     }
 
+    /// Escape on the results screen (desktop-jobs-complete.md R16, 2.7): it presses Continue.
+    pub fn escape_action() -> Action {
+        match super::desktop_rules::results_escape() {
+            super::desktop_rules::ResultsAction::Continue => Action::Continue,
+        }
+    }
+
     /// The button under a window point.
     pub fn action_at(&self, window: (u32, u32), p: [f32; 2]) -> Option<Action> {
         let fit = Fit::new((window.0 as f32, window.1 as f32));
@@ -511,6 +518,12 @@ mod tests {
         use wts_economy::newgame::Start;
         assert_eq!(next_screen(0, 0, 0, 36, Start::CompanyBranding), Next::Branding);
         assert_eq!(next_screen(0, 1, 0, 36, Start::CompanyBranding), Next::Branding);
+    }
+
+    /// desktop-jobs-complete.md R16: Escape is Continue.
+    #[test]
+    fn r16_escape_is_continue() {
+        assert_eq!(Results::escape_action(), Action::Continue);
     }
 
     #[test]
