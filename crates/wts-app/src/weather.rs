@@ -29,11 +29,15 @@ pub struct Weather {
     rain_tex: u32,
     time_s: f32,
     last_hours: Option<f32>,
+    pub dynamics: Option<Dynamics>,
     intensity: f32,
 }
 
 impl Weather {
-    pub const HELP: &'static str = "--weather MODE   weather: clear (default) or rain (def/climate/default/bad.sii)\n";
+    pub const HELP: &'static str = concat!(
+        "--weather MODE   weather: clear (default) or rain (def/climate/default/bad.sii)\n",
+        "--weather-dynamics on|off   run the weather timers, wetness and wind state (default on)\n"
+    );
 
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
@@ -49,6 +53,11 @@ impl Weather {
 
     /// Like [`Weather::take`], falling back to `default_mode` when `--weather` is omitted.
     pub fn take_with_default(vfs: &Vfs, args: &mut Vec<String>, default_mode: Option<&str>) -> Result<Self> {
+        let dynamics = match take(args, "--weather-dynamics").as_deref() {
+            None | Some("on") => true,
+            Some("off") => false,
+            Some(o) => bail!("unknown --weather-dynamics {o}: want on or off"),
+        };
         let cli = take(args, "--weather");
         let chosen = cli.as_deref().or(default_mode);
         let mode = match chosen {
@@ -56,8 +65,9 @@ impl Weather {
             Some("rain") => WeatherMode::Rain,
             Some(other) => bail!("unknown --weather {other}: want clear or rain"),
         };
+        let dynamics = dynamics.then(|| Dynamics::forced(mode));
         if mode == WeatherMode::Clear {
-            return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 });
+            return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, dynamics, intensity: 0.0 });
         }
         let bad = BadWeather::load(vfs, "default", lamps_on_elevation(vfs));
         if bad.is_empty() {
@@ -69,7 +79,7 @@ impl Weather {
                 bad.variant, sample.rain_intensity, sample.wetness, sample.shadow_strength, bad.rain.specular_strength, bad.rain.cube_strength
             );
         }
-        Ok(Self { mode, bad: Some(bad), rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 })
+        Ok(Self { mode, bad: Some(bad), rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, dynamics, intensity: 0.0 })
     }
 
     pub fn is_rain(&self) -> bool {
@@ -99,6 +109,10 @@ impl Weather {
 
     /// Updates renderer lighting and weather state once per frame.
     pub fn frame(&mut self, r: &mut Renderer, hours: Option<f32>, dt: f32) {
+        if let Some(d) = &mut self.dynamics {
+            let (rain, max_wet) = if self.mode == WeatherMode::Rain { (self.intensity, 1.0) } else { (0.0, 1.0) };
+            d.update(dt.clamp(0.0, 0.25), hours.unwrap_or(13.0), rain, max_wet);
+        }
         let Some(bad) = &self.bad else { return };
         self.time_s = (self.time_s + dt.clamp(0.0, 0.25)) % 3600.0;
         let h = hours.unwrap_or(13.0);
@@ -125,5 +139,146 @@ impl Weather {
             r.set_daylight(Some(day));
         }
         r.set_weather(state);
+    }
+}
+
+/// Live weather state from the world rules (spec sky-weather-complete 2, 4, 5). Runs beside the
+/// CLI-chosen look: `--weather` is a forced weather (W5), so the state here never changes what
+/// the renderer is given. Wetness binding is open (sky-weather-complete SW-9), so nothing reads
+/// `wetness` for drawing yet; `--weather-dynamics off` skips all of it.
+pub struct Dynamics {
+    pub timer: wts_world::weather::WeatherTimer,
+    pub climate: wts_world::weather::ClimateTimer,
+    pub wind: wts_world::weather::Wind,
+    pub wetness: f32,
+    pub thunderstorm: bool,
+    /// Fade in progress: target state and the game-ms stamp it started at (W4, W6).
+    pub fade: Option<(wts_world::weather::Weather, u32)>,
+    pub climate_ticks: u32,
+    rng: u32,
+}
+
+impl Dynamics {
+    pub const HELP: &'static str = "--weather-dynamics on|off   run the weather timers, wetness and wind state (default on)\n";
+
+    /// W5: start in the forced state with a fresh period and the R1 wetness.
+    pub fn forced(mode: WeatherMode) -> Self {
+        use wts_world::weather as w;
+        let state = if mode == WeatherMode::Rain { w::Weather::Bad } else { w::Weather::Nice };
+        let mut d = Self {
+            timer: w::WeatherTimer { state, remaining: 0.0 },
+            climate: w::ClimateTimer::new(),
+            wind: w::Wind::default(),
+            wetness: 0.0,
+            thunderstorm: false,
+            fade: None,
+            climate_ticks: 0,
+            rng: 0x9E37_79B9,
+        };
+        let raw = d.raw();
+        let (timer, wet) = w::force_instant(state, Self::factor(), w::DEFAULT_BAD_WEATHER_SETTING, raw);
+        d.timer = timer;
+        d.wetness = wet;
+        d.thunderstorm = state == w::Weather::Bad && w::thunderstorm(d.raw());
+        d
+    }
+
+    fn factor() -> f32 {
+        wts_world::weather::climate_bad_weather_factor("default")
+    }
+
+    fn raw(&mut self) -> u32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        x
+    }
+
+    /// One frame. `rain` and `max_wet` are the mixed keyframe values (binding open, SW-9);
+    /// `hours` the clock; `real_dt` seconds.
+    pub fn update(&mut self, real_dt: f32, hours: f32, rain: f32, max_wet: f32) {
+        use wts_world::weather as w;
+        let g = w::DEFAULT_BAD_WEATHER_SETTING;
+        // C1: the climate lookup is the one stock climate, so an expiry changes nothing.
+        if self.climate.tick(real_dt) {
+            self.climate_ticks += 1;
+        }
+        let now_ms = (hours.rem_euclid(24.0) * 3_600_000.0) as u32;
+        match self.fade {
+            None => {
+                if let Some(target) = self.timer.tick(real_dt, g) {
+                    self.fade = Some((target, now_ms));
+                }
+            }
+            Some((target, start)) => {
+                if w::fade_progress(start, now_ms) >= 1.0 {
+                    let raw = self.raw();
+                    w::commit_fade(&mut self.timer, target, false, Self::factor(), g, raw);
+                    if target == w::Weather::Bad {
+                        self.thunderstorm = w::thunderstorm(self.raw());
+                    }
+                    self.fade = None;
+                }
+            }
+        }
+        self.wetness = w::step_wetness(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(real_dt));
+        let mut rng = self.rng;
+        self.wind.step(real_dt, || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng >> 8) as u16 & 0x7FFF
+        });
+        self.rng = rng;
+    }
+}
+
+#[cfg(test)]
+mod dynamics_tests {
+    use super::*;
+    use wts_world::weather as w;
+
+    // sky-weather-complete 5 R1: forced rain starts wet, forced clear dry; W5 draws a period.
+    #[test]
+    fn forced_sets_wetness_and_timer() {
+        let r = Dynamics::forced(WeatherMode::Rain);
+        assert_eq!(r.wetness, 1.0);
+        assert_eq!(r.timer.state, w::Weather::Bad);
+        assert!(r.timer.remaining > 0.0);
+        let c = Dynamics::forced(WeatherMode::Clear);
+        assert_eq!(c.wetness, 0.0);
+        assert_eq!(c.timer.state, w::Weather::Nice);
+    }
+
+    // sky-weather-complete 2 C1: the 60 s climate timer ticks once a minute; W4 stamp and W6 fade commit.
+    #[test]
+    fn climate_and_fade() {
+        let mut d = Dynamics::forced(WeatherMode::Clear);
+        d.timer.remaining = 0.5;
+        for _ in 0..120 {
+            d.update(0.5, 13.0, 0.0, 0.0);
+        }
+        assert_eq!(d.climate_ticks, 1);
+        assert!(d.fade.is_some(), "timer expiry starts a fade");
+        // 20 game minutes later the fade commits and a new period is drawn.
+        d.update(0.1, 13.0 + 21.0 / 60.0, 0.0, 0.0);
+        assert!(d.fade.is_none());
+        assert_eq!(d.timer.state, w::Weather::Bad);
+        assert!(d.timer.remaining > 0.0);
+    }
+
+    // sky-weather-complete 5 R2 and 4 W7: wetness stays within [0, max]; wind rate is limited.
+    #[test]
+    fn wetness_and_wind_bounded() {
+        let mut d = Dynamics::forced(WeatherMode::Clear);
+        for _ in 0..600 {
+            d.update(0.1, 13.0, 1.0, 0.8);
+            assert!((0.0..=0.8).contains(&d.wetness));
+        }
+        let a = d.wind.angle;
+        d.update(1.0, 13.0, 0.0, 0.8);
+        assert!((d.wind.angle - a).abs() <= w::WIND_MAX_RATE + 1e-6);
     }
 }
