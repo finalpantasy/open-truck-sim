@@ -10,7 +10,7 @@
 //!
 //! One view per glass face. Its camera is the mirror model's locator `cam_d`
 //! (driver's side) or `cam_p`: it sits at the glass and looks behind the truck,
-//! turned outward. The picture's angle is not in the files; [`FOV`] is set by eye
+//! turned outward. The picture's angle is not in the files; the slot data (R28) sets it
 //! against one stock picture. A truck without those locators gets a view fitted
 //! from the driver's eye instead ([`fit`]): every glass vertex reflects the eye's
 //! sight line about its normal and the view covers those reflected lines.
@@ -214,7 +214,6 @@ pub(super) fn slot_pose((at, rot): (Vec3, Quat), user: Quat) -> Option<(Vec3, Qu
 /// (cameras-mirrors-complete R28 [code], table ocv-mirror2-fov: t = tan(b/2), ty = 0.75 t, tx = t; the wide flag makes tx
 /// 1.2 t and the threshold 1.6 instead of 1.3333334; a below the threshold: ty = tx / a, else tx = ty * a).
 /// The locator's two optional fixed angles, when above 0, replace the result outright.
-#[allow(dead_code)]
 pub(super) fn fov_angles(b_deg: f32, aspect: f32, wide: bool, fixed: (f32, f32)) -> (f32, f32) {
     let t = (b_deg.to_radians() * 0.5).tan();
     let (mut tx, mut ty) = if wide { (1.2 * t, 0.75 * t) } else { (t, 0.75 * t) };
@@ -314,7 +313,6 @@ pub(super) const ADJUST_WINDOW: (u32, u32) = (1440, 900);
 
 /// Slot pairing for the glass placement step (cameras-mirrors-complete R36a [code]): with the interior's `left_hand_traffic`
 /// the left and right main and small slots swap (0 <-> 2, 1 <-> 3); other slots and the default (no stock file sets it) stay.
-#[allow(dead_code)]
 pub(super) fn pair_slot(slot: usize, left_hand_traffic: bool) -> usize {
     match (left_hand_traffic, slot) {
         (true, 0) => 2,
@@ -355,10 +353,20 @@ pub(super) mod options {
     pub const SCALE: [f32; 3] = [0.5, 1.0, 2.0];
     pub const DISTANCE_M: [f32; 4] = [80.0, 120.0, 200.0, 400.0];
 }
-/// The picture of the main mirror camera, slot 0 or 2 on a 256 x 512 target: 30 x 56.37 degrees (R28).
-const FOV: (f32, f32) = (30.0, 56.37);
-/// The lower (round) mirror's picture, slot 1 or 3 on a 256 x 256 target: 90 x 90 degrees (R28).
-const FOV_LOWER: (f32, f32) = (90.0, 90.0);
+/// `g_phys_mirrors` stock value and `left_hand_traffic` stock value (no stock file sets it, R36a): the slot pairing is the identity.
+const LEFT_HAND_TRAFFIC: bool = false;
+
+/// Index of slot `s` (0 close, 1 close small, 2 far, 3 far small) in `Found::cams`, which runs driver main, far main, driver small, far small.
+fn cam_index(s: usize) -> usize {
+    (s >> 1) + 2 * (s & 1)
+}
+
+/// The picture of a mirror slot 0 to 3 from the slot data and its target (R28): main glass 30 x 56.37 degrees on 256 x 512,
+/// lower glass 90 x 90 on 256 x 256.
+fn slot_picture(slot: usize) -> (f32, f32) {
+    let (w, h) = SLOT_TARGET[slot];
+    fov_angles(SLOT_FOV[slot], w as f32 / h as f32, false, (0.0, 0.0))
+}
 
 /// `OTS_MIRROR_LOOK=DEG` turns the seat camera (positive to the right), for pictures of the mirrors.
 pub(super) fn look() -> f64 {
@@ -525,7 +533,7 @@ impl Mirrors {
             return None;
         }
         let fitted = std::env::var("OTS_MIRROR_CAMS").is_ok_and(|v| v.trim() == "fit");
-        let fov = std::env::var("OTS_MIRROR_FOV").ok().and_then(|v| v.split_once(',').and_then(|(h, v)| Some((h.trim().parse().ok()?, v.trim().parse().ok()?)))).unwrap_or(FOV);
+        let env_fov: Option<(f32, f32)> = std::env::var("OTS_MIRROR_FOV").ok().and_then(|v| v.split_once(',').and_then(|(h, v)| Some((h.trim().parse().ok()?, v.trim().parse().ok()?))));
         let set = |inside: bool| -> Vec<Fit> {
             let mut out: Vec<Fit> = Vec::new();
             for g in glass.iter().filter(|g| g.inside == inside) {
@@ -534,9 +542,10 @@ impl Mirrors {
                 let x = if g.driver_side { 0.0 } else { 0.5 };
                 let rect = if g.small { [x, MAIN_H, 0.5, 1.0 - MAIN_H] } else { [x, 0.0, 0.5, MAIN_H] };
                 if out.len() < MAX_MIRRORS && !out.iter().any(|f| f.rect == rect) {
-                    let cam = found.cams[usize::from(!g.driver_side) + 2 * usize::from(g.small)].filter(|_| !fitted).map(|(at, rot)| (at, plain_locator_rotation(at, rot, eye))); // cameras-mirrors-complete R26 pose rule
-                    // Measured on the stock game: main glass 30 x 56.37 degrees (2 atan(2 tan 15)), lower glass 90 x 90.
-                    let fov = if g.small { FOV_LOWER } else { fov };
+                    let slot = 2 * usize::from(!g.driver_side) + usize::from(g.small); // R24: 0 close, 1 close small, 2 far, 3 far small
+                    let cam = found.cams[cam_index(pair_slot(slot, LEFT_HAND_TRAFFIC))].filter(|_| !fitted).map(|(at, rot)| (at, plain_locator_rotation(at, rot, eye))); // cameras-mirrors-complete R26 pose rule
+                    // Measured on the stock game: main glass 30 x 56.37 degrees (2 atan(2 tan 15)), lower glass 90 x 90 (R28 slot data).
+                    let fov = if g.small { slot_picture(slot) } else { env_fov.unwrap_or_else(|| slot_picture(slot)) };
                     out.extend(cam.and_then(|c| from_locator(g, c, fov, rect)).or_else(|| fit(g, eye, rect)));
                 }
             }
@@ -655,7 +664,8 @@ mod tests {
         // cameras-mirrors-complete.md R28: 30 on 256 x 512 -> 56.37, 90 on 256 x 256 -> 90.
         assert!((vertical_fov(30.0, (256, 512)) - 56.37).abs() < 0.01);
         assert!((vertical_fov(90.0, (256, 256)) - 90.0).abs() < 1e-3);
-        assert!((FOV.1 - vertical_fov(FOV.0, (256, 512))).abs() < 0.01);
+        assert!((slot_picture(0).1 - 56.37).abs() < 0.01 && (slot_picture(2).0 - 30.0).abs() < 1e-4);
+        assert!((slot_picture(1).0 - 90.0).abs() < 1e-3 && (slot_picture(3).1 - 90.0).abs() < 1e-3);
     }
 
     #[test]
