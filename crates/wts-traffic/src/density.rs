@@ -31,6 +31,9 @@ pub struct Rule {
     /// (hour, f, n) in file order (traffic-complete 4.1: not sorted).
     pub table: Vec<[f32; 3]>,
     pub lanes: [f32; 3],
+    /// Rule-string flags (traffic-complete 3.2): `exclusive` and `ranged` feed 3.4 and 3.6.1.
+    pub exclusive: bool,
+    pub ranged: bool,
 }
 
 impl Rule {
@@ -125,11 +128,23 @@ impl Density {
             if u.get("rule").map(|r| r.trim().trim_matches('"')) != Some("density") {
                 continue;
             }
-            if u.get("context").is_some_and(|c| c.trim() == "true") {
+            // traffic-complete 3.2: the `str_params[]` lines in file order go through the rule-string parse; a rule it
+            // refuses is not loaded. Keyword attributes the unit holds outside the lines count as lines before them.
+            let strip = |s: &str| s.split('#').next().unwrap_or("").trim().trim_matches('"').trim().to_string();
+            let mut lines: Vec<String> = Vec::new();
+            for key in ["crossing_distance_min", "lanes", "exclusive", "ranged", "context"] {
+                if let Some(v) = u.get(key) {
+                    lines.push(format!("{key}: {}", strip(v)));
+                }
+            }
+            lines.extend(u.all("str_params").map(strip));
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let Some(rs) = crate::attempt::parse_rule_string(&refs) else { continue };
+            // Ours: company-area (`context`) rules are skipped (the pool has no depot spawns).
+            if rs.context {
                 continue;
             }
-            // The first str_param that is not a `key: value` line names the type and its tags (train-spawning.md 5).
-            let Some(line) = u.all("str_params").map(|s| s.split('#').next().unwrap_or("").trim().trim_matches('"').to_string()).find(|s| !s.contains(':')) else { continue };
+            let line = rs.vehicle.clone();
             let (kind, tags) = line.split_once(' ').map_or((line.clone(), String::new()), |(a, b)| (a.to_string(), b.trim().to_string()));
             // Road vehicles only: trams and trains spawn in trains.rs.
             if kind.starts_with("tram") || kind.starts_with("train") || tags.split_whitespace().any(|t| t == "context") {
@@ -139,15 +154,7 @@ impl Density {
             let truck = !matches!(kind.as_str(), "car" | "car_custom" | "truck_light" | "police" | "escort_front" | "escort_back");
             let nums: Vec<f32> = u.all("num_params").filter_map(|s| s.split('#').next().and_then(|x| x.trim().parse().ok())).collect();
             let table: Vec<[f32; 3]> = nums.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-            // traffic-complete 4.1: a malformed `lanes` fails the rule's load (stock logs a line).
-            let lanes = match u.get("lanes") {
-                None => LANES_DEFAULT,
-                Some(l) => match parse_lanes(l.split('#').next().unwrap_or("")) {
-                    Some(p) => p,
-                    None => continue,
-                },
-            };
-            let rule = Rule { name: u.name.clone(), truck, vtype: kind, tags, table, lanes };
+            let rule = Rule { name: u.name.clone(), truck, vtype: kind, tags, table, lanes: rs.lanes, exclusive: rs.exclusive, ranged: rs.ranged };
             if rule.active() {
                 index.insert(u.name.clone(), rules.len() as u16);
                 rules.push(rule);
@@ -224,7 +231,7 @@ mod tests {
 
     fn rule(table: &[[f32; 3]]) -> Rule {
         let table = table.to_vec();
-        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table, lanes: LANES_DEFAULT }
+        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table, lanes: LANES_DEFAULT, exclusive: false, ranged: false }
     }
 
     #[test]
@@ -260,7 +267,7 @@ mod tests {
 
     #[test]
     fn count_limit_cuts_and_caps() {
-        // traffic-complete 4.3
+        // traffic-complete 4.3 and 4.2 (count limit of a rule); traffic-complete 4 (tables and limits)
         assert_eq!(global_limit(1.0), 50);
         assert_eq!(count_limit(22.5, 1.0, f32::INFINITY, 50), 22);
         assert_eq!(count_limit(40.0, 2.0, f32::INFINITY, 50), 50);
@@ -285,7 +292,7 @@ mod spec_4_1_tests {
     use super::*;
 
     fn r(table: &[[f32; 3]]) -> Rule {
-        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table: table.to_vec(), lanes: LANES_DEFAULT }
+        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table: table.to_vec(), lanes: LANES_DEFAULT, exclusive: false, ranged: false }
     }
 
     #[test]
