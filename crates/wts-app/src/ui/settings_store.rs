@@ -10,7 +10,7 @@ use std::path::Path;
 use wts_save::options as nopt;
 
 use super::options_gfx::{Cvars, Staged, vsync_choice};
-use super::options_values::{unit_text, volume_load, volume_text};
+use super::options_values::{rows, volume_load, volume_text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -61,7 +61,7 @@ impl Settings {
         st.confirm(&mut cv);
         cv.set("s_master_volume", volume_text(self.volume as i32));
         cv.set("g_gfx_quality", st.quality.to_string());
-        cv.set("g_mph", unit_text(usize::from(!self.metric)));
+        cv.set("g_mph", rows::int_text(i64::from(!self.metric)));
         cv
     }
 
