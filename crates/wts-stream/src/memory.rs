@@ -168,7 +168,7 @@ pub struct MemoryProbe {
 }
 
 impl MemoryProbe {
-    /// The rate the streamer's defaults assume: twice a second.
+    /// The rate the streamer's defaults use: twice a second.
     pub const DEFAULT_PERIOD: Duration = Duration::from_millis(500);
 
     /// Takes one reading on the calling thread, then one every `period` on its own thread.

@@ -11,7 +11,7 @@
 //! the density frequency 0.015 with a count limit of one live train per vehicle type, the locomotive's
 //! `max_speed`, the stop seconds of `train_stop_v/s/l/f`, the crossing distances.
 //!
-//! What is not known and is ours or a guess (each constant below says "waiting on RE"): the acceleration and
+//! What is not known and is ours (open: reader question NG-5) (each constant below says "waiting on RE"): the acceleration and
 //! braking of a train, where exactly a train stops in a stop area, the two global factors of the spawn timer,
 //! where a train starts to sound its horn before a crossing, and the order in which the four crossing
 //! distances apply (the spec's reading is used, see [`next_gate`]).
@@ -1191,20 +1191,21 @@ mod tests {
 
     #[test]
     fn a_train_point_near_a_crossing_moves_back_by_the_shortfall() {
-        // Edge 2 at 250: d = 50, entering 3 (the crossing) adds 300: d = 350, shortfall 100: back to 150 on edge 2.
-        assert_eq!(toy(2, 250.0, 450.0), (2, 150.0));
-        // Edge 2 at 280, c 1000: d = 320 at the crossing, shortfall 680: across edge 1 onto edge 0 at 200.
-        assert_eq!(toy(2, 280.0, 1000.0), (0, 200.0));
+        // RQ-T2: d counts the rest of each lane walked, not the length of the lane that holds the crossing.
+        // Edge 1 at 200: d = 100 on entering 2, 400 on entering 3 (the crossing): shortfall 50, back to 150 on edge 1.
+        assert_eq!(toy(1, 200.0, 450.0), (1, 150.0));
+        // Edge 2 at 250: d = 50 on entering 3: shortfall 400, back across edge 1 to 150 on it.
+        assert_eq!(toy(2, 250.0, 450.0), (1, 150.0));
+        // Edge 2 at 0: d = 300, shortfall 150: onto edge 1 at 150.
+        assert_eq!(toy(2, 0.0, 450.0), (1, 150.0));
         // Past the start of an unconnected track: clamped to 0.
-        assert_eq!(toy(0, 10.0, 2000.0), (0, 0.0));
+        assert_eq!(toy(2, 280.0, 1000.0), (0, 0.0));
     }
 
     #[test]
     fn a_crossing_beyond_c_or_a_dead_end_leaves_the_point() {
-        // Edge 2 at 0: d = 600 at the crossing, shortfall below 0: no move.
-        assert_eq!(toy(2, 0.0, 450.0), (2, 0.0));
-        // Edge 0 at 0: d = 600 on edge 1 > 450 with no crossing: clear.
-        assert_eq!(toy(0, 0.0, 450.0), (0, 0.0));
+        // Edge 1 at 0: d = 300 on entering 2, 600 > 450 before reaching 3: clear.
+        assert_eq!(toy(1, 0.0, 450.0), (1, 0.0));
         // c = 0 (every road rule): no look-ahead.
         assert_eq!(toy(2, 299.0, 0.0), (2, 299.0));
         // The start lane's own item is never checked; nothing after it: a dead end, the point stays.

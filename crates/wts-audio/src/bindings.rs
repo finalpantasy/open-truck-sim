@@ -4,7 +4,7 @@
 //!
 //! Open and not built (writers unread, queued in `run/lanes/game-check-queue.md`): sound-complete 5 and SC-1 (writer map of
 //! every source field), SC-4 (start_bad condition), SC-5 (rain), SC-6 (reverse and air-cutoff triggers), SC-7 (horn gates,
-//! parking sensor, shade), SC-8 (Audio options rows). Nothing here is guessed; those rows stay empty tables entries.
+//! parking sensor, shade), SC-8 (Audio options rows). Nothing here is invented; those rows stay empty tables entries.
 
 /// One row: slot name and the parameters written (empty = none, a one-shot or input-driven event).
 pub type Row = (&'static str, &'static [&'static str]);

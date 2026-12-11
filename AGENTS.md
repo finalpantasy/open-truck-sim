@@ -17,6 +17,7 @@ Read `docs/reverse-engineering.md` before any RE or implementation work. Code on
 with one full read and a coverage table. Settled rules (tagged code/data/measured) may be built before
 `Status: COMPLETE` (owner 12-09); open rules stay stubs citing their RUN id. Land those with
 `--no-spec "partial: <spec> <rule ids>"`. Gaps go back to the reader; never tune to match.
+No value is chosen because a test or table passes with it; an unread value is a stub plus a reader question.
 
 ## Clean room (this project is public)
 - No SCS code in any form: no decompiled functions, no pseudo-code from Ghidra or REA, no addresses
