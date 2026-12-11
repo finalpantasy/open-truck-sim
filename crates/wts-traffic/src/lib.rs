@@ -15,6 +15,7 @@ pub mod character;
 pub mod density;
 pub mod follow;
 pub mod lane_change;
+pub mod lane_rules;
 pub mod lanes;
 pub mod lateral;
 pub mod mix;

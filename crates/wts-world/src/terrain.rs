@@ -161,6 +161,36 @@ pub fn quad_offset(quads: &QuadInfo, along_idx: u16, across_idx: u16) -> Option<
         .map(|o| [o.value.x, o.value.y, o.value.z])
 }
 
+/// The def `color` of a terrain material as linear rgb plus lane 4 = 0 (terrain-complete.md 6.3a, 6.3c TC-R3c.2): the
+/// file value is sRGB 0..255, converted once at load with the palette transfer of 6.3 (value / 255, then
+/// sRGB to linear: 190 -> 0.5149). No material, or a def without `color`: (1, 1, 1, 0) (6.3a sentinel; 6.3c TC-R3c.3
+/// gives the same for a missing key, whether the conversion runs on it is open, RUN TC-R3d).
+pub fn def_color_linear(color: Option<&str>) -> [f32; 4] {
+    let lin = |v: f64| {
+        let x = (v / 255.0).clamp(0.0, 1.0);
+        (if x > 0.04045 { ((x + 0.055) / 1.055).powf(2.4) } else { x / 12.92 }) as f32
+    };
+    let Some(v) = color.map(|c| c.split(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-')).filter(|t| !t.is_empty()).filter_map(|t| t.parse::<f64>().ok()).collect::<Vec<_>>()) else { return [1.0, 1.0, 1.0, 0.0] };
+    if v.len() < 3 {
+        return [1.0, 1.0, 1.0, 0.0];
+    }
+    [lin(v[0]), lin(v[1]), lin(v[2]), 0.0]
+}
+
+/// Appends a linear colour factor to a material key as the renderer's `#rrggbb` (it decodes a byte with `^ 2.2`), or
+/// multiplies it into a suffix the key already has. White leaves the key alone. The per-slot tint (which field each slot
+/// reads) is open: terrain-complete.md 6.3 RUN TC-R3d; callers pass the first material's colour for the whole item (6.3a).
+pub fn tint_key(name: &str, lin: [f32; 3]) -> String {
+    if lin.iter().all(|&c| c >= 0.999) {
+        return name.to_string();
+    }
+    let (path, old) = split_tint(name);
+    let dec = |b: u8| (f32::from(b) / 255.0).powf(2.2);
+    let enc = |l: f32| (l.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5).floor() as u8;
+    let o = old.map_or([1.0; 3], |c| [dec(c[0]), dec(c[1]), dec(c[2])]);
+    format!("{path}#{:02x}{:02x}{:02x}", enc(o[0] * lin[0]), enc(o[1] * lin[1]), enc(o[2] * lin[2]))
+}
+
 /// Material and colour of one painted vertex value, packed as
 /// `material | colour << 4` (an index into [`keyed`]'s list).
 ///
@@ -467,7 +497,8 @@ pub fn keyed(mats: &[String], colors: &[u32]) -> Vec<String> {
         let (r, g, b) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
         for m in 0..16 {
             let name = mats.get(m).unwrap_or(&mats[0]);
-            out.push(if (r, g, b) == (255, 255, 255) { name.clone() } else { format!("{name}#{r:02x}{g:02x}{b:02x}") });
+            let dec = |v: u32| (v as f32 / 255.0).powf(2.2);
+            out.push(if (r, g, b) == (255, 255, 255) { name.clone() } else { tint_key(name, [dec(r), dec(g), dec(b)]) });
         }
     }
     out
@@ -625,6 +656,23 @@ mod tests {
         // Right side level 1, join setting 2 tripled, quiet.
         assert_eq!(SideNoise::terrain(0b1001 | 1 << 12 | 1 << 15, false), SideNoise { factor: 0.85, join_rows: 12, quiet: true });
         assert_eq!(SideNoise::terrain(0x0200_0000, true).factor, 0.0);
+    }
+
+    #[test]
+    fn def_color_is_linear_and_defaults_to_white() {
+        let c = def_color_linear(Some("(190, 186, 171)"));
+        assert!((c[0] - 0.5149).abs() < 1e-3 && (c[1] - 0.4910).abs() < 1e-3 && (c[2] - 0.4072).abs() < 1e-3 && c[3] == 0.0);
+        assert_eq!(def_color_linear(None), [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(def_color_linear(Some("(255, 255, 255)"))[..3], [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn tint_key_composes() {
+        assert_eq!(tint_key("/a.mat", [1.0; 3]), "/a.mat");
+        let k = tint_key("/a.mat", [0.5149, 0.4910, 0.4072]);
+        assert_eq!(split_tint(&k).0, "/a.mat");
+        assert!(split_tint(&k).1.is_some());
+        assert_eq!(split_tint(&tint_key(&k, [1.0, 0.5, 1.0])).0, "/a.mat");
     }
 
     #[test]
