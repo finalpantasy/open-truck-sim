@@ -13708,6 +13708,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-shots"
+version = "0.0.1"
+
+[[package]]
 name = "wts-stock"
 version = "0.0.1"
 dependencies = [

@@ -35,6 +35,12 @@ drive-check flags="" profile="release" shots="run/coord-shots":
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/{{profile}}/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots {{shots}} {{flags}} > {{shots}}/out.txt 2> {{shots}}/err.txt || true
     grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" {{shots}}/out.txt {{shots}}/err.txt
 
+# Takes every picture request under run/shot-requests/*.toml (format: crates/wts-shots/src/main.rs) in as few GPU runs
+# as it can: one `ots play --still-list` run per build and flag set. Pictures go to each request's `out`; requests
+# and their `.done` markers (OK or FAILED, then the log) to run/shot-requests/done/. Extra: --dry-run, --max N.
+shots-batch *args="":
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-shots --bin shots-batch -- --exe "${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}/release/ots.exe" {{args}}
+
 # Push main to the public GitHub repo through the cleaned `public` branch (owner 2026-12-05).
 # Local main keeps its own history; `public` is main with the private strings in .git/info/pii-strip
 # (a sed script, never committed) removed from every justfile version. The rewrite is deterministic,
