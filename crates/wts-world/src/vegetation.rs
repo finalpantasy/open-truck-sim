@@ -311,19 +311,19 @@ impl DistMap {
     }
 }
 
-/// Seed of the (side, slot) stream: `((side + 666 + slot + item_seed) * 333) mod 2^32`.
+/// vegetation-complete R9: seed of the (side, slot) stream: `((side + 666 + slot + item_seed) * 333) mod 2^32`.
 // R9: ((side + 666 + slot + item_seed) x 333) mod 2^32.
 fn stream_seed(side: u32, slot: u32, item_seed: u32) -> u32 {
     side.wrapping_add(666).wrapping_add(slot).wrapping_add(item_seed).wrapping_mul(333)
 }
 
-/// The engine's side index of a side: left 0, right 1 (spec section 8.2).
+/// vegetation-complete R1a: the engine's side index of a side, left 0, right 1.
 // R1: sides are walked 0 then 1.
 fn side_index(side: f64) -> u32 {
     u32::from(side > 0.0)
 }
 
-/// Barycentric weights of `p` in the triangle (x, z of the corners), when inside.
+/// vegetation-complete R15: barycentric weights of `p` in the triangle (x, z of the corners), when inside.
 // R15: x/z barycentric test, edges inclusive, either winding; quads split on the V1-V2 diagonal.
 fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> {
     let (v0, v1, v2) = ((b.x - a.x, b.z - a.z), (c.x - a.x, c.z - a.z), (p.0 - a.x, p.1 - a.z));
@@ -337,6 +337,18 @@ fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> 
     (u >= E && v >= E && u + v <= 1.0 - E).then_some([1.0 - u - v, u, v])
 }
 
+/// One band (one side, one slot) of a tree set over the side's quad grid.
+/// vegetation-complete R3: a quad word with bits 30:29 = 0x20000000 grows nothing.
+/// vegetation-complete R4: a slot needs a name and a density.
+/// vegetation-complete R5: the density is the cell side.
+/// vegetation-complete R6: the scale pair is the nine-pair row of `scale_type`.
+/// vegetation-complete R7: the start and end clip the quad on squared distances.
+/// vegetation-complete R14: lattice cells run from floor(min/cell) to ceil(max/cell).
+/// vegetation-complete R18: the draws per point are model, scale, rotation.
+/// vegetation-complete R22: a distribution map replaces the model draw and byte 0 drops the point.
+/// vegetation-complete R23: the draws come before the sphere test.
+/// vegetation-complete R10: hi or low is decided once from the row midpoint.
+/// vegetation-complete R20: the scale is the byte-space draw over 127.5. vegetation-complete R21: the rotation is a byte over 255 of a turn.
 fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
     // R4: a slot is used when its name and density are both non-zero (the early return below).
     // R5: cell side = density (the density field already carries the x 0.1).
@@ -610,18 +622,20 @@ fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f6
     pick.map(|v| v[1..].to_vec()).unwrap_or_default()
 }
 
-/// R42: the factor that scales every spacing so they sum to the item length: `L / (L - remaining)`, remaining counted only
+/// vegetation-complete R42: the factor that scales every spacing so they sum to the item length: `L / (L - remaining)`, remaining counted only
 /// when it is negative (the last spacing overshot).
 fn spacing_rescale(length: f64, remaining: f64) -> f64 {
     length / (length - remaining.min(0.0))
 }
 
-/// R43: the start/end offset pair blended along the item by smoothstep(t): (x amount along the lateral axis, y added to height).
+/// vegetation-complete R43: the start/end offset pair blended along the item by smoothstep(t): (x amount along the lateral axis, y added to height).
 fn offset_blend(start: [f64; 2], end: [f64; 2], t: f64) -> (f64, f64) {
     let k = t * t * (3.0 - 2.0 * t);
     (start[0] + (end[0] - start[0]) * k, start[1] + (end[1] - start[1]) * k)
 }
 
+/// vegetation-complete R41: one stream per sub-curve seeded with `random_seed`. vegetation-complete R46: height is the curve's plus
+/// `height_offsets[i]`, no terrain snap. vegetation-complete R47: level 2 for every plant unless item flag bit 20.
 /// Plants of vegetation-only curve items (a curve model with `vegetation[]` lines and no model file), laid out as in
 /// spec `yard-rows-14-17.md` section 9: one MT19937 stream per subcurve seeded with `random_seed` picks the plants
 /// (weighted variation, then spacing times `stretch_coef`) until the item length is used, the spacings are rescaled to
@@ -757,7 +771,7 @@ pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Pla
 pub const LEAVES_FADE_START: f64 = 240.0;
 pub const LEAVES_FADE_END: f64 = 300.0;
 
-/// Dither factor of a fading leaf vertex at `dist` metres (R61: `sat(dist x lod.x + lod.y)`, lod.x = 1/60, lod.y = -4).
+/// Dither factor of a fading leaf vertex at `dist` metres (vegetation-complete R61: `sat(dist x lod.x + lod.y)`, lod.x = 1/60, lod.y = -4).
 // V-19: leaves_data fade values.
 pub fn leaves_fade(dist: f64) -> f64 {
     LeavesFade::default().factor(dist)
@@ -796,26 +810,26 @@ impl LeavesFade {
     }
 }
 
-/// Billboard card width factor for an on-screen size of `px` pixels (R64): zero below 1.25 px, full at 1.5 px, cubic ease.
+/// Billboard card width factor for an on-screen size of `px` pixels (vegetation-complete R64): zero below 1.25 px, full at 1.5 px, cubic ease.
 // V-18: billboard cards.
 pub fn billboard_width(px: f64) -> f64 {
     let t = ((px - 1.25) * 4.0).clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
 
-/// A card narrower than 1.25 px draws nothing (R64).
+/// vegetation-complete R64: a card narrower than 1.25 px draws nothing.
 pub fn billboard_visible(px: f64) -> bool {
     billboard_width(px) > 0.0
 }
 
-/// Plant grey tint byte at world `x`, `z` (R30): `t = min(B[(X & 255) x 256 + (Z & 255)] x 0.2 + 0.5, 1)`, X, Z = floor(+ 0.5),
+/// Plant grey tint byte at world `x`, `z` (vegetation-complete R30): `t = min(B[(X & 255) x 256 + (Z & 255)] x 0.2 + 0.5, 1)`, X, Z = floor(+ 0.5),
 /// The table B is the colour table behind [`crate::terrain::grey_factor`] (which returns twice the stored byte / 255).
 // V-06: plant grey tint (noise table B).
 pub fn plant_grey(x: f64, z: f64) -> u8 {
     (crate::terrain::grey_factor(x, z) * 127.5).round() as u8
 }
 
-/// R16: points kept per polygon; the rest are dropped.
+/// vegetation-complete R16: points kept per polygon; the rest are dropped.
 const POLYGON_POINT_CAP: usize = 12288;
 
 /// Centre strips are on: R32 to R35 are settled (vegetation-complete.md R32 "Correction 12-10 (ocv-csv)", no open lines). Segments
@@ -1329,7 +1343,7 @@ mod tests {
 
     /// Spec yard-rows-14-17 9.2 step 5: a plant slot is sampled at the spline parameter `t = c / L`, not at arc
     /// length `c`. On a spline whose speed changes along it the two land metres apart.
-    // R43: plants sit at the spline parameter with lateral and offset moves.
+    // vegetation-complete R43: plants sit at the spline parameter with lateral and offset moves.
     // V-10: curve items with vegetation-only models.
     #[test]
     fn curve_plants_sample_the_spline_parameter() {
@@ -1340,7 +1354,7 @@ mod tests {
         let got = curve_plant_sample(&path, t, 0.0, (0.0, 0.0));
         assert!(got.distance(path.at(t).0) < 1e-9);
         assert!(got.distance(poly.at(t * poly.length()).0) > 0.5, "the arc-length point is not the rule");
-        // R44: lateral goes left of travel (A = (Tz, 0, -Tx)), the start/end offset's x the other way, its y up.
+        // vegetation-complete R44: lateral goes left of travel (A = (Tz, 0, -Tx)), the start/end offset's x the other way, its y up.
         let (_, tan) = path.at(t);
         let right = DVec3::new(tan.z, 0.0, -tan.x).normalize();
         let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
@@ -1409,20 +1423,20 @@ mod tests {
         assert!(run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet).iter().all(|p| p.position[1] == 0.0));
     }
 
-    // R1: side 0 is the left side, side 1 the right.
+    // vegetation-complete R1a: side 0 is the left side, side 1 the right.
     #[test]
     fn side_index_is_left_0_right_1() {
         assert_eq!(side_index(-1.0), 0);
         assert_eq!(side_index(1.0), 1);
     }
 
-    // R4: a slot with density 0 or no models places nothing.
+    // vegetation-complete R4: a slot with density 0 or no models places nothing.
     #[test]
     fn an_unused_slot_places_nothing() {
         assert!(run(&veg(0.0, 0.0, 100.0, 5), vec![0; 25], 1, &[], 1).is_empty());
     }
 
-    // R15: x/z barycentric test, edges inclusive, either winding, zero area gives none.
+    // vegetation-complete R15: x/z barycentric test, edges inclusive, either winding, zero area gives none.
     #[test]
     fn triangle_test_is_inclusive_and_winding_free() {
         let (a, b, c) = (DVec3::new(0.0, 0.0, 0.0), DVec3::new(10.0, 0.0, 0.0), DVec3::new(0.0, 0.0, 10.0));
@@ -1434,7 +1448,7 @@ mod tests {
         assert!(in_triangle((1.0, 0.0), a, b, DVec3::new(20.0, 0.0, 0.0)).is_none(), "zero area");
     }
 
-    // R18, R20, R21: draws per kept point come in the order model, scale (range > 0), rotation, from the one stream.
+    // vegetation-complete R18, R20: draws per kept point come in the order model, scale (range > 0), rotation, from the one stream.
     #[test]
     fn draw_order_is_model_scale_rotation() {
         let got = run(&veg(20.0, 0.0, 100.0, 0), vec![0; 25], 1, &[], 1);
@@ -1449,14 +1463,14 @@ mod tests {
         }
     }
 
-    // R42: the spacings are rescaled to the item length.
+    // vegetation-complete R42: the spacings are rescaled to the item length.
     #[test]
     fn spacing_rescale_matches_the_length() {
         assert_eq!(spacing_rescale(100.0, 5.0), 1.0, "positive remaining: no overshoot");
         assert!((spacing_rescale(100.0, -4.0) - 100.0 / 104.0).abs() < 1e-12);
     }
 
-    // R43: smoothstep blend of the start and end offsets.
+    // vegetation-complete R43: smoothstep blend of the start and end offsets.
     #[test]
     fn offset_blend_is_smoothstep() {
         assert_eq!(offset_blend([1.0, 2.0], [3.0, 6.0], 0.0), (1.0, 2.0));
@@ -1465,14 +1479,14 @@ mod tests {
         assert!(offset_blend([0.0, 0.0], [1.0, 1.0], 0.25).0 < 0.25, "ease in");
     }
 
-    // R9, R55: stream seed formula.
+    // vegetation-complete R9: stream seed formula.
     #[test]
     fn the_seed_follows_the_formula() {
         assert_eq!(stream_seed(1, 0, 0), (1 + 666) * 333);
         assert_eq!(stream_seed(0, 1, 7), (666 + 1 + 7) * 333);
     }
 
-    // R5, R14, R17: density is the cell side and the count follows the area.
+    // vegetation-complete R5, R14: density is the cell side and the count follows the area.
     #[test]
     fn density_is_a_lattice_cell_side_and_count_follows_the_area() {
         // 1000 m2 of grid (100 m x 10 m), cell side 20 m: 616 / 400 per m2 = about 1540 plants.
@@ -1484,7 +1498,7 @@ mod tests {
         assert_eq!(a, run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[], 1));
     }
 
-    // R2, R3: rows walk in order and bit 29 switches a cell off.
+    // vegetation-complete R3: rows walk in order and bit 29 switches a cell off.
     #[test]
     fn bit_29_switches_a_quad_off() {
         let mut words = vec![0u32; 25];
@@ -1499,7 +1513,7 @@ mod tests {
         assert!(b.len() > 1000);
     }
 
-    // R7: start and end clip the band.
+    // vegetation-complete R7: start and end clip the band.
     #[test]
     fn start_and_end_clip_the_band() {
         let a = run(&veg(20.0, 3.0, 7.0, 5), vec![0; 25], 1, &[], 1);
@@ -1510,7 +1524,7 @@ mod tests {
         }
     }
 
-    // R23: sphere kind 1 removes the point.
+    // vegetation-complete R23: sphere kind 1 removes the point.
     #[test]
     fn a_kind_1_sphere_removes_and_other_kinds_keep() {
         let c = [5.0, 0.0, -50.0];
@@ -1534,7 +1548,7 @@ mod tests {
         assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
     }
 
-    // R23: sphere kinds 2 and 3 force low and hi.
+    // vegetation-complete R23: sphere kinds 2 and 3 force low and hi.
     #[test]
     fn kind_2_forces_the_sprite_and_kind_3_the_hi_poly_model() {
         let c = [5.0, 0.0, -50.0];
@@ -1564,7 +1578,7 @@ mod tests {
         [0.0, 0.0, -(r * 4.0 + 2.0)]
     }
 
-    // R10: hi or low decided once from the row midpoint.
+    // vegetation-complete R10: hi or low decided once from the row midpoint.
     #[test]
     fn hi_poly_is_decided_at_build_time_by_the_row_midpoint() {
         let a = run(&hi_veg(5), vec![0; 25], 1, &[], 1);
@@ -1580,7 +1594,7 @@ mod tests {
         assert!(b.iter().filter(|p| !p.low).count() > a.iter().filter(|p| !p.low).count());
     }
 
-    // R3: item bit 13 and the cell word bits 30:29 pick the distance rule.
+    // vegetation-complete R3: item bit 13 and the cell word bits 30:29 pick the distance rule.
     #[test]
     fn item_bit_13_and_the_cell_words_switch_the_rule() {
         let v = hi_veg(250);
@@ -1600,7 +1614,7 @@ mod tests {
         assert!(b.iter().filter(|p| p.position[2] < -4.0).all(|p| p.low));
     }
 
-    // R22, R56: map byte 0 drops the point, otherwise model (byte + 1) >> 5.
+    // vegetation-complete R22, R56: map byte 0 drops the point, otherwise model (byte + 1) >> 5.
     // V-12: distribution map sampler.
     #[test]
     fn a_distribution_map_picks_the_model_and_zero_drops_the_point() {
@@ -1630,7 +1644,7 @@ mod tests {
         assert!(parse_curve_plant("tree_3 : vegetmodel.x | 1 : 2").is_none());
     }
 
-    // R6: scale_type picks the nine-pair row.
+    // vegetation-complete R6: scale_type picks the nine-pair row.
     #[test]
     fn scale_type_picks_its_range() {
         for (t, lo, hi) in [(4u8, 0.35, 0.5), (7, 0.6, 0.6), (8, 1.8, 2.0)] {
@@ -1667,7 +1681,7 @@ mod tests {
         assert!((billboard_width(1.375) - 0.875).abs() < 1e-12);
     }
 
-    /// Spec R30 acceptance: grey byte 91..166 over the table.
+    /// vegetation-complete R30 acceptance: grey byte 91..166 over the table.
     // V-06: plant grey tint.
     #[test]
     fn plant_grey_matches_the_spec_range() {
@@ -1684,7 +1698,7 @@ mod tests {
         assert!((mean - 127.66).abs() < 0.2 && min == 91 && max == 166, "{min} {max} {mean}");
     }
 
-    /// Spec R21: rotation byte / 255 of a turn.
+    /// vegetation-complete R21: rotation byte / 255 of a turn.
     #[test]
     fn yaw_is_a_byte_over_255_of_a_turn() {
         let out = run(&veg(10.0, 0.0, 40.0, 0), vec![], 4, &[], 1);
@@ -1703,7 +1717,7 @@ mod tests {
 // R51 and R52 (detail.rs). Not wired: R53 (detail.rs shares a cell by mean corner weight, no per-point draw), R59 and R63 (shader side).
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// R20: scale draw `v = (n * K) * (max - min) + min * 127.5` with `K = 127.5 * 2^-23` in f32; no draw when max <= min.
+/// vegetation-complete R20: scale draw `v = (n * K) * (max - min) + min * 127.5` with `K = 127.5 * 2^-23` in f32; no draw when max <= min.
 /// `n` is the 23-bit value `u >> 9`. Returns the scale byte-space value (127.5 = scale 1.0).
 pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
     if max <= min {
@@ -1713,7 +1727,7 @@ pub(crate) fn scale_value(n: u32, min: f32, max: f32) -> f32 {
     (n as f32 * k) * (max - min) + min * 127.5
 }
 
-/// R19: model pick `r = n * 2^-23`, first model whose cumulative occurrence share exceeds r; no weights = 1 each.
+/// vegetation-complete R19: model pick `r = n * 2^-23`, first model whose cumulative occurrence share exceeds r; no weights = 1 each.
 pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
     let r = n as f64 / 8_388_608.0;
     let total: f64 = occurrence.iter().sum();
@@ -1727,7 +1741,7 @@ pub(crate) fn pick_model(n: u32, occurrence: &[f64]) -> usize {
     occurrence.len().saturating_sub(1)
 }
 
-/// R51: grass factor from `g_grass_density`: 0 = none, 1 = 2.0, >= 2 = 1.0.
+/// vegetation-complete R51: grass factor from `g_grass_density`: 0 = none, 1 = 2.0, >= 2 = 1.0.
 pub(crate) fn grass_factor(setting: i32) -> f64 {
     match setting {
         i32::MIN..=0 => 0.0,
@@ -1736,7 +1750,7 @@ pub(crate) fn grass_factor(setting: i32) -> f64 {
     }
 }
 
-/// R51: tuft cell side in metres: `grassFactor x density`, density the mean of two materials' densities, else the one.
+/// vegetation-complete R51: tuft cell side in metres: `grassFactor x density`, density the mean of two materials' densities, else the one.
 #[allow(dead_code)]
 pub(crate) fn tuft_cell(setting: i32, a: Option<f64>, b: Option<f64>) -> f64 {
     let d = match (a, b) {
@@ -1747,13 +1761,13 @@ pub(crate) fn tuft_cell(setting: i32, a: Option<f64>, b: Option<f64>) -> f64 {
     grass_factor(setting) * d
 }
 
-/// R52: tuft band in metres from the `.grass` raw numbers: start = raw x 0.01, end = raw / 1000 x 105.
+/// vegetation-complete R52: tuft band in metres from the `.grass` raw numbers: start = raw x 0.01, end = raw / 1000 x 105.
 // V-11: detail vegetation generator band.
 pub(crate) fn tuft_band(start_raw: f64, end_raw: f64) -> (f64, f64) {
     (start_raw * 0.01, end_raw / 1000.0 * 105.0)
 }
 
-/// R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
+/// vegetation-complete R53: which material a tuft point takes from the interpolated corner weight `w`: `Some(false)` = A, `Some(true)` = B,
 /// `None` = dropped. `draw` is the one draw (0..1) taken only in the 0.4..0.6 band with a B material.
 pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
     if w > 0.6 {
@@ -1773,7 +1787,7 @@ pub(crate) fn blend_material(w: f64, has_b: bool, draw: f64) -> Option<bool> {
     }
 }
 
-/// R58: which model level to draw. `levels` = [sprite, med, hi] availability; `level` = 0 (low) or 2 (hi). Level 0 picks sprite,
+/// vegetation-complete R58: which model level to draw. `levels` = [sprite, med, hi] availability; `level` = 0 (low) or 2 (hi). Level 0 picks sprite,
 /// then med, then hi; level 2 picks hi, then med, then sprite. With G = 2 med is never used (R24), so it stays last resort.
 // V-14: model def level choice.
 pub(crate) fn pick_level(level: u8, has: [bool; 3]) -> Option<usize> {
@@ -1842,6 +1856,7 @@ pub(crate) fn instance_position(a: [u16; 4]) -> [f64; 3] {
 mod rule_tests {
     use super::*;
 
+    // vegetation-complete R20: the scale byte-space value.
     #[test]
     fn r20_scale_value() {
         assert_eq!(scale_value(0, 0.6, 0.6), 0.6 * 127.5);
@@ -1851,6 +1866,7 @@ mod rule_tests {
         assert_eq!(scale_value(5, 1.0, 0.5), 127.5);
     }
 
+    // vegetation-complete R19: the cumulative occurrence pick.
     #[test]
     fn r19_model_pick() {
         assert_eq!(pick_model(0, &[1.0, 1.0]), 0);
@@ -1859,6 +1875,7 @@ mod rule_tests {
         assert_eq!(pick_model(1_000_000, &[1.0, 3.0]), 0);
     }
 
+    // vegetation-complete R51, R52: grass factor and band numbers.
     // V-11: detail vegetation generator numbers.
     #[test]
     fn r51_r52_tuft_numbers() {
@@ -1871,6 +1888,7 @@ mod rule_tests {
         assert_eq!(tuft_band(50.0, 1000.0), (0.5, 105.0));
     }
 
+    // vegetation-complete R53: corner weight picks the material.
     #[test]
     fn r53_blend() {
         assert_eq!(blend_material(0.9, true, 0.0), Some(false));
@@ -1881,6 +1899,7 @@ mod rule_tests {
         assert_eq!(blend_material(0.2, false, 0.0), None);
     }
 
+    // vegetation-complete R58: level order by availability.
     // V-14: vegetation model def level choice.
     #[test]
     fn r58_level_choice() {
