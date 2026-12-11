@@ -179,3 +179,8 @@ fmt-check *args:
 # Regenerate docs/media/progress.svg and code-by-crate.svg from docs/media/progress.tsv and the crates' line counts.
 charts:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-charts -- .
+
+# Per rule of one spec: uncited / cited-not-tested / open stub, tag, title, top 3 source files by token hits.
+# `just parity-gaps traffic-complete --settled-only --files 'crates/wts-traffic*'`
+parity-gaps spec *args:
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --gaps {{spec}} {{args}}
