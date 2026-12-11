@@ -165,6 +165,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let (mail, police, log, used, driven) = (id(6), id(7), id(8), id(9), id(10));
     let (own, truck, truck_data, trailer, job) = (id(11), id(12), id(13), id(14), id(15));
     let driver_log = id(17);
+    let registry = id(18);
     let hq = &s.hq_city;
     let company = |(c, city): &(String, String)| format!("company.volatile.{c}.{city}");
     let mut companies: Vec<String> = Vec::new();
@@ -178,7 +179,7 @@ pub fn game_text(s: &CareerStart) -> String {
     let mut t = String::from("SiiNunit\n{\n");
 
     let mut e = format!(
-        " bank: {bank}\n player: {player}\n game_progress: {progress}\n event_queue: {events}\n mail_ctrl: {mail}\n police_ctrl: {police}\n delivery_log: {log}\n used_vehicle_assortment: {used}\n"
+        " bank: {bank}\n player: {player}\n game_progress: {progress}\n event_queue: {events}\n mail_ctrl: {mail}\n police_ctrl: {police}\n delivery_log: {log}\n registry: {registry}\n used_vehicle_assortment: {used}\n"
     );
     e.push_str(&array("companies", &companies));
     let mut garage_names: Vec<&str> = s.garages.iter().map(String::as_str).collect();
@@ -334,6 +335,10 @@ pub fn game_text(s: &CareerStart) -> String {
         t.push_str(&profit_log(&log_id, 8));
     }
 
+    // firstjob-complete.md LR16-LR18: the registry's key 2 is the route kind, 0 at the economy setup of a new career (LR17), 1 with a
+    // job route (LR18). Placed after the driver pool as stock writes it (save-format.md 4.1).
+    let route_kind = i32::from(s.job.is_some());
+    t.push_str(&unit("registry", &registry, &format!(" data: 1\n data[0]: {route_kind}\n valid: 1\n valid[0]: true\n keys: 1\n keys[0]: 2\n index: 1\n index[0]: 0\n")));
     t.push_str(&unit("delivery_log", &log, " version: 1\n entries: 0\n cached_jobs_count: 0\n"));
     for (kind, name) in [("game_progress", &progress), ("economy_event_queue", &events), ("mail_ctrl", &mail), ("police_ctrl", &police)] {
         t.push_str(&unit(kind, name, ""));
@@ -420,6 +425,27 @@ mod tests {
         // C 2.5 step 4: the player driver is named from the face (M0 face 10 -> driver.10).
         let text = game_text(&start);
         assert!(text.contains("driver_player : driver.10 {") && !text.contains("driver.0"));
+    }
+
+    /// firstjob-complete LR16-LR18: a new career's registry holds key 2 = 0 and the economy points at it; a save with no job route
+    /// writes 0 again, and a key the registry lacks is appended to all four arrays.
+    #[test]
+    fn registry_key_2_is_the_route_kind() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let text = game_text(&start);
+        assert!(text.contains(" registry: _nameless.100.0012\n"), "the economy points at the registry");
+        let reg = unit_text(&text, "registry", "_nameless.100.0012");
+        assert_eq!((value(reg, "data[0]"), value(reg, "keys[0]"), value(reg, "index[0]"), value(reg, "valid[0]")), ("0", "2", "0", "true"));
+        let mut g = game(&start).unwrap();
+        assert!(g.set_route_kind().unwrap());
+        assert!(g.set_registry(1, 1).unwrap(), "a new key");
+        let text = crate::text::to_text(&g.doc).replace("\r\n", "\n");
+        let reg = unit_text(&text, "registry", "_nameless.100.0012");
+        assert_eq!(reg.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>(), ["data: 2", "data[0]: 0", "data[1]: 1", "valid: 2", "valid[0]: true", "valid[1]: true", "keys: 2", "keys[0]: 2", "keys[1]: 1", "index: 2", "index[0]: 0", "index[1]: 1"]);
+        assert!(g.set_registry(2, 1).unwrap(), "an existing key");
+        let text = crate::text::to_text(&g.doc).replace("\r\n", "\n");
+        assert_eq!(value(unit_text(&text, "registry", "_nameless.100.0012"), "data[0]"), "1");
     }
 
     /// Text of the unit `kind : name`, up to its closing brace.

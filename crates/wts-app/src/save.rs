@@ -388,6 +388,8 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
             game.finish_delivered_job(coupled).map_err(err)?;
         }
     }
+    // firstjob-complete.md LR17-LR18: every save writes the route kind (1 with a job route, 0 with none) into registry key 2.
+    game.set_route_kind().map_err(err)?;
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
