@@ -897,6 +897,7 @@ mod tests {
     }
 
     /// firstjob-complete E R6 / E 4.1: a sub-1 km drive shows 1,093 yd (clamped to 1 km).
+    /// firstjob-complete E 2.3, E 4.1.
     #[test]
     fn results_distance_is_yards_below_1610_m_and_clamped_to_1_km() {
         assert_eq!(distance_text(0.3), "1,093 yd");
@@ -905,6 +906,7 @@ mod tests {
     }
 
     /// E R8: US gallons, one decimal truncated; "1.5 gal" measured on the first job; below 0.1 l nothing.
+    /// firstjob-complete E 2.3.
     #[test]
     fn results_fuel_is_us_gallons_truncated_to_one_decimal() {
         assert_eq!(fuel_text(5.9, 0.0), "1.5 gal");

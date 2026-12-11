@@ -34,6 +34,7 @@ fn close(a: f32, b: f64, rel: f64, what: &str, row: usize) {
 
 #[test]
 fn s6_2_spring_working_point_free_length_scale_shape_damper() {
+        // truck-physics-complete TP15, 6
     let (h, body) = rows(include_str!("data/ocv-phys-spring.tsv"));
     assert_eq!(body.len(), 4608);
     let (s, m, f0, t) = (col(&h, "s"), col(&h, "M"), col(&h, "F0"), col(&h, "T"));
@@ -91,6 +92,7 @@ fn s8_1_drag_forward_speed_only_and_a_zero_counts_as_set() {
 
 #[test]
 fn s8_1_drag_rule_points() {
+        // truck-physics-complete 8.2, 8
     // stock A = 3.0 at 25 m/s: 3 * (625 - 0.1), times the function's 1e-4, against the direction.
     let f = drag_force(-1.0, 3.0, 25.0, unit_velocity([0.0, 0.0, 7.0]));
     assert!((f[2] + 0.18747).abs() < 1e-6 && f[0] == 0.0 && f[1] == 0.0, "{f:?}");

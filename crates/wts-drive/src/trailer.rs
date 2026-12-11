@@ -531,6 +531,7 @@ mod tests {
     // truck-physics-complete 8.3, 8.4
     #[test]
     fn down_loads_add_up_and_match_the_kingpin_lever() {
+        // truck-physics-complete TP21
         let (l, pin) = lever_loads(&Z, &[false; 3], 0.0, 1, 6.0, 20000.0);
         assert!((l[0] + l[1] + l[2] + pin - 20000.0).abs() < 1.0, "{l:?} {pin}");
         assert!((l[0] - l[1]).abs() < 1e-3 && (l[1] - l[2]).abs() < 1e-3);
