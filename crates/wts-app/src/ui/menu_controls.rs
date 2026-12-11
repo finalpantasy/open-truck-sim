@@ -252,6 +252,7 @@ impl Controls {
 mod tests {
     use super::*;
 
+    /// firstjob-complete B 2.3.
     #[test]
     fn keyboard_goes_method_gearbox_summary() {
         assert_eq!(page_after(Page::Method, KEYBOARD), Some(Page::Gearbox));

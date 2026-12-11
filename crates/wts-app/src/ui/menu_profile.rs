@@ -1024,6 +1024,7 @@ pub mod prefs {
             s.iter().map(|x| x.to_string()).collect()
         }
 
+        /// firstjob-complete B 2.5, B77.
         #[test]
         fn worked_example_10_truck_order() {
             let sorted = sort(vec![("peterbilt_389".into(), 1), ("kenworth_w900".into(), 100), ("kenworth_t680_2022".into(), 200), ("intnational_lonestar".into(), 5), ("zz_odd".into(), 9), ("freightliner_cascadia".into(), 7)]);
@@ -1033,11 +1034,13 @@ pub mod prefs {
             assert_eq!(extra, v(&["zz_odd"]));
         }
 
+        /// firstjob-complete B77.
         #[test]
         fn equal_values_keep_listing_order() {
             assert_eq!(sort(vec![("mack_b".into(), 3), ("mack_a".into(), 3)]), v(&["mack_b", "mack_a"]));
         }
 
+        /// firstjob-complete B60, B63.
         #[test]
         fn worked_example_7_xorshift() {
             let g = Xor128::new(0x1234_5678);
@@ -1056,12 +1059,14 @@ pub mod prefs {
             assert_eq!(brands(&list), vec![("k".into(), 0), ("m".into(), 3), ("f".into(), 4)]);
         }
 
+        /// firstjob-complete B62.
         #[test]
         fn step_wraps_worked_example_8() {
             assert_eq!(step(0, -1, 12), 11);
             assert_eq!(step(11, 1, 12), 0);
         }
 
+        /// firstjob-complete B71.
         #[test]
         fn fade_runs_0_3_s_out_0_4_s_wait_0_3_s_in() {
             let mut f = Fade::open();
@@ -1140,6 +1145,7 @@ fn truck_value(vfs: &Vfs, stem: &str) -> u64 {
 mod tests {
     use super::*;
 
+    /// firstjob-complete B 2.1.
     #[test]
     fn prefill_takes_the_first_free_suffix() {
         let have: Vec<String> = ["Trucker", "Trucker1"].iter().map(|s| s.to_string()).collect();
@@ -1149,12 +1155,14 @@ mod tests {
         assert_eq!(free_name("a", &all), "a999");
     }
 
+    /// firstjob-complete B 2.1, B15.
     #[test]
     fn clash_boxes_have_the_stock_titles() {
         assert_eq!(clash_box(false), ("confirmation_t", "profile_already_exists"));
         assert_eq!(clash_box(true), ("warning", "steam_profile_already_exists"));
     }
 
+    /// firstjob-complete B 2.1.
     #[test]
     fn gender_formula() {
         assert_eq!(40000u32 * 1 >> 15, 1); // rand 20000 -> female
@@ -1316,6 +1324,7 @@ pub mod info {
     mod tests {
         use super::*;
 
+        /// firstjob-complete B 2.1, B8.
         #[test]
         fn face_columns_follow_the_layout_widths() {
             assert_eq!(columns(1326.0, 4.0, 186.0), 7); // floor(1330 / 190)
@@ -1323,6 +1332,7 @@ pub mod info {
             assert_eq!(columns(10.0, 4.0, 186.0), 1);
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn tank_1041_litres_is_275_gal() {
             assert_eq!(tank_value(1041.0, 1).0, 275);
@@ -1332,12 +1342,14 @@ pub mod info {
             assert_eq!(tank_amount(565.0, 2, true), (565, "@@kwh@@"));
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn packages_are_per_truck() {
             assert_eq!(package_name("kenworth_w900"), "dlc_kenworth_w900.scs");
             assert_eq!(package_name("intnational_lonestar"), "dlc_international_lonestar.scs");
         }
 
+        /// firstjob-complete B 2.5.
         #[test]
         fn accessory_classes_and_fields_parse() {
             let t = "SiiNunit\n{\nvehicle : .truck\n{\n\taccessories[]: .data\n}\n\nvehicle_accessory : .data {\n\tdata_path: \"/def/a/data.sii\"\n}\n\nvehicle_addon_accessory : .tank {\n\tdata_path: \"/def/a/tank.sii\"\n}\n}\n";
@@ -1354,6 +1366,7 @@ mod escape_tests {
 
     /// R20: Esc on page 1 returns to Career Selection when the form came from button 101; on the first-run form (start-up check
     /// or last profile deleted) there is no return screen, so Esc opens the quit box.
+    /// firstjob-complete B18.
     #[test]
     fn page_one_escape_follows_the_return_screen() {
         assert_eq!(driver_escape(true), EscRoute::Careers);

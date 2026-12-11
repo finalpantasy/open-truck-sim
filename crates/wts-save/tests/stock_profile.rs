@@ -234,6 +234,7 @@ fn cargo_market_take_adds_only_the_job() {
 /// Timings on p1's biggest save (release): load, binary encode, text encode, text read.
 #[test]
 #[ignore]
+// save-format-complete SFC-6, S14b: save timing under load (stock-profile gated).
 fn save_timings_p1() {
     let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
     let p = Profile::open(std::path::Path::new(&dir)).unwrap();

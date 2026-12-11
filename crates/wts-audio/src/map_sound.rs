@@ -1,4 +1,5 @@
 //! Map sounds: point sounds, ambient areas and reverb zones (`sound-complete.md` section 10, rules MS-1..MS-11).
+//! sound-complete 10.7 (defaults: bank-defined distance attenuation, one-shot position not read) and 10.8 (open list, MS-RUN-1 to MS-RUN-3 queued, BLOCKED): not built, nothing guessed.
 //!
 //! Pure logic only: item weights (MS-6), the three-ambient mix (MS-7), the reverb choice and its 0.7 s
 //! transition (MS-8), the one-second fades (MS-9), the one-shot layer timer (MS-10) and the `daytime` value (MS-11).
@@ -743,6 +744,7 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
+// sound-complete 10, 10.1, MS-1: item kinds and the fixed-point area.
     #[test]
     fn kinds_and_fixed_point() {
         assert_eq!(Kind::from_flags(0x21), Some(Kind::Ambient));
@@ -752,6 +754,7 @@ mod tests {
     }
 
     // MS-6 worked rows: plain_norm 685.0781 x 523.7698, M 100.
+// sound-complete 10.2, 10.6, MS-6: per-item weights against the mapsnd-weights and mapsnd-worked oracle tables.
     #[test]
     fn ms6_plain_norm() {
         let it = item(Kind::Ambient, [685.0781, 523.7698], 100.0, 0.0, 1);
@@ -762,6 +765,7 @@ mod tests {
         assert!(near(weights(&it, &at(0.0, 0.0, -361.0)).0, 0.0088));
     }
 
+// sound-complete 10.2, 10.6, MS-6: yaw, tile wrap and a dead instance.
     #[test]
     fn ms6_yaw_30_and_tile_wrap_and_dead() {
         let mut it = item(Kind::Ambient, [100.0, 60.0], 100.0, 30.0, 1);
@@ -774,6 +778,7 @@ mod tests {
         assert_eq!(weights(&it, &at(0.0, 0.0, 0.0)).0, 0.0);
     }
 
+// sound-complete 10.2, 10.6, MS-6: point sounds and the ceiling.
     #[test]
     fn ms6_point_and_ceiling() {
         let mut p = item(Kind::Point, [100.0, 100.0], 105.0, 0.0, 2);
@@ -796,6 +801,7 @@ mod tests {
     const CTX: Context = Context { in_city: false, in_no_precip: false, default_city: 100, default_country: 101 };
 
     // MS-7: A 0.4254 leaves 0.5746 to the default, which sorts first (larger weight).
+// sound-complete 10, 10.3, MS-7, SC-29, 6: the ambients sum to volume 1.00.
     #[test]
     fn ms7_default_fills_to_one() {
         let a = item(Kind::Ambient, [685.0781, 523.7698], 100.0, 0.0, 1);
@@ -807,6 +813,7 @@ mod tests {
         assert_eq!(city.ambients[0].0, 100);
     }
 
+// sound-complete 10.3, MS-7: overlapping items halve; the top three are kept.
     #[test]
     fn ms7_two_overlapping_halve_and_cap_three() {
         let a = item(Kind::Ambient, [100.0, 100.0], 100.0, 0.0, 1);
@@ -823,6 +830,7 @@ mod tests {
         assert!(near(twice.ambients[0].1, 2.0 / 3.0));
     }
 
+// sound-complete 10.4, 10.6, MS-8: reverb choice (mapsnd-reverb oracle).
     #[test]
     fn ms8_choice() {
         let mut area = item(Kind::Reverb, [100.0, 100.0], 50.0, 0.0, 0);
@@ -838,6 +846,7 @@ mod tests {
     }
 
     // Oracle row default -> city_small (mapsnd-reverb): rates and the 0.7 s arrival.
+// sound-complete 10.4, 10.6, MS-8: reverb clamps, per-number rates and the transition.
     #[test]
     fn ms8_rates_and_transition() {
         let start = [1500.0, 20.0, 40.0, 5000.0, 50.0, 100.0, 100.0, 250.0, 0.0, 20000.0, 50.0, -60.0, 0.0];
@@ -857,6 +866,7 @@ mod tests {
     }
 
     // MS-12: point distance is 3D, inclusive at M.
+// sound-complete 10.9, MS-12: 3D squared distance, inclusive.
     #[test]
     fn ms12_point_distance_is_3d() {
         let mut p = item(Kind::Point, [0.0, 0.0], 5.0, 0.0, 2);
@@ -867,6 +877,7 @@ mod tests {
     }
 
     // MS-13: the one-shot timer starts at 0, no random phase; the first start is the second update.
+// sound-complete 10.9, MS-13: the one-shot timer starts at zero.
     #[test]
     fn ms13_one_shot_timer_starts_at_zero() {
         let mut l = OneShotLayer::default();
@@ -876,6 +887,7 @@ mod tests {
         assert!(l.update(0.016, true, 4, 0));
     }
 
+// sound-complete 10.5, MS-9, MS-10, MS-11: fades, the one-shot layer and the game clock written as hours (SC-29 daytime).
     #[test]
     fn ms9_ms10_ms11() {
         assert_eq!(fade(0.0, 1.0, 0.1), 0.1);
@@ -903,6 +915,7 @@ mod tests {
         }
     }
 
+// sound-complete MS-2: the token is looked up by the kind prefix.
     #[test]
     fn ms2_lookup_uses_the_kind_prefix() {
         let u = units();
@@ -924,6 +937,7 @@ mod tests {
         assert_eq!(split_sound_path("nothing"), None);
     }
 
+// sound-complete MS-1, MS-2, MS-4: item building (sound token, unit lookup, node yaw).
     #[test]
     fn ms1_to_4_item_building() {
         let u = units();
