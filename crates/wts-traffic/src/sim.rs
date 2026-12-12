@@ -442,6 +442,9 @@ pub struct Sim {
     prepared: crate::spawn_check::PreparedCache,
     /// Previous lanes of every edge (continue links reversed), CSR: `prev_at[e]..prev_at[e + 1]` into `prev` (traffic-complete 6.7).
     prev_at: Vec<u32>,
+    /// Reused occupant lists for the spawn free-space query (no allocation per attempt).
+    occ_buf: Vec<crate::spawn_check::Occupant>,
+    occ_tmp: Vec<crate::spawn_check::Occupant>,
     prev: Vec<u32>,
     /// World rules near spawn spots: (kind, position). traffic-complete 6.10; ours has no source for them yet (C-P2-10, C-P2-22).
     world_rules: Vec<(String, [f64; 3])>,
@@ -686,7 +689,7 @@ impl Sim {
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1083,11 +1086,12 @@ impl Sim {
     /// Spec 6.6 query rule: with nothing ahead on the lane within range, the search goes on through the lane's only next lane (positions
     /// shifted by this lane's length). Without it a vehicle appears a few meters behind one that just left this lane (seen in the app: a car
     /// created 4.4 m before the lane end, 1.9 m inside the rear of a vehicle 0.3 m into the next lane). Behind (the only previous lane) stays open.
-    fn occupants_through_next(&self, edge: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
+    fn occupants_through_next(&self, edge: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>, tmp: &mut Vec<crate::spawn_check::Occupant>) {
         // Only lane-to-lane continue links are next lanes (the lane-change neighbors are not).
         let mut nexts = self.graph.successors(edge).iter().filter(|&&l| link::kind(l) == link::CONTINUE);
         if let (Some(&n), None) = (nexts.next(), nexts.next()) {
-            crate::spawn_check::add_next_lane(occ, &self.occupants(link::edge(n)), length, s, front, back);
+            self.occupants_into(link::edge(n), tmp);
+            crate::spawn_check::add_next_lane(occ, tmp, length, s, front, back);
         }
         // Behind, the same rule mirrored (6.6 "exactly one previous lane (behind), starts at its length"): the only previous
         // lane, then its only previous lane, while nothing is found behind and range is left (22.12 item 5).
@@ -1096,17 +1100,22 @@ impl Sim {
         for _ in 0..8 {
             let list = &self.prev[self.prev_at[lane as usize] as usize..self.prev_at[lane as usize + 1] as usize];
             let [p] = list else { break };
-            shift += self.graph.edges[*p as usize].length;
-            if shift > s + range {
+            let plen = self.graph.edges[*p as usize].length;
+            shift += plen;
+            // The nearest point of `p` is its far end, `shift - plen` behind this lane's start; the query point is min(length, s + front).
+            if shift - plen + length.min(s + front) > range {
                 break;
             }
-            crate::spawn_check::add_prev_lane(occ, &self.occupants(*p), shift, length, s, front, back);
+            self.occupants_into(*p, tmp);
+            crate::spawn_check::add_prev_lane(occ, tmp, shift, length, s, front, back);
             lane = *p;
         }
     }
 
-    fn occupants(&self, edge: u32) -> Vec<crate::spawn_check::Occupant> {
-        self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == edge).map(|(i, c)| crate::spawn_check::Occupant { pos: c.s, front: self.kinds[i].front, back: self.kinds[i].back, speed: c.speed, margin: self.kinds[i].safe_distance }).collect()
+    /// Replaces `out` with the occupants of `edge` (the buffer is reused, so the spawn path does not allocate).
+    fn occupants_into(&self, edge: u32, out: &mut Vec<crate::spawn_check::Occupant>) {
+        out.clear();
+        out.extend(self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == edge).map(|(i, c)| crate::spawn_check::Occupant { pos: c.s, front: self.kinds[i].front, back: self.kinds[i].back, speed: c.speed, margin: self.kinds[i].safe_distance }));
     }
 
     /// One spawn attempt at lane spot `s` (6.5): too far and no free space are the retry class, the rest plain failures.
@@ -1130,9 +1139,13 @@ impl Sim {
             let kind = self.kinds[slot];
             // 6.5 step 7, free space (6.6): the origin moves along the lane to fit between follower and leader.
             let k_safety = unit(self.random());
-            let mut occ = self.occupants(edge);
-            self.occupants_through_next(edge, length, s, kind.front, kind.back, &mut occ);
-            let Some(s) = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ) else { return Spawn::Retry };
+            let (mut occ, mut tmp) = (std::mem::take(&mut self.occ_buf), std::mem::take(&mut self.occ_tmp));
+            self.occupants_into(edge, &mut occ);
+            self.occupants_through_next(edge, length, s, kind.front, kind.back, &mut occ, &mut tmp);
+            let space = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ);
+            let ahead = space.and_then(|s| crate::spawn_check::nearest_ahead(&occ, s, kind.front + kind.back + crate::spawn_check::QUERY_EXTRA)).map(|o| o.speed);
+            (self.occ_buf, self.occ_tmp) = (occ, tmp);
+            let Some(s) = space else { return Spawn::Retry };
             let (position, forward) = at(&self.graph, edge, s);
             let to_player = (position[0] - player.position[0]).hypot(position[2] - player.position[2]);
             let seed = self.random() | 1;
@@ -1170,8 +1183,8 @@ impl Sim {
             // Start acceleration -0.3 x deceleration_limit: it starts gently braking (spec 3.7).
             let a = -0.3 * kind.drive.deceleration_limit;
             // 8 step 3: the vehicle ahead on the lane caps the start speed at 0.9 x its speed; above max_speed it is cut.
-            let ahead_speed: Vec<f32> = crate::spawn_check::nearest_ahead(&occ, s, kind.front + kind.back + crate::spawn_check::QUERY_EXTRA).map(|o| o.speed).into_iter().collect();
-            let (speed, a) = crate::spawn_check::start_state(speed, a, kind.max_speed, None, &ahead_speed);
+            let ahead_speed = ahead.as_slice();
+            let (speed, a) = crate::spawn_check::start_state(speed, a, kind.max_speed, None, ahead_speed);
             // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
@@ -1967,6 +1980,65 @@ mod tests {
         assert!(lanes_behind_ok(&g, &at, &prev, 2, 5.0, 10.0));
         // No previous lanes at all: passes.
         assert!(lanes_behind_ok(&g, &at, &prev, 1, 5.0, 10.0));
+    }
+
+    /// A graph of `n` lanes of `len` m; `succ[i]` are the link-encoded successors of lane i.
+    fn chain_graph(len: f32, succ: &[Vec<u32>]) -> Graph {
+        let mut flat = Vec::new();
+        let mut edges = Vec::new();
+        for (i, list) in succ.iter().enumerate() {
+            let _ = i;
+            let e = wts_nav::Edge { first_point: 0, succ_start: flat.len() as u32, length: len, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: list.len() as u8, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+            flat.extend(list);
+            edges.push(e);
+        }
+        Graph { points: vec![[0.0, 0.0, 0.0], [len, 0.0, 0.0]].into(), edges: edges.into(), succ: flat.into(), ..Graph::default() }
+    }
+
+    /// The occupants a spawn of a 2.3 m / 2.3 m vehicle at `s` on `edge` sees, for one car at `(car_edge, car_s)`.
+    fn seen_through(g: Graph, edge: u32, s: f32, car_edge: u32, car_s: f32) -> Vec<crate::spawn_check::Occupant> {
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.cars[0] = Car { alive: true, edge: car_edge, s: car_s, ..NO_CAR };
+        let length = sim.graph.edges[edge as usize].length;
+        let (mut occ, mut tmp) = (Vec::new(), Vec::new());
+        sim.occupants_into(edge, &mut occ);
+        sim.occupants_through_next(edge, length, s, 2.3, 2.3, &mut occ, &mut tmp);
+        occ
+    }
+
+    #[test]
+    fn spawn_occupants_walk_back_through_only_previous_lanes_6_6() {
+        let cont = |e: u32| e;
+        // Two-hop shift accumulation and the range cutoff (traffic-complete 6.6, 22.12 item 5): lanes of 100 m, range 154.6 m.
+        // The query point is 7.3 m into lane 3; a car at 95 m on lane 1 is 112.3 m behind it: inside the range, though the summed
+        // lane lengths (200 m) exceed s + range.
+        let line = |n: usize| (0..n).map(|i| if i + 1 < n { vec![cont(i as u32 + 1)] } else { vec![] }).collect::<Vec<_>>();
+        let occ = seen_through(chain_graph(100.0, &line(4)), 3, 5.0, 1, 95.0);
+        assert_eq!(occ.len(), 1, "two hops back, inside the range, is seen");
+        assert!((occ[0].pos - (95.0 - 200.0)).abs() < 1e-3, "shifted by both lane lengths: {}", occ[0].pos);
+        // Lane 0 is three hops back: its near end is 200 m behind the lane start, past the range.
+        assert!(seen_through(chain_graph(100.0, &line(4)), 3, 5.0, 0, 99.0).is_empty(), "past the range");
+        // The 8-hop cap: 5 m lanes (range allows far more); the 8th previous lane is seen, the 9th is not.
+        assert_eq!(seen_through(chain_graph(5.0, &line(12)), 11, 2.0, 3, 1.0).len(), 1, "8th previous lane");
+        assert!(seen_through(chain_graph(5.0, &line(12)), 11, 2.0, 2, 1.0).is_empty(), "9th previous lane");
+        // A merge (two previous lanes) ends the walk: lanes 0 and 1 both continue into 2, which continues into 3.
+        let merge = vec![vec![cont(2)], vec![cont(2)], vec![cont(3)], vec![]];
+        assert_eq!(seen_through(chain_graph(50.0, &merge), 3, 5.0, 2, 10.0).len(), 1, "the lane before the merge is seen");
+        assert!(seen_through(chain_graph(50.0, &merge), 3, 5.0, 0, 10.0).is_empty(), "nothing past a merge");
+        // Continue-only: a lane-change link into a lane is not a previous lane (lane 0 changes into 2, lane 1 continues into 2).
+        let change = |e: u32| (link::CHANGE_LEFT << link::SHIFT) | e;
+        let lanes = vec![vec![change(2)], vec![cont(2)], vec![], vec![]];
+        assert_eq!(seen_through(chain_graph(50.0, &lanes), 2, 5.0, 1, 10.0).len(), 1, "the continue lane counts");
+        assert!(seen_through(chain_graph(50.0, &lanes), 2, 5.0, 0, 10.0).is_empty(), "a lane-change link does not");
+        // Ahead: one continue next lane is searched (shifted by this lane's length), a lane-change neighbor beside it does not
+        // make it ambiguous, and two continue lanes search neither.
+        let ahead = vec![vec![cont(1), change(2)], vec![], vec![]];
+        let occ = seen_through(chain_graph(50.0, &ahead), 0, 40.0, 1, 3.0);
+        assert_eq!(occ.len(), 1);
+        assert!((occ[0].pos - 53.0).abs() < 1e-3);
+        assert!(seen_through(chain_graph(50.0, &ahead), 0, 40.0, 2, 3.0).is_empty(), "a lane-change neighbor is not a next lane");
+        let fork = vec![vec![cont(1), cont(2)], vec![], vec![]];
+        assert!(seen_through(chain_graph(50.0, &fork), 0, 40.0, 1, 3.0).is_empty(), "two next lanes: none searched");
     }
 
     fn density_sim(vtype: &str) -> Sim {
