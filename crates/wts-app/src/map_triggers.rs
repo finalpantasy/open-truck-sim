@@ -6,8 +6,9 @@
 //! decides firing.
 //! Fires once per entry (FINE-41): entering sets inside; while inside and not fired the condition runs each
 //! frame; the first pass fires; leaving clears both.
-//! Stubs (reader questions, not tuned): triggers with any other condition (`state agri_check`, the else flag
-//! of kind 2, `trailer_count`) are skipped, so agri (9), border (10) and shoulder (11) triggers do nothing here;
+//! State list and else flag (FINE-STATE): built and unit-tested, but sites that use them are not built until the agri
+//! booth hookup adds `agri_check` (`AGRI_BOOTH`); border (10) and shoulder (11) have no stock trigger.
+//! Stubs (reader questions, not tuned): triggers with any other condition (`trailer_count`) are skipped;
 //! the tested point is the chassis origin (stock tests the vehicle point, and more points by hookup flags);
 //! the exit test grows the polygon by 2.0 m (FINE-41 states it for circles and rectangles; a polygon site is the
 //! same rule on the outline, a reader question). One report per frame: a second site passing in the same frame
@@ -43,8 +44,105 @@ pub struct Site {
     pub uid: u64,
     pub corners: Vec<[f64; 2]>,
     pub conds: Vec<Speed>,
-    pub offence: u8,
+    /// `state NAME [a [b]]` conditions (rules-complete.md b.9 FINE-STATE).
+    pub states: Vec<StateCond>,
+    /// The offence action, if the trigger has one (the agri AHEAD trigger has none).
+    pub offence: Option<u8>,
     pub hold_s: f32,
+    /// Kind 2 ("else") on the offence: it runs only when a condition failed (FINE-42).
+    pub else_flag: bool,
+    /// Kind-0 `state remove NAME [n]` actions, run when the conditions pass (n none: delete the entry).
+    pub removes: Vec<(String, Option<f32>)>,
+}
+
+/// One `state` condition: passes when the named count is above 0, or with numbers when
+/// a <= round(count) <= max(a, b) (round half up).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateCond {
+    pub name: String,
+    pub range: Option<(f32, f32)>,
+}
+
+impl StateCond {
+    pub fn passes(&self, count: f32) -> bool {
+        match self.range {
+            None => count > 0.0,
+            Some((a, b)) => {
+                let r = (count + 0.5).floor();
+                a <= r && r <= a.max(b)
+            }
+        }
+    }
+}
+
+/// The game-wide named state list (name -> count). Runtime only: stock saves hold none, so it is empty at load.
+#[derive(Default, Debug)]
+pub struct StateList(Vec<(String, f32)>);
+
+impl StateList {
+    pub fn count(&self, name: &str) -> f32 {
+        self.0.iter().find(|e| e.0 == name).map_or(0.0, |e| e.1)
+    }
+    /// Create the name if missing, then add n (1 when none).
+    pub fn add(&mut self, name: &str, n: Option<f32>) {
+        let n = n.unwrap_or(1.0);
+        match self.0.iter_mut().find(|e| e.0 == name) {
+            Some(e) => e.1 += n,
+            None => self.0.push((name.to_string(), n)),
+        }
+    }
+    /// If the name exists and its count is above n, subtract n; else delete it. No number deletes.
+    pub fn remove(&mut self, name: &str, n: Option<f32>) {
+        let n = n.unwrap_or(f32::INFINITY);
+        if let Some(i) = self.0.iter().position(|e| e.0 == name) {
+            if self.0[i].1 > n {
+                self.0[i].1 -= n;
+            } else {
+                self.0.remove(i);
+            }
+        }
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The agri booth hookup (the only stock writer of `agri_check`) is not built yet: until it is, a `state` trigger
+/// would fine every truck at CHECK, so sites that use the state list are not built (FINE-AGRI-BOOTH).
+pub const AGRI_BOOTH: bool = false;
+
+/// `state NAME [a [b]]` (the condition string).
+pub fn state_cond(s: &str) -> Option<StateCond> {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    if w.first() != Some(&"state") || w.len() < 2 || w.len() > 4 {
+        return None;
+    }
+    let nums: Vec<f32> = w[2..].iter().map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let range = match nums.as_slice() {
+        [] => None,
+        [a] => Some((*a, *a)),
+        [a, b] => Some((*a, *b)),
+        _ => return None,
+    };
+    Some(StateCond { name: w[1].to_string(), range })
+}
+
+/// `state add|remove NAME [n]` parameters, flattened over strings (the first word is add or remove).
+pub fn state_action(words: &[&str]) -> Option<(bool, String, Option<f32>)> {
+    let add = match words.first()? {
+        &"add" => true,
+        &"remove" => false,
+        _ => return None,
+    };
+    let name = words.get(1)?.to_string();
+    let n = match words.get(2) {
+        Some(x) => Some(x.parse().ok()?),
+        None => None,
+    };
+    Some((add, name, n))
 }
 
 impl Site {
@@ -97,7 +195,14 @@ fn speed_cond(s: &str) -> Option<Speed> {
 
 /// The offence site of a Trigger item: only speed conditions, then an `offence` action (id < 14, enforcement.md 1.1).
 pub fn site(uid: u64, t: &Trigger, corner: &dyn Fn(u64) -> Option<[f64; 3]>) -> Option<Site> {
+    site_with(uid, t, corner, AGRI_BOOTH)
+}
+
+fn site_with(uid: u64, t: &Trigger, corner: &dyn Fn(u64) -> Option<[f64; 3]>, booth: bool) -> Option<Site> {
     let mut conds = Vec::new();
+    let mut states = Vec::new();
+    let mut removes = Vec::new();
+    let mut else_flag = false;
     let mut found = None;
     for a in &t.actions {
         let name = a.name.to_string();
@@ -105,7 +210,21 @@ pub fn site(uid: u64, t: &Trigger, corner: &dyn Fn(u64) -> Option<[f64; 3]>) -> 
         match name.as_str() {
             "check_and" => {
                 for s in params.map(|p| p.1.strings.as_slice()).unwrap_or_default() {
-                    conds.push(speed_cond(&s.to_string_lossy())?); // any other condition: stub, skip the item
+                    let s = s.to_string_lossy();
+                    match speed_cond(&s) {
+                        Some(c) => conds.push(c),
+                        None => states.push(state_cond(&s)?), // any other condition: stub, skip the item
+                    }
+                }
+            }
+            "hud_message" => {} // the message is the HUD's; no rule here
+            "state" => {
+                let strings = params.map(|p| p.1.strings.as_slice()).unwrap_or_default();
+                let owned: Vec<String> = strings.iter().map(|s| s.to_string_lossy().to_string()).collect();
+                let words: Vec<&str> = owned.iter().flat_map(|s| s.split_whitespace()).collect();
+                match state_action(&words)? {
+                    (false, name, n) => removes.push((name, n)),
+                    (true, ..) => return None, // only the booth adds
                 }
             }
             "offence" => {
@@ -115,13 +234,20 @@ pub fn site(uid: u64, t: &Trigger, corner: &dyn Fn(u64) -> Option<[f64; 3]>) -> 
                     return None;
                 }
                 found = Some((id as u8, n.get(1).copied().unwrap_or(0.0)));
+                else_flag = params.is_some_and(|p| p.1.flags == 2);
             }
             _ => return None,
         }
     }
-    let (offence, hold_s) = found?;
+    if (!states.is_empty() || !removes.is_empty()) && !booth {
+        return None;
+    }
+    if found.is_none() && removes.is_empty() {
+        return None;
+    }
+    let (offence, hold_s) = found.map_or((None, 0.0), |(i, h)| (Some(i), h));
     let corners: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| corner(*u)).map(|p| [p[0], p[2]]).collect();
-    (corners.len() == t.node_uids.len() && corners.len() >= 3).then_some(Site { uid, corners, conds, offence, hold_s })
+    (corners.len() == t.node_uids.len() && corners.len() >= 3).then_some(Site { uid, corners, conds, states, offence, hold_s, else_flag, removes })
 }
 
 /// Offence sites of the given sector (read on the worker thread).
@@ -218,6 +344,8 @@ pub struct MapTriggers {
     sites: Arc<Vec<Site>>,
     state: Vec<State>,
     orphans: Vec<Orphan>,
+    /// The named state list (empty at load).
+    pub names: StateList,
     /// The site that fired in the last `frame` call.
     pub fired: Option<Fired>,
 }
@@ -237,12 +365,23 @@ impl MapTriggers {
         t
     }
 
+    /// A load: stock saves hold no site or state data, so every site is fresh (not inside, not fired, nothing pending),
+    /// no latched report is kept and the state list is empty (FINE-SAVE-TRIGGER). The site list itself is map data.
+    pub fn reset(&mut self) {
+        for st in &mut self.state {
+            *st = State::default();
+        }
+        self.orphans.clear();
+        self.names.clear();
+        self.fired = None;
+    }
+
     fn swap(&mut self, new: Arc<Vec<Site>>) {
         let old = std::mem::take(&mut self.state);
         for (o, st) in self.sites.iter().zip(old.iter()) {
             if let Some(lat) = st.pending {
                 if !new.iter().any(|n| n.uid == o.uid) {
-                    self.orphans.push(Orphan { uid: o.uid, report: Report { offence: o.offence, hold_s: o.hold_s, latched: Some(lat) } });
+                    self.orphans.push(Orphan { uid: o.uid, report: Report { offence: o.offence.unwrap_or_default(), hold_s: o.hold_s, latched: Some(lat) } });
                 }
             }
         }
@@ -293,9 +432,9 @@ impl MapTriggers {
             }
         }
         for (s, st) in self.sites.iter().zip(self.state.iter_mut()) {
-            if st.pending.is_some_and(|lat| out.push(Report { offence: s.offence, hold_s: s.hold_s, latched: Some(lat) })) {
+            if st.pending.is_some_and(|lat| out.push(Report { offence: s.offence.unwrap_or_default(), hold_s: s.hold_s, latched: Some(lat) })) {
                 st.pending = None;
-                self.fired = Some(Fired { offence: s.offence, uid: s.uid });
+                self.fired = Some(Fired { offence: s.offence.unwrap_or_default(), uid: s.uid });
             }
             // FINE-41: enter on the bare shape, leave only past the shape grown by 2.0 m.
             let bare = s.contains(p[0], p[2]);
@@ -309,15 +448,26 @@ impl MapTriggers {
                 continue;
             }
             // FINE-47: no per-frame limit; every passing site fires in the frame it is entered (fixed buffer, no allocation).
-            if !st.fired && st.pending.is_none() && s.conds.iter().all(|c| c.passes(kmh)) {
-                st.fired = true;
-                // A full buffer must not drop a site: the offence is latched now and sent on a later frame.
-                let pushed = out.push(Report { offence: s.offence, hold_s: s.hold_s, latched: None });
-                if !pushed {
-                    st.pending = Some(over_mps);
-                    continue;
+            if !st.fired && st.pending.is_none() {
+                let pass = s.conds.iter().all(|c| c.passes(kmh)) && s.states.iter().all(|c| c.passes(self.names.count(&c.name)));
+                // FINE-42: a condition failure runs only the kind-2 offence; a pass runs the others.
+                if pass || (s.else_flag && s.offence.is_some()) {
+                    st.fired = true;
+                    if pass {
+                        for (n, k) in &s.removes {
+                            self.names.remove(n, *k);
+                        }
+                    }
+                    if let Some(id) = s.offence.filter(|_| pass != s.else_flag) {
+                        // A full buffer must not drop a site: the offence is latched now and sent on a later frame.
+                        if out.push(Report { offence: id, hold_s: s.hold_s, latched: None }) {
+                            self.fired = Some(Fired { offence: id, uid: s.uid });
+                        } else {
+                            st.pending = Some(over_mps);
+                            continue;
+                        }
+                    }
                 }
-                self.fired = Some(Fired { offence: s.offence, uid: s.uid });
             }
         }
         out
@@ -333,7 +483,7 @@ mod tests {
     /// The stock camera at (17441, -19270), N = 96 km/h: a 5 m x 30 m polygon across the lane (enforcement.md 1.1).
     fn camera() -> Site {
         let (x, z) = (17441.0, -19270.0);
-        Site { uid: 1, corners: vec![[x - 15.0, z - 2.5], [x + 15.0, z - 2.5], [x + 15.0, z + 2.5], [x - 15.0, z + 2.5]], conds: vec![Speed::Over(96.0)], offence: 3, hold_s: 0.0 }
+        Site { uid: 1, corners: vec![[x - 15.0, z - 2.5], [x + 15.0, z - 2.5], [x + 15.0, z + 2.5], [x - 15.0, z + 2.5]], conds: vec![Speed::Over(96.0)], states: vec![], offence: Some(3), hold_s: 0.0, else_flag: false, removes: vec![] }
     }
 
     /// Drives +z through the camera at a steady speed, feeds each frame's report to the rules at level 6 with L = 55 mph.
@@ -404,7 +554,7 @@ mod tests {
         let sector = ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32);
         let real = sector_sites(&vfs, "usa", sector).unwrap();
         let cam = real.iter().find(|s| s.conds == [Speed::Over(96.0)] && s.contains(17441.0, -19270.0)).unwrap_or_else(|| panic!("no N = 96 camera at the stock site; read {} offence items", real.len()));
-        assert_eq!(cam.offence, 3);
+        assert_eq!(cam.offence, Some(3));
         assert!(pass(&d, std::slice::from_ref(cam), 25.87).is_empty(), "93.1 km/h < 96: no fire");
         assert_eq!(pass(&d, std::slice::from_ref(cam), 27.32), vec![(OffenceKind::SpeedingCamera, 140)]);
         assert_eq!(pass(&d, std::slice::from_ref(cam), 30.58), vec![(OffenceKind::SpeedingCamera, 540)]);
@@ -528,5 +678,132 @@ mod tests {
         assert_eq!(speed_cond("speed > 96"), Some(Speed::Over(96.0)));
         assert_eq!(speed_cond("state agri_check"), None);
         assert!(Speed::Over(96.0).passes(96.01) && !Speed::Over(96.0).passes(96.0));
+    }
+
+    // ---- FINE-SAVE-TRIGGER (a load resets every site; stock saves hold no trigger state) ----
+
+    #[test]
+    fn a_load_makes_every_site_fresh_and_a_loaded_truck_at_rest_inside_is_not_fined() {
+        let mut t = MapTriggers::with_sites(vec![camera()]);
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0, 4.0).as_slice().len(), 1, "fine before the save");
+        assert!(t.frame(p, 30.0, 4.0).is_empty(), "fired stays fired without a load");
+        t.names.add("agri_check", None);
+        t.reset(); // the load
+        assert!(t.names.is_empty(), "the state list is empty after a load");
+        assert!(t.frame(p, 0.0, 0.0).is_empty(), "at rest inside the shape after the load: no fine by itself");
+        assert_eq!(t.frame(p, 30.0, 4.0).as_slice().len(), 1, "over N inside the shape: exactly one fine");
+        assert!(t.frame(p, 30.0, 4.0).is_empty(), "and only one");
+    }
+
+    #[test]
+    fn a_load_drops_a_deferred_report_and_the_orphans() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0, 4.0).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        t.reset();
+        assert!(t.frame(p, 0.0, 0.0).is_empty(), "the fifth site's latched offence does not survive a load");
+    }
+
+    // ---- FINE-STATE (agri 9: state conditions and the kind-2 else flag) ----
+
+    fn agri_square(uid: u64, x: f64) -> Vec<[f64; 2]> {
+        let _ = uid;
+        vec![[x - 5.0, -5.0], [x + 5.0, -5.0], [x + 5.0, 5.0], [x - 5.0, 5.0]]
+    }
+
+    /// AHEAD (`state remove agri_check`, no offence) at x = 0 and CHECK (`state agri_check`, else `offence 9`) at x = 100.
+    fn agri_sites() -> Vec<Site> {
+        let base = Site { uid: 0, corners: vec![], conds: vec![], states: vec![], offence: None, hold_s: 0.0, else_flag: false, removes: vec![] };
+        vec![
+            Site { uid: 1, corners: agri_square(1, 0.0), removes: vec![("agri_check".into(), None)], ..base.clone() },
+            Site { uid: 2, corners: agri_square(2, 100.0), states: vec![state_cond("state agri_check").unwrap()], offence: Some(9), else_flag: true, ..base },
+        ]
+    }
+
+    fn drive(t: &mut MapTriggers, x: f64) -> usize {
+        t.frame([x, 0.0, 0.0], 10.0, 0.0).as_slice().iter().filter(|r| r.offence == 9).count()
+    }
+
+    #[test]
+    fn agri_ahead_then_check_with_no_state_is_one_offence() {
+        let mut t = MapTriggers::with_sites(agri_sites());
+        assert_eq!(drive(&mut t, 0.0), 0);
+        assert_eq!(drive(&mut t, 100.0), 1);
+        assert_eq!(drive(&mut t, 100.0), 0, "once per entry");
+    }
+
+    #[test]
+    fn agri_ahead_then_state_added_then_check_is_not_fined() {
+        let mut t = MapTriggers::with_sites(agri_sites());
+        assert_eq!(drive(&mut t, 0.0), 0);
+        t.names.add("agri_check", None); // the booth
+        assert_eq!(drive(&mut t, 100.0), 0);
+        assert_eq!(t.names.count("agri_check"), 1.0);
+    }
+
+    #[test]
+    fn agri_ahead_deletes_a_stale_state() {
+        let mut t = MapTriggers::with_sites(agri_sites());
+        t.names.add("agri_check", Some(3.0));
+        assert_eq!(drive(&mut t, 0.0), 0);
+        assert!(t.names.is_empty(), "state remove without a number deletes a count of 3");
+        assert_eq!(drive(&mut t, 100.0), 1);
+    }
+
+    #[test]
+    fn state_list_rules() {
+        let mut l = StateList::default();
+        l.add("a", Some(3.0));
+        l.remove("a", Some(1.0));
+        assert_eq!(l.count("a"), 2.0);
+        l.remove("a", Some(2.0)); // count not above n: deleted
+        assert!(l.is_empty());
+        l.add("a", Some(3.0));
+        l.remove("a", None);
+        assert!(l.is_empty() && l.count("a") == 0.0);
+    }
+
+    #[test]
+    fn state_condition_ranges_round_half_up() {
+        let c = state_cond("state x 2 3").unwrap();
+        assert!(c.passes(2.5), "round(2.5) = 3 is in 2..=3");
+        assert!(!c.passes(1.0) && !c.passes(0.0) && !c.passes(3.5), "1, 0 and round(3.5) = 4 fail");
+        assert!(c.passes(2.0) && c.passes(1.5));
+        let bare = state_cond("state x").unwrap();
+        assert!(bare.passes(0.5) && !bare.passes(0.0), "no numbers: count above 0");
+        assert_eq!(state_cond("speed > 3"), None);
+    }
+
+    /// A trigger shaped like the stock agri CHECK (check_and "state agri_check", then offence 9 with kind 2).
+    fn stock_agri_check() -> Trigger {
+        use wts_formats::map::items::{Action, ActionBody, ActionParams};
+        use wts_formats::map::ScsString;
+        let strings = |s: &str| ActionParams { strings: vec![ScsString(s.as_bytes().to_vec())], ..Default::default() };
+        let action = |n: &str, nums: Vec<f32>, p: ActionParams| Action { name: n.parse().unwrap(), body: ActionBody { params: Some((nums, p)) } };
+        Trigger {
+            tags: vec![],
+            node_uids: vec![1, 2, 3, 4],
+            actions: vec![
+                action("check_and", vec![], ActionParams { flags: 1, ..strings("state agri_check") }),
+                action("offence", vec![9.0], ActionParams { flags: 2, ..Default::default() }),
+            ],
+            range: None,
+        }
+    }
+
+    #[test]
+    fn a_truck_passing_with_no_booth_hookup_is_not_fined() {
+        let corner = |u: u64| Some([(u % 2) as f64 * 10.0, 0.0, (u / 3) as f64 * 10.0]);
+        // The booth hookup is not built: the app builds no state site, so nothing can fine every truck at CHECK.
+        assert!(!AGRI_BOOTH);
+        assert!(site(7, &stock_agri_check(), &corner).is_none());
+        // With the hookup enabled the same trigger is built, kind 2 included.
+        let s = site_with(7, &stock_agri_check(), &corner, true).expect("built with a booth");
+        assert!(s.else_flag && s.offence == Some(9) && s.states.len() == 1);
+        // No site in the list: a truck driving anywhere gets no report.
+        let mut t = MapTriggers::with_sites(vec![]);
+        assert!(t.frame([0.0, 0.0, 0.0], 10.0, 5.0).is_empty());
     }
 }
