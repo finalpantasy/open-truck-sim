@@ -165,6 +165,11 @@ pub fn game_text(s: &CareerStart) -> String {
 /// The text of the first `game.sii` with the driven truck's own units (the `vehicle` first, then every accessory in
 /// order, as the take builds them from the Truck Preference file). Empty: a lone `data.sii` accessory of `s.truck`.
 pub fn game_text_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) -> String {
+    game_text_with_units(s, parts, &[])
+}
+
+/// [`game_text_with_truck`] and the coupled trailer's own units (the `trailer` first, then its chain members, accessories and load).
+pub fn game_text_with_units(s: &CareerStart, parts: &[crate::game::TextUnit], trailer_parts: &[crate::game::TextUnit]) -> String {
     // Nameless ids: any value unique in the file loads (save-format.md 8.1).
     let id = |n: u32| format!("_nameless.100.{n:04x}");
     let (econ, bank, player, progress, events) = (id(1), id(2), id(3), id(4), id(5));
@@ -240,19 +245,7 @@ pub fn game_text_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) ->
 
     t.push_str(&record(&own, "null", "null", &s.truck_at, None, false));
     if has_truck && !parts.is_empty() {
-        // The take's units: the vehicle takes the driven id, every other unit a fresh one, and each value that names a unit follows.
-        let names: Vec<(String, String)> = parts.iter().enumerate().map(|(i, u)| (u.name.clone(), if i == 0 { truck.clone() } else { format!("_nameless.101.{i:04x}") })).collect();
-        for (u, (_, new)) in parts.iter().zip(&names) {
-            let mut u = u.clone();
-            for f in &mut u.fields {
-                for v in &mut f.1 {
-                    if let Some((_, n)) = names.iter().skip(1).find(|(old, _)| old == v.trim()) {
-                        *v = n.clone();
-                    }
-                }
-            }
-            t.push_str(&text_unit(&u, new));
-        }
+        push_renamed(&mut t, parts, &truck, "101");
     } else if has_truck {
         t.push_str(&unit(
             "vehicle",
@@ -262,7 +255,9 @@ pub fn game_text_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) ->
         t.push_str(&unit("vehicle_accessory", &truck_data, &format!(" data_path: {}\n refund: 0\n", quote_str(&format!("/def/vehicle/truck/{}/data.sii", s.truck)))));
     }
 
-    if let Some((def, ..)) = &s.trailer {
+    if s.trailer.is_some() && !trailer_parts.is_empty() {
+        push_renamed(&mut t, trailer_parts, &trailer, "102");
+    } else if let Some((def, ..)) = &s.trailer {
         let kg = s.job.as_ref().map_or(0.0, |j| j.cargo_kg);
         let body = format!(
             " trailer_definition: trailer_def.{def}\n cargo_mass: {kg}\n cargo_damage: 0\n slave_trailer: null\n odometer: 0\n odometer_float_part: 0\n integrity_odometer: 0\n integrity_odometer_float_part: 0\n accessories: 0\n"
@@ -408,6 +403,22 @@ fn used_text(id: &str, stock: Option<&UsedStock>) -> String {
     t.push_str(&vehicles);
     t
 }
+/// Pushes a take's units: the first takes `first_id`, every other a fresh `_nameless.<prefix>.n`, and each value that names one follows.
+fn push_renamed(t: &mut String, parts: &[crate::game::TextUnit], first_id: &str, prefix: &str) {
+    let names: Vec<(String, String)> = parts.iter().enumerate().map(|(i, u)| (u.name.clone(), if i == 0 { first_id.to_string() } else { format!("_nameless.{prefix}.{i:04x}") })).collect();
+    for (u, (_, new)) in parts.iter().zip(&names) {
+        let mut u = u.clone();
+        for f in &mut u.fields {
+            for v in &mut f.1 {
+                if let Some((_, n)) = names.iter().skip(1).find(|(old, _)| old == v.trim()) {
+                    *v = n.clone();
+                }
+            }
+        }
+        t.push_str(&text_unit(&u, new));
+    }
+}
+
 /// The first save, ready for the writes `ots` makes.
 pub fn game(s: &CareerStart) -> Result<GameSave, Error> {
     game_with_truck(s, &[])
@@ -415,7 +426,12 @@ pub fn game(s: &CareerStart) -> Result<GameSave, Error> {
 
 /// [`game`] with the driven truck's own units ([`game_text_with_truck`]).
 pub fn game_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) -> Result<GameSave, Error> {
-    let doc = crate::from_text::to_document(&game_text_with_truck(s, parts)).map_err(|e| Error::Take(format!("first save: {e}")))?;
+    game_with_units(s, parts, &[])
+}
+
+/// [`game`] with the truck's and the trailer's own units.
+pub fn game_with_units(s: &CareerStart, parts: &[crate::game::TextUnit], trailer_parts: &[crate::game::TextUnit]) -> Result<GameSave, Error> {
+    let doc = crate::from_text::to_document(&game_text_with_units(s, parts, trailer_parts)).map_err(|e| Error::Take(format!("first save: {e}")))?;
     Ok(GameSave::from_text(doc))
 }
 
