@@ -45,7 +45,13 @@ pub struct Material {
 impl Material {
     /// A plain one-texture material (`FX_DIF`), no specular.
     pub fn plain(texture: u32, flags: u32, tint: [f32; 3]) -> Self {
-        Material { m: [texture, flags, NO_TEXTURE, NO_TEXTURE], tint: [tint[0], tint[1], tint[2], 0.0], k: [FX_DIF, 0, 0, 0], spec: [0.0, 0.0, 0.0, 1.0], n: [NO_TEXTURE, 0, 0, 0] }
+        Material {
+            m: [texture, flags, NO_TEXTURE, NO_TEXTURE],
+            tint: [tint[0], tint[1], tint[2], 0.0],
+            k: [FX_DIF, 0, 0, 0],
+            spec: [0.0, 0.0, 0.0, 1.0],
+            n: [NO_TEXTURE, 0, 0, 0],
+        }
     }
 }
 
@@ -110,9 +116,15 @@ pub const ENV_FLIP: u32 = 64 << 24;
 pub fn pack_env(env_factor: [f32; 3], flags: u32, fresnel: [f32; 2], tint: [f32; 4]) -> [u32; 3] {
     let b = |v: f32, top: f32, max: f32| ((v / top).clamp(0.0, 1.0) * max).round() as u32;
     [
-        b(env_factor[0], 2.0, 255.0) | b(env_factor[1], 2.0, 255.0) << 8 | b(env_factor[2], 2.0, 255.0) << 16 | flags,
+        b(env_factor[0], 2.0, 255.0)
+            | b(env_factor[1], 2.0, 255.0) << 8
+            | b(env_factor[2], 2.0, 255.0) << 16
+            | flags,
         b(fresnel[0], 4.0, 65535.0) | b(fresnel[1], 4.0, 65535.0) << 16,
-        b(tint[0], 1.0, 255.0) | b(tint[1], 1.0, 255.0) << 8 | b(tint[2], 1.0, 255.0) << 16 | b(tint[3], 1.0, 255.0) << 24,
+        b(tint[0], 1.0, 255.0)
+            | b(tint[1], 1.0, 255.0) << 8
+            | b(tint[2], 1.0, 255.0) << 16
+            | b(tint[3], 1.0, 255.0) << 24,
     ]
 }
 
@@ -275,6 +287,10 @@ pub struct Frame {
     pub ao_apply: [f32; 4],
     /// The tone curve (`tone.rs`, spec render-frame.md 2.7): (xt, xb, xs, xe), (black, yb, ys, white), (slope, toe exponent, shoulder exponent, -).
     pub tone: [[f32; 4]; 3],
+    /// Shadow config (`shadows.rs`): sun_angular_radius, inv_atlas_w, inv_atlas_h, cascade_res.
+    pub shadow_cfg: [f32; 4],
+    /// Shadow control: mode (0..3), frame_no, contact_active (0/1), far_res.
+    pub shadow_ctrl: [u32; 4],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).
@@ -315,7 +331,32 @@ mod tests {
         assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 5 + 16 * 5 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5 + 16 * 3);
+        // `+ 32`: shadow_cfg + shadow_ctrl.
+        assert_eq!(
+            size_of::<Frame>(),
+            64 * 2
+                + 16 * 2
+                + 16 * 5
+                + 16 * 6
+                + 64 * 5
+                + 16 * 5
+                + 16 * 6
+                + 16
+                + 64 * MAX_LAMPS
+                + 16 * 14
+                + 16 * 8
+                + 16
+                + 64 * MAX_FLARES
+                + 32
+                + (128 + 80 + 64) * MAX_MIRRORS
+                + 16 * 8
+                + 32
+                + 64 * 12
+                + 32
+                + 16 * 5
+                + 16 * 3
+                + 32
+        );
     }
 
     #[test]

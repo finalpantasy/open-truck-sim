@@ -136,6 +136,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 ao_cam[3];       // camera right, up, forward in world axes
     vec4 ao_apply;        // SSAO constants: power, direction strength, reflection strength, floor
     vec4 tone[3];         // tone curve (src/tone.rs): (xt, xb, xs, xe), (black, yb, ys, white), (slope, toe exp, shoulder exp, -)
+    vec4 shadow_cfg;      // x: sun angular radius, y: 1 / atlas_w, z: 1 / atlas_h, w: cascade_res
+    uvec4 shadow_ctrl;    // x: mode (0=stock,1=stable,2=soft,3=ultra), y: frame_no, z: contact_active, w: far_res
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -164,7 +166,9 @@ layout(set = 0, binding = 13, std430) readonly buffer GlassDrops { GlassDrop gla
 // The live vehicle reflection cube (src/cube.rs): scene-linear radiance before exposure, HDR.
 layout(set = 0, binding = 14) uniform textureCube env_cube;
 layout(set = 0, binding = 15) uniform texture2D ssao_tex; // RGBA8: bent normal rg, reflection occlusion b, AO a (src/ssao.rs)
-layout(set = 0, binding = 16) uniform texture2D textures[];
+layout(set = 0, binding = 16) uniform sampler2D shadow_depth; // raw shadow depth for PCSS blocker search
+layout(set = 0, binding = 17) uniform texture2D sss_tex; // R8: screen-space contact shadows (src/contact_shadows.rs)
+layout(set = 0, binding = 18) uniform texture2D textures[];
 
 layout(push_constant) uniform Push { uint bucket; } pc;
 
@@ -209,7 +213,8 @@ bool shadow_visible(uint k, vec3 c, float r) {
     uint v = shadow_view(k);
     float s = r * F.shadow_info[v].x;
     // Under about six texels across: its shadow would be a smudge, not worth a draw.
-    if (s * (v == FAR_VIEW ? FAR_RES : SHADOW_RES) < 6.0) return false;
+    float res = v == FAR_VIEW ? float(F.shadow_ctrl.w) : F.shadow_cfg.w;
+    if (s * res < 6.0) return false;
     vec4 p = F.shadow_vp[v] * vec4(c, 1.0);
     return all(lessThanEqual(abs(p.xy), vec2(1.0 + s)));
 }
