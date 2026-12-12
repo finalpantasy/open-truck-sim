@@ -11,17 +11,22 @@
 //! - DC-4 [measured 12-12]: a company truck on a quick job: the player pays nothing and the damage goes to 0; an owned
 //!   truck with no job: money falls by the total.
 //!
-//! Open (not invented): the per-part costs the stock screen lists sum to 10 x the total, so only the total is shown;
+//! Read 12-12 (DC-4): the rows show full prices; "Total to pay" is `coinsured(sum of rows)`: 33,335 -> 3,333 and 77,465 -> 7,746 at the base insurance. Open:
 //! the trailer rows are not priced (no trailer accessory prices read); the insurance record is not read from the save
-//! (`None`, so the pay is the total); the service item's activation area (R5-1) is a plain 30 m radius here.
+//! (`None`, so the pay is the total); the service item's activation area (R5-1) is a named unread stub radius (RADIUS_M_UNREAD_STUB).
 //! Test shortcut `--service-repair-script D`: once, labelled in the log, sets every truck part's damage to D and treats the
 //! truck as at a service point; it then presses the real keys (Enter, R, Enter) through [`key`].
 
 use std::sync::Mutex;
 use wts_damage::{Part, TruckDamage};
 
+/// Base insurance record (bank_data fixed 1000, ratio 0.10 [data]); the save's own record is not read (re-questions line 2026-12-12 repair-a6).
+const BASE_INSURANCE: (i64, f32) = (1000, 0.10);
+
 pub const PROMPT: &str = "To repair, upgrade, or paint your vehicle press Enter";
-const RADIUS_M: f64 = 30.0;
+/// STUB, NOT READ: the service item's activation area (rules-complete R5-1) is unread; 30 m is a placeholder radius.
+/// Reader question: run/lanes/re-questions.md, line "2026-12-12 repair-a6 (DC-3 / R5-9 / R5-1)".
+const RADIUS_M_UNREAD_STUB: f64 = 30.0;
 
 /// Accessory prices `P` behind each truck row; `wheels` holds one price per wheel accessory.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,7 +49,10 @@ pub enum Payer {
 pub struct Quote {
     /// Engine, transmission, chassis, cabin, wheels (not shown: the per-part rule is open).
     pub rows: [i64; 5],
+    /// Sum of the rows at full price.
     pub total: i64,
+    /// "Total to pay": `coinsured(total)`, damage-complete DC-4 (read 12-12).
+    pub shown: i64,
 }
 
 fn row(prices: &[f64], p: &Part) -> i64 {
@@ -54,7 +62,8 @@ fn row(prices: &[f64], p: &Part) -> i64 {
 /// DC-10: the price of repairing every row.
 pub fn quote(p: &Prices, d: &TruckDamage) -> Quote {
     let rows = [row(&p.engine, &d.engine), row(&p.transmission, &d.transmission), row(&p.chassis, &d.chassis), row(&p.cabin, &d.cabin), row(&p.wheels, &d.wheels)];
-    Quote { rows, total: rows.iter().sum() }
+    let total = rows.iter().sum();
+    Quote { rows, total, shown: wts_damage::coinsured(total, Some(BASE_INSURANCE)) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +162,7 @@ pub fn key(k: Key) -> bool {
 }
 
 fn near(s: &State, pos: [f64; 3]) -> bool {
-    s.near_shortcut || s.points.iter().any(|p| (p[0] - pos[0]).hypot(p[2] - pos[2]) <= RADIUS_M)
+    s.near_shortcut || s.points.iter().any(|p| (p[0] - pos[0]).hypot(p[2] - pos[2]) <= RADIUS_M_UNREAD_STUB)
 }
 
 /// Service points (item type 1) of the sectors around `at`, read off the map in a thread.
@@ -239,7 +248,7 @@ fn step(s: &mut State, k: Key, damage: &mut crate::damage_hook::Hook, here: bool
 fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
     let q = quote(&s.prices, damage.truck());
     let before_damage = damage.truck_damage();
-    let settled = settle(q.total, s.payer, None);
+    let settled = settle(q.total, s.payer, Some(BASE_INSURANCE));
     let money_before = crate::fly::play::econ_hook::balance();
     if settled.pay > 0 {
         crate::fly::play::econ_hook::book_repair(settled.pay);
@@ -251,7 +260,7 @@ fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
     println!(
         "service-repair: result payer={} total={} pay={} money_before={} money_after={} damage_before={:.4} damage_after={:.4}",
         if s.payer == Payer::Player { "player" } else { "company" },
-        q.total,
+        q.shown,
         settled.pay,
         money_before.map_or("-".into(), |m| m.to_string()),
         money_after.map_or("-".into(), |m| m.to_string()),
@@ -294,9 +303,9 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, (w, h): (f32, f32), pos: [f64;
                     let pct = |p: &Part| format!("{:.0} %", 100.0 * wts_damage::repair_fraction(p));
                     let names = [("Engine", &damage.engine), ("Transmission", &damage.transmission), ("Chassis", &damage.chassis), ("Cabin", &damage.cabin), ("Wheels", &damage.wheels)];
                     for (i, (n, p)) in names.iter().enumerate() {
-                        text(o, 0, x + 20.0 * u, y + (70.0 + 28.0 * i as f32) * u, &format!("{n}: damage {}", pct(p)));
+                        text(o, 0, x + 20.0 * u, y + (70.0 + 28.0 * i as f32) * u, &format!("{n}: damage {}   ${}", pct(p), q.rows[i]));
                     }
-                    text(o, 1, x + 20.0 * u, y + 220.0 * u, &format!("Total to pay: ${}", q.total));
+                    text(o, 1, x + 20.0 * u, y + 220.0 * u, &format!("Total to pay: ${}", q.shown));
                     let hint = if matches!(s.screen, Screen::Rows { all: true }) { "Confirm (Enter)" } else { "Repair all (R)" };
                     text(o, 0, x + 20.0 * u, y + 260.0 * u, hint);
                 }
@@ -423,5 +432,19 @@ mod tests {
     fn total_zero_changes_nothing() {
         assert_eq!(settle(0, Payer::Player, None), Settled { pay: 0, clear: false });
         assert_eq!(settle(0, Payer::Company, None), Settled { pay: 0, clear: false });
+    }
+}
+
+#[cfg(test)]
+mod shown_total {
+    use super::*;
+
+    // damage-complete DC-4 [read 12-12]: rows at full price, "Total to pay" = coinsured(sum) at the base insurance
+    #[test]
+    fn total_to_pay_is_the_coinsured_sum() {
+        assert_eq!(wts_damage::coinsured(33_335, Some(BASE_INSURANCE)), 3_333);
+        assert_eq!(wts_damage::coinsured(77_465, Some(BASE_INSURANCE)), 7_746);
+        assert_eq!(settle(33_335, Payer::Player, Some(BASE_INSURANCE)).pay, 3_333);
+        assert_eq!(settle(77_465, Payer::Company, Some(BASE_INSURANCE)).pay, 0);
     }
 }

@@ -998,7 +998,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if let Some(script) = service_repair_args { // service repair hook (service_repair.rs): owned = the truck came from the profile's save, else a company truck
         let owned = save_hook.loaded.is_some() && !truck_arg_given && save_hook.stock.is_some();
         let prices = match (owned, save_hook.stock.as_ref(), service_preset.as_ref()) {
-            (true, Some((dir, slot)), _) => crate::service_repair::prices_of_save(&vfs, dir, slot).filter(|p| *p != crate::service_repair::Prices::default()).or_else(|| { // the save names no driven truck yet (the career save writes none): the profile brand's truck_desktop accessory list stands in
+            (true, Some((dir, slot)), _) => crate::service_repair::prices_of_save(&vfs, dir, slot).filter(|p| *p != crate::service_repair::Prices::default()).or_else(|| { // the save has no truck block (save_buy/save.rs: the app then builds the profile brand's truck_desktop preset, save.rs load_stock fallback, play.rs "resolves the brand through truck_desktop"): price the truck the app actually built
                 let brand = wts_save::profile::Profile::open(dir).ok()?.brand.clone();
                 println!("service-repair: the save lists no truck accessories; prices from def/vehicle/truck_desktop/{brand}.sii");
                 vfs.read(&format!("def/vehicle/truck_desktop/{brand}.sii")).ok().map(|b| crate::service_repair::prices_of_text(&vfs, &String::from_utf8_lossy(&b)))
