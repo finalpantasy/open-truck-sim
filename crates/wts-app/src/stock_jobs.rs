@@ -332,9 +332,9 @@ impl<'d> StockMarket<'d> {
                     }
                 }));
             }
-            companies.push(wts_save::market_units::CompanyUnit { id: market::company_id(co), offers, due, seeds: self.market.seeds[c].clone(), state: self.market.state[c], discovered: visited.contains(&co.city) });
+            companies.push(wts_save::market_units::CompanyUnit { id: market::company_id(co), offers, due, seeds: self.market.seeds[c].clone(), state: self.market.state[c], discovered: visited.contains(&co.city), check_count: wts_save::load_rules::company_check_count(&co.nodes) });
         }
-        wts_save::market_units::MarketSave { companies }
+        wts_save::market_units::MarketSave { owner: String::new(), companies }
     }
 
     /// The generator's view of the inputs.
@@ -441,6 +441,8 @@ mod tests {
         let mut s = StockMarket::new_career(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, 1)?;
         s.advance(700);
         let snap = s.snapshot(&vfs, &["bakersfield".to_string()]);
+        // save-format-complete R14, [measured] on this install: the stock saves' company_check_hash, rebuilt from our list and map-item counts.
+        assert_eq!(wts_save::market_units::company_check_hash(&snap.companies), 15269969790096630293, "the economy hash of the generated company list");
         let filled = snap.companies.iter().flat_map(|c| &c.offers).filter(|o| o.is_some()).count();
         let at = wts_save::game::Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
         let start = wts_save::first::CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 700, truck: String::new(), truck_at: at, trailer: None, job: None, face: 10, garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(), driver_pool: vec![], used: None, relations: [0; 20] };

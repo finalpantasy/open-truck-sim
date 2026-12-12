@@ -1,4 +1,4 @@
-//! Buying the first truck at a dealer (save-dealer.(!self.has(player, "assigned_vehicles_mode") || self.ordinal_is(player, "assigned_vehicles_mode", "truck"))d 1, 2, 4, 6, "For the implementer" 1-5), checked
+//! Buying the first truck at a dealer (save-dealer.md 1, 2, 4, 6, "For the implementer" 1-5), checked
 //! against a stock purchase (profile 5257: Volvo VNL 2018 bought at Grand Junction, HQ Steamboat Springs).
 
 use std::collections::HashMap;

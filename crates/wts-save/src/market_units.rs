@@ -40,30 +40,46 @@ pub struct CompanyUnit {
     /// Road-works state (0, 1, 2).
     pub state: u8,
     pub discovered: bool,
+    /// Spawn nodes of the company's map item whose flag low nibble is 5 (`load_rules::company_check_count`): the count
+    /// the economy hash takes.
+    pub check_count: u32,
 }
-/// `economy.company_check_hash` of a stock install's full company list in uid order (save-format.md 11.2, L09): the same
-/// value in 378 of 378 stock saves of this install, and in the S1 save used here. A save whose value differs, or whose
-/// `companies[]` is in another order, is reset by the game on load ("Economy reset - company mismatch": measured 12-12,
-/// the same save with the alphabetical order resets, with the uid order it loads clean).
-pub const COMPANY_CHECK_HASH: &str = "15269969790096630293";
-
+/// `economy.company_check_hash` (save-format.md 11.2, corrected 12-10, `[measured]`): CityHash64 v1.0 of the text made by
+/// walking `companies[]` in array order and appending, per company, the city token, the company token and the decimal
+/// count of the company item's spawn nodes with flag low nibble 5 ([`CompanyUnit::check_count`]), xor the hash of the
+/// empty string (the package part on ATS). A save whose value differs, or whose `companies[]` is in another order, is
+/// reset by the game on load ("Economy reset - company mismatch", R14).
+pub fn company_check_hash(companies: &[CompanyUnit]) -> u64 {
+    let mut text = String::new();
+    for c in companies {
+        let (company, city) = c.id.split_once('.').unwrap_or((c.id.as_str(), ""));
+        text.push_str(city);
+        text.push_str(company);
+        text.push_str(&c.check_count.to_string());
+    }
+    rw_hashfs::city_hash64(text.as_bytes()) ^ rw_hashfs::city_hash64(b"")
+}
 
 /// The whole market at one game minute.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarketSave {
+    /// The profile (or career) the market was built for; [`current_for`] returns it to no other. Set by [`publish`].
+    pub owner: String,
     pub companies: Vec<CompanyUnit>,
 }
 
 static CURRENT: Mutex<Option<MarketSave>> = Mutex::new(None);
 
-/// The market the next game saves write (set by the Quick Job list when it builds its market).
-pub fn publish(m: MarketSave) {
+/// The market the next game saves of `owner` (a profile key) write: set by the Quick Job list and the career start when
+/// they build their market. It replaces any market built for another owner.
+pub fn publish(owner: &str, mut m: MarketSave) {
+    m.owner = owner.to_string();
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
 }
 
-/// The published market, if any.
-pub fn current() -> Option<MarketSave> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// The published market, only when it was built for `owner`; a market of another profile is never returned.
+pub fn current_for(owner: &str) -> Option<MarketSave> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|m| m.owner == owner).cloned()
 }
 
 /// The player took slot `slot` of company `id` (`<company>.<city>`): the slot is empty, its event stays.
@@ -150,12 +166,25 @@ impl crate::game::GameSave {
             Some(q) => q.set_arr("data", queue),
             None => return Err(crate::game::Error::Take("market: the save has no economy_event_queue".into())),
         }
+        // No dangling reference: every company the save points at (the job's source and target, a company's own link) is in
+        // the market, or the write is refused and the caller reports it.
+        let listed: std::collections::HashSet<String> = m.companies.iter().map(|c| format!("company.volatile.{}", c.id)).collect();
+        for u in units.iter().filter(|u| !matches!(u.kind.as_str(), "company" | "economy")) {
+            for (key, vals, _) in &u.fields {
+                for v in vals {
+                    let v = v.trim().trim_matches('"');
+                    if v.starts_with("company.volatile.") && !listed.contains(v) {
+                        return Err(err(format!("{} {}.{key} points at {v}, which is not in the market", u.kind, u.name)));
+                    }
+                }
+            }
+        }
         units.extend(added);
         // The economy owns the companies: its array lists them, or the load finds a second unit tree.
         match units.iter_mut().find(|u| u.kind == "economy") {
             Some(e) => {
                 e.set_arr("companies", m.companies.iter().map(|c| format!("company.volatile.{}", c.id)).collect());
-                e.set("company_check_hash", COMPANY_CHECK_HASH);
+                e.set("company_check_hash", company_check_hash(&m.companies).to_string());
             }
             None => return Err(crate::game::Error::Take("market: the save has no economy unit".into())),
         }
@@ -177,7 +206,7 @@ mod tests {
 
     pub(crate) fn sample() -> MarketSave {
         let offer = OfferUnit { target: "pic_mkt.garden_city".into(), expiration: 605, urgency: 1, km: 66, ferry_time: 0, ferry_price: 0, cargo: "cargo.flour".into(), company_truck: "westernstar_49x_s72".into(), trailer_variant: "trailer.scs_dry53f".into(), trailer_definition: "trailer_def.scs.box.single_53f.dryvan".into(), units: 22 };
-        MarketSave { companies: vec![CompanyUnit { id: "gld_frm.dodge_city".into(), offers: vec![Some(offer), None], due: vec![700, 650], seeds: vec![1162, 1459], state: 0, discovered: true }] }
+        MarketSave { owner: String::new(), companies: vec![CompanyUnit { id: "gld_frm.dodge_city".into(), offers: vec![Some(offer), None], due: vec![700, 650], seeds: vec![1162, 1459], state: 0, discovered: true, check_count: 2 }] }
     }
 
     #[test]
