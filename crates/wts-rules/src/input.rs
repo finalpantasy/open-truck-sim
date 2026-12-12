@@ -31,7 +31,7 @@ pub struct RulesInput {
     pub special_transport: bool,
     /// A map trigger or console reported an offence this frame (camera 3, weighing 7, inspection 9,
     /// border 10, shoulder 11): the id and how long it stays active.
-    pub reported: Option<Report>,
+    pub reported: Reports,
     /// A police car is near the player.
     pub police_near: bool,
     /// The player drives a car: no break rule (R5F-4).
@@ -55,10 +55,48 @@ pub struct RulesInput {
     pub resting: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Report {
     pub offence: u8,
     pub hold_s: f32,
+}
+
+/// Most reports one frame carries (no allocation: a fixed buffer; more overlapping sites than this drop the rest).
+pub const MAX_REPORTS: usize = 4;
+
+/// The offence reports of one frame, in site order (rules-complete FINE-47: no per-frame limit, each runs its own attempt).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reports {
+    items: [Report; MAX_REPORTS],
+    len: u8,
+}
+
+impl Reports {
+    /// Adds one; false when the buffer is full.
+    pub fn push(&mut self, r: Report) -> bool {
+        if usize::from(self.len) >= MAX_REPORTS {
+            return false;
+        }
+        self.items[usize::from(self.len)] = r;
+        self.len += 1;
+        true
+    }
+    pub fn as_slice(&self) -> &[Report] {
+        &self.items[..usize::from(self.len)]
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl From<Option<Report>> for Reports {
+    fn from(r: Option<Report>) -> Reports {
+        let mut s = Reports::default();
+        if let Some(r) = r {
+            s.push(r);
+        }
+        s
+    }
 }
 
 /// One contact (damage-effects.md 15.1 rules 1 to 3).
