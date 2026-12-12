@@ -52,6 +52,8 @@ pub struct Graphics {
     pub ssao: bool,
     /// 0 off, 1 low, 2 high.
     pub shadows: u8,
+    /// Shadow pipeline quality: 0 stock, 1 stable, 2 soft (PCSS), 3 ultra (4K + PCSS + contact shadows).
+    pub shadow_mode: u8,
 }
 
 /// Sound options.
@@ -110,7 +112,7 @@ impl Settings {
                 KeyRow { label, action, key }
             })
             .collect();
-        Settings { graphics: Graphics { vsync: false, view_distance: 1.0, ssao: true, shadows: 2 }, sound: Sound { master: 0.8, engine: 0.8, world: 0.8, muted: false }, units: Units::Imperial, keys }
+        Settings { graphics: Graphics { vsync: false, view_distance: 1.0, ssao: true, shadows: 2, shadow_mode: 0 }, sound: Sound { master: 0.8, engine: 0.8, world: 0.8, muted: false }, units: Units::Imperial, keys }
     }
 }
 
@@ -203,6 +205,10 @@ impl Ui {
     /// The pointer is over a window of ours (the game ignores the mouse then).
     pub fn wants_pointer(&self) -> bool {
         self.visible() && (self.screens.top() != Screen::None || self.ctx.egui_wants_pointer_input() || self.ctx.is_pointer_over_egui())
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// Requests made since the last call.
