@@ -198,7 +198,19 @@ pub fn active() -> bool {
 
 /// Test only: `--career-deliver-at S` has passed (the screens are checked without the yard driver).
 pub fn deliver_now(time_s: f64) -> bool {
-    DELIVER_AT.lock().ok().and_then(|d| *d).is_some_and(|s| time_s >= s)
+    let Ok(mut deliver_at) = DELIVER_AT.lock() else {
+        return false;
+    };
+    consume_deliver_at_if_due(&mut deliver_at, time_s)
+}
+
+fn consume_deliver_at_if_due(deliver_at: &mut Option<f64>, time_s: f64) -> bool {
+    if deliver_at.is_some_and(|s| time_s >= s) {
+        *deliver_at = None;
+        true
+    } else {
+        false
+    }
 }
 
 /// The career's game clock rate in game hours per real second (firstjob-complete C 2.9): stopped (0) until the
@@ -403,6 +415,32 @@ fn open_results(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &Flow, b: Booke
             eprintln!("career: results screen: {e:#}");
             None
         }
+    }
+}
+
+fn continue_on_results_failure<T>(
+    screen: Option<T>,
+    levels: (u32, u32),
+    on_failure: impl FnOnce((u32, u32)),
+) -> Option<T> {
+    match screen {
+        Some(screen) => Some(screen),
+        None => {
+            on_failure(levels);
+            None
+        }
+    }
+}
+
+fn discard_pending_actions(input: &mut Input) {
+    input.click = false;
+    input.keys.clear();
+    input.text.clear();
+}
+
+fn discard_input() {
+    if let Ok(mut input) = INPUT.lock() {
+        discard_pending_actions(&mut input);
     }
 }
 
@@ -652,12 +690,28 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
             f.card = Some(c);
         }
     }
-    if matches!(f.phase, Phase::Driving)
-        && let Some(b) = PENDING.lock().ok().and_then(|mut p| p.take())
-        && let Some(p) = open_results(vfs, o, r, f, b)
-    {
-        go(f, p);
-        ask_shot("career-1-results.png");
+    let pending = if matches!(f.phase, Phase::Driving) {
+        PENDING.lock().ok().and_then(|mut p| p.take())
+    } else {
+        None
+    };
+    if let Some(b) = pending {
+        let levels = b.levels;
+        let screen = continue_on_results_failure(
+            open_results(vfs, o, r, f, b),
+            levels,
+            |levels| {
+                discard_input();
+                results_continue(vfs, o, r, f, levels);
+            },
+        );
+        if let Some(p) = screen {
+            go(f, p);
+            ask_shot("career-1-results.png");
+        } else {
+            ACTIVE.store(!matches!(f.phase, Phase::Driving | Phase::Done), Ordering::Relaxed);
+            return;
+        }
     }
     if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
         f.from_world = true;
@@ -981,6 +1035,51 @@ pub fn truck_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_screen_failure_continues_with_original_levels_and_drops_stale_actions() {
+        let levels = (2, 5);
+        let mut callback_count = 0;
+        let mut continued_levels = None;
+        let screen = continue_on_results_failure(None::<()>, levels, |carried| {
+            callback_count += 1;
+            continued_levels = Some(carried);
+        });
+        assert!(screen.is_none());
+        assert_eq!(callback_count, 1);
+        assert_eq!(continued_levels, Some(levels));
+
+        let mut input = Input {
+            cursor: [12.0, 34.0],
+            click: true,
+            keys: vec![KeyCode::Enter],
+            text: "stale".into(),
+        };
+        discard_pending_actions(&mut input);
+        assert!(!input.click);
+        assert!(input.keys.is_empty());
+        assert!(input.text.is_empty());
+    }
+
+    #[test]
+    fn results_screen_success_keeps_the_normal_screen_path() {
+        let mut callback_count = 0;
+        assert_eq!(
+            continue_on_results_failure(Some(()), (2, 5), |_| callback_count += 1),
+            Some(())
+        );
+        assert_eq!(callback_count, 0);
+    }
+
+    #[test]
+    fn career_deliver_at_is_consumed_once_when_due() {
+        let mut deliver_at = Some(20.0);
+        assert!(!consume_deliver_at_if_due(&mut deliver_at, 19.0));
+        assert_eq!(deliver_at, Some(20.0));
+        assert!(consume_deliver_at_if_due(&mut deliver_at, 20.0));
+        assert_eq!(deliver_at, None);
+        assert!(!consume_deliver_at_if_due(&mut deliver_at, 21.0));
+    }
 
     #[test]
     fn first_job_brand_truck_args() {
