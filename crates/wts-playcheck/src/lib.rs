@@ -34,6 +34,14 @@ pub fn parse_bank(line: &str) -> Option<(i64, i64)> {
     Some((bank.trim().parse().ok()?, xp.parse().ok()?))
 }
 
+/// `econ: fine paid $N: bank A -> B`: (N, A, B).
+pub fn parse_fine(line: &str) -> Option<(i64, i64, i64)> {
+    let rest = line.strip_prefix("econ: fine paid $")?;
+    let (n, tail) = rest.split_once(": bank ")?;
+    let (a, b) = tail.split_once(" -> ")?;
+    Some((n.trim().parse().ok()?, a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
 /// `econ: save delivery log: N deliveries`.
 pub fn parse_logged(line: &str) -> Option<u32> {
     line.strip_prefix("econ: save delivery log: ")?.split_whitespace().next()?.parse().ok()
@@ -109,7 +117,8 @@ pub fn rows_of_text(text: &str) -> Vec<Row> {
 /// A log row field names the job card's word (ids differ in prefix and case: `cargo.x`, `x`; `co.city`, `City`).
 fn same(field: &str, card: &str) -> bool {
     let n = |s: &str| s.to_lowercase().replace([' ', '_'], "");
-    card.is_empty() || n(field).contains(&n(card))
+    let card = n(card);
+    !card.is_empty() && field.split('.').any(|t| n(t) == card)
 }
 
 /// Asserts one save against the deliveries `ots` printed so far (`n` of them): the balance is the start plus every
@@ -163,6 +172,12 @@ mod tests {
     }
 
     #[test]
+    fn same_needs_a_whole_nonempty_token() {
+        assert!(same("cargo.x", "x") && same("co.Los_Angeles", "los angeles"));
+        assert!(!same("cargo.x", "") && !same("cargo.xy", "x") && !same("cargo.flour", "our"));
+    }
+
+    #[test]
     fn two_clean_deliveries_pass() {
         let done = [d(1, 406), d(2, 5100)];
         assert_eq!(verify(1500, &facts(1500 + 406 + 5100, vec![row(406), row(5100)]), &done), Ok(()));
@@ -200,6 +215,7 @@ mod tests {
         assert_eq!(parse_bank("econ: bank 7006 | xp 28 level 1 | skills []"), Some((7006, 28)));
         assert_eq!(parse_bank("econ: bank 7006 | xp 1 level 1"), Some((7006, 1)));
         assert_ne!(parse_bank("econ: bank 7006 | xp 10 level 1"), Some((7006, 1)));
+        assert_eq!(parse_fine("econ: fine paid $750: bank 1500 -> 750"), Some((750, 1500, 750)));
         assert_eq!(parse_logged("econ: save delivery log: 2 deliveries"), Some(2));
         let text = "delivery_log : L {\n entries: 2\n entries[0]: A\n entries[1]: B\n}\n\ndelivery_log_entry : B {\n params: 6\n params[0]: \"9\"\n params[1]: \"s2\"\n params[2]: \"t2\"\n params[3]: \"c2\"\n params[4]: \"1\"\n params[5]: \"5100\"\n}\n\ndelivery_log_entry : A {\n params: 6\n params[0]: \"1\"\n params[1]: \"s\"\n params[2]: \"t\"\n params[3]: \"c\"\n params[4]: \"1\"\n params[5]: \"406\"\n}\n";
         let rows = rows_of_text(text);
