@@ -946,9 +946,177 @@ impl RouteTask {
     }
 }
 
+// ---- overtake start and the same-direction overtake task (traffic-complete 27.5, traffic.md 9, 12.2, 18.14.1) ----
+
+/// Full held-up timer, lerp(1, 4, patience) seconds (12.2).
+pub fn held_full(patience: f32) -> f32 {
+    1.0 + 3.0 * patience
+}
+
+/// One update of the held-up timer (12.2, 27.5). `leader_f` is the leader's drain rate f (18.14.1) when the vehicle has a held-up
+/// leader record, `ts` the speed target after following, `v_free` the target with no leader. Returns the new timer and whether an
+/// overtake task (type 3) opens; the timer refills to full when it does.
+/// traffic-complete 27.5
+pub fn held_timer(t: f32, leader_f: Option<f32>, ts: f32, v_free: f32, patience: f32, dt: f32) -> (f32, bool) {
+    let full = held_full(patience);
+    let k = 1.0 - 0.4 * patience;
+    match leader_f {
+        Some(f) if ts < k * v_free => {
+            let t = t - f * dt;
+            if t <= 0.0 { (full, true) } else { (t, false) }
+        }
+        _ => ((t + dt).min(full), false),
+    }
+}
+
+/// Speed factor of the overtake score (traffic.md 9): clamp(0.2 (v_desired - v_lead), 0, 1).
+pub fn overtake_speed_factor(v_desired: f32, v_lead: f32) -> f32 {
+    (0.2 * (v_desired - v_lead)).clamp(0.0, 1.0)
+}
+
+/// States of the overtake task on a same-direction left lane (traffic.md 9); the timers are seconds left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Overtake {
+    Wait,
+    Signal(f32),
+    PullOut(f32),
+    Pass(f32),
+    Return,
+}
+
+/// Per-tick inputs of the overtake task.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OvertakeIn {
+    pub dt: f32,
+    /// check(left) x speed factor.
+    pub score: f32,
+    pub safety: f32,
+    pub speed: f32,
+    /// The leader is under 5 km/h.
+    pub leader_stopped: bool,
+    /// Time to close the gap to the leader, when it closes.
+    pub close: Option<f32>,
+    /// The pull-out has put the vehicle on the left lane.
+    pub on_left: bool,
+    /// A lane-change child task is still running.
+    pub child_running: bool,
+    /// The own rear is 2 m past the leader's front.
+    pub passed: bool,
+    /// Leader speed minus own speed.
+    pub leader_gain: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OvertakeOut {
+    Keep,
+    /// Start the lane change left (not forced).
+    PullOut,
+    /// Start the forced lane change back right.
+    Return,
+    End,
+}
+
+/// ai_overtake_time: wait until the gap closes within this many seconds.
+pub const OVERTAKE_TIME: f32 = 3.0;
+
+impl Overtake {
+    /// traffic.md 9
+    pub fn tick(&mut self, i: &OvertakeIn) -> OvertakeOut {
+        match *self {
+            Overtake::Wait => {
+                if i.score < 0.0 || i.leader_stopped {
+                    return OvertakeOut::End;
+                }
+                if i.close.is_some_and(|t| (0.0..=OVERTAKE_TIME).contains(&t)) {
+                    *self = Overtake::Signal(if i.speed <= 3.0 { 10.0 } else { 5.0 });
+                }
+                OvertakeOut::Keep
+            }
+            Overtake::Signal(t) => {
+                let t = t - i.dt;
+                if i.leader_stopped || t <= 0.0 {
+                    return OvertakeOut::End;
+                }
+                if i.score >= i.safety {
+                    *self = Overtake::PullOut(6.0);
+                    return OvertakeOut::PullOut;
+                }
+                *self = Overtake::Signal(t);
+                OvertakeOut::Keep
+            }
+            Overtake::PullOut(t) => {
+                let t = t - i.dt;
+                if i.on_left && !i.child_running {
+                    *self = Overtake::Pass(10.0);
+                    return OvertakeOut::Keep;
+                }
+                if t <= 0.0 || !i.child_running {
+                    return OvertakeOut::End;
+                }
+                *self = Overtake::PullOut(t);
+                OvertakeOut::Keep
+            }
+            Overtake::Pass(t) => {
+                let t = t - i.dt;
+                if i.leader_gain > 2.5 {
+                    return OvertakeOut::End;
+                }
+                if i.passed || t <= 0.0 {
+                    *self = Overtake::Return;
+                    return OvertakeOut::Return;
+                }
+                *self = Overtake::Pass(t);
+                OvertakeOut::Keep
+            }
+            Overtake::Return => {
+                if i.child_running { OvertakeOut::Keep } else { OvertakeOut::End }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_timer_drains_by_the_leader_rate_and_refills_to_lerp_1_4_27_5() {
+        // p 0.5: full 2.5 s, k 0.8. Held (ts 5 < 0.8 x 10): drains by f dt.
+        assert_eq!(held_timer(2.5, Some(1.0), 5.0, 10.0, 0.5, 0.1), (2.4, false));
+        assert!((held_timer(2.5, Some(0.3), 5.0, 10.0, 0.5, 0.1).0 - 2.47).abs() < 1e-6);
+        assert_eq!(held_timer(2.5, Some(0.0), 5.0, 10.0, 0.5, 0.1), (2.5, false), "leader itself held up: f 0");
+        assert_eq!(held_timer(0.05, Some(1.0), 5.0, 10.0, 0.5, 0.1), (2.5, true), "runs out: opens and refills");
+        // Not held: target at or above k x v_free, or no leader record: refill by dt up to full.
+        assert_eq!(held_timer(1.0, Some(1.0), 8.0, 10.0, 0.5, 0.1), (1.1, false));
+        assert_eq!(held_timer(2.45, None, 5.0, 10.0, 0.5, 0.1), (2.5, false));
+    }
+
+    #[test]
+    fn overtake_task_waits_signals_pulls_out_passes_and_returns_9() {
+        let base = OvertakeIn { dt: 0.1, score: 1.0, safety: 0.5, speed: 10.0, close: Some(5.0), ..OvertakeIn::default() };
+        let mut t = Overtake::Wait;
+        assert_eq!(t.tick(&base), OvertakeOut::Keep);
+        assert_eq!(t, Overtake::Wait, "gap closes in more than 3 s");
+        assert_eq!(t.tick(&OvertakeIn { close: Some(2.0), ..base }), OvertakeOut::Keep);
+        assert_eq!(t, Overtake::Signal(5.0));
+        assert_eq!(t.tick(&OvertakeIn { score: 0.2, ..base }), OvertakeOut::Keep, "score below safety");
+        assert_eq!(t.tick(&base), OvertakeOut::PullOut);
+        assert_eq!(t.tick(&OvertakeIn { child_running: true, ..base }), OvertakeOut::Keep);
+        assert_eq!(t.tick(&OvertakeIn { on_left: true, ..base }), OvertakeOut::Keep);
+        assert_eq!(t, Overtake::Pass(10.0));
+        assert_eq!(t.tick(&OvertakeIn { passed: true, ..base }), OvertakeOut::Return);
+        assert_eq!(t.tick(&OvertakeIn { child_running: true, ..base }), OvertakeOut::Keep);
+        assert_eq!(t.tick(&base), OvertakeOut::End);
+        // Give up: the leader stops while signalling; the signal timer is 10 s at 3 m/s or less.
+        let mut s = Overtake::Signal(1.0);
+        assert_eq!(s.tick(&OvertakeIn { leader_stopped: true, ..base }), OvertakeOut::End);
+        let mut w = Overtake::Wait;
+        w.tick(&OvertakeIn { close: Some(1.0), speed: 3.0, ..base });
+        assert_eq!(w, Overtake::Signal(10.0));
+        // Pass aborts when the leader speeds up by more than 2.5 m/s relative.
+        let mut p = Overtake::Pass(5.0);
+        assert_eq!(p.tick(&OvertakeIn { leader_gain: 3.0, ..base }), OvertakeOut::End);
+    }
 
     /// Oracle rows (numbers only; every 400th of the 49152-row tables, every 8th of the 256-row ones).
     const ROWS: &str = include_str!("lane_change_rows.tsv");
