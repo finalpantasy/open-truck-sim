@@ -431,7 +431,8 @@ fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
     assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![one(7.0)]));
     assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(1));
     assert!(g.first("player_job").is_err());
-    assert!(g.first("trailer").is_ok());
+    // The job trailer nothing points at leaves the save: an unowned unit makes stock refuse the file ("multiple unit trees", measured 12-12).
+    assert!(g.first("trailer").is_err());
     assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
     // A second fine while already below 0 keeps the overdraft state as it is.
     assert!(!g.cancel_job(12000, false).unwrap());

@@ -41,6 +41,12 @@ pub struct CompanyUnit {
     pub state: u8,
     pub discovered: bool,
 }
+/// `economy.company_check_hash` of a stock install's full company list in uid order (save-format.md 11.2, L09): the same
+/// value in 378 of 378 stock saves of this install, and in the S1 save used here. A save whose value differs, or whose
+/// `companies[]` is in another order, is reset by the game on load ("Economy reset - company mismatch": measured 12-12,
+/// the same save with the alphabetical order resets, with the uid order it loads clean).
+pub const COMPANY_CHECK_HASH: &str = "15269969790096630293";
+
 
 /// The whole market at one game minute.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -147,7 +153,10 @@ impl crate::game::GameSave {
         units.extend(added);
         // The economy owns the companies: its array lists them, or the load finds a second unit tree.
         match units.iter_mut().find(|u| u.kind == "economy") {
-            Some(e) => e.set_arr("companies", m.companies.iter().map(|c| format!("company.volatile.{}", c.id)).collect()),
+            Some(e) => {
+                e.set_arr("companies", m.companies.iter().map(|c| format!("company.volatile.{}", c.id)).collect());
+                e.set("company_check_hash", COMPANY_CHECK_HASH);
+            }
             None => return Err(crate::game::Error::Take("market: the save has no economy unit".into())),
         }
         let mut out = String::from("SiiNunit\n{\n");

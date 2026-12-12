@@ -303,7 +303,12 @@ impl<'d> StockMarket<'d> {
     pub fn snapshot(&self, vfs: &Vfs, visited: &[String]) -> wts_save::market_units::MarketSave {
         let variants = crate::save::stock_take::variants_by_def(vfs);
         let mut companies = Vec::with_capacity(self.companies.len());
-        for (c, co) in self.companies.iter().enumerate() {
+        // Economy order = ascending map item uid (job-offers-answers 5, measured on S1: 2186 of 2186). Stock hashes `companies[]` in
+        // this order (company_check_hash) and resets the economy ("company mismatch") on any other (measured 12-12).
+        let mut order: Vec<usize> = (0..self.companies.len()).collect();
+        order.sort_by_key(|&c| self.companies[c].uid);
+        for c in order {
+            let co = &self.companies[c];
             let mut offers = Vec::new();
             let mut due = Vec::new();
             for slot in &self.market.slots[c] {
