@@ -1,5 +1,5 @@
-//! Log and save parsing plus the assertions of `play-check`. `ots` prints `playcheck:` lines at each checkpoint
-//! (taken, delivered with its label booked or driven, results, continued); the saves are read with wts-save.
+//! Log and save parsing plus the assertions of `play-check`. `ots --playcheck` prints `playcheck:` lines at each
+//! checkpoint (taken, delivered with its label booked or driven, results, continued); the saves are read with wts-save.
 
 /// One delivery as `ots` printed it at the checkpoint.
 #[derive(Debug, Clone, PartialEq)]
@@ -9,16 +9,43 @@ pub struct Delivery {
     pub label: String,
     pub payout: i64,
     pub xp: i64,
+    /// The job card at the delivery: cargo token, destination city, company (empty when no card was up).
+    pub cargo: String,
+    pub city: String,
+    pub company: String,
 }
 
-/// `playcheck: delivered N booked payout P xp X xp_before B`.
+/// `playcheck: delivered N booked payout P xp X xp_before B | cargo C city T company M`.
 pub fn parse_delivery(line: &str) -> Option<Delivery> {
     let rest = line.strip_prefix("playcheck: delivered ")?;
-    let w: Vec<&str> = rest.split_whitespace().collect();
+    let (nums, card) = rest.split_once('|').unwrap_or((rest, ""));
+    let w: Vec<&str> = nums.split_whitespace().collect();
     let at = |key: &str| w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1)).and_then(|v| v.parse::<i64>().ok());
-    Some(Delivery { n: w.first()?.parse().ok()?, label: (*w.get(1)?).to_string(), payout: at("payout")?, xp: at("xp")? })
+    let c: Vec<&str> = card.split_whitespace().collect();
+    let word = |key: &str| c.iter().position(|x| *x == key).and_then(|i| c.get(i + 1)).map(|s| s.to_string()).unwrap_or_default();
+    Some(Delivery { n: w.first()?.parse().ok()?, label: (*w.get(1)?).to_string(), payout: at("payout")?, xp: at("xp")?, cargo: word("cargo"), city: word("city"), company: word("company") })
 }
 
+/// `econ: bank B | xp X level ...` as the app prints it after loading a save: (balance, xp) as numbers.
+pub fn parse_bank(line: &str) -> Option<(i64, i64)> {
+    let rest = line.strip_prefix("econ: bank ")?;
+    let (bank, tail) = rest.split_once('|')?;
+    let xp = tail.trim().strip_prefix("xp ")?.split_whitespace().next()?;
+    Some((bank.trim().parse().ok()?, xp.parse().ok()?))
+}
+
+/// `econ: fine paid $N: bank A -> B`: (N, A, B).
+pub fn parse_fine(line: &str) -> Option<(i64, i64, i64)> {
+    let rest = line.strip_prefix("econ: fine paid $")?;
+    let (n, tail) = rest.split_once(": bank ")?;
+    let (a, b) = tail.split_once(" -> ")?;
+    Some((n.trim().parse().ok()?, a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// `econ: save delivery log: N deliveries`.
+pub fn parse_logged(line: &str) -> Option<u32> {
+    line.strip_prefix("econ: save delivery log: ")?.split_whitespace().next()?.parse().ok()
+}
 /// What a save says, read with wts-save.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveFacts {
@@ -87,6 +114,13 @@ pub fn rows_of_text(text: &str) -> Vec<Row> {
     }).collect()
 }
 
+/// A log row field names the job card's word (ids differ in prefix and case: `cargo.x`, `x`; `co.city`, `City`).
+fn same(field: &str, card: &str) -> bool {
+    let n = |s: &str| s.to_lowercase().replace([' ', '_'], "");
+    let card = n(card);
+    !card.is_empty() && field.split('.').any(|t| n(t) == card)
+}
+
 /// Asserts one save against the deliveries `ots` printed so far (`n` of them): the balance is the start plus every
 /// payout once, XP is the sum, the log has one row per delivery with that delivery's own payout, and no job is left.
 pub fn verify(start: i64, saved: &SaveFacts, done: &[Delivery]) -> Result<(), String> {
@@ -101,12 +135,20 @@ pub fn verify(start: i64, saved: &SaveFacts, done: &[Delivery]) -> Result<(), St
     if saved.rows.len() != done.len() {
         return Err(format!("{} delivery log rows != {} deliveries", saved.rows.len(), done.len()));
     }
+    for d in done {
+        if d.payout <= 0 || d.xp <= 0 {
+            return Err(format!("delivery {} ({}): payout {} xp {} must both be positive", d.n, d.label, d.payout, d.xp));
+        }
+    }
     for (row, d) in saved.rows.iter().zip(done) {
         if row.pay != d.payout {
             return Err(format!("delivery {} ({}): log row pays {} but the delivery paid {} (payout on the wrong row)", d.n, d.label, row.pay, d.payout));
         }
         if row.xp != d.xp {
             return Err(format!("delivery {}: log row xp {} != {}", d.n, row.xp, d.xp));
+        }
+        if !same(&row.cargo, &d.cargo) || !same(&row.target, &d.city) {
+            return Err(format!("delivery {}: log row is {} -> {} cargo {} but the job was cargo {} to {} ({})", d.n, row.source, row.target, row.cargo, d.cargo, d.city, d.company));
         }
     }
     if saved.job {
@@ -120,13 +162,19 @@ mod tests {
     use super::*;
 
     fn d(n: u32, payout: i64) -> Delivery {
-        Delivery { n, label: "booked".into(), payout, xp: 1 }
+        Delivery { n, label: "booked".into(), payout, xp: 1, cargo: "x".into(), city: "b".into(), company: "co".into() }
     }
     fn row(pay: i64) -> Row {
         Row { minute: "601".into(), source: "a".into(), target: "b".into(), cargo: "cargo.x".into(), xp: 1, pay }
     }
     fn facts(money: i64, rows: Vec<Row>) -> SaveFacts {
         SaveFacts { money, xp: rows.len() as u32, rows, job: false }
+    }
+
+    #[test]
+    fn same_needs_a_whole_nonempty_token() {
+        assert!(same("cargo.x", "x") && same("co.Los_Angeles", "los angeles"));
+        assert!(!same("cargo.x", "") && !same("cargo.xy", "x") && !same("cargo.flour", "our"));
     }
 
     #[test]
@@ -162,8 +210,13 @@ mod tests {
 
     #[test]
     fn parses_the_delivered_line_and_the_text_log() {
-        let p = parse_delivery("playcheck: delivered 2 booked payout 5100 xp 1 xp_before 1").unwrap();
-        assert_eq!(p, Delivery { n: 2, label: "booked".into(), payout: 5100, xp: 1 });
+        let p = parse_delivery("playcheck: delivered 2 booked payout 5100 xp 1 xp_before 1 | cargo c2 city t2 company m").unwrap();
+        assert_eq!(p, Delivery { n: 2, label: "booked".into(), payout: 5100, xp: 1, cargo: "c2".into(), city: "t2".into(), company: "m".into() });
+        assert_eq!(parse_bank("econ: bank 7006 | xp 28 level 1 | skills []"), Some((7006, 28)));
+        assert_eq!(parse_bank("econ: bank 7006 | xp 1 level 1"), Some((7006, 1)));
+        assert_ne!(parse_bank("econ: bank 7006 | xp 10 level 1"), Some((7006, 1)));
+        assert_eq!(parse_fine("econ: fine paid $750: bank 1500 -> 750"), Some((750, 1500, 750)));
+        assert_eq!(parse_logged("econ: save delivery log: 2 deliveries"), Some(2));
         let text = "delivery_log : L {\n entries: 2\n entries[0]: A\n entries[1]: B\n}\n\ndelivery_log_entry : B {\n params: 6\n params[0]: \"9\"\n params[1]: \"s2\"\n params[2]: \"t2\"\n params[3]: \"c2\"\n params[4]: \"1\"\n params[5]: \"5100\"\n}\n\ndelivery_log_entry : A {\n params: 6\n params[0]: \"1\"\n params[1]: \"s\"\n params[2]: \"t\"\n params[3]: \"c\"\n params[4]: \"1\"\n params[5]: \"406\"\n}\n";
         let rows = rows_of_text(text);
         assert_eq!(rows.iter().map(|r| r.pay).collect::<Vec<_>>(), vec![406, 5100]);

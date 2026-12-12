@@ -99,3 +99,40 @@ All 16 comparisons now sit within `-1.2 .. +1.0 dB` of the bank playback with `-
 2. `SynthTruck` engine spectrum drops faster above 500 Hz than the W900 bank (`-30.9 / -39.0 dB` vs `-24.7 / -25.4 dB` at 30 mph ext).
 3. `EventTruck` stays opt-in (`--sound events`) until FMOD auto-pitch is settled and passes all 5 pitch windows.
 4. Wet-road tire gain (`wetness`), skid speed, wind gusts (`aero_wnd`), and listening on speakers remain unverified.
+
+## 2026-12-12: stock capture of the scripted drive (lane sound-e2), cab and chase
+
+Stock: ATS 1.62 run through Roadwright's `rw-runner` with audio capture (`RW_CAPTURE_AUDIO`, process loopback to a silent output),
+home `run/sound-e2-stock`, the owner's autosave copied in (a Volvo VNR in a Nevada oil field with a Frac Tank trailer, default
+volumes: master 0.75, every category 0.5), controls by name (`engine`, `geardrive`, `parkingbrake`, `aforward`, `engbraketog`,
+`retarderup`, `abackward`, `cam2`) with the press log in `run/sound-e2-stock/drive.log` and 1 Hz telemetry in `tele.log`.
+Ours: `ots play --city barstow --preview-truck --seconds 90 --hidden --mute --vsync --sound-wav`, keys on the same timeline
+(`OTS_KEYS` in `run/sound-e2/`). Windows measured with `ear_check win` (RMS dBFS, mono), event times relative to the engine
+press (stock) and to the key times (ours); the stock WAV drops silent gaps, so its alignment uses the camera switch (a
+digital-silence gap at the press) and is good to about 1 s; windows keep 1.5 s margins.
+
+| Event window (rel s) | View | Stock RMS | Ours before | Ours after | After minus stock |
+|---|---|---:|---:|---:|---:|
+| idle (5-7.5) | cab | -41.5 | -32.4 | -41.0 | +0.5 |
+| full throttle (14-25) | cab | -29.0 | -17.8 | -26.5 | +2.5 |
+| coast (28-30) | cab | -28.4 | -31.6 | -40.1 | not comparable (a) |
+| engine brake (32-35.5) | cab | -28.4 | -12.1 | -20.5 | +7.9 (b) |
+| retarder 1-3 (41-43.4) | cab | -28.3 | -32.2 | -40.4 | not comparable (a) |
+| service stop (45.5-49.5) | cab | -26.3 | -32.8 | -41.3 | not comparable (a) |
+| full throttle (58-65) | chase | -34.9 | -18.7 | -26.6 | +8.3 (c) |
+| engine brake (70-73.5) | chase | -24.5 | -17.3 | -24.9 | -0.4 |
+| retarder (77.2-79.8) | chase | -21.8 | -31.1 | -39.8 | not comparable (a) |
+| service stop (82-85) | chase | -23.8 | -31.3 | -39.8 | not comparable (a) |
+
+"Ours before" = the same build without the master x category fader. Notes:
+(a) The two trucks are in different states: the stock truck was still rolling in gear (it reached 25 mph, `tele.log`) while ours
+had coasted down to idle, so the engine level is not the same quantity. Only idle and full throttle compare like for like.
+(b) Stock's engine-brake toggle left the cab level at the coast level (-28.4 both), ours rises 13 dB with the brake on. The
+Volvo's engine-brake enable flag may be off, so the stock press may have done nothing in the cab; the chase window at the same
+press is -24.5 against -34.9 on throttle, so stock does react there. Not settled.
+(c) Chase full throttle: ours is 8 dB louder at the camera. Which part (the roll-off from the camera, the exterior send, the
+exterior reverb) is not isolated; see the reader question below.
+Octave bands (62 / 250 / 1000 / 4000 Hz) at cab full throttle: stock -33.4 / -38.4 / -46.8 / -46.6; ours after -27.6 / -41.0 /
+-47.7 / -57.4. So the level gap closes but the 4 kHz band is 10.8 dB low in ours (the earlier "1-4 kHz low" finding): the cab
+EQ settings are read from the truck's data and applied, but the mixed capture cannot say whether that gap is the EQ's shape
+(FMOD's 3-band and multiband filters against our RBJ sections), the tire and wind layers, or window noise.

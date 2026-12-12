@@ -1298,12 +1298,23 @@ mod tests {
 /// the install lacks one of its files (the stock dry van stands in).
 pub fn trailer_assets(vfs: &wts_formats::vfs::Vfs, s: &SaveState) -> Option<wts_freight::assets::TrailerAssets> {
     let name = s.trailer.as_ref()?.definition.as_deref()?;
-    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == name).collect();
+    let defs = definition_files(vfs, name); // `<name>.sii`, or `<name>.dlc_<x>.sii` for a DLC trailer (the save warned "not found" for those)
     let found = wts_freight::assets::resolve_all(vfs, &defs).into_iter().next().flatten();
     if found.is_none() {
         println!("save: trailer {name} not found in this install; the stock dry van stands in");
     }
     found
+}
+
+/// The `trailer_def` named `name` from `trailer_defs/<name>.sii` or a DLC's `<name>.dlc_<x>.sii` (the way `resolve_all` finds
+/// body sets); empty when the install has neither.
+fn definition_files(vfs: &wts_formats::vfs::Vfs, name: &str) -> Vec<wts_freight::defs::TrailerDef> {
+    let (files, _) = vfs.list("/def/vehicle/trailer_defs");
+    let mut out = Vec::new();
+    for f in files.iter().filter(|f| f.strip_prefix(name).is_some_and(|r| r == ".sii" || (r.starts_with(".dlc") && r.ends_with(".sii")))) {
+        out.extend(wts_freight::defs::TrailerDef::read(vfs, f).into_iter().filter(|d| d.name == name));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1591,4 +1602,25 @@ pub fn set_deadline_near() {
 
 pub fn deadline_near() -> bool {
     DEADLINE_NEAR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod trailer_lookup_tests {
+    use super::*;
+
+    /// A save trailer of a DLC (definition file `<name>.dlc_<x>.sii`) resolves to
+    /// its files, so the "not found, the dry van stands in" warning is not printed for it. Skipped
+    /// without the game install.
+    #[test]
+    fn save_trailer_in_a_dlc_definition_file_resolves() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };
+        let name = "lodeking.bril_flat.single_48_3.flatbed_alw";
+        assert!(wts_freight::defs::TrailerDef::read(&vfs, &format!("{name}.sii")).is_empty(), "`<name>.sii` alone does not exist (the old lookup missed it)");
+        let found = definition_files(&vfs, name);
+        assert_eq!(found.len(), 1, "definition lookup");
+        println!("definition file {:?}", found[0].file);
+        let a = wts_freight::assets::resolve_all(&vfs, &found).into_iter().next().flatten().expect("files of the definition");
+        println!("{a:?}");
+        assert!(a.chassis.ends_with("ch_48_3a.sii") && a.body.ends_with("flat_48_aluwood.sii"), "{a:?}");
+    }
 }
