@@ -301,3 +301,22 @@ range (MS-RUN-1, nine sectors).
 - Load source before and after (job 9 yard, same keys, standing idle in gear 16-40 s): the clutch-based source read
   0.19, the engine-torque source reads 0.30; at full throttle 12-14 s 0.55 against 0.89. Stock's value for these
   states was not measured; only the shift-gap rule (load about 0 at an upshift, 1.3) supports the new source.
+
+## 2026-12-12: stock capture, load source read, mixer fader (lane sound-e2)
+
+- Stock capture done (cab and chase, `docs/sound-levels.md` 12-12): rw-runner with `RW_CAPTURE_AUDIO` built from the
+  `sound3-capture` branch (`A:/dev/rw-targets/sound-e2`); steps that worked: `launch --menu`, `sdk reload` at the menu, click OK on
+  the SDK dialog, `sdk reload` again until telemetry starts, Continue Career, Drive (0.233, 0.92), then `press`/`hold` by control name.
+  Gotchas: the SDK dialog blocks clicks if it is left open; telemetry stays off if `sdk reload` runs before the menu is up; the
+  game's 9.5 minute cap leaves about 4 minutes after loading.
+- Load source (sound-rules 1.3, now `[code]`): the stock `load` feed's x is the powertrain's effective throttle and A is the
+  neutral holding throttle `k_N`, not a torque (the old friction scale was `[inferred]` and is only the fallback now).
+  Ours reads idle `load` 0.0500 and coast 0.0000, exactly the stock `[measured]` values (`run/sound-e2/ours-after.params.csv`).
+  `wts-drive` gained two accessors; the hook is `sound_extra::sim_tick` (sound hook 6, landed with `claude/sound-hook`).
+- Mixer fader (audio-mixer MX-1, registration defaults master 0.75 x category 0.5 = -8.5 dB) was missing from the bank-event
+  mix: ours was 9 to 11 dB louder than stock in the cab. Now on the engine, exhaust, turbo and noise buses
+  (`mixer_bus::registration_fader`); cab idle -41.0 against stock -41.5, full throttle -26.5 against -29.0. One-shot slots
+  (effects, interior) do not carry the factor yet.
+- Still open: chase full throttle 8 dB loud, engine brake in the cab (ours +13 dB, stock none), 4 kHz band 11 dB low in the cab,
+  the window blend law and FMOD EQ shape (reader questions RQ-SND-EQ1 and RQ-SND-EQ2 in sound-rules), the fader reading the
+  player's own `s_*_volume` values instead of the defaults.

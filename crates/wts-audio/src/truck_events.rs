@@ -106,16 +106,16 @@ pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str)
     {
         master.apply_guids(&String::from_utf8_lossy(&mg));
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_engine") {
-            buses.engine = db_to_gain(db);
+            buses.engine = db_to_gain(db) * crate::mixer_bus::registration_fader();
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_exhaust") {
-            buses.exhaust = db_to_gain(db);
+            buses.exhaust = db_to_gain(db) * crate::mixer_bus::registration_fader();
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_turbo") {
-            buses.turbo = db_to_gain(db);
+            buses.turbo = db_to_gain(db) * crate::mixer_bus::registration_fader();
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_noise") {
-            buses.noise = db_to_gain(db);
+            buses.noise = db_to_gain(db) * crate::mixer_bus::registration_fader();
         }
     }
     Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default() })
