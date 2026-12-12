@@ -155,6 +155,11 @@ impl Offences {
             e.1 -= i.dt;
             e.1 > 0.0
         });
+        // FINE-47: a report sent after its enter frame carries the speed and L of the entry; its amount reads those.
+        let over_of = |r: &crate::input::Report| match r.latched {
+            Some((v, l)) if l > 0.0 => v.abs() - l,
+            _ => over,
+        };
         let mut now = [false; COUNT];
         if let Some(c) = i.car_contact {
             now[OffenceKind::CarCrash.index()] = self.crash(c, speed);
@@ -190,7 +195,8 @@ impl Offences {
                 continue;
             }
             ticked[n] = true;
-            self.try_issue(d, i, k, over, true, events);
+            let over_k = i.reported.as_slice().first().filter(|r| usize::from(r.offence) == n).map_or(over, over_of);
+            self.try_issue(d, i, k, over_k, true, events);
         }
         // FINE-47: a site entered in the same frame runs its own attempt; there is no per-frame limit.
         for r in i.reported.as_slice().iter().skip(1) {
@@ -201,7 +207,7 @@ impl Offences {
                 // The timer advances once per frame per offence, even with two reports of one id.
                 let tick = !ticked[n];
                 ticked[n] = true;
-                self.try_issue(d, i, KINDS[n], over, tick, events);
+                self.try_issue(d, i, KINDS[n], over_of(r), tick, events);
             }
         }
         // FINE-46: after the loop, unclamped (may end slightly below 0); attempts never read it.
@@ -293,7 +299,7 @@ mod tests {
         let mut o = Offences::default();
         let mut ev = Vec::new();
         for id in [3u8, 7, 9, 6] {
-            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0 }).into(), ..Default::default() }, &mut ev);
+            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0, latched: None }).into(), ..Default::default() }, &mut ev);
         }
         assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 140), (OffenceKind::SkippedWeighing, 480), (OffenceKind::SkippedInspection, 2040)]);
     }
@@ -553,7 +559,7 @@ mod tests {
         // a camera report during the cooldown is still fined
         let mut o = Offences::default();
         o.police_cooldown_s = 20.0;
-        let reported: Reports = Some(Report { offence: 3, hold_s: 0.0 }).into();
+        let reported: Reports = Some(Report { offence: 3, hold_s: 0.0, latched: None }).into();
         o.step(&d, &RulesInput { dt: 0.016, speed_mps: 30.0, speed_limit_mps: 25.0, reported, ..Default::default() }, &mut ev);
         assert_eq!(o.issued.len(), 1);
     }
@@ -568,8 +574,8 @@ mod tests {
         let mut o = Offences::default();
         let mut ev = Vec::new();
         let mut reported = Reports::default();
-        reported.push(Report { offence: 1, hold_s: 5.0 });
-        reported.push(Report { offence: 1, hold_s: 5.0 });
+        reported.push(Report { offence: 1, hold_s: 5.0, latched: None });
+        reported.push(Report { offence: 1, hold_s: 5.0, latched: None });
         o.step(&d, &RulesInput { dt: 1.0, reported, ..Default::default() }, &mut ev);
         assert!((o.timer_s[1] - 1.0).abs() < 1e-6, "got {}", o.timer_s[1]);
     }
@@ -582,7 +588,7 @@ mod tests {
         let mut o = Offences::default();
         let mut ev = Vec::new();
         let fires = crate::enforcement::speed_over(96.0, v);
-        let report = fires.then_some(Report { offence: 3, hold_s: 0.0 });
+        let report = fires.then_some(Report { offence: 3, hold_s: 0.0, latched: None });
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: v, speed_limit_mps: limit, reported: report.into(), ..Default::default() }, &mut ev);
         o.issued
     }
@@ -597,6 +603,23 @@ mod tests {
     }
 
     #[test]
+    // A12-FIX FINE-47: a latched report is fined with the speed and L of its entry, not the sending frame's
+    fn latched_report_amount_uses_the_entry_speed_and_limit() {
+        let mut d = spec_defs();
+        sure(&mut d);
+        let l = 24.5872;
+        let fine = |latched| {
+            let mut o = Offences::default();
+            let mut ev = Vec::new();
+            let rep = Some(Report { offence: 3, hold_s: 0.0, latched });
+            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 27.32, speed_limit_mps: l, reported: rep.into(), ..Default::default() }, &mut ev);
+            o.issued
+        };
+        assert_eq!(fine(None), vec![(OffenceKind::SpeedingCamera, 140)]);
+        assert_eq!(fine(Some((30.58, l))), vec![(OffenceKind::SpeedingCamera, 540)], "as at the entry frame");
+    }
+
+    #[test]
     // rules-complete 6.2 CHK-FINE-02 b.8 b.9: stored overspeed only when L <= 0
     fn stored_overspeed_is_used_only_without_a_truck_limit() {
         let mut d = spec_defs();
@@ -606,7 +629,7 @@ mod tests {
         let mut ev = Vec::new();
         // The speeding detection stores 30.58 - 24.5872 (no fine: offence 6 never fires without police here).
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.58, speed_limit_mps: 24.5872, ..Default::default() }, &mut ev);
-        let rep = Some(Report { offence: 3, hold_s: 0.0 });
+        let rep = Some(Report { offence: 3, hold_s: 0.0, latched: None });
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 0.0, reported: rep.into(), ..Default::default() }, &mut ev);
         assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 540)], "L <= 0: stale stored overspeed");
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 24.5872, reported: rep.into(), ..Default::default() }, &mut ev);
