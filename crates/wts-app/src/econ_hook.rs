@@ -343,6 +343,21 @@ pub fn book_fine(kind: wts_rules::fines::OffenceKind, amount: i64) {
     println!("econ: fine paid ${amount}: bank {before} -> {}", a.money.bank.balance);
 }
 
+/// The bank balance, `None` without `--econ`.
+pub fn balance() -> Option<i64> {
+    account().as_ref().map(|a| a.money.bank.balance)
+}
+
+/// A repair paid at a service point (damage-complete DC-11): the balance falls by `amount`, below zero is the overdraft.
+pub fn book_repair(amount: i64) {
+    let mut guard = account();
+    let Some(a) = guard.as_mut() else { return };
+    let before = a.money.bank.balance;
+    a.money.bank.book(a.now, -amount, wts_economy::bank::Reason::Rules(wts_rules::MoneyReason::Repair));
+    crate::ui::status::set_balance(a.money.bank.balance);
+    println!("econ: repair paid ${amount}: bank {before} -> {}", a.money.bank.balance);
+}
+
 /// `--career-fine N` (test only, once).
 pub fn set_fine_shortcut(n: i64) {
     *FINE_SHORTCUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);

@@ -13718,6 +13718,7 @@ dependencies = [
  "cbc",
  "flate2",
  "getrandom 0.3.4",
+ "rw-hashfs",
  "sha1",
  "thiserror 2.0.21",
 ]

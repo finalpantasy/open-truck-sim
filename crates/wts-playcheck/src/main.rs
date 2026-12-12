@@ -1,5 +1,5 @@
 //! `play-check <scenario> [--exe ots.exe] [--out DIR] [--timeout S]`
-//! Scenarios: `career-two` (both deliveries booked by the explicit `--career-deliver-after` shortcut),
+//! Scenarios: `repair-quick-job`, `repair-owned` (truck repair at a service point, scripted damage shortcut), `career-two` (both deliveries booked by the explicit `--career-deliver-after` shortcut),
 //! `career-two-driven` (delivery 1 by the yard driver, delivery 2 booked), `career-reload-continue` (delivery 1 booked,
 //! save, quit; a fresh `ots` through the menu's Continue Career takes and delivers job 2; reload again).
 use std::io::{BufRead, BufReader};
@@ -33,6 +33,19 @@ fn main() {
     let exe = PathBuf::from(opt("--exe").unwrap_or(format!("{target}/release/ots.exe")));
     let out = PathBuf::from(opt("--out").unwrap_or(format!("run/playcheck-{scenario}")));
     let timeout: u64 = opt("--timeout").and_then(|s| s.parse().ok()).unwrap_or(540);
+    if let Some(owned) = match scenario.as_str() { "repair-quick-job" => Some(false), "repair-owned" => Some(true), _ => None } {
+        match repair(&exe, &out, owned, timeout) {
+            Ok(lines) => {
+                lines.iter().for_each(|l| println!("{l}"));
+                println!("PLAYCHECK PASS {scenario}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("PLAYCHECK FAIL {scenario}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let sc = match scenario.as_str() {
         "career-two" => Scenario { after: "8,3", first_run: 2, second_after: "", labels: &["booked", "booked"], fine: 0 },
         "career-two-driven" => Scenario { after: "-1,3", first_run: 2, second_after: "", labels: &["driven", "booked"], fine: 0 },
@@ -270,5 +283,73 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
         reload(exe, out, snap, *n, &mut report)?;
     }
     report.push(format!("deliveries: {}", done.iter().map(|d| format!("{} {}", d.n, d.label)).collect::<Vec<_>>().join(", ")));
+    Ok(report)
+}
+
+/// The one `service-repair: result` line of a repair run.
+struct Repair {
+    payer: String,
+    total: i64,
+    pay: i64,
+    before: Option<i64>,
+    after: Option<i64>,
+    damage_before: f32,
+    damage_after: f32,
+}
+
+fn parse_repair(l: &str) -> Option<Repair> {
+    let rest = l.strip_prefix("service-repair: result ")?;
+    let get = |k: &str| rest.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=")));
+    let num = |k: &str| get(k).and_then(|v| v.parse::<i64>().ok());
+    Some(Repair { payer: get("payer")?.to_string(), total: num("total")?, pay: num("pay")?, before: num("money_before"), after: num("money_after"), damage_before: get("damage_before")?.parse().ok()?, damage_after: get("damage_after")?.parse().ok()? })
+}
+
+/// `repair-quick-job` (company truck, no save) and `repair-owned` (the truck of a saved career): the truck is damaged by the
+/// labelled single-use `--service-repair-script 0.35` shortcut, then repaired through the app's own service screen keys.
+fn repair(exe: &Path, out: &Path, owned: bool, timeout: u64) -> Result<Vec<String>, String> {
+    let mut report = Vec::new();
+    let s = |v: &str| v.to_string();
+    let (args, home): (Vec<String>, PathBuf) = if owned {
+        let sc = Scenario { after: "8", first_run: 1, second_after: "", labels: &["booked"], fine: 0 };
+        report.extend(run(exe, out, &sc, timeout)?);
+        let snap = out.join("after-1");
+        let a = ["play", "--profile", &snap.display().to_string(), "--econ", "--rules", "--hidden", "--mute", "--seconds", "40", "--service-repair-script", "0.35"].iter().map(|x| s(x)).collect();
+        (a, snap)
+    } else {
+        let _ = std::fs::remove_dir_all(out);
+        let profiles = out.join("profiles");
+        std::fs::create_dir_all(&profiles).map_err(|e| e.to_string())?;
+        let new = wts_save::profile::NewProfile { name: "Play Check".into(), face: 0, male: true, map_path: "/map/usa.mbd".into() };
+        let profile = wts_save::profile::Profile::create(&profiles, &new, 1_700_000_000).map_err(|e| format!("profile: {e}"))?;
+        profile.set_brand("peterbilt_389").map_err(|e| format!("brand: {e}"))?;
+        profile.set_input_configured().map_err(|e| format!("input: {e}"))?;
+        let dir = profile.dir.display().to_string();
+        let a = ["play", "--profile", &dir, "--econ", "--first-job", "--city", "bakersfield", "--seed", "1", "--time", "10:00", "--career", "bakersfield", "--rules", "--career-profile", &dir, "--career-auto", "--playcheck", "--script", "--hidden", "--mute", "--deadline", &timeout.to_string(), "--service-repair-script", "0.35"].iter().map(|x| s(x)).collect();
+        (a, profile.dir.clone())
+    };
+    let mut found: Option<Repair> = None;
+    let mut lines = Vec::new();
+    ots(exe, &args, &out.join("repair.log"), Duration::from_secs(timeout), |l| {
+        if l.starts_with("service-repair:") || l.starts_with("econ: repair") {
+            lines.push(l.to_string());
+        }
+        found = found.take().or_else(|| parse_repair(l));
+        found.is_some()
+    })?;
+    report.push(format!("repair run on {}", home.display()));
+    report.extend(lines);
+    let r = found.ok_or_else(|| format!("no `service-repair: result` line; see {}", out.join("repair.log").display()))?;
+    let (b, a) = (r.before.ok_or("no money read (needs --econ)")?, r.after.ok_or("no money read")?);
+    if (r.damage_before - 0.35).abs() > 0.01 || r.damage_after != 0.0 || r.total <= 0 {
+        return Err(format!("damage {} -> {}, total {}: expected 0.35 -> 0 and a positive total", r.damage_before, r.damage_after, r.total));
+    }
+    if owned {
+        if r.payer != "player" || r.pay != r.total || a != b - r.total {
+            return Err(format!("owned truck: payer {}, pay {}, total {}, money {b} -> {a}; expected the player to pay the total", r.payer, r.pay, r.total));
+        }
+    } else if r.payer != "company" || r.pay != 0 || a != b {
+        return Err(format!("quick job: payer {}, pay {}, money {b} -> {a}; expected a free repair (DC-4 measured)", r.payer, r.pay));
+    }
+    report.push(format!("repair ok: payer {}, total ${}, money {b} -> {a}, damage {:.2} -> {:.2}", r.payer, r.total, r.damage_before, r.damage_after));
     Ok(report)
 }
