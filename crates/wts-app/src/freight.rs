@@ -2032,7 +2032,7 @@ impl Job {
         if self.unload.is_empty() {
             to_place = (truck.position[0] - self.dest_at[0]).hypot(truck.position[2] - self.dest_at[2]);
         }
-        self.fit = None;
+        let mut nearest_unload = None;
         if trailer.wheel_count > 0 {
             let f = forward_xz(trailer.orientation);
             let z = f64::from(self.tail_z);
@@ -2042,8 +2042,9 @@ impl Job {
             if tf[0] * f[0] + tf[1] * f[1] > 0.998 {
                 self.straight_tail_d = (tail[0] - truck.position[0]).hypot(tail[1] - truck.position[2]);
             }
-            self.fit = self.unload.iter().map(|s| Fit::of(s, tail, f)).min_by(|a, b| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
+            nearest_unload = self.unload.iter().map(|s| (s, Fit::of(s, tail, f))).min_by(|(_, a), (_, b)| a.side.hypot(a.along).total_cmp(&b.side.hypot(b.along)));
         }
+        self.fit = nearest_unload.map(|(_, fit)| fit);
         // trailer-parking.md 0.3 rule 4 (skip row only within 35 m of the placement, strictly less, 3D) and 0.4
         // (the autopark executor puts the rig straight onto the spot, the job is paid as normal): the scripted
         // run skips the parking after arriving instead of backing in.
@@ -2077,6 +2078,9 @@ impl Job {
                     self.parked_s = Some(time_s);
                 }
                 Stage::Delivered => {
+                    if let Some(ticket) = self.econ.as_mut() {
+                        ticket.finish_parking(self.autoparked, nearest_unload.map(|(spot, _)| spot));
+                    }
                     let (driven, planned, unit) = if self.metric { (self.driven_m / 1000.0, self.planned_m / 1000.0, "km") } else { (self.driven_m / 1609.344, self.planned_m / 1609.344, "mi") };
                     let whole_s = time_s.round(); // rounded first: 59.6 s reads "1 min 00 s", not "0 min 60 s"
                     let minutes = (whole_s / 60.0).floor();

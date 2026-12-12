@@ -6,20 +6,20 @@
 //! every stock save `ots` writes carries both.
 //!
 //! Rules: economy-complete.md B 3.2, B 3.5, E03, E06, E08, C 2.6. Our jobs all use a company truck, so the running job is a Quick
-//! Job unless a loaded save says otherwise. What play does not measure yet, and so goes in as
-//! nothing: cargo damage and the parking XP bonus. Ours: the driving minutes are the clock
+//! Job unless a loaded save says otherwise. The driving minutes are the clock
 //! minutes that pass while a job is under way (stock counts the driver's, rest taken off).
 
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use wts_economy::delivery::{Delivered, DeliveryResult};
+use wts_economy::delivery::{Delivered, DeliveryResult, Parked};
 use wts_economy::save::EconomyState;
 use wts_economy::save::SavedJob;
 use wts_economy::{pay, CargoPay, Economy, EconomyDefs, JobInputs, JobKind};
 use wts_formats::vfs::Vfs;
 use wts_freight::defs::Cargo;
 use wts_freight::offers::Offer;
+use wts_freight::sites::{Spot, spot};
 use wts_save::bsii::Value;
 use wts_save::game::GameSave;
 
@@ -100,6 +100,35 @@ impl Ticket {
     /// Set the delivery's cargo damage from the damage hook's fraction (DC-06).
     pub fn set_cargo_damage(&mut self, fraction: f32) {
         self.job.cargo_damage_pct = fraction.clamp(0.0, 1.0) * 100.0;
+    }
+
+    /// A hand park earns the class of the spot accepted on detach (C-R1, trailer-parking.md 0.12 and 2).
+    pub(super) fn finish_parking(&mut self, autoparked: bool, accepted: Option<&Spot>) {
+        if self.booked || autoparked {
+            return;
+        }
+        self.job.parked = match accepted.filter(|s| s.is_unload()).map(Spot::difficulty) {
+            Some(spot::EASY) => Some(Parked::Easy),
+            Some(spot::MEDIUM) => Some(Parked::Medium),
+            Some(spot::HARD) => Some(Parked::Hard),
+            _ => None,
+        };
+    }
+
+    /// The delivery_log and profit_log take the booked result at the next stock write (save-delivery.md 2).
+    fn saved_delivery(&self, r: &DeliveryResult) -> wts_save::game::DeliveryResult {
+        wts_save::game::DeliveryResult {
+            xp: r.xp.gained().max(0),
+            pay: r.payout,
+            pay_before: r.payout + r.late_deduction + r.damage_deduction,
+            cargo_damage: (wts_economy::delivery::counted_damage(self.job.cargo_damage_pct) / 100.0).clamp(0.0, 1.0),
+            parking: match self.job.parked {
+                Some(Parked::Hard) => 3,
+                Some(Parked::Medium) => 2,
+                _ => 1,
+            },
+            teleported: false,
+        }
     }
 }
 
@@ -337,20 +366,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
     crate::ui::status::set_week_profit(a.week_profit());
-    // The save's delivery_log and profit_log take this at the next stock write (save-delivery.md 2).
-    let parking = match t.job.parked {
-        Some(wts_economy::delivery::Parked::Hard) => 3,
-        Some(wts_economy::delivery::Parked::Medium) => 2,
-        _ => 1,
-    };
-    crate::save::note_delivery(wts_save::game::DeliveryResult {
-        xp: r.xp.gained().max(0),
-        pay: r.payout,
-        pay_before: r.payout + r.late_deduction + r.damage_deduction,
-        cargo_damage: (wts_economy::delivery::counted_damage(t.job.cargo_damage_pct) / 100.0).clamp(0.0, 1.0),
-        parking,
-        teleported: false,
-    });
+    crate::save::note_delivery(t.saved_delivery(&r));
     println!(
         "econ: delivery paid ${}: bank {before} -> {} ({:+}), xp {xp_before} -> {} ({:+}), level {}",
         r.payout,
@@ -393,6 +409,42 @@ mod tests {
     /// The stock numbers the worked examples of economy-complete.md B 3.5 and E08 use.
     fn stock() -> EconomyDefs {
         EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, reward_bonus_level: 0.01, cargo_damage_cost: 5.0, cargo_damage_cost_factor: 0.04, exp_cargo_delivery: 1.0, exp_damaged_cargo: 5.0, exp_damaged_cargo_factor: 0.04, exp_park_bonus: [15.0, 40.0, 90.0], level_xp: vec![200], ..Default::default() }
+    }
+
+    #[test]
+    fn c_r1_parking_xp_and_save_log_use_the_accepted_unloading_spot() {
+        use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
+
+        let src = "SiiNunit\n{\nplayer : test.player {\ncurrent_job: test.job\nassigned_vehicles: null\n}\neconomy : test.economy {\ngame_time: 665\n}\nplayer_job : test.job {\n}\n}";
+        let game = GameSave::from_text(wts_save::from_text::to_document(src).unwrap());
+        for (flags, previous, automatic, bonus, parking) in [
+            (Some(0xf1), Stage::Parked, false, 15, "1"),
+            (Some(0x62), Stage::Parked, false, 40, "2"),
+            (Some(0x63), Stage::Parked, false, 90, "3"),
+            (Some(0x63), Stage::Parked, true, 0, "1"),
+            (Some(0x63), Stage::Arrived, false, 90, "3"),
+            (None, Stage::Parked, false, 0, "1"),
+            (Some(0xf5), Stage::Parked, false, 0, "1"),
+            (Some(0xf0), Stage::Parked, false, 0, "1"),
+        ] {
+            let dst = flags.map(|flags| Spot { position: [0.0; 3], heading: [0.0, 1.0], flags });
+            let mut a = Account::new(stock(), None);
+            let mut t = a.ticket(cargo(), &offer(52, 328.0));
+            t.set_driven_km(1.0);
+            let fit = dst.as_ref().map(|s| Fit::of(s, [0.0, 0.0], [0.0, -1.0]));
+            if dst.as_ref().is_some_and(Spot::is_unload) {
+                assert_eq!(step(previous, 0.0, fit, false, 0.0, &TOLERANCE), Stage::Delivered);
+            }
+            t.finish_parking(automatic, dst.as_ref());
+
+            let r = a.book(&mut t, 665).unwrap();
+            assert_eq!(r.xp.parking, bonus, "{flags:?} {previous:?} automatic={automatic}");
+            let log = game.job_log_entry(&t.saved_delivery(&r)).unwrap().unwrap();
+            assert_eq!(log.0[4], (1 + bonus).to_string());
+            assert_eq!(log.0[11], parking);
+            assert!(a.book(&mut t, 665).is_none());
+            assert_eq!((a.money.xp, a.money.bank.balance), ((1 + bonus) as u64, r.payout));
+        }
     }
 
     #[test]
