@@ -39,7 +39,8 @@ use crate::zones::Zones;
 pub const MAX_VEHICLES: usize = 64;
 /// Planned edges kept ahead of each vehicle.
 const PATH: usize = 8;
-/// The route-list look-ahead where the record search starts, metres (27.15 item 1: about 100 m + 3 v0 at 20 m/s).
+/// The route-list look-ahead where the record search starts, metres. Declared divergence from 27.15 item 1 (100 m + 3 v0): fixed at the
+/// value for 20 m/s, not scaled by the vehicle's speed.
 const RECORD_LOOKAHEAD: f32 = 160.0;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
@@ -2481,6 +2482,18 @@ mod tests {
         let mut alone = merge_sim_with(false, false, true);
         alone.cars[0].path_len = 1;
         assert!(!bit40(&alone), "no other participant: no bit 40");
+    }
+
+    #[test]
+    fn a_turning_car_at_a_mode_1_slot_gets_bit_40_27_8_j6() {
+        // J6 is not limited to modes 4 and 5: the same turning car with another participant at a crossing-mode object still gets bit 40.
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        let map = crate::conflict::ConflictMap::from_objects(4, &[(1, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.set_conflicts(Some(Arc::new(map)));
+        let r = sim.lc_restrict(0);
+        assert!(r.bit(40), "turning, Q 2, another participant, mode 1: bit 40");
+        assert!(!r.bit(41), "bit 41 is only for modes 4 and 5");
     }
 
     #[test]
