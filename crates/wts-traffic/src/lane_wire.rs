@@ -16,6 +16,9 @@ use super::*;
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
+/// The held-up timer's manager cycle, seconds (traffic-complete 27.11 item 2).
+const HELD_CYCLE: f32 = 0.1;
+
 /// The lanes of every road item, in graph order, with their side bit (24.11 step 1).
 #[derive(Default)]
 pub struct Roads {
@@ -291,11 +294,21 @@ impl Sim {
     /// Held-up timer after following (12.2, 27.5): `nearest` is the nearest obstacle (gap, kind), `held` its held-up result. The
     /// drain rate f by leader kind (18.14.1): another vehicle 1, or 0 while it is itself held up; the player 1 (its held-up mark and
     /// turn signals are not in `Player`: stub); a junction slot hold 0.3; lights, stop rules and lane ends are no leader record.
-    /// Runs every step, not on the stock 0.1 s update. When the timer runs out an overtake task opens if the leader is a vehicle on
+    /// The timer moves once per 0.1 s cycle (27.11); it starts at T0 = 1 + 3p at spawn. Declared inference: T0 is lerp(ai_patience_time,
+    /// p), a link the spec marks as inferred from the attribute order (traffic-complete 27.11 item 1). When the timer runs out an overtake task opens if the leader is a vehicle on
     /// the own lane chain.
     pub(super) fn held_update(&mut self, i: usize, nearest: (f32, u8), held: bool, ts: f32, v_free: f32, dt: f32) {
         let c = self.cars[i];
         let lead = (nearest.1 >= CAR).then(|| usize::from(nearest.1 - CAR)).filter(|&j| j < self.cars.len());
+        // The leader mark is read every step; the timer moves once per 0.1 s manager cycle with dt 0.1 (27.11 item 2).
+        self.cars[i].held_mark = held;
+        let clock = c.held_clock + dt;
+        if clock < HELD_CYCLE {
+            self.cars[i].held_clock = clock;
+            return;
+        }
+        self.cars[i].held_clock = (clock - HELD_CYCLE).min(HELD_CYCLE);
+        let dt = HELD_CYCLE;
         let f = if !held {
             None
         } else if let Some(j) = lead {
@@ -307,14 +320,12 @@ impl Sim {
                 _ => None,
             }
         };
-        // Starting value unread: full (stub).
-        let t0 = if c.held_t.is_nan() { lc::held_full(c.ch.p) } else { c.held_t };
+        let t0 = c.held_t;
         let (t, fire) = lc::held_timer(t0, f, ts, v_free, c.ch.p, dt);
         let on_chain = |e: u32| e == c.edge || c.path[..c.path_len as usize].contains(&e);
         let open = fire && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(|j| on_chain(self.cars[j].edge));
         let car = &mut self.cars[i];
         car.held_t = t;
-        car.held_mark = held;
         if open {
             car.ot = Some(lc::Overtake::Wait);
             car.ot_lead = lead.map_or(NONE, |j| j as u32);
