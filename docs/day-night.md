@@ -75,7 +75,7 @@ within 4% of the measured ones, and at 11:00 pm the ambient color matches.
    shadow, so lamps light the far side of walls and the inside of tree crowns. Model variants
    are ignored, so a light on a hidden part still shines. The directed part of lamp light is
    faded out within 8.5 ft of the camera to keep hard light off the cab interior. Since
-   2026-12-06 the lamp's `ambient_color` is not faded, and 0.3 of the lamp's light reaches
+   2026-12-06 the lamp's `ambient_color` is not faded; the 0.3 no-direction fill (`CAB_FILL`, fitted to a stock picture) was removed 2026-12-12 (RD3-S1b). Formerly: 0.3 of the light reached
    surfaces that near with no direction (`CAB_FILL` in `draw.frag`, fitted to the stock
    10:00 pm seat picture: dashboard top sRGB 21, 19, 15 against stock 14, 13, 10). A lamp head still glows in the surfaces
    within 1 ft to 3 ft of the light, at about a quarter of the first strength now that the flare is drawn over it. A small flat warm fill
