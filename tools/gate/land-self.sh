@@ -138,6 +138,7 @@ gate_job() {
     local name=$1 sims=$2 rc=0 i=0 js job seed bad=0 log="$L/$1.log" sh="$L/$1.sh" cap=$((GATE_BUILD_S + 60)) src
     [ "$sims" = 1 ] && cap=$((GATE_BUILD_S + GATE_SIM_S + 60))
     {
+        echo "export RUSTC_WRAPPER=  # sccache hangs builds under machine load (12-12); the slot target dirs stay warm without it"
         echo "date +%s > $L/t0; cd $S"
         echo "B=\$(( \$(cat $L/t0) + $GATE_BUILD_S ))"
         echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
@@ -252,6 +253,7 @@ GATE_QUICK_S=${OTS_GATE_QUICK_S:-540}
 gate_quick() {
     local name=$1 tests=$2 rc=0 log="$L/$1.log" sh="$L/$1.sh" line t=$(date +%s)
     {
+        echo "export RUSTC_WRAPPER=  # sccache hangs builds under machine load (12-12); the slot target dirs stay warm without it"
         echo "date +%s > $L/t0; cd $S"
         echo "B=\$(( \$(cat $L/t0) + $GATE_QUICK_S ))"
         echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
