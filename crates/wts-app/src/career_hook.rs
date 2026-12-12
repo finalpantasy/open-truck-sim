@@ -205,7 +205,7 @@ fn loaded_state(args: &[String]) -> Option<(u32, Vec<String>, u32)> {
     let profile = wts_save::profile::Profile::open(std::path::Path::new(&dir)).ok()?;
     let game = profile.load_game(&slot).ok()?;
     let e = EconomyState::read(&game).ok()?;
-    Some((e.flags, e.screen_access, game.transports_total() as u32))
+    Some((e.flags, e.screen_access, game.transports_total().max(game.profile_mirror().map_or(0, |m| u64::from(m.deliveries))) as u32))
 }
 
 /// A first job started from a profile with no `--truck` drives the profile's brand (economy-complete B08, the Truck Preference
