@@ -1298,7 +1298,7 @@ impl Sim {
         let (mut sib, mut sib_forced, mut src) = (car.route_sib, car.route_forced, car.sib_for);
         let end_of = |e: u32| self.chains.last(e);
         let in_list = |e: u32| e == end_of(car.edge) || path[..len].iter().any(|&p| end_of(p) == e);
-        if sib != NONE && (!in_list(src) || sib == car.edge) {
+        if sib != NONE && (!in_list(src) || sib == end_of(car.edge)) {
             // its lane was dropped from the list (passed), or the vehicle is in the record lane now
             (sib, sib_forced) = (NONE, false);
             if !in_list(src) {
@@ -2794,14 +2794,45 @@ mod tests {
         assert_eq!(record(true), NONE, "urban lane: 160 m look-ahead ends inside the prefab, no record");
         assert_eq!(record(false), 3, "urban bit clear: 660 m reaches the item-2 chain, whose sibling goes on");
     }
+
+    /// Two parallel lanes of two road pieces each (item 1 then item 2, 100 + 300 m), no prefab: lane 0 is edges 0 and 2, lane 1 edges 1 and 3.
+    fn parallel_chains() -> Arc<Graph> {
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 1, 1, 0, 100.0), mk(2, 1, 1, 1, 1, 100.0), mk(4, 2, 0, 2, 0, 300.0), mk(6, 2, 0, 2, 1, 300.0)];
+        let pts: Vec<[f32; 3]> = [(0.0, 0.0, 100.0), (1.0, 4.0, 100.0), (2.0, 0.0, 400.0), (3.0, 4.0, 400.0)].iter().flat_map(|&(_, z, x1)| [[x1 - 100.0, 0.0, 2000.0 + z], [x1, 0.0, 2000.0 + z]]).collect();
+        Arc::new(Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: pts.into(), edges: edges.into(), succ: vec![2u32, 3].into(), ..Graph::default() })
+    }
+
+    #[test]
+    fn a_record_ends_when_the_vehicle_is_on_any_piece_of_the_record_lane_chain_27_19() {
+        // The record lane is the last piece (edge 3) of the sibling chain (edges 1 and 3), the tail's chain is edges 0 and 2. A car on edge 1,
+        // a non-last piece of the record lane's chain, is in the record lane: the record goes (before the fix only a car on edge 3 matched).
+        let mut sim = Sim::new(parallel_chains(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        sim.cars[0] = Car { alive: true, edge: 1, s: 10.0, speed: 13.9, age: 20.0, path, path_len: 1, route_sib: 3, sib_for: 2, position: [10.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.plan(0);
+        assert_eq!(sim.cars[0].route_sib, NONE);
+    }
+
+    #[test]
+    fn a_plain_two_lane_road_writes_no_record() {
+        // Both lanes of the chain run on alike (dead ends at the same distance, no prefab with different exits): no record, whatever the seed.
+        for seed in 1..40u32 {
+            let mut sim = Sim::new(parallel_chains(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.cars[0] = Car { alive: true, edge: 0, s: 10.0, speed: 13.9, age: 20.0, route_seed: seed.wrapping_mul(2654435761), position: [10.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim.plan(0);
+            assert_eq!(sim.cars[0].route_sib, NONE, "seed {seed}");
+        }
+    }
+
     #[test]
     fn the_planner_never_picks_a_next_lane_that_dead_ends_within_250_m_when_another_does_not_6_11a() {
         // Edge 0 continues into edge 1 (ends at once) and edge 2 (goes on): across seeds the plan always takes edge 2.
         let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
-        let mut edges = vec![mk(0, 0, 2, 1, 100.0), mk(2, 2, 0, 2, 60.0), mk(4, 2, 1, 3, 400.0), mk(6, 3, 1, 4, 400.0), mk(8, 4, 1, 5, 400.0), mk(10, 5, 0, 6, 400.0)];
-        edges[4].kind = kind::PREFAB;
-        let points = vec![[0.0, 0.0, 0.0]; 12];
-        let g = Arc::new(Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 6, point_start: 0, point_count: 12 }].into(), points: points.into(), edges: edges.into(), succ: vec![1u32, 2, 3, 4, 5].into(), ..Graph::default() });
+        let edges = vec![mk(0, 0, 2, 1, 100.0), mk(2, 2, 0, 2, 60.0), mk(4, 2, 1, 3, 400.0), mk(6, 3, 0, 4, 400.0)];
+        let points = vec![[0.0, 0.0, 0.0]; 8];
+        let g = Arc::new(Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), succ: vec![1u32, 2, 3].into(), ..Graph::default() });
         for seed in 1..64u32 {
             let mut sim = Sim::new(g.clone(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
             sim.cars[0] = Car { alive: true, edge: 0, route_seed: seed.wrapping_mul(2654435761), ..NO_CAR };

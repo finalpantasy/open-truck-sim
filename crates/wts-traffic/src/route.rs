@@ -147,8 +147,14 @@ pub struct Look {
 
 pub fn look(c: &Ctx, start: u32) -> Look {
     let mut out = Look { dead_end: false, low_probability: false };
-    let (mut cur, mut meters, mut first) = (start, 0.0f32, true);
+    // 27.19: the start lane is its whole chain, so its remaining length counts first; a chain that ends in no lane is a dead end only when
+    // fewer than 250 m of lane lie ahead.
+    let remaining = |e: u32| c.chains.total(e).max(c.g.edges[e as usize].length) - c.chains.offset(e);
+    let (mut cur, mut meters, mut first) = (start, remaining(start), true);
     for _ in 0..64 {
+        if meters >= LOOK_METERS {
+            break;
+        }
         let (mut count, mut last) = (0u32, u32::MAX);
         for n in c.nexts(cur) {
             count += 1;
@@ -159,16 +165,13 @@ pub fn look(c: &Ctx, start: u32) -> Look {
             break;
         }
         // More than one allowed lane: go on only through nav 0x800 (no bit in our data): stop.
-        if count > 1 || (first && c.g.edges[last as usize].item == c.g.edges[cur as usize].item) {
+        if count > 1 || (first && c.g.edges[last as usize].item == c.g.edges[c.chains.last(cur) as usize].item) {
             break;
         }
         first = false;
         cur = last;
         out.low_probability |= c.low_probability_fails(cur);
-        meters += c.g.edges[cur as usize].length;
-        if meters >= LOOK_METERS {
-            break;
-        }
+        meters += remaining(cur);
     }
     out
 }
@@ -179,7 +182,7 @@ pub fn score(c: &Ctx, cand: u32, current: u32) -> u32 {
         return 0;
     }
     // Item 3: a lane that reports next lanes of which none is allowed.
-    let reports = c.g.successors(cand).iter().any(|&v| link::kind(v) == link::CONTINUE && drivable(c.g, link::edge(v)));
+    let reports = c.g.successors(c.chains.last(cand)).iter().any(|&v| link::kind(v) == link::CONTINUE && drivable(c.g, link::edge(v)));
     if reports && c.nexts(cand).next().is_none() {
         return 0;
     }

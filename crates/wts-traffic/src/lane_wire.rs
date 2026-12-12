@@ -12,10 +12,11 @@
 
 use super::*;
 
+use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
+
 /// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static REC_BOX: std::sync::OnceLock<Option<[f32; 4]>> = std::sync::OnceLock::new();
-use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
 const WHY_ROUTE_FORCED: u8 = 10;
