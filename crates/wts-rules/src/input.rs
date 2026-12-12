@@ -10,7 +10,7 @@ pub struct RulesInput {
     /// Game seconds per real second (`fuel::time_scale`): fuel, wear and fatigue run on game time.
     pub time_scale: f32,
     pub speed_mps: f32,
-    /// The speed limit in force at the truck, m/s; 0 when unknown.
+    /// The truck speed limit L at this frame, m/s (rules-complete.md b.8; not the lane-graph limit); 0 when unknown.
     pub speed_limit_mps: f32,
     pub rpm: f32,
     /// Torque the cylinders make before friction, N m (spec `rules.md` 1.2).
