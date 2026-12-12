@@ -319,6 +319,38 @@ sound_three_eq_data : .effect.add.window_eq.closed
 	low_crossover: 400.0
 	high_crossover: 1500.0
 }
+sound_multiband_eq_node_data : .effect.add.window_eq.multiband.nodes
+{
+	node_a: 7
+	node_b: 0
+	node_c: 9
+	node_d: 0
+	node_e: 8
+}
+sound_multiband_eq_param_data : .effect.add.window_eq.multiband.closed
+{
+	a_frequency: 200
+	a_quality: 0.53
+	a_gain: -3.0
+	c_frequency: 1500.0
+	c_quality: 0.54
+	c_gain: -16.0
+	e_frequency: 4000.0
+	e_quality: 0.34
+	e_gain: -22.0
+}
+sound_multiband_eq_param_data : .effect.add.window_eq.multiband.opened
+{
+	a_frequency: 72.0
+	a_quality: 0.707
+	a_gain: 0.0
+	c_frequency: 1800.0
+	c_quality: 0.707
+	c_gain: 0.0
+	e_frequency: 6500.0
+	e_quality: 0.707
+	e_gain: 0.0
+}
 ";
 
     /// Magnitude of a filter at `hz`, from its sections.
@@ -346,8 +378,9 @@ sound_three_eq_data : .effect.add.window_eq.closed
         assert_eq!(u.central[0].nodes[0], Node { kind: 7, freq: 200.0, q: 0.71, gain_db: -5.0 });
         assert_eq!(u.central[0].nodes[2].kind, 9);
         assert_eq!(u.central[0].nodes[4], Node { kind: 8, freq: 4500.0, q: 0.71, gain_db: -17.0 });
-        // No multiband for the side windows in this trimmed file: the 3-band EQ stands.
-        assert_eq!((u.side[0].low_db, u.side[0].mid_db, u.side[0].high_db), (-4.0, -30.0, -60.0));
+        // Side windows: stock applies the Multiband EQ only (LV-24); the 3-band EQ (-4/-30/-60) is bypassed.
+        assert_eq!((u.side[0].low_db, u.side[0].mid_db, u.side[0].high_db), (0.0, 0.0, 0.0));
+        assert_eq!(u.side[0].nodes[2], Node { kind: 9, freq: 1500.0, q: 0.54, gain_db: -16.0 });
         assert_eq!(u.dry_db, [-2.0, 0.0]);
         // A unit renamed in `sound_effects.sui` is found under its new name.
         let renamed = W900.replace(".effect.reverb.window.closed", ".x.closed");
@@ -368,9 +401,9 @@ sound_three_eq_data : .effect.add.window_eq.closed
         assert!((-21.0..-19.0).contains(&mid), "{mid}");
         // 10 kHz: high shelf -17 dB on top.
         assert!(db(response(&central, 10_000.0, rate as f32)) < -27.0);
-        // Side return: -7 dB, -2 dB dry and the closed window's -4 dB low band.
+        // Side return: -7 dB, -2 dB dry and the closed window multiband low shelf -3 dB (LV-24; no 3-band EQ).
         let side_low = db(response(&left, 30.0, rate as f32));
-        assert!((-14.0..-12.0).contains(&side_low), "{side_low}");
+        assert!((-13.0..-11.0).contains(&side_low), "{side_low}");
         // Outside the cab nothing changes.
         assert_eq!(cab_paths(&u, false, 1.0, 0.0, 0.0, rate), [Filter::PASS, Filter::OFF, Filter::OFF]);
     }
