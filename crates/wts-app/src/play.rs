@@ -67,7 +67,7 @@ use wts_jobs::io::Io;
 use wts_nav::Graph;
 use wts_nav::query::LanePoint;
 use wts_render::present::Presenter;
-use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, ViewDistance};
+use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, ShadowConfig, ShadowMode, SharedChunk, ViewDistance};
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -560,6 +560,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if view_step > 4 {
         bail!("--view takes 0..4");
     }
+    let shadow_cfg = match take(&mut args, "--shadow-mode") {
+        Some(m) => ShadowConfig::for_mode(ShadowMode::parse(&m).with_context(|| format!("--shadow-mode {m} (expected stock|stable|soft|ultra)"))?),
+        None => ShadowConfig::from_env(),
+    };
     let truck_arg = take(&mut args, "--truck");
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size_arg = take(&mut args, "--size");
@@ -608,7 +612,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
             let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
             let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
-            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
+            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), shadow: shadow_cfg, ..RenderConfig::default() };
             Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)
         }
     };
