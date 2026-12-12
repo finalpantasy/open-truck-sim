@@ -18,6 +18,25 @@ pub(super) fn market_skills(skills: wts_economy::Skills) -> market::Skills {
     market::Skills { long_distance: rank(skills.long_distance), valuable: rank(skills.valuable), fragile: rank(skills.fragile), urgent: rank(skills.urgent), adr: skills.adr as u8 }
 }
 
+static ACTIVE: std::sync::Mutex<Option<(wts_save::bsii::Document, bool)>> = std::sync::Mutex::new(None);
+
+/// The stock save the session started from (econ_hook::start): the Quick Job list loads its
+/// `job_offer[]` slots instead of generating offers.
+pub fn remember_save(game: &wts_save::game::GameSave) {
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((game.doc.clone(), game.is_text()));
+}
+
+fn active_save() -> Option<wts_save::game::GameSave> {
+    let g = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().map(|(doc, text)| if *text { wts_save::game::GameSave::from_text(doc.clone()) } else { wts_save::game::GameSave::new(doc.clone()) })
+}
+
+/// What the take records of a listed offer (`save_quick::record`): every field of the row, so the
+/// save's own slot matches it (`save_quick::source_offer_matches`) and the take comes from that slot.
+pub(super) fn row_offer_in(sites: &[sites::Site], defs: &Defs, o: &offers::Offer, truck: Option<&str>, expiry: u32) -> crate::save::stock_take::OfferIn {
+    crate::save::stock_take::OfferIn { cargo: format!("cargo.{}", o.cargo), target: format!("{}.{}", sites[o.dest].company, sites[o.dest].city), units: o.units, km: o.map_km as u32, ferry: o.ferry_time, urgency: o.urgency, variant: String::new(), trailer_definition: defs.trailers[o.trailer].name.clone(), company_truck: truck.unwrap_or_default().to_string(), expiration: expiry }
+}
+
 /// The picker takes its list from [`stock_offers`] (`OTS_STOCK_OFFERS=1`) instead of `offers::offers`.
 pub(super) fn stock_wanted() -> bool {
     std::env::var_os("OTS_STOCK_OFFERS").is_some_and(|v| v != "0")
@@ -54,6 +73,8 @@ pub(super) struct StockMarket<'d> {
     skills: market::Skills,
     /// What [`StockMarket::from_save`] could not place (mod companies, cargoes, trailers).
     pub save_misses: Vec<String>,
+    /// The save's `economy.visited_cities[]` names (empty for a new career).
+    pub save_visited: Vec<String>,
 }
 
 impl<'d> StockMarket<'d> {
@@ -93,11 +114,12 @@ impl<'d> StockMarket<'d> {
         let err = |e: wts_save::game::Error| anyhow::anyhow!("save: {e}");
         let econ = save.first("economy").map_err(err)?;
         let now = save.int(econ, "game_time").map_err(err)? as u32;
-        let visited = match save.get(econ, "visited_cities") {
-            Ok(wts_save::bsii::Value::TokenArr(a)) => a.len(),
-            Ok(wts_save::bsii::Value::StrArr(a)) => a.len(),
-            _ => save.int(econ, "visited_cities_count").unwrap_or(0).max(0) as usize,
-        } as u32;
+        let visited_names: Vec<String> = match save.get(econ, "visited_cities") {
+            Ok(wts_save::bsii::Value::TokenArr(a)) => a.iter().map(|&t| wts_save::bsii::token_to_string(t)).collect(),
+            Ok(wts_save::bsii::Value::StrArr(a)) => a.clone(),
+            _ => Vec::new(),
+        };
+        let visited = if visited_names.is_empty() { save.int(econ, "visited_cities_count").unwrap_or(0).max(0) as usize } else { visited_names.len() } as u32;
         let unit_name = |b: usize| match &save.doc.blocks[b] {
             wts_save::bsii::Block::Unit(u) => u.id.to_string(),
             _ => String::new(),
@@ -160,7 +182,17 @@ impl<'d> StockMarket<'d> {
         }
         s.market = m;
         s.save_misses = misses;
+        s.save_visited = visited_names;
         Ok(s)
+    }
+
+    /// The market of the active stock save (`remember_save`), or `None` for a new career or a save
+    /// whose companies hold no `job_offer[]` slots (a profile that never played: `job_offer: 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_active(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &'d Defs, fsites: &[sites::Site], nav_path: &Path, seed: u64, skills: market::Skills) -> anyhow::Result<Option<Self>> {
+        let Some(save) = active_save() else { return Ok(None) };
+        let s = Self::from_save(vfs, jobs, graph, fdefs, fsites, nav_path, &save, seed, skills)?;
+        Ok(s.market.slots.iter().any(|v| !v.is_empty()).then_some(s))
     }
 
     /// One `job_offer_data` unit: `Ok(None)` for an empty slot, `Err` for an offer the install cannot place.
@@ -185,7 +217,7 @@ impl<'d> StockMarket<'d> {
             None => {
                 let d = fdefs.trailers.iter().position(|t| t.name == tdef).ok_or_else(|| format!("trailer {tdef} for {cargo}"))?;
                 let t = &fdefs.trailers[d];
-                cargoes[ci].trailers.push(market::TrailerOpt { def: d, length: t.length, countries: Vec::new(), kind: 0, multi: t.mass_ratios > 1 });
+                cargoes[ci].trailers.push(market::TrailerOpt { def: d, length: t.length, countries: t.countries.clone(), body: t.body_type.clone(), oversize: false, short_haul: matches!(t.name.split('.').nth(1), Some("edryliner" | "ecoolliner")), multi: t.mass_ratios > 1 });
                 cargoes[ci].trailers.len() - 1
             }
         };
@@ -201,6 +233,8 @@ impl<'d> StockMarket<'d> {
             truck: (!truck.is_empty()).then_some(truck),
             urgency: int("urgency") as u8,
             expiry: int("expiration_time") as u32,
+            penalty: cargoes[ci].trailers[trailer].multi,
+            no_trailer: false,
         }))
     }
 
@@ -228,7 +262,7 @@ impl<'d> StockMarket<'d> {
         let (trucks, units) = (market_input::trucks(vfs), market_input::DefsUnits::new(fdefs));
         let world = market::World { companies: &companies, cargoes: &cargoes, trucks: trucks.clone(), units: &units, rules: market::Rules::default(), skills };
         let market = market::Market::new(&world, 0, 600);
-        Ok(StockMarket { companies, cargoes, market, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs), skills, save_misses: Vec::new() })
+        Ok(StockMarket { companies, cargoes, market, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs), skills, save_misses: Vec::new(), save_visited: Vec::new() })
     }
 
     /// A career under way: the slots taken so far (company id, slot, minute of the take), the number

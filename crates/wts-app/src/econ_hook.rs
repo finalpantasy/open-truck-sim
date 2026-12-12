@@ -299,6 +299,7 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
         .map(|(dir, slot)| {
             let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
             let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+            super::stock_jobs::remember_save(&game); // the Quick Job list loads this save's job_offer slots
             EconomyState::read(&game).with_context(|| format!("econ: {}/save/{slot}", dir.display()))
         })
         .transpose()?;
