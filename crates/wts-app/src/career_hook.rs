@@ -42,6 +42,8 @@ use crate::ui::menu_results::{self, Action, Results, View};
 
 static WANT: AtomicBool = AtomicBool::new(false);
 static AUTO: AtomicBool = AtomicBool::new(false);
+/// A loaded career whose save flags could not be read: the flow writes none.
+static FLAGS_UNKNOWN: AtomicBool = AtomicBool::new(false);
 /// Test only (`--career-deliver-at S`): the taken job counts as delivered at this many seconds of play.
 static DELIVER_AT: Mutex<Option<f64>> = Mutex::new(None);
 /// Test only (`--career-deliver-after S[,S2..]`): the k-th taken job is booked as delivered S seconds of play after its ticket starts; each fires once.
@@ -153,6 +155,9 @@ pub fn take(args: &mut Vec<String>) {
     if let Some(list) = value("--career-deliver-after").flatten() && let Ok(mut a) = AFTER.lock() {
         a.offsets = list.split(',').filter_map(|s| s.trim().parse().ok()).collect();
     }
+    if let Some(n) = value("--career-fine").flatten().and_then(|s| s.parse().ok()) {
+        crate::fly::play::econ_hook::set_fine_shortcut(n);
+    }
     if let Some(i) = args.iter().position(|a| a == "--playcheck") {
         args.remove(i);
         PLAYCHECK.store(true, Ordering::Relaxed);
@@ -168,7 +173,15 @@ pub fn take(args: &mut Vec<String>) {
     let mut flow = Flow { hq, profile, flags: access::FLAG_INTRO_DONE, access: Access::after_load(), phase: Phase::Driving, since: Instant::now(), shots: Vec::new(), step: 0, marked: false, card: None, card_gen: 0, level: 0, placing: None, from_world: false, deliveries: 0, real_estate_left: None };
     // A loaded career (Continue Career passes `--career` with the save but no `--first-job`): the flags, the locked
     // screens and the delivery count come from the save, as a load does (job-offers.md 5a.3 rule 1 re-locks 12 ids).
-    if !args.iter().any(|a| a == "--first-job") && let Some(save) = loaded_state(args) {
+    let want_load = !args.iter().any(|a| a == "--first-job");
+    let loaded = if want_load { loaded_state(args) } else { None };
+    if want_load && loaded.is_none() && args.iter().any(|a| a == "--profile") {
+        // The save could not be read: the new-career flags must never be written over the career's own.
+        eprintln!("career: loaded career: the save's flags could not be read; the flow will not write flags");
+        FLAGS_UNKNOWN.store(true, Ordering::Relaxed);
+    }
+    if let Some(save) = loaded {
+
         flow.flags = save.0;
         flow.access = Access::from_saved(&save.1);
         flow.access.on_load(access::OwnVehicles::default());
@@ -192,7 +205,7 @@ fn loaded_state(args: &[String]) -> Option<(u32, Vec<String>, u32)> {
     let profile = wts_save::profile::Profile::open(std::path::Path::new(&dir)).ok()?;
     let game = profile.load_game(&slot).ok()?;
     let e = EconomyState::read(&game).ok()?;
-    Some((e.flags, e.screen_access, game.transports_total().max(1) as u32))
+    Some((e.flags, e.screen_access, game.transports_total() as u32))
 }
 
 /// A first job started from a profile with no `--truck` drives the profile's brand (economy-complete B08, the Truck Preference
@@ -243,6 +256,12 @@ pub fn open_desktop() -> bool {
         WANT_DESKTOP.store(true, Ordering::Relaxed);
     }
     free
+}
+
+/// A screen covers the world, or its results are booked and open on this frame: the job prompt is not drawn (the frame the
+/// results open on had the prompt drawn under the translucent panel before `active` turned on).
+pub fn covers_world() -> bool {
+    active() || PENDING.lock().is_ok_and(|p| p.is_some())
 }
 
 /// A screen of the flow is up: the driving keys do not reach the truck.
@@ -381,6 +400,9 @@ pub fn loading() -> bool {
 /// `player.flags` bits the flow has set (2, 3, 5, 6), for the save writer; `None` without `--career`. Bit 2 only
 /// once the intro boxes are done (C 2.4: 0 at minute 600, 4 after the intro), or once bit 3 is set (it follows them).
 pub fn flags() -> Option<u32> {
+    if FLAGS_UNKNOWN.load(Ordering::Relaxed) {
+        return None;
+    }
     let f = STATE.lock().ok()?.as_ref().map(|f| f.flags)?;
     Some(saved_flags(f, crate::intro_hook::finished()))
 }
@@ -615,7 +637,12 @@ fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, 
 
 /// The profile name, the Branding name field's first text (firstjob-complete E 2.11, measured); empty without a profile.
 fn profile_name(f: &Flow) -> String {
-    f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok()).map(|p| p.name).unwrap_or_default()
+    f.profile.as_deref().and_then(|d| wts_save::profile::Profile::open(d).ok()).map(|p| branding_prefill(&p.company_name, &p.name)).unwrap_or_default()
+}
+
+/// A profile that has a company name keeps it in the Branding field; else the profile name (measured first text).
+fn branding_prefill(company: &str, profile: &str) -> String {
+    if company.trim().is_empty() { profile.to_string() } else { company.to_string() }
 }
 
 fn branding_done(f: &mut Flow, name: &str, logo: &str) {
@@ -841,6 +868,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         // A loaded career (desktop-jobs-complete.md 0.1): Company Branding first when the profile lacks a logo (firstjob-complete E R31), else the desktop.
         f.level = crate::fly::play::econ_hook::level_bar().map_or(0, |b| b.0);
         println!("career: loaded career: flags {} locked {} router {:?}", f.flags, f.access.saved().len(), router(f));
+        if PLAYCHECK.load(Ordering::Relaxed) {
+            println!("playcheck: reload opens {}", if matches!(router(f), Start::CompanyBranding) { "branding" } else { "desktop" });
+        }
         match router(f) {
             Start::CompanyBranding => match Branding::new(vfs, o, r, &profile_name(f)) {
                 Ok(b) => go(f, Phase::Branding(Box::new(b))),
@@ -852,6 +882,9 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
     if WANT_DESKTOP.swap(false, Ordering::Relaxed) && matches!(f.phase, Phase::Done) {
         f.from_world = true;
         let d = new_desktop(f, false);
+        if PLAYCHECK.load(Ordering::Relaxed) {
+            println!("playcheck: desktop opened");
+        }
         go(f, Phase::Desktop(Box::new(d)));
     }
     let (cursor, click, keys, text) = {
@@ -1170,6 +1203,12 @@ pub fn truck_of(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn branding_keeps_an_existing_company_name() {
+        assert_eq!(super::branding_prefill("Acme Haul", "Dana"), "Acme Haul");
+        assert_eq!(super::branding_prefill("  ", "Dana"), "Dana");
+    }
+
     /// A second job taken at game minute 900 and delivered at 960 took 60 min, not 360 (the career start is not its start_time).
     #[test]
     fn time_taken_counts_from_the_jobs_own_take() {
