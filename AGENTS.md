@@ -1,5 +1,7 @@
 # Open Truck Sim
 
+Before each task marked →, read only its named section in `AGENTS.topics.md` beside this file. Reuse unchanged sections.
+
 Open Truck Sim (formerly World Truck Sim) builds `ots` from `wts-*` crates. Start with only lines 1-26 of `docs/goal.md` (routing and project definition). Find other sections by heading. Follow its model routing within the owner's approval rules. Read the matching section before decisions on compatibility, scope, performance, milestones, reuse, test maps or publication. Work to the assigned check. Existing results stand until inputs change.
 
 ## Evidence and source rights
@@ -9,10 +11,7 @@ Open Truck Sim (formerly World Truck Sim) builds `ots` from `wts-*` crates. Star
 - Generate fixtures, read them from the player's install at test time or use oracle input/output rows containing behavior only. For RE methods read `docs/goal.md#research-tools`.
 
 ## Quality
-
-- Match stock visuals, truck behavior and content. Improve frame rate, load time and distance without changing the picture at stock settings. Wait for side-by-side and telemetry parity before new effects.
-- Before performance/rendering work read `docs/research/README.md` and update the relevant row the day you test. No main-thread blocking or in-frame heap allocation. Use Tracy zones everywhere. Report release frame times. Route regressions fail unless the owner accepts the trade.
-- List every visible defect by position first, comparing the same spot in stock. Check surfaces, seams, floating or buried objects, flicker, pop-in, aliasing and lighting. Call a render good only with zero defects. Pictures find and verify defects. Implement measured spec rules. Never guess factors, UVs or flips. Missing spec? Stop that fix and ask the coordinator.
+- Quality, performance or visual work → `quality`.
 
 ## Execution
 
