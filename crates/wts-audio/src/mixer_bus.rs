@@ -254,6 +254,64 @@ pub fn registration_fader() -> f32 {
     fader_gain(SInit::default().master_volume, 1.0, 0.5)
 }
 
+/// The MX-1 factor (master x category, no curve) each truck bus carries, from the player's own settings.
+/// `s_master_volume` and the per-bus `s_*_volume` live in the profile's `config_local.cfg`; a missing line keeps the
+/// registration default (master 0.75, categories 0.5), and a `s_*_mute` of 1 silences the bus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Faders {
+    pub engine: f32,
+    pub exhaust: f32,
+    pub turbo: f32,
+    pub noise: f32,
+    pub effects: f32,
+    pub interior: f32,
+}
+
+impl Default for Faders {
+    fn default() -> Self {
+        let f = registration_fader();
+        Faders { engine: f, exhaust: f, turbo: f, noise: f, effects: f, interior: f }
+    }
+}
+
+impl Faders {
+    /// Reads the volumes and mutes out of config text (`uset s_master_volume "0.5"` lines; `seta` and `set` too).
+    pub fn from_config(text: &str) -> Faders {
+        let get = |name: &str| -> Option<f32> {
+            text.lines().rev().find_map(|l| {
+                let mut w = l.split_whitespace();
+                matches!(w.next(), Some("uset" | "seta" | "set")).then_some(())?;
+                (w.next()? == name).then_some(())?;
+                w.next()?.trim_matches('"').parse::<f32>().ok()
+            })
+        };
+        let muted = |name: &str| get(name).is_some_and(|m| m >= 0.5);
+        let master = if muted("s_master_mute") { 0.0 } else { get("s_master_volume").unwrap_or(SInit::default().master_volume) };
+        let cat = |vol: &str, mute: &str| if muted(mute) || master <= 0.0 { 0.0 } else { fader_gain(master, 1.0, get(vol).unwrap_or(0.5)) };
+        Faders {
+            engine: cat("s_truck_engine_volume", "s_truck_engine_mute"),
+            exhaust: cat("s_truck_exhaust_volume", "s_truck_exhaust_mute"),
+            turbo: cat("s_truck_turbo_volume", "s_truck_turbo_mute"),
+            noise: cat("s_truck_noise_volume", "s_truck_noise_mute"),
+            effects: cat("s_truck_effects_volume", "s_truck_effects_mute"),
+            interior: cat("s_interior_volume", "s_interior_mute"),
+        }
+    }
+
+    /// The factor of a truck bus.
+    pub fn of(&self, bus: crate::truck_buses::Bus) -> f32 {
+        use crate::truck_buses::Bus;
+        match bus {
+            Bus::Engine => self.engine,
+            Bus::Exhaust => self.exhaust,
+            Bus::Turbo => self.turbo,
+            Bus::Noise => self.noise,
+            Bus::Effects => self.effects,
+            Bus::Interior => self.interior,
+        }
+    }
+}
+
 /// MX-8 / MX-9 / radio screen helpers.
 pub fn radio_volume_step(volume: f32, frame_seconds: f32, up: bool, down: bool) -> f32 {
     let d = RADIO_RATE * frame_seconds;
