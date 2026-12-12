@@ -4141,7 +4141,7 @@ impl Renderer {
             // Stock adaptation rows (exposure.md X1-X4): the soft limits and weights of the mixed keyframe.
             if let (Some(s), Some(d)) = (self.adapt_stops, self.daylight) {
                 if d.grade.scale[1] > 0.0 {
-                    return s.exp2() * d.target_gray;
+                    return applied_exposure(s, d.target_gray);
                 }
             }
             if let Some(a) = self.meter.spec_adapted() {
@@ -4993,9 +4993,28 @@ mod camera_roll_tests {
     }
 }
 
+/// The applied exposure of the stock metering: the adapted scale (2^stops) times the keyframe's
+/// `target_gray` (spec render-frame.md "RD3-S1d / G12-PIN exposure scale"). No clamp: stock's 23:00 scale is
+/// about 2^8.8..10.8 (E 320-360), far above the 38 an old build pinned it to.
+fn applied_exposure(stops: f32, target_gray: f32) -> f32 {
+    stops.exp2() * target_gray
+}
+
 #[cfg(test)]
 mod adapt_step_tests {
     use super::*;
+
+    /// RD3-S1d / G12-PIN: E = adapted x target_gray, with no stray clamp at either end.
+    #[test]
+    fn exposure_is_adapted_times_target_gray_unclamped() {
+        // 20:00 stock capture: adapted 30.17 x 0.199146 = 6.01; steady 2^7.027 x 0.199146 = 26.0.
+        assert!((applied_exposure(30.17f32.log2(), 0.199146) - 6.01).abs() < 0.01);
+        assert!((applied_exposure(7.027, 0.199146) - 26.0).abs() < 0.1);
+        // 23:00: stock scale up to 2^10.8 x gray 0.18 is above 300; a 38 pin would fail here.
+        let e = applied_exposure(10.8, 0.18);
+        assert!(e > 300.0 && (e - 10.8f32.exp2() * 0.18).abs() < 1e-3, "{e}");
+        assert!((applied_exposure(8.83, 0.18) - 8.83f32.exp2() * 0.18).abs() < 1e-3);
+    }
 
     /// Noon, Nice entry 0 (exposure.md X4 worked row): min 0.372, max 0.657, k 0.36, speeds 0.376 / 0.902 at 1/60 s.
     fn noon() -> [[f32; 4]; 2] {
