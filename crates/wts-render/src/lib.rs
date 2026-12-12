@@ -2633,6 +2633,12 @@ impl Renderer {
         self.fixed_grade = g;
     }
 
+    /// The centre-weight input `c` of the metering (spec 9.8c G6; reader question RD3-E2: what selects it is unread).
+    /// Defaults to 0; nothing switches it by camera or hour.
+    pub fn set_meter_centre_c(&mut self, c: f32) {
+        self.meter.centre_c = c;
+    }
+
     /// Stills: the exposure jumps to each frame's level instead of following it over time.
     pub fn set_meter_snap(&mut self, on: bool) {
         self.meter.snap = on;
@@ -2718,12 +2724,8 @@ impl Renderer {
         if s > hi {
             s = hi + (s - hi) * k;
         }
-        let s0 = match self.adapt_stops {
-            Some(p) if !self.meter.snap => p,
-            _ => s,
-        };
-        let w = if s > s0 { wd } else { wb };
-        self.adapt_stops = Some(s + w * (s0 - s));
+        let prev = if self.meter.snap { None } else { self.adapt_stops };
+        self.adapt_stops = Some(meter::adapt::blend(s, prev, wd, wb));
     }
 
     /// Sets weather parameters (clear weather by default).
