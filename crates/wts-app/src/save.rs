@@ -335,6 +335,22 @@ impl StockSource {
     }
 }
 
+/// The key a published market is tied to: the profile folder, so a market built for one profile is never written into another's save.
+pub fn market_owner(dir: &Path) -> String {
+    dir.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+static OWNER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn set_market_owner(dir: &Path) {
+    *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = market_owner(dir);
+}
+
+/// The owner key the running career publishes its market under (empty without `--profile`).
+pub fn current_market_owner() -> String {
+    OWNER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// `bank.money_account` and the locked screens of the install's initial save, for a new career's
 /// first write ([`set_initial`]).
 static INITIAL: std::sync::Mutex<Option<(i64, Vec<String>)>> = std::sync::Mutex::new(None);
@@ -367,7 +383,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
         driver_pool: crate::career_saves::current_pool(),
         used: crate::career_saves::current_used(),
-        relations: profile.ensure_cached_stats().unwrap_or(profile.cached_stats),
+        relations: profile.ensure_cached_stats().map_err(|e| anyhow::anyhow!("the first save needs the profile's cached_stats: {e}"))?,
     };
     std::fs::create_dir_all(slot_dir)?;
     wts_save::atomic::write_atomic(&slot_dir.join("info.sii"), first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
@@ -461,7 +477,7 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
         money.apply(&mut game)?;
     }
     // The Quick Job market the player saw (job_menu.rs publishes it): a save without company offers gets them, so a reload lists the same.
-    if let Some(m) = wts_save::market_units::current() {
+    if let Some(m) = wts_save::market_units::current_for(&market_owner(dir)) {
         game.set_market(&m).map_err(err)?;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -542,6 +558,7 @@ impl SaveHook {
                 loaded = Some(state);
                 source = StockSource::from_game(game);
             }
+            set_market_owner(Path::new(&dir));
             stock = Some((PathBuf::from(dir), slot));
         }
         Ok(Self { save_path, loaded, stock, drive: Default::default(), loaded_at: std::time::Instant::now(), delivery_save_due: false, trailer_m: 0.0, first_save_due, source: Arc::new(source), history: history::History::default(), new_source: first_save_due })
@@ -606,6 +623,15 @@ impl SaveHook {
         }
     }
 
+    /// True while a new career's first save is due, the desktop list would build the market and none is published yet.
+    pub fn market_wanted(&self) -> bool {
+        self.first_save_due
+            && self.stock.is_some()
+            && crate::career_hook::wants()
+            && crate::fly::play::job_menu::from_slots()
+            && wts_save::market_units::current_for(&current_market_owner()).is_none()
+    }
+
     /// Real seconds since the save was loaded.
     fn real_s(&self) -> f64 {
         self.loaded_at.elapsed().as_secs_f64()
@@ -617,7 +643,15 @@ impl SaveHook {
         if self.stock.is_none() {
             return false;
         }
-        if std::mem::take(&mut self.first_save_due) {
+        if self.first_save_due {
+            // The first save holds the whole market (R14): wait for the career's list to publish it, but not forever.
+            if self.market_wanted() && self.loaded_at.elapsed().as_secs() < 120 {
+                return false;
+            }
+            if self.market_wanted() {
+                eprintln!("save: the first save is written without the full market (it was not built in 120 s): stock will reset the economy on load");
+            }
+            self.first_save_due = false;
             return true;
         }
         if self.drive.tick(dt, true, false) {

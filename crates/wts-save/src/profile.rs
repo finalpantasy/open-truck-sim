@@ -25,6 +25,8 @@ pub enum Error {
     Game(PathBuf, crate::game::Error),
     #[error("{0}: no `{1}` in the file")]
     Missing(PathBuf, &'static str),
+    #[error("{0}: cached_stats has {1} entries, a profile holds 0 or 20; refusing to replace it")]
+    CachedStatsLength(PathBuf, usize),
     #[error("a profile named {0:?} already exists")]
     Exists(String),
 }
@@ -119,7 +121,8 @@ pub struct SaveSlot {
 impl Profile {
     /// The `cached_stats` a first save must copy into `economy.relations` (save-format-complete 14, measured 12-12:
     /// stock refuses a save whose `relations` differ from the profile's `cached_stats` in any byte or in length). A profile
-    /// that has none (made by hand, `cached_stats: 0`) gets 20 random bytes now, as stock does at profile creation.
+    /// that has none (made by hand, `cached_stats: 0` or no key) gets 20 random bytes now, as stock does at profile creation;
+    /// the old file is kept as `profile.sii.bak` first. An array of any other length is an error (it is not ours to replace).
     pub fn ensure_cached_stats(&self) -> Result<[u8; 20], Error> {
         let path = self.dir.join("profile.sii");
         let d = read(&path)?;
@@ -127,6 +130,9 @@ impl Profile {
         let t = TextDoc::parse(&text);
         let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
         let have = t.units[u].array("cached_stats");
+        if !have.is_empty() && have.len() != 20 {
+            return Err(Error::CachedStatsLength(path, have.len()));
+        }
         if have.len() == 20 {
             let mut b = [0u8; 20];
             for (i, v) in have.iter().enumerate() {
@@ -134,7 +140,7 @@ impl Profile {
             }
             return Ok(b);
         }
-        let b = random_cached_stats(u64::from(std::process::id()));
+        let b = random_cached_stats(fallback_seed());
         let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let mut out = String::new();
         let mut inside = false;
@@ -153,6 +159,8 @@ impl Profile {
             }
             out.push_str(l);
         }
+        let bak = self.dir.join("profile.sii.bak");
+        std::fs::copy(&path, &bak).map_err(|e| Error::Io(bak, e))?;
         write_atomic(&path, out.as_bytes())?;
         Ok(b)
     }
@@ -556,6 +564,15 @@ pub(crate) fn cached_discovery() -> Vec<u8> {
 }
 
 /// `cached_stats`: 20 bytes from the OS random source; if it fails, the SHA-1 of an 8-byte value (spec 13.1).
+/// A seed for [`fallback_cached_stats`] that differs between calls, processes and runs: the clock's nanoseconds mixed with a counter and the process id.
+fn fallback_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let n = N.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    (t ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15)).rotate_left(17) ^ (u64::from(std::process::id()) << 32)
+}
+
 pub(crate) fn random_cached_stats(seed: u64) -> [u8; 20] {
     let mut b = [0u8; 20];
     if getrandom::fill(&mut b).is_err() {
@@ -942,5 +959,42 @@ mod backup_tests {
         assert_eq!(p.ensure_cached_stats().unwrap(), a);
         assert_eq!(Profile::open(&dir).unwrap().cached_stats, a);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn legacy_dir(tag: &str, stats: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wts-save-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("profile.sii"), format!("SiiNunit\r\n{{\r\nuser_profile : _nameless.1 {{\r\n face: 0\r\n{stats}\r\n profile_name: \"T\"\r\n}}\r\n\r\n}}\r\n")).unwrap();
+        dir
+    }
+
+    /// Finding 3: a wrong-length array is an error the caller reports, and the file is left as it was.
+    #[test]
+    fn s14_wrong_length_cached_stats_is_an_error_and_the_file_is_untouched() {
+        let stats = " cached_stats: 3\r\n cached_stats[0]: 1\r\n cached_stats[1]: 2\r\n cached_stats[2]: 3";
+        let dir = legacy_dir("badlen", stats);
+        let before = std::fs::read(dir.join("profile.sii")).unwrap();
+        let p = Profile::open(&dir).unwrap();
+        let e = p.ensure_cached_stats().expect_err("3 entries is not a cached_stats");
+        assert!(e.to_string().contains("3 entries"), "{e}");
+        assert_eq!(std::fs::read(dir.join("profile.sii")).unwrap(), before);
+        assert!(!dir.join("profile.sii.bak").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 3: filling an empty array keeps the old file as `profile.sii.bak`.
+    #[test]
+    fn s14_filling_cached_stats_writes_a_backup() {
+        let dir = legacy_dir("bak", " cached_stats: 0");
+        let before = std::fs::read(dir.join("profile.sii")).unwrap();
+        Profile::open(&dir).unwrap().ensure_cached_stats().unwrap();
+        assert_eq!(std::fs::read(dir.join("profile.sii.bak")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 5: the fallback seed is not the process id alone.
+    #[test]
+    fn fallback_seed_differs_between_calls() {
+        assert_ne!(fallback_seed(), fallback_seed());
     }
 }

@@ -1,6 +1,6 @@
 # Open Truck Sim: the goal
 
-Set by the owner on 2026-12-04. Every agent working here reads this first.
+Set by the owner on 2026-12-04. Start with routing and the project definition. Read the relevant sections below for the assigned work.
 
 ## Model routing for OTS
 
@@ -11,8 +11,8 @@ work in separate checkouts. Work inline when that shortens the path to a verifie
   debugging and technical investigations.
 - **Luna Max** (`gpt-6-luna`, max) handles bounded implementation, tests and
   repetitive work with clear acceptance criteria.
-- **Astra** (`gpt-6.3-astra`, low or medium) is reserved for exceptionally difficult
-  problems. Follow the owner's approval requirements before using it.
+- **Astra** (`gpt-6.3-astra`, low) is reserved for exceptionally difficult
+  problems. Never select it automatically. Ask the owner for explicit approval per request under the global model policy.
 
 ## What it is
 
@@ -200,3 +200,63 @@ so one load covers every case and the same drive can be repeated quickly.
 - The real game loads it as a local mod through `rw-runner`; `ots` loads it with `--map`.
 - It becomes the standard route for frame-time pairs, the stock comparison and hitch checks.
   City and census spots stay as the check that the test map is not hiding a case.
+
+## Operations by task
+
+All paths are relative to the repo root unless absolute. Stay within the assigned work and authorization. Read the section that applies.
+
+## Research tools
+
+- RE tools: REA (`A:/dev/toolchains/bin/rea.cmd` or the `rea` MCP); direct Ghidra through its Java
+  API only (`A:/dev/wts-re/ghidra/dec.ps1`; Ghidra 12.1.4 and a JDK in `A:/dev/lr-xrc/ghidra/`;
+  `analyzeHeadless` on a saved project with `-process -noanalysis -readOnly`; hidden desktop), never a
+  Python bridge. Bulk passes are Rust (`iced-x86`, `object`). A new game build: re-run, diff function lists.
+
+## Build and run
+
+- Build: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
+- Before queueing a test run, `just fmt-check` (seconds) catches syntax errors.
+- GPU and `ots` runs: `spira-tool heavy --gpu -n <name>-run -t 580 -- <ots command> --hidden --mute`,
+  10 minutes max, at most four queued per worker, each run answering as much as it can (`--shots`,
+  `--thread-report` and the check together). Compile and unit tests first. Never `--exclusive-gpu`:
+  timing runs belong to the coordinator; name the two builds and the command in your report.
+- Stills (a truck stand and a camera, no driving): drop a request in `run/shot-requests/` (format: crates/wts-shots)
+  and run `just shots-batch`; one GPU run takes every pending request of a build.
+- Run queue jobs in the foreground (tool timeout 600000 ms) and read the result in the same turn:
+  nothing wakes you if you end a turn while one is queued.
+- Real game: only through Roadwright's `rw-runner` (muted, own home under `run/`, never the owner's
+  Documents profiles); to drive it use `run/ots-control/bin/rw-run.exe game ...` or the `rw-game` MCP
+  with ROADWRIGHT_REPO=A:/dev/roadwright and RW_GAME_HOME under `run/` (usage: Roadwright's
+  rw-runner README on branch `ots-control`). Stock-game runs start from their run home, never
+  through spira, and use the kit `ots-stock` (crates/wts-stock: import, up, teleport, save, export).
+  First write a spot sheet (coordinates and heading per check, from map data); 2-4 checks per session (owner 12-12).
+- Heavy runs at BelowNormal, 10 minutes max (the land gate build step has 20, owner 12-10); kill only your own PIDs. Do not overwrite the shared
+  cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
+- Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
+- Read pictures as previews no wider than 1280 px (`ffmpeg -i in.png -vf scale=1280:-1 out.jpg`).
+
+## Workers and the coordinator
+- `crates/wts-app/src/play.rs` and `truck_model.rs` are shared: a feature goes in its own file, with a
+  hook of a few lines behind a flag. Two workers never edit the same file in one round; the brief
+  names your files. `crates/wts-render/src/lib.rs` and the shaders have one owner per round.
+- When authorized to land your own branch: merge main, then `just land-self "<one line: what this adds>"` from your
+  worktree, plus `--spec <file>` (or a `Spec:` commit line) or `--no-spec "<why>"`; `just land-gate` runs the
+  same gate without landing. Land small and often. The gate
+  builds in a shared warm checkout and decides from the changed paths whether the window drive check
+  runs; GATE KILLED or OUT OF MEMORY means rerun, not a code fault. If it prints MAIN WATCH FAILED,
+  message the coordinator at once.
+  A conflict outside your files goes to the coordinator.
+- A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED [SECONDS]`
+  (throwaway worktree, no window, about 10 min a step) prints the first bad commit and the job's end stage.
+- Done or blocked: (1) write `A:/dev/world-truck-sim/run/done/<branch-name>.md` (slashes become
+  dashes); first line `DONE` or `BLOCKED`, the main or commit hash, one sentence; then the report:
+  what works, what does not (defects by position first), what was not checked, picture paths.
+  (2) Send the session that started you one direct message with that first line. Only on an assigned continuing queue, take the top
+  unclaimed line of `run/lanes/backlog.md` (put your branch on it) and start it from main; do not
+  wait for a "landed" message or the coordinator. No progress messages. Never sleep-poll. Use the foreground for queue jobs and the background for other long jobs.
+- Coordinator: run `just inbox` at the start of every turn; land or answer anything waiting over
+  20 minutes first; delete a done note once its branch is landed; read what landed and revert a
+  landing that makes a slice step worse; name every worker's files in the brief (Gemini's too);
+  give each subagent implementer a worktree made with `git worktree add -b <branch> <path> main` (never the Agent
+  tool's `isolation: worktree`, which branches from origin/main);
+  when explicitly authorized, publish via the coordinator every two or three landed batches.
