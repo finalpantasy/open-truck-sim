@@ -1262,6 +1262,39 @@ impl Renderer {
         self.casc_valid = 0;
     }
 
+    /// Switches the sun-shadow mode (`stock`, `stable`, `soft`, `ultra`) at runtime,
+    /// lazily initializing screen-space contact shadows if `ultra` is selected.
+    pub fn set_shadow_mode(&mut self, mode: ShadowMode) -> Result<()> {
+        if self.shadow_cfg.mode == mode {
+            return Ok(());
+        }
+        self.shadow_cfg.mode = mode;
+        self.shadow_cfg.contact_shadows = mode == ShadowMode::Ultra;
+        if self.shadow_cfg.contact_shadows && !self.contact_shadows.active() {
+            if let Some((_, gview)) = self.ssao.gbuf() {
+                let w = self.opts.width * self.opts.supersample;
+                let h = self.opts.height * self.opts.supersample;
+                self.contact_shadows = contact_shadows::ContactShadows::new(&mut self.ctx, w, h, gview)?;
+                if let Some(view) = self.contact_shadows.result_view() {
+                    let info = [vk::DescriptorImageInfo::default()
+                        .image_view(view)
+                        .image_layout(vk::ImageLayout::GENERAL)];
+                    unsafe {
+                        self.ctx.device.update_descriptor_sets(
+                            &[vk::WriteDescriptorSet::default()
+                                .dst_set(self.set)
+                                .dst_binding(17)
+                                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                                .image_info(&info)],
+                            &[],
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What the GPU culling emitted in the last frame.
     pub fn frame_stats(&self) -> FrameStats {
         self.stats
