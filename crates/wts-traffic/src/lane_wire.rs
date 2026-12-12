@@ -236,7 +236,8 @@ impl Sim {
         let k = &self.kinds[i];
         let reach = (c.speed * 8.0).max(60.0);
         let map = if self.row { self.conflicts.as_deref() } else { None };
-        let (mut join, mut merge) = (false, None);
+        // The participant scan is O(vehicles); bit 41 only acts together with bit 39 or 40, which need a lane_join ahead (C9-FIX 2).
+        let (mut join, mut merge_at) = (false, None);
         let mut start = -c.s;
         for n in 0..=c.path_len as usize {
             let e = if n == 0 { c.edge } else { c.path[n - 1] };
@@ -245,19 +246,21 @@ impl Sim {
             }
             let r = g.edges[e as usize].traffic_rule;
             join |= r != u16::MAX && g.name(u32::from(r)) == "lane_join";
-            if let Some(map) = map.filter(|_| merge.is_none())
+            if let Some(map) = map.filter(|_| merge_at.is_none())
                 && let Some(sl) = map.slots_on(e).iter().find(|sl| start + sl.start - k.front > 0.0)
             {
-                merge = Some((map.mode(sl.object), self.slot_participants(map, sl.object)));
+                merge_at = Some((map, sl.object));
             }
             start += g.edges[e as usize].length;
         }
+        let merge = merge_at.filter(|_| join).map(|(map, object)| (map.mode(object), self.slot_participants(map, object)));
         let (p, q) = self.slots[c.edge as usize];
         lc::join_bits(p, q, join, merge)
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
     fn slot_participants(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
+        self.merge_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let g = &*self.graph;
         let mut first = NONE;
         for (j, o) in self.cars.iter().enumerate() {

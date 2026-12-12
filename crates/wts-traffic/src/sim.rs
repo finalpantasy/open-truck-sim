@@ -378,6 +378,8 @@ pub struct Stats {
 pub struct Sim {
     /// First overlaps, one line each (the two vehicles, lanes and states).
     pub overlap_log: Vec<String>,
+    /// Merge-object participant scans made for the lane-join word (an O(vehicles) scan each); counted for the test of C9-FIX 2.
+    pub merge_scans: std::sync::atomic::AtomicU64,
     /// Stock AI lane changes (`lane_wire.rs` over `lane_change.rs`, spec 23 to 25, per-tick 24.3); `OTS_TRAFFIC_LANE_CHANGES=0` turns them off.
     pub lane_changes: bool,
     roads: crate::sim::lane_wire::Roads,
@@ -694,7 +696,7 @@ impl Sim {
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -2278,9 +2280,13 @@ mod tests {
     /// `two_lane_split` with a `lane_join` rule on edge 3 (the right lane after the joint) and a mode-4 merge object whose slots
     /// are 5 m into edges 2 and 3 (traffic-complete 27.8). Vehicle 0 on the right lane (P 2 = Q 2) 100 m before the joint.
     fn merge_sim(other: bool) -> Sim {
+        merge_sim_with(other, true)
+    }
+
+    fn merge_sim_with(other: bool, join: bool) -> Sim {
         let mut g = two_lane_split();
         let mut edges = g.edges.to_vec();
-        edges[3].traffic_rule = 0;
+        edges[3].traffic_rule = if join { 0 } else { u16::MAX };
         g.edges = edges.into();
         g.names = vec!["lane_join".to_string()].into();
         let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
@@ -2308,6 +2314,23 @@ mod tests {
             moved_left |= sim.cars[0].alive && matches!(sim.cars[0].edge, 0 | 2);
         }
         (sim.stats.lane_changes, moved_left)
+    }
+
+    #[test]
+    fn the_merge_participant_scan_is_skipped_where_no_lane_join_is_ahead_27_8() {
+        // C9-FIX 2: bit 41 only acts together with bit 39 or 40, which need a lane_join rule on the route ahead, so the
+        // O(vehicles) participant scan is not made without one. The same merge objects with the rule: the scan runs.
+        let scans = |join: bool| {
+            let mut sim = merge_sim_with(true, join);
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            for _ in 0..(30 * 3) {
+                sim.step(1.0 / 30.0, &player, &mut out);
+            }
+            sim.merge_scans.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert!(scans(true) > 0, "with a lane_join ahead the participants are counted");
+        assert_eq!(scans(false), 0, "no lane_join ahead: no participant scan");
     }
 
     #[test]
