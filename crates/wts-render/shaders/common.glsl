@@ -120,7 +120,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 sky_col;         // rgb: sky_color; w: sun_opacity
     vec4 sky_bot;         // rgb: sky_bottom_color; w: stars_color
     vec4 sun_halo;        // rgb: sun_halo_color; w: moon_halo_scale
-    vec4 moon_dir;        // xyz: toward moon; w: night_boost
+    vec4 moon_dir;        // xyz: toward moon; w unused
     vec4 moon_col;        // rgb: moon_color
     vec4 moon_halo;       // rgb: moon_halo_color
     vec4 starmap_col;     // rgb: starmap_color
@@ -347,18 +347,30 @@ float sky_fbm(vec2 p) {
     return s;
 }
 
+// Forward fog of the sky layers (spec render-frame.md 9.9 S3): the distance is the model radius of the skybox part taken as metres,
+// `t = 2^-(density x max(r - start, 0) x h)`, `h = min(1, 2^-((r x up + offset) x gradient))`. The climate's own density (F.zenith.z,
+// not the world pass's capped one), start F.fog.w, offset F.zenith.x, gradient F.zenith.y. CPU reference: `sky_fog_t` in sky.rs.
+float sky_fog_t(float r, float up) {
+    float h = min(exp2(-(r * up + F.zenith.x) * F.zenith.y), 1.0);
+    return min(exp2(-F.zenith.z * max(r - F.fog.w, 0.0) * h), 1.0);
+}
+// `out = fog + t x (colour - fog)` for the skybox part of radius `r`.
+vec3 sky_fogged(vec3 c, float r, float up, vec3 fog) {
+    return fog + sky_fog_t(r, up) * (c - fog);
+}
+
 // The skybox parts below the horizon (`bottom`, then `bottom_ring`, both of material eut2.sky.bottom
 // with diffuse 1): colour = sky_bottom_color x diffuse x 2 x vertex colour, alpha = vertex alpha,
 // blended over what is behind. Rows are the vertex rows of the stock mesh by sine of the elevation
 // (`s` = dir.y); the same numbers are `BOTTOM_ALPHA_ROWS` and `RING_COLOUR_ROWS` in sky.rs.
-// Fog of these layers is not applied yet: the dome's world scale is not read (OPEN, spec G7a).
-vec3 sky_bottom_layer(vec3 behind, float s) {
+// Fogged by the radius of the bottom part (33.8, the largest of its 10.1-33.8 rows; the per-row radius is an open reader question).
+vec3 sky_bottom_layer(vec3 behind, float s, vec3 fog) {
     if (s >= 0.0) return behind;
     float a = s > -0.032 ? mix(0.0, 133.0 / 255.0, s / -0.032) : mix(133.0 / 255.0, 1.0, clamp((s + 0.032) / (-0.093 + 0.032), 0.0, 1.0));
     float ring = (128.0 / 255.0) * clamp((s + 0.293) / (0.293 - 0.230), 0.0, 1.0);
     vec3 base = F.sky_bot.rgb * 2.0;
-    vec3 c = mix(behind, base * (128.0 / 255.0), a);
-    return mix(c, base * ring, a);
+    vec3 c = mix(behind, sky_fogged(base * (128.0 / 255.0), 33.8, s, fog), a);
+    return mix(c, sky_fogged(base * ring, 33.8, s, fog), a);
 }
 
 // The sky towards `dir`, scene-linear. When `F.sky_tex.x != 0xFFFFFFFFu`, samples the game's
@@ -382,7 +394,14 @@ vec3 sky_radiance(vec3 dir, float disc) {
             vec3 tex_b = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.y)], samp), vec2(u, v), 0.0).rgb;
             tex_col = mix(tex_col, tex_b, uintBitsToFloat(F.sky_tex.w));
         }
-        vec3 sky = tex_col * F.sky_col.rgb * F.moon_dir.w;
+        // Spec 9.9 S1-S3: the starmap dome (picture x starmap_color, opaque) under the sky layer (picture x sky_color x mask alpha), each
+        // fogged by its own radius; nothing else (no night term, no boost). The mask picture is not read yet, so alpha is 1 (reader question
+        // G12-SKY-MASK in the render backlog), which leaves the dome hidden behind the layer until the mask arrives.
+        vec3 fogc = fog_color(dir);
+        vec3 dome = sky_fogged(tex_col * F.starmap_col.rgb, 35.7, dir.y, fogc);
+        vec3 layer = sky_fogged(tex_col * F.sky_col.rgb, 34.0, dir.y, fogc);
+        const float SKY_LAYER_ALPHA = 1.0;
+        vec3 sky = mix(dome, layer, SKY_LAYER_ALPHA);
         // Blend smoothly to fog below the sky dome bottom (-1 deg) for reflections/seams.
         if (dir.y < 0.015) {
             sky = mix(fog_color(dir), sky, smoothstep(-0.02, 0.015, dir.y));
@@ -407,7 +426,7 @@ vec3 sky_radiance(vec3 dir, float disc) {
         if (rain > 0.001) {
             sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
         }
-        return sky_bottom_layer(sky, dir.y);
+        return sky_bottom_layer(sky, dir.y, fog_color(dir));
     }
 
     vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
