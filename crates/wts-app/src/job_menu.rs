@@ -342,7 +342,7 @@ pub(super) struct Menu {
 }
 
 /// The list comes from the stock slots unless `OTS_STOCK_OFFERS=0` asks for the old lane-graph list.
-fn from_slots() -> bool {
+pub(crate) fn from_slots() -> bool {
     super::stock_jobs::stock_wanted() || std::env::var_os("OTS_STOCK_OFFERS").is_none()
 }
 
@@ -519,6 +519,7 @@ impl Menu {
         if self.visited.is_empty() {
             self.visited.push(city.to_string());
         }
+        let owner = crate::save::current_market_owner();
         let (visited, used, now, skills) = (self.visited.clone(), self.used.clone(), super::econ_hook::minute(), super::econ_hook::offer_skills());
         self.loading = std::thread::Builder::new()
             .name("job-list".into())
@@ -544,7 +545,7 @@ impl Menu {
                         None => super::stock_jobs::StockMarket::new_career_with_skills(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed, skills)?,
                     };
                     market.resume(&used, visited.len(), now);
-                    wts_save::market_units::publish(market.snapshot(&vfs, &visited));
+                    wts_save::market_units::publish(&owner, market.snapshot(&vfs, &visited));
                     let rows = market.quick_jobs(&graph, &l.sites, &visited);
                     slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry, r.offer.truck.clone())).collect();
                     l.offers = rows.into_iter().map(|r| r.row).collect();
@@ -878,7 +879,7 @@ impl Menu {
                 }
             }
         }
-        if crate::ui::menu_quick_job::take_want_list() {
+        if crate::ui::menu_quick_job::take_want_list() || c.save_hook.market_wanted() {
             self.load(c); // the career desktop's Quick Job screen (ui/menu_desktop.rs) wants the list
         }
         if let Some(id) = crate::ui::menu_quick_job::take_request() {
