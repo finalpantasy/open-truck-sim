@@ -396,6 +396,21 @@ if [ "$mode" = full ]; then
     gate_log_start "$M/run/gate-log.jsonl" full "$b" $$
     if [ "$(cat "$ok" 2>/dev/null)" = "$h" ]; then echo "${okname^^} already passed on $h"; exit 0; fi
     last=""; drawn=1; SCOPE_FILES=""; scope=--workspace
+    if [ $bcheck -eq 0 ]; then
+        # Carry forward (docs-only since the last pass): the stamp names an ancestor of this hash and every file changed
+        # since is one the build never reads (no_build_path, the land gate's docs class): lint only, then stamp.
+        prev=$(cat "$ok" 2>/dev/null || true)
+        if [ -n "$prev" ] && git -C "$M" merge-base --is-ancestor "$prev" "$h" 2>/dev/null; then
+            cf=$(git -C "$M" diff --name-only "$prev" "$h"); nb=0; for f in $cf; do no_build_path "$f" || { nb=1; break; }; done
+            if [ $nb -eq 0 ]; then
+                n=$(echo "$cf" | grep -c . || true)
+                step=slot-wait; open_slot; step=slot-checkout; slot_checkout "$h" || exit 1
+                step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
+                echo "$h" > "$ok"; release_slot
+                echo "FULL-CHECK PASS (carried from $(git -C "$M" rev-parse --short "$prev"), docs-only: $n files)"; exit 0
+            fi
+        fi
+    fi
     if [ $bcheck -eq 1 ]; then
         # The hourly batch (owner 12-11): one release build of main and the full tests of the crates changed (and
         # their dependents) since the last good batch; both job simulations; the window drive check only when a

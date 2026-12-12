@@ -108,6 +108,11 @@ spec-lint *args:
 land-status *branches:
     bash -c '. tools/gate/lib.sh; land_status "${OTS_MAIN:-A:/dev/world-truck-sim}/run/gate-log.jsonl" "$@"' land-status "$@"
 
+# New lane (owner 12-12): branch claude/<name>, worktree A:/dev/wts-wt/<name> from local main, target dir seeded from the
+# warm gate-slot1 (land profile) so the first build is not cold; prints the env lines to export. Refuses if any exists.
+lane-new name:
+    bash tools/gate/lane-new.sh {{name}}
+
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
     bash tools/gate/land-self.sh --dry-run
