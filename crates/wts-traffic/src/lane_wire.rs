@@ -309,6 +309,7 @@ impl Sim {
         // J6: own lane Q >= 2 and another participant. Declared divergence from 27.8 J4, which needs only a non-empty participant list:
         // the count here is slots with a participant, so "another participant" is n >= 2.
         let turning = q >= 2 && merge_at.is_some_and(|m| m.2) && merge.is_some_and(|(_, n)| n >= 2);
+        // J6's bit 46 test (clear bits 20 and 40 at mode 5): this word is built fresh each call and nothing here sets bit 46, so it never fires.
         // J6 sets bit 40 (P = Q) or 39 (P = 1) for a turning vehicle: the same nibble split as the join rule.
         lc::join_bits(p, q, join || turning, merge)
     }
