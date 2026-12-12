@@ -112,6 +112,23 @@ impl Hook {
 
     pub fn truck_damage(&self) -> f32 { self.damage.core() }
 
+    /// The live truck's wear rows (service_repair.rs prices them).
+    pub fn truck(&self) -> &TruckDamage { &self.damage }
+
+    /// DC-11 step 4: every repair row's damage goes to 0, the unfixable wear stays.
+    pub fn repair_all(&mut self) {
+        for p in [&mut self.damage.cabin, &mut self.damage.chassis, &mut self.damage.engine, &mut self.damage.transmission, &mut self.damage.wheels] {
+            p.damage = 0.0;
+        }
+    }
+
+    /// Test only (`--service-repair-script`, fires once, logged by the caller): damage on every truck part.
+    pub fn shortcut_set_damage(&mut self, d: f32) {
+        for p in [&mut self.damage.cabin, &mut self.damage.chassis, &mut self.damage.engine, &mut self.damage.transmission, &mut self.damage.wheels] {
+            p.damage = d;
+        }
+    }
+
     pub fn cargo_damage(&self) -> f32 {
         self.cargo_damage
     }
