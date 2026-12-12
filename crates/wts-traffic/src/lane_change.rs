@@ -640,6 +640,8 @@ pub struct GateIn {
     /// The route test for the target lane, and (asked only when that fails) for the own lane: true = the route can use it.
     pub route_target: bool,
     pub route_own: bool,
+    /// The vehicle has a route-next lane on the same road: the gate then needs only the score and the restriction bit (oracle ocv-lc2 dirRN).
+    pub route_next: bool,
 }
 
 /// Gate(dir) (24.5). The caller computes `score` with forced = 0, p5 = 2.0, p6 = 2.0.
@@ -660,6 +662,9 @@ pub fn gate(rs: &Restrict, g: &GateIn) -> bool {
     }
     if !(g.score > 0.1 || (!g.state_bit29 && g.speed >= 2.0)) {
         return false;
+    }
+    if g.route_next {
+        return true;
     }
     if g.target_usable {
         // the route tests are only asked within 400 m of the lane end; the own lane only when the target lane fails
@@ -1257,7 +1262,7 @@ mod tests {
     #[test]
     fn gate_rules() {
         // traffic-complete 24.5
-        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: true, target_usable: true, own_usable: true, near_end: false, route_target: false, route_own: true };
+        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: true, target_usable: true, own_usable: true, near_end: false, route_target: false, route_own: true, route_next: false };
         assert!(gate(&rs(), &g));
         assert!(!gate(&bits(&[45]), &g));
         assert!(gate(&bits(&[44]), &g));
@@ -1273,6 +1278,10 @@ mod tests {
         assert!(!gate(&rs(), &GateIn { dir: -1, target_usable: false, own_usable: false, ..g }));
         assert!(!gate(&rs(), &GateIn { dir: -1, lane_found: false, ..g }));
         assert!(gate(&rs(), &GateIn { dir: 0, score: -1.0, ..g }));
+        // With a route-next lane (dirRN) the usable and route tests are not asked: the score and the restriction bit decide.
+        assert!(gate(&rs(), &GateIn { route_next: true, target_usable: false, own_usable: true, ..g }));
+        assert!(!gate(&rs(), &GateIn { route_next: true, score: -1.0, ..g }));
+        assert!(!gate(&bits(&[45]), &GateIn { route_next: true, ..g }));
         assert!(bits(&[38, 39]).forced_route_task());
         assert!(bits(&[38, 40]).forced_route_task());
         assert!(bits(&[45, 43]).forced_route_task());
@@ -1502,7 +1511,7 @@ mod plan_bit_tests {
 
     #[test]
     fn a_missing_lane_fails_the_gate_in_both_directions_24_5() {
-        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: false, target_usable: true, own_usable: true, near_end: false, route_target: true, route_own: true };
+        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: false, target_usable: true, own_usable: true, near_end: false, route_target: true, route_own: true, route_next: false };
         assert!(!gate(&Restrict(0), &g));
         assert!(!gate(&Restrict(0), &GateIn { dir: -1, ..g }));
         assert!(gate(&Restrict(0), &GateIn { lane_found: true, ..g }));

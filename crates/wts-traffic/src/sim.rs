@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use wts_nav::query::LanePoint;
-use wts_nav::{Graph, NONE, curve, eflag, kind, link};
+use wts_nav::{Graph, NONE, eflag, kind, link};
 
 use crate::character::{Character, unit};
 use crate::conflict::{ConflictMap, Rider, motion_of, wait_room};
@@ -232,6 +232,10 @@ struct Car {
     path_len: u8,
     /// The lane ends after the planned path.
     dead_end: bool,
+    /// The route object's random seed (traffic-complete 6.11), the sibling lane a forced change aims for, and the lane that was checked for it.
+    route_seed: u32,
+    route_sib: u32,
+    sib_for: u32,
     rng: u32,
     /// Speed-limit inputs of the last lane that had them, and the lane they were looked up on.
     lanes: LaneLimits,
@@ -302,7 +306,7 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -352,6 +356,9 @@ pub struct Stats {
     pub lc_tasks: u64,
     pub lc_failed: u64,
     pub lc_delta_ticks: u64,
+    /// Lanes a vehicle came onto whose chain ends within 250 m (6.11), and of them those with a sibling that continues.
+    pub route_no_path: u64,
+    pub route_sibling: u64,
 }
 
 pub struct Sim {
@@ -1143,7 +1150,7 @@ impl Sim {
             // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
             if let Some((r, _)) = rule {
                 self.type_spawns[usize::from(self.rule_types[r])].1 += 1;
                 if let Some(v) = self.vehicle_spawns.get_mut(pick as usize) {
@@ -1155,28 +1162,75 @@ impl Sim {
         Spawn::Created
     }
 
-    /// Fills a vehicle's planned path: at each lane end one of the lanes that
-    /// continue it, at random, leaving out curves flagged low-probability when
-    /// another choice exists.
+    /// The class test of 6.11a for the route score, from the density-rule proxy (no access mask in our lane data, see docs/traffic.md):
+    /// a lane that no density rule names is not refused here (the spawn path already used the strict form).
+    fn route_class_ok(&self, vtype: u16, e: u32) -> bool {
+        let r = self.edge_rules.get(e as usize).copied().unwrap_or(0);
+        vtype == u16::MAX || r == 0 || self.type_masks.get(usize::from(vtype)).is_none_or(|m| r & m != 0)
+    }
+
+    /// Fills a vehicle's planned path (traffic-complete 6.11): at each lane end the highest-scoring next lane (`route::score`), and
+    /// when the own lane has no path within 250 m but a sibling lane has, that sibling as the forced-change target.
     fn plan(&mut self, i: usize) {
-        let g = &*self.graph;
-        let car = &mut self.cars[i];
-        while (car.path_len as usize) < PATH && !car.dead_end {
-            let last = if car.path_len == 0 { car.edge } else { car.path[car.path_len as usize - 1] };
-            let ok = |v: &&u32| link::kind(**v) == link::CONTINUE && drivable(g, link::edge(**v));
-            let likely = |v: &&u32| g.edges[link::edge(**v) as usize].curve_flags & curve::LOW_PROBABILITY == 0;
-            let succ = g.successors(last);
-            let n_likely = succ.iter().filter(ok).filter(likely).count();
-            let n = if n_likely > 0 { n_likely } else { succ.iter().filter(ok).count() };
-            if n == 0 {
-                car.dead_end = true;
-                break;
+        let graph = self.graph.clone();
+        let g = &*graph;
+        let car = self.cars[i];
+        let class_ok = |e: u32| self.route_class_ok(car.vtype, e);
+        let occupants = |e: u32| self.cars.iter().filter(|c| c.alive && c.edge == e).count() as u32;
+        let ctx = crate::route::Ctx { g, seed: car.route_seed, class_ok: &class_ok, occupants: &occupants };
+        let (mut no_path, mut sib_found) = (false, false);
+        let mut sib = car.route_sib;
+        if car.sib_for != car.edge {
+            sib = NONE;
+            if !crate::route::has_path(&ctx, car.edge) {
+                no_path = true;
+                'search: for step in 1..=4 {
+                    'dirs: for dir in [1, -1] {
+                        let mut cur = car.edge;
+                        for _ in 0..step {
+                            match self.roads.neighbor(cur, dir) {
+                                Some((crate::lane_change::Found::Same(_), n)) => cur = n,
+                                _ => continue 'dirs,
+                            }
+                        }
+                        if crate::route::has_path(&ctx, cur) {
+                            sib = cur;
+                            sib_found = true;
+                            break 'search;
+                        }
+                    }
+                }
             }
-            let pick = xorshift(&mut car.rng) as usize % n;
-            let next = if n_likely > 0 { succ.iter().filter(ok).filter(likely).nth(pick) } else { succ.iter().filter(ok).nth(pick) };
-            car.path[car.path_len as usize] = link::edge(*next.unwrap());
-            car.path_len += 1;
         }
+        let mut path = car.path;
+        let (mut len, mut dead) = (car.path_len as usize, car.dead_end);
+        let mut cands = [0u32; 16];
+        let mut scratch = [0u32; 16];
+        while len < PATH && !dead {
+            let last = if len == 0 { car.edge } else { path[len - 1] };
+            let mut n = 0;
+            for &v in g.successors(last) {
+                if link::kind(v) == link::CONTINUE && drivable(g, link::edge(v)) && n < cands.len() {
+                    cands[n] = link::edge(v);
+                    n += 1;
+                }
+            }
+            match crate::route::choose(&ctx, &cands[..n], car.edge, &mut scratch) {
+                Some(next) => {
+                    path[len] = next;
+                    len += 1;
+                }
+                None => dead = true,
+            }
+        }
+        self.stats.route_no_path += u64::from(no_path);
+        self.stats.route_sibling += u64::from(sib_found);
+        let c = &mut self.cars[i];
+        c.sib_for = car.edge;
+        c.route_sib = sib;
+        c.path = path;
+        c.path_len = len as u8;
+        c.dead_end = dead;
     }
 
     /// Advances every vehicle by `dt` seconds and writes the pool's poses.
@@ -2101,4 +2155,55 @@ mod tests {
         }
         assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0), "blocked by the vehicle beside it");
     }
+    /// The two-lane road of `two_lane_split` where the left lane (edge 0) has no next lane and the right lane continues.
+    fn left_lane_ends() -> Sim {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        edges[0].succ_count = 0;
+        g.edges = edges.into();
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.cars[0] = Car { alive: true, edge: 0, s: 700.0, speed: 20.0, age: 20.0, position: [1200.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim
+    }
+
+    #[test]
+    fn a_lane_with_no_path_while_its_sibling_has_one_forces_a_change_toward_the_sibling_6_11() {
+        let mut sim = left_lane_ends();
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 6) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (1, 1), "moved to the right lane, which continues");
+        assert!(sim.cars[0].path_len > 0 && sim.cars[0].route_sib == NONE, "and plans on from there");
+    }
+
+    #[test]
+    fn without_a_sibling_search_the_dead_lane_never_changes() {
+        // The sibling check done and empty (the state before 6.11 forced changes): nothing asks for an index step.
+        let mut sim = left_lane_ends();
+        sim.cars[0].sib_for = 0;
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 6) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0));
+    }
+
+    #[test]
+    fn the_planner_never_picks_a_next_lane_that_dead_ends_within_250_m_when_another_does_not_6_11a() {
+        // Edge 0 continues into edge 1 (ends at once) and edge 2 (goes on): across seeds the plan always takes edge 2.
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 2, 1, 100.0), mk(2, 2, 0, 2, 60.0), mk(4, 2, 1, 3, 400.0), mk(6, 3, 0, 4, 400.0)];
+        let points = vec![[0.0, 0.0, 0.0]; 8];
+        let g = Arc::new(Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), succ: vec![1u32, 2, 3].into(), ..Graph::default() });
+        for seed in 1..64u32 {
+            let mut sim = Sim::new(g.clone(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.cars[0] = Car { alive: true, edge: 0, route_seed: seed.wrapping_mul(2654435761), ..NO_CAR };
+            sim.plan(0);
+            assert_eq!(sim.cars[0].path[0], 2, "seed {seed}");
+        }
+    }
+
 }

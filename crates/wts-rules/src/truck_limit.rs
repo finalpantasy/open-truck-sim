@@ -42,11 +42,14 @@ pub struct Latch {
     lane: u32,
     s: f32,
     held: bool,
+    /// S came from the lane lookup (re-snap or `limit_end`), not from a rule passed: data that arrives later may
+    /// change it ([`Latch::relookup`]).
+    pub from_lookup: bool,
 }
 
 impl Default for Latch {
     fn default() -> Latch {
-        Latch { stored: -1.0, lane: u32::MAX, s: 0.0, held: false }
+        Latch { stored: -1.0, lane: u32::MAX, s: 0.0, held: false, from_lookup: true }
     }
 }
 
@@ -71,6 +74,7 @@ impl Latch {
             Move::Resnap => {
                 // 9.23.1 items 1 and 2: re-snap clears S, the context rebuild sets it from the lookup.
                 self.stored = lookup();
+                self.from_lookup = true;
                 None
             }
             Move::Along if lane == self.lane => Some(self.s),
@@ -83,13 +87,24 @@ impl Latch {
                 if !e.applies {
                     continue;
                 }
-                self.stored = if e.limit_mps > 0.0 && e.limit_mps < f32::MAX { e.limit_mps } else { lookup() };
+                let sign = e.limit_mps > 0.0 && e.limit_mps < f32::MAX;
+                self.stored = if sign { e.limit_mps } else { lookup() };
+                self.from_lookup = !sign;
             }
         }
         self.lane = lane;
         self.s = s;
         self.held = true;
         self.stored
+    }
+
+    /// The rule entries or the lanes behind arrived after S was looked up (the map data is read off the frame):
+    /// run the 9.23.2 lookup again at the held position, as the context rebuild would have with the data present.
+    /// A rule already passed keeps its S.
+    pub fn relookup(&mut self, lookup: impl Fn(u32, f32) -> f32) {
+        if self.held && self.from_lookup {
+            self.stored = lookup(self.lane, self.s);
+        }
     }
 
     /// The lane held since the last frame, if any.
@@ -195,5 +210,28 @@ mod tests {
         // A re-snap halfway finds the 55 behind the truck again (9.23.2).
         l.step(1, 20.0, Move::Resnap, &e, || lookup_on_lane(&e, 20.0).unwrap_or(-1.0));
         assert!((l.stored - 55.0 * MPH).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod late_data {
+    use super::*;
+
+    /// Reviewer 52e7587c item 1: a re-snap before the sector's signs are read gives S = -1; when the entries arrive
+    /// the lookup runs again and finds the 55 behind the truck.
+    #[test]
+    fn entries_arriving_after_the_resnap_still_set_55() {
+        let mph55 = 55.0 * 0.447_04;
+        let late = [Entry { s: 10.0, limit_mps: mph55, applies: true }];
+        let mut l = Latch::default();
+        l.step(7, 40.0, Move::Resnap, &[], || -1.0);
+        assert_eq!(l.stored, -1.0);
+        l.relookup(|lane, s| if lane == 7 { lookup_on_lane(&late, s).unwrap_or(-1.0) } else { -1.0 });
+        assert!((l.stored - mph55).abs() < 1e-5);
+        // A sign passed afterwards is not undone by a later relookup.
+        let ahead = [Entry { s: 60.0, limit_mps: 70.0 * 0.447_04, applies: true }];
+        l.step(7, 61.0, Move::Along, &ahead, || -1.0);
+        l.relookup(|_, _| -1.0);
+        assert!((l.stored - 70.0 * 0.447_04).abs() < 1e-4);
     }
 }

@@ -9,10 +9,9 @@
 //! `traffic_rule_lane_count` (all same-carriageway lanes get the rule), the 9.27.2 item 9 pruning, the urban lane
 //! bit 20 source (9.13: every lane is taken as rural), country rules on the path, and the 3 s hold before a re-snap
 //! to a lane without speed-class bits.
-
-use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
 use glam::{DQuat, DVec3};
 use wts_formats::defs::{definitions, units};
@@ -116,18 +115,14 @@ impl SignData {
 }
 
 /// What the worker hands back.
-enum Done {
-    Preds(Vec<u32>, Vec<u32>),
-    Entries(Vec<(u32, f32, f32, bool)>),
-}
 
 /// Reads the signs of one sector and attaches their speed rules to road lanes (9.27.2 items 2 to 10).
-pub(crate) fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, sector: (i32, i32), to_mps: f32) -> Vec<(u32, f32, f32, bool)> {
+pub(crate) fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, sector: (i32, i32), to_mps: f32) -> anyhow::Result<Vec<(u32, f32, f32, bool)>> {
     let index = wts_world::map::MapIndex::open(vfs, map);
     let (x0, z0) = (f64::from(sector.0) * SECTOR_SIZE, f64::from(sector.1) * SECTOR_SIZE);
     let sectors: Vec<_> = index.sectors.iter().filter(|s| (s.x, s.z) == sector).collect();
     let jobs = wts_jobs::Jobs::new(1);
-    let Ok(loaded) = wts_world::map::load(vfs, &jobs, map, &sectors) else { return Vec::new() };
+    let loaded = wts_world::map::load(vfs, &jobs, map, &sectors)?;
     let mut out = Vec::new();
     for item in &loaded.items {
         let ItemData::Sign(s) = &item.data else { continue };
@@ -173,7 +168,7 @@ pub(crate) fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, s
         }
         // Items 5 and 10 (9.28.1 pass 15 item a): the lanes of the same road item and carriageway (same direction).
         let lo = host.edge.saturating_sub(16);
-        let hi = (host.edge + 16).min(g.edges.len() as u32 - 1);
+        let hi = (host.edge + 16).min(g.edges.len().saturating_sub(1) as u32);
         for id in lo..=hi {
             let e = &g.edges[id as usize];
             if e.item != he.item || e.kind != kind::ROAD {
@@ -188,7 +183,7 @@ pub(crate) fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, s
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
@@ -218,63 +213,160 @@ fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
     (count, list)
 }
 
-/// The per-frame L writer with its data.
+/// Rule entries per lane, sorted by position; built and sorted on the worker, swapped in whole by the frame step.
+pub type LaneEntries = HashMap<u32, Box<[Entry]>>;
+
+/// What the worker hands back.
+enum Done {
+    Preds(Arc<(Vec<u32>, Vec<u32>)>),
+    Entries(Arc<LaneEntries>),
+}
+
+/// The ring of sectors read around the truck's sector (3 x 3), and how far a read sector may lie before it is dropped.
+const RING: i32 = 1;
+const KEEP: i32 = 2;
+/// Seconds before the worker tries a sector whose read failed again.
+const RETRY_S: u64 = 5;
+/// The 9.23.2 walk back through single predecessors stops after this many lanes (a frame-time bound, not a stock
+/// value: no stock limit was read; a chain this long without a merge does not occur on the stock map's ramps).
+const MAX_WALK: usize = 256;
+/// Lane speed classes in the order of [`class_index`].
+const CLASSES: [&str; 6] = ["local_road", "divided_road", "freeway", "expressway", "motorway", "slow_road"];
+
+fn class_index(class: &str) -> usize {
+    CLASSES.iter().position(|c| *c == class).unwrap_or(0)
+}
+
+/// The sorted per-lane table of every read sector.
+pub(crate) fn lane_table(sectors: &HashMap<(i32, i32), Vec<(u32, f32, f32, bool)>>) -> LaneEntries {
+    let mut by: HashMap<u32, Vec<Entry>> = HashMap::new();
+    for list in sectors.values() {
+        for &(lane, s, limit_mps, applies) in list {
+            by.entry(lane).or_default().push(Entry { s, limit_mps, applies });
+        }
+    }
+    by.into_iter()
+        .map(|(lane, mut v)| {
+            v.sort_by(|a, b| a.s.total_cmp(&b.s));
+            (lane, v.into_boxed_slice())
+        })
+        .collect()
+}
+
+/// The worker loop: keeps the ring around the last requested centre read, drops far sectors, retries failures.
+fn worker(vfs: Arc<Vfs>, map: String, graph: Arc<Graph>, to_mps: f32, rx: Receiver<(i32, i32)>, tx: SyncSender<Done>) {
+    if tx.send(Done::Preds(Arc::new(predecessors(&graph)))).is_err() {
+        return;
+    }
+    let data = SignData::load(&vfs);
+    let mut read: HashMap<(i32, i32), Vec<(u32, f32, f32, bool)>> = HashMap::new();
+    let mut centre: Option<(i32, i32)> = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(RETRY_S)) {
+            Ok(c) => centre = Some(c),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return,
+        }
+        let Some(c) = centre else { continue };
+        let before = read.len();
+        read.retain(|k, _| (k.0 - c.0).abs() <= KEEP && (k.1 - c.1).abs() <= KEEP);
+        let mut changed = read.len() != before;
+        for dz in -RING..=RING {
+            for dx in -RING..=RING {
+                let k = (c.0 + dx, c.1 + dz);
+                if read.contains_key(&k) {
+                    continue;
+                }
+                match sector_entries(&vfs, &map, &graph, &data, k, to_mps) {
+                    Ok(list) => {
+                        read.insert(k, list);
+                        changed = true;
+                    }
+                    Err(e) => eprintln!("truck limit: sector {k:?} not read ({e:#}); retried in {RETRY_S} s"),
+                }
+            }
+        }
+        if changed && tx.send(Done::Entries(Arc::new(lane_table(&read)))).is_err() {
+            return;
+        }
+    }
+}
+
+/// The per-frame L writer with its data. [`TruckLimit::frame`] does not allocate.
 pub struct TruckLimit {
-    tx: Sender<(i32, i32)>,
-    rx: Receiver<Done>,
-    asked: HashSet<(i32, i32)>,
-    entries: HashMap<u32, Vec<Entry>>,
-    preds: (Vec<u32>, Vec<u32>),
-    country: wts_traffic::limits::Limits,
+    tx: Option<SyncSender<(i32, i32)>>,
+    rx: Option<Receiver<Done>>,
+    /// The centre sector last sent to the worker; `None` until one was accepted.
+    sent: Option<(i32, i32)>,
+    entries: Arc<LaneEntries>,
+    preds: Arc<(Vec<u32>, Vec<u32>)>,
+    /// Truck class country table by `country id * CLASSES.len() + class index`.
+    country: Box<[CountryLimit]>,
     latch: Latch,
-    /// Country context: (country id, lane speed class) of the last road lane held (9.23.1 item 2).
-    context: Option<(u8, &'static str)>,
+    /// Country context: (country id, lane speed class index) of the last road lane held (9.23.1 item 2).
+    context: Option<(u8, usize)>,
     pub last: f32,
 }
 
+fn country_table(vfs: &Vfs, miles: bool) -> Box<[CountryLimit]> {
+    let limits = wts_traffic::limits::Limits::load(vfs, miles);
+    (0..256 * CLASSES.len())
+        .map(|i| {
+            let t = limits.get((i / CLASSES.len()) as u8, CLASSES[i % CLASSES.len()]).1;
+            CountryLimit { rural: t.rural, urban: t.urban, max: t.max }
+        })
+        .collect()
+}
+
 impl TruckLimit {
+    fn new(vfs: &Vfs, miles: bool, preds: Arc<(Vec<u32>, Vec<u32>)>) -> TruckLimit {
+        TruckLimit { tx: None, rx: None, sent: None, entries: Arc::new(HashMap::new()), preds, country: country_table(vfs, miles), latch: Latch::default(), context: None, last: 0.0 }
+    }
+
     /// Starts the worker. `miles`: rule and table values are mph (ATS).
     pub fn start(vfs: Arc<Vfs>, map: String, graph: Arc<Graph>, miles: bool) -> TruckLimit {
-        let (tx, wrx) = channel::<(i32, i32)>();
-        let (wtx, rx) = channel::<Done>();
-        let country = wts_traffic::limits::Limits::load(&vfs, miles);
+        let (tx, wrx) = sync_channel::<(i32, i32)>(4);
+        let (wtx, rx) = sync_channel::<Done>(4);
+        let mut t = TruckLimit::new(&vfs, miles, Arc::new((Vec::new(), Vec::new())));
         let to_mps = if miles { 0.447_04 } else { 1.0 / 3.6 };
-        let _ = std::thread::Builder::new().name("truck-limit".into()).spawn(move || {
-            let (c, l) = predecessors(&graph);
-            if wtx.send(Done::Preds(c, l)).is_err() {
-                return;
-            }
-            let data = SignData::load(&vfs);
-            while let Ok(sector) = wrx.recv() {
-                if wtx.send(Done::Entries(sector_entries(&vfs, &map, &graph, &data, sector, to_mps))).is_err() {
-                    return;
-                }
-            }
-        });
-        TruckLimit { tx, rx, asked: HashSet::new(), entries: HashMap::new(), preds: (Vec::new(), Vec::new()), country, latch: Latch::default(), context: None, last: 0.0 }
+        let _ = std::thread::Builder::new().name("truck-limit".into()).spawn(move || worker(vfs, map, graph, to_mps, wrx, wtx));
+        (t.tx, t.rx) = (Some(tx), Some(rx));
+        t
     }
 
-    /// No worker: the caller adds the entries ([`TruckLimit::add`]); the predecessor lists are built here.
+    /// No worker: the caller hands in the lane table ([`TruckLimit::swap_entries`]); the predecessor lists are built here.
     pub(crate) fn without_worker(vfs: &Vfs, graph: &Graph, miles: bool) -> TruckLimit {
-        let (tx, _) = channel::<(i32, i32)>();
-        let (_, rx) = channel::<Done>();
-        TruckLimit { tx, rx, asked: HashSet::new(), entries: HashMap::new(), preds: predecessors(graph), country: wts_traffic::limits::Limits::load(vfs, miles), latch: Latch::default(), context: None, last: 0.0 }
+        TruckLimit::new(vfs, miles, Arc::new(predecessors(graph)))
     }
 
-    /// Adds entries read by [`sector_entries`] (the worker's, or a test's).
-    pub fn add(&mut self, list: Vec<(u32, f32, f32, bool)>) {
-        for (lane, s, limit_mps, applies) in list {
-            let v = self.entries.entry(lane).or_default();
-            v.push(Entry { s, limit_mps, applies });
-            v.sort_by(|a, b| a.s.total_cmp(&b.s));
-        }
+    /// Swaps in a finished lane table and runs the lookup again when S came from one (reviewer 52e7587c item 1).
+    pub(crate) fn swap_entries(&mut self, table: Arc<LaneEntries>) {
+        self.entries = table;
+        self.relookup();
+    }
+
+    fn relookup(&mut self) {
+        let mut latch = self.latch;
+        latch.relookup(|lane, s| self.lookup(lane, s));
+        self.latch = latch;
     }
 
     fn take(&mut self) {
-        while let Ok(d) = self.rx.try_recv() {
+        loop {
+            let d = match self.rx.as_ref().map(|r| r.try_recv()) {
+                Some(Ok(d)) => d,
+                Some(Err(TryRecvError::Disconnected)) => {
+                    self.rx = None;
+                    return;
+                }
+                _ => return,
+            };
             match d {
-                Done::Preds(c, l) => self.preds = (c, l),
-                Done::Entries(list) => self.add(list),
+                Done::Preds(p) => {
+                    self.preds = p;
+                    self.relookup();
+                }
+                Done::Entries(t) => self.swap_entries(t),
             }
         }
     }
@@ -286,10 +378,12 @@ impl TruckLimit {
         if let Some(v) = at(lane, s) {
             return if v > 0.0 { v } else { -1.0 };
         }
-        let (c, l) = &self.preds;
+        let (c, l) = &*self.preds;
         let mut cur = lane;
-        let mut seen = 0usize;
-        while (cur as usize) + 1 < c.len() && seen < c.len() {
+        for _ in 0..MAX_WALK {
+            if cur as usize + 1 >= c.len() {
+                break;
+            }
             let (a, b) = (c[cur as usize] as usize, c[cur as usize + 1] as usize);
             if b - a != 1 {
                 break;
@@ -301,65 +395,61 @@ impl TruckLimit {
             if let Some(v) = at(cur, f32::INFINITY) {
                 return if v > 0.0 { v } else { -1.0 };
             }
-            seen += 1;
         }
         -1.0
     }
 
     /// One frame at truck position `p`: L in m/s (0 none, -1 a no-limit lane).
     pub fn frame(&mut self, g: &Graph, p: [f64; 3]) -> f32 {
+        wts_trace::zone!("truck limit");
         self.take();
         let sector = ((p[0] / SECTOR_SIZE).floor() as i32, (p[2] / SECTOR_SIZE).floor() as i32);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let k = (sector.0 + dx, sector.1 + dz);
-                if self.asked.insert(k) {
-                    let _ = self.tx.send(k);
+        if self.sent != Some(sector) {
+            if let Some(tx) = &self.tx {
+                // A full queue is tried again next frame.
+                if tx.try_send(sector).is_ok() {
+                    self.sent = Some(sector);
                 }
             }
         }
-        let Some(h) = g.nearest(p, 1.0).filter(|h| h.distance <= REACH_M) else {
-            self.latch.lost();
-            self.last = truck_limit(-1.0, None, false, HudLimit::Automatic, false);
-            return self.last;
-        };
-        let s = project(g, h.edge, p).map_or(h.s, |x| x.0);
-        let e = &g.edges[h.edge as usize];
-        let how = if self.context.is_none() {
-            Move::Resnap
-        } else {
-            let held = self.held_lane();
-            if held == Some(h.edge) {
-                Move::Along
-            } else if held.is_some_and(|l| {
-                let he = &g.edges[l as usize];
-                g.succ[he.succ_start as usize..he.succ_start as usize + usize::from(he.succ_count)].iter().any(|&v| v >> link::SHIFT == link::CONTINUE && link::edge(v) == h.edge)
-            }) {
-                Move::Next
-            } else {
-                Move::Resnap
+        let l = match g.nearest(p, 1.0).filter(|h| h.distance <= REACH_M) {
+            None => {
+                self.latch.lost();
+                truck_limit(-1.0, None, false, HudLimit::Automatic, false)
             }
+            Some(h) => self.on_lane(g, h.edge, project(g, h.edge, p).map_or(h.s, |x| x.0)),
         };
-        if e.kind == kind::ROAD && e.lane_type != u16::MAX && e.country != 0 {
-            self.context = Some((e.country, wts_nav::build::speed_class(&g.names[usize::from(e.lane_type)])));
-        } else if self.context.is_none() {
-            self.context = Some((0, "local_road"));
+        if (l - self.last).abs() > 1e-4 {
+            println!("truck limit: L={l:.4} m/s from {} at x {:.1} z {:.1}", if self.latch.stored > 0.0 && l > 0.0 { "sign" } else { "country" }, p[0], p[2]);
         }
-        let empty: [Entry; 0] = [];
-        let list: &[Entry] = self.entries.get(&h.edge).map_or(&empty, |v| v.as_slice());
-        let mut latch = self.latch;
-        let stored = latch.step(h.edge, s, how, list, || self.lookup(h.edge, s));
-        self.latch = latch;
-        let country = self.context.filter(|c| c.0 != 0).map(|(id, class)| {
-            let t = self.country.get(id, class).1;
-            CountryLimit { rural: t.rural, urban: t.urban, max: t.max }
-        });
-        self.last = truck_limit(stored, country, false, HudLimit::Automatic, false);
-        self.last
+        self.last = l;
+        l
     }
 
-    fn held_lane(&self) -> Option<u32> {
-        self.latch.lane()
+    fn on_lane(&mut self, g: &Graph, edge: u32, s: f32) -> f32 {
+        let e = &g.edges[edge as usize];
+        let how = match self.latch.lane() {
+            _ if self.context.is_none() => Move::Resnap,
+            Some(held) if held == edge => Move::Along,
+            Some(held) => {
+                let he = &g.edges[held as usize];
+                let next = g.succ[he.succ_start as usize..he.succ_start as usize + usize::from(he.succ_count)].iter().any(|&v| v >> link::SHIFT == link::CONTINUE && link::edge(v) == edge);
+                if next { Move::Next } else { Move::Resnap }
+            }
+            None => Move::Resnap,
+        };
+        if e.kind == kind::ROAD && e.lane_type != u16::MAX && e.country != 0 {
+            self.context = Some((e.country, class_index(wts_nav::build::speed_class(&g.names[usize::from(e.lane_type)]))));
+        } else if self.context.is_none() {
+            self.context = Some((0, 0));
+        }
+        let empty: [Entry; 0] = [];
+        let list: &[Entry] = self.entries.get(&edge).map_or(&empty, |v| v);
+        let mut latch = self.latch;
+        let stored = latch.step(edge, s, how, list, || self.lookup(edge, s));
+        self.latch = latch;
+        let country = self.context.filter(|c| c.0 != 0).map(|(id, class)| self.country[usize::from(id) * CLASSES.len() + class]);
+        truck_limit(stored, country, false, HudLimit::Automatic, false)
     }
 }
 
@@ -432,11 +522,21 @@ mod tests {
         assert!((l70 - 31.2928).abs() < 1e-3, "country only: {l70}");
         // With the sign rules of the camera's sector.
         let data = SignData::load(&vfs);
-        let list = sector_entries(&vfs, "usa", &g, &data, ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32), 0.447_04);
+        let list = sector_entries(&vfs, "usa", &g, &data, ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32), 0.447_04).unwrap();
         assert!(list.iter().any(|e| (e.2 - 24.5872).abs() < 1e-3), "no 55 entry read near the camera");
         let mut signs = TruckLimit::without_worker(&vfs, &g, true);
-        signs.add(list);
+        let table = Arc::new(lane_table(&HashMap::from([((4, -5), list)])));
+        signs.swap_entries(table.clone());
         let l = drive(&mut signs, &g, start, at_camera);
         assert!((l - 24.5872).abs() < 1e-4, "camera L {l}");
+        // Reviewer 52e7587c item 1: the truck re-snaps past the signs before the table arrives (S = -1, country 70);
+        // the table's arrival runs the lookup again and the next frame gives 55.
+        let mut late = TruckLimit::without_worker(&vfs, &g, true);
+        let past = [17441.0, 10.8, -19272.0];
+        let before = late.frame(&g, past);
+        assert!((before - 31.2928).abs() < 1e-3, "before the table: {before}");
+        late.swap_entries(table);
+        let after = late.frame(&g, past);
+        assert!((after - 24.5872).abs() < 1e-4, "after the table: {after}");
     }
 }
