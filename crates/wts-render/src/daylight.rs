@@ -427,12 +427,12 @@ pub struct SkySample {
     pub moon_halo_scale: f32,
     pub starmap_color: [f32; 3],
     pub stars_color: f32,
-    pub night_boost: f32,
+    pub night_weight: f32,
 }
 
 impl Climate {
     /// Reads the panoramic skybox, sun halo, moon, and stars parameters for `hours`.
-    pub fn sky_at(&self, hours: f32, exposure: f32) -> SkySample {
+    pub fn sky_at(&self, hours: f32) -> SkySample {
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
         let rising = (hours - SOLAR_NOON).rem_euclid(24.0) > 12.0;
@@ -455,14 +455,6 @@ impl Climate {
             (None, None, 0.0, None)
         };
         let sky_color = mix3("sky_color");
-        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
-        // At night `NIGHT_EXPOSURE = 1.0` stands in for auto-exposure under street lamps, so
-        // `sky_color * clear_02` drops to ~3e-5; boost smoothly with `dark` toward Stock's measured
-        // night horizon (~0.005..0.008 linear) while keeping daytime (=1.0) untouched.
-        let sky_lum = lum(sky_color) * 0.022;
-        let target_boost = if dark > 0.0 && sky_lum > 1e-8 { (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0) } else { 1.0 };
-        let night_boost = 1.0 + (target_boost - 1.0) * dark;
         SkySample {
             tex_a,
             tex_b,
@@ -478,13 +470,10 @@ impl Climate {
             moon_halo_scale: mix1("moon_halo_scale").max(0.05),
             starmap_color: mix3("starmap_color"),
             stars_color: mix1("stars_color"),
-            night_boost,
+            night_weight: ((-el - 4.0) / 6.0).clamp(0.0, 1.0),
         }
     }
 }
-
-/// Measured Barstow 22:00 sky-dome linear brightness when `NIGHT_EXPOSURE = 1.0`.
-const NIGHT_SKY_DOME: f32 = 0.011;
 
 /// Exposure once it is fully dark, fitted so the lamp-lit road and gravel at the Barstow
 /// junction land near the stock 11:00 pm picture (road about sRGB 41,32,13).
