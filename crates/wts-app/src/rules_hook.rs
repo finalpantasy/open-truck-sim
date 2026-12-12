@@ -211,6 +211,9 @@ impl Hook {
         let speed_limit_mps = self.limit.as_mut().map_or(0.0, |t| t.frame(graph, s.position));
         crate::hud_stock::feed::limit(speed_limit_mps);
         let reported = self.triggers.as_mut().and_then(|t| t.frame(s.position, s.speed)); // map camera (rules-complete.md b.9)
+        if let Some(f) = self.triggers.as_ref().and_then(|t| t.fired) {
+            println!("map trigger: offence {} fired by item {:#x} at x {:.1} z {:.1} speed {:.2} m/s", f.offence, f.uid, s.position[0], s.position[2], s.speed); // triggers exist only with diagnostics
+        }
         let input = RulesInput {
             dt,
             reported,
