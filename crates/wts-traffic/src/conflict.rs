@@ -365,53 +365,47 @@ impl ConflictMap {
     /// `pos - radius` to `pos + radius` on its curve; the mode comes from the flag bits of traffic.md 10 (bit 16
     /// queue-only: mode 2, bit 17 crossing: 3 when the curves' classes differ else 4, bit 18: mode 1, none: 0).
     pub fn build<'a>(g: &Graph, records: &dyn Fn(u16) -> Option<&'a [IntersectionRecord]>, class_of_edge: &dyn Fn(u32) -> u8) -> ConflictMap {
-        let mut prefab: Vec<u32> = (0..g.edges.len() as u32).filter(|&e| g.edges[e as usize].kind == kind::PREFAB).collect();
+        let all: Vec<u32> = (0..g.edges.len() as u32).filter(|&e| g.edges[e as usize].kind == kind::PREFAB).collect();
+        Self::build_for(g, &all, records, class_of_edge)
+    }
+
+    /// [`build`](Self::build) over the given prefab edges only (whole items: every curve of a prefab must be present).
+    pub fn build_for<'a>(g: &Graph, edges: &[u32], records: &dyn Fn(u16) -> Option<&'a [IntersectionRecord]>, class_of_edge: &dyn Fn(u32) -> u8) -> ConflictMap {
+        let mut prefab: Vec<u32> = edges.to_vec();
         prefab.sort_by_key(|&e| (g.edges[e as usize].item, g.edges[e as usize].lane));
         let mut raw: Vec<Slot> = Vec::new();
         let mut objects: Vec<Object> = Vec::new();
         for group in prefab.chunk_by(|a, b| g.edges[*a as usize].item == g.edges[*b as usize].item) {
             let Some(recs) = records(g.edges[group[0] as usize].def) else { continue };
             let edge_of = |curve: u32| group.iter().copied().find(|&e| g.edges[e as usize].lane == curve as i16);
-            let mut used = vec![false; recs.len()];
-            for i in 0..recs.len() {
-                let n = (recs[i].flags >> 4) & 0xf;
-                if used[i] || n < 2 {
+            // Records of one prefab are groups in file order: a record with a sibling count n (flag bits 4 to 7) starts a
+            // group of n consecutive records (itself and the n - 1 after it); the group's flag word is the first record's
+            // [data: every stock group has this shape, see the `conflicts` command]. Entry = the curve, slot start = the
+            // record position, slot length = the record's third float [code, traffic-complete 22.10 and the earlier
+            // junction notes: "curve, position, slot length, flags"; data: crossing records at a curve's end carry
+            // position = curve length, which the mode-5 test of 22.10 reads as slot start].
+            let mut i = 0;
+            while i < recs.len() {
+                let n = ((recs[i].flags >> 4) & 0xf) as usize;
+                if n == 0 || i + n > recs.len() {
+                    i += 1;
                     continue;
                 }
-                let Some(ei) = edge_of(recs[i].curve) else { continue };
-                let pi = point_at(g, ei, recs[i].pos);
-                let mut members = vec![i];
-                used[i] = true;
-                for j in i + 1..recs.len() {
-                    if used[j] || (recs[j].flags >> 4) & 0xf != n || members.len() >= n as usize {
-                        continue;
-                    }
-                    let Some(ej) = edge_of(recs[j].curve) else { continue };
-                    let pj = point_at(g, ej, recs[j].pos);
-                    let near = recs[i].radius.max(recs[j].radius).max(1.0);
-                    if ((pi[0] - pj[0]).hypot(pi[1] - pj[1]) as f32) <= near && ej != ei {
-                        members.push(j);
-                        used[j] = true;
-                    }
-                }
-                if members.len() < 2 {
-                    continue;
+                let members: Vec<usize> = (i..i + n).collect();
+                i += n;
+                let entries: Vec<(u32, IntersectionRecord)> = members.iter().filter_map(|&m| edge_of(recs[m].curve).map(|e| (e, recs[m]))).collect();
+                if entries.len() < n {
+                    continue; // a curve of the record is not in the graph: the object cannot be built whole
                 }
                 let object = objects.len() as u32;
-                let mut flags = 0;
-                let mut classes = Vec::with_capacity(members.len());
-                for &m in &members {
-                    let r = recs[m];
-                    flags |= r.flags;
-                    let edge = edge_of(r.curve).unwrap_or(ei);
+                let mut classes = Vec::with_capacity(n);
+                for &(edge, r) in &entries {
                     let class = class_of_edge(edge);
                     classes.push(class);
-                    let length = g.edges[edge as usize].length;
-                    let start = (r.pos - r.radius).max(0.0).min(length);
-                    let end = (r.pos + r.radius).min(length).max(start);
-                    raw.push(Slot { edge, object, start, len: end - start, class });
+                    let start = r.pos.max(0.0);
+                    raw.push(Slot { edge, object, start, len: r.radius.max(0.0), class });
                 }
-                objects.push(Object { mode: mode_of(flags, &classes) });
+                objects.push(Object { mode: mode_of(recs[members[0]].flags, &classes) });
             }
         }
         raw.sort_by_key(|s| s.edge);
@@ -507,7 +501,7 @@ fn entry(map: &ConflictMap, g: &Graph, r: &Rider, object: u32, reach: f32) -> Op
                 }
                 let len = r.front + r.back;
                 let p = Participant {
-                    prio: r.prio | (u32::from(sl.class) << 16),
+                    prio: (r.prio & 0xffff_0000) | u32::from(sl.class), // vehicle class from its rules; level = the curve's priority nibble (traffic-complete 18.4: the .ppd rule sets the level)
                     e,
                     r: 0.0,
                     w: 0.0,
@@ -691,6 +685,45 @@ mod tests {
         assert!((w.room - 6.0).abs() < 1e-4, "slot start 8 m minus the 2 m front: {}", w.room);
     }
 
+
+    fn rec(curve: u32, pos: f32, radius: f32, flags: u32) -> IntersectionRecord {
+        IntersectionRecord { curve, pos, radius, flags }
+    }
+
+    #[test]
+    fn a_group_is_n_consecutive_records_with_the_flags_of_the_first_data_22_10() {
+        let g = cross();
+        // Stock shape: the first record has the sibling count in bits 4 to 7 and bit 17 (crossing); the rest have flags 0.
+        let recs = [rec(0, 8.0, 4.0, 0x20020), rec(1, 9.0, 4.0, 0)];
+        let m = ConflictMap::build(&g, &|_| Some(&recs[..]), &|e| [2u8, 0][e as usize]);
+        assert_eq!((m.objects(), m.slots()), (1, 2));
+        assert_eq!(m.mode(0), 3, "bit 17 with different classes");
+        let s = m.slots_on(0)[0];
+        assert_eq!((s.start, s.len, s.class), (8.0, 4.0, 2), "slot start = record position, length = record radius, class = curve nibble");
+        // Equal classes: mode 4. Bit 16: mode 2. Bit 18: mode 1. No bit: mode 0.
+        for (flags, class, mode) in [(0x20020, [2u8, 2], 4), (0x10020, [2, 0], 2), (0x40020, [2, 0], 1), (0x20, [2, 0], 0)] {
+            let recs = [rec(0, 8.0, 4.0, flags), rec(1, 9.0, 4.0, 0)];
+            let m = ConflictMap::build(&g, &|_| Some(&recs[..]), &|e| class[e as usize]);
+            assert_eq!(m.mode(0), mode, "flags {flags:#x}");
+        }
+        // A record with count 0 that no group takes, and a group longer than the file, make no object.
+        let recs = [rec(0, 8.0, 4.0, 0), rec(1, 9.0, 4.0, 0x20030)];
+        assert_eq!(ConflictMap::build(&g, &|_| Some(&recs[..]), &|_| 0).objects(), 0);
+    }
+
+    #[test]
+    fn level_is_the_curve_nibble_and_the_vehicle_class_ranks_first_18_4() {
+        let g = cross();
+        let map = ConflictMap::from_objects(2, &[(3, &[(0, 8.0, 4.0, 12), (1, 8.0, 4.0, 10)])]);
+        let (a, mut b) = (rider(0, 0, 0.0), rider(1, 1, 0.0));
+        // Same class 0: the level 12 curve goes first (level 10 waits).
+        assert!(wait_room(&map, &g, &a, [b].into_iter(), 100.0).is_none());
+        assert!(wait_room(&map, &g, &b, [a].into_iter(), 100.0).is_some());
+        // Class 3 (past a light) outranks class 0 whatever the curve levels.
+        b.prio = 3 << 16;
+        assert!(wait_room(&map, &g, &b, [a].into_iter(), 100.0).is_none());
+        assert!(wait_room(&map, &g, &a, [b].into_iter(), 100.0).is_some());
+    }
     #[test]
     fn a_vehicle_already_in_the_slot_is_committed_and_mode_2_is_skipped() {
         let g = cross();

@@ -358,6 +358,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) -
     }
     let t = ticket.filter(|t| !t.booked)?;
     if !std::mem::replace(&mut t.started, true) {
+        crate::career_hook::job_started(); // play-check checkpoint: a ticket started, the per-job shortcut arms
         if let Some(a) = guard.as_mut() {
             a.take(t);
         }

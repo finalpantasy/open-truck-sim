@@ -43,6 +43,8 @@ static WANT: AtomicBool = AtomicBool::new(false);
 static AUTO: AtomicBool = AtomicBool::new(false);
 /// Test only (`--career-deliver-at S`): the taken job counts as delivered at this many seconds of play.
 static DELIVER_AT: Mutex<Option<f64>> = Mutex::new(None);
+/// Test only (`--career-deliver-after S[,S2..]`): the k-th taken job is booked as delivered S seconds of play after its ticket starts; each fires once.
+static AFTER: Mutex<After> = Mutex::new(After { offsets: Vec::new(), next: 0, armed: false, due: None, booked: false, taken: 0 });
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<Flow>> = Mutex::new(None);
 static INPUT: Mutex<Input> = Mutex::new(Input { cursor: [0.0; 2], click: false, keys: Vec::new(), text: String::new() });
@@ -57,6 +59,19 @@ static VEHICLE: AtomicBool = AtomicBool::new(false);
 static WANT_DESKTOP: AtomicBool = AtomicBool::new(false);
 /// The scripted run after the take: 1 driving the company truck, 2 the desktop opened again from driving, 3 System shown.
 static AFTER_TAKE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The per-job booked-delivery shortcut (`--career-deliver-after`).
+struct After {
+    offsets: Vec<f64>,
+    /// Index of the offset the next ticket takes.
+    next: usize,
+    /// A ticket started; the next frame reads the clock.
+    armed: bool,
+    due: Option<f64>,
+    /// The last delivery was booked by the shortcut, not driven.
+    booked: bool,
+    taken: u32,
+}
 
 struct Input {
     cursor: [f32; 2],
@@ -126,6 +141,9 @@ pub fn take(args: &mut Vec<String>) {
     let profile = value("--career-profile").flatten().map(PathBuf::from);
     if let Some(s) = value("--career-deliver-at").flatten().and_then(|s| s.parse().ok()) && let Ok(mut d) = DELIVER_AT.lock() {
         *d = Some(s);
+    }
+    if let Some(list) = value("--career-deliver-after").flatten() && let Ok(mut a) = AFTER.lock() {
+        a.offsets = list.split(',').filter_map(|s| s.trim().parse().ok()).collect();
     }
     if let Some(i) = args.iter().position(|a| a == "--career-auto") {
         args.remove(i);
@@ -198,10 +216,49 @@ pub fn active() -> bool {
 
 /// Test only: `--career-deliver-at S` has passed (the screens are checked without the yard driver).
 pub fn deliver_now(time_s: f64) -> bool {
+    if let Ok(mut a) = AFTER.lock() {
+        if let Some(fire) = after_step(&mut a, time_s) {
+            return fire;
+        }
+    }
     let Ok(mut deliver_at) = DELIVER_AT.lock() else {
         return false;
     };
-    consume_deliver_at_if_due(&mut deliver_at, time_s)
+    let fire = consume_deliver_at_if_due(&mut deliver_at, time_s);
+    if fire && let Ok(mut a) = AFTER.lock() {
+        a.booked = true;
+    }
+    fire
+}
+
+/// One frame of the per-job shortcut: a started ticket reads its offset, the due offset fires once.
+/// `Some(true)` fires, `None` leaves the frame to `--career-deliver-at`.
+fn after_step(a: &mut After, time_s: f64) -> Option<bool> {
+    if std::mem::take(&mut a.armed) {
+        a.due = a.offsets.get(a.next).filter(|s| **s >= 0.0).map(|s| time_s + s);
+        a.next += 1;
+    }
+    if a.due.is_some_and(|d| time_s >= d) {
+        a.due = None;
+        a.booked = true;
+        return Some(true);
+    }
+    None
+}
+
+/// A job's ticket started (the take): arms the per-job shortcut and prints the checkpoint.
+pub fn job_started() {
+    if let Ok(mut a) = AFTER.lock() {
+        a.armed = true;
+        a.booked = false;
+        a.taken += 1;
+        println!("playcheck: taken {}", a.taken);
+    }
+}
+
+/// How the delivery being booked now came about: `booked` by a shortcut, `driven` by the yard driver or a player.
+pub fn delivery_label() -> &'static str {
+    if AFTER.lock().is_ok_and(|a| a.booked) { "booked" } else { "driven" }
 }
 
 fn consume_deliver_at_if_due(deliver_at: &mut Option<f64>, time_s: f64) -> bool {
@@ -371,7 +428,9 @@ pub fn delivered(defs: &EconomyDefs, d: &Delivered, r: &DeliveryResult, levels: 
     let Ok(mut s) = STATE.lock() else { return false };
     let Some(f) = s.as_mut() else { return false };
     f.deliveries += 1;
-    if matches!(f.phase, Phase::Driving) && f.flags & access::FLAG_FIRST_JOB_PAST == 0 {
+    println!("playcheck: delivered {} {} payout {} xp {} xp_before {}", f.deliveries, delivery_label(), r.payout, r.xp.gained(), xp);
+    if matches!(f.phase, Phase::Driving | Phase::Done) {
+        // Every delivery opens the results screen (desktop-jobs-complete.md 2, first-job.md 4): the first goes on to Branding, later ones to the desktop.
         return PENDING.lock().map(|mut p| *p = Some(Booked { defs: defs.clone(), delivered: *d, result: r.clone(), levels, xp, skills, minute })).is_ok();
     }
     false
@@ -467,6 +526,8 @@ fn go(f: &mut Flow, phase: Phase) {
 /// logo, else straight to the garage intro.
 fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, levels: (u32, u32)) {
     crate::fly::play::econ_hook::credit_xp(); // E R20: the screen's XP total is credited on Continue
+    let later = f.flags & access::FLAG_FIRST_JOB_PAST != 0;
+    println!("playcheck: continued {}", f.deliveries);
     f.flags = f.access.continue_results(f.flags);
     f.level = levels.1;
     crate::save::want_continue_save(); // E R46: the Continue save is the last step; the writer refuses it while a cinematic plays (R41)
@@ -478,6 +539,14 @@ fn results_continue(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, f: &mut Flow, 
     if next == menu_results::Next::Skills {
         // No skills screen in ots yet; Branding opens on top of it in stock ([inferred], spec 9.7 step 2).
         println!("career: level up: the skills screen is not built; Company Branding opens on top");
+    }
+    if later {
+        // A later delivery: Continue opens the desktop (desktop-jobs-complete.md 2, `screen.index`), over the world.
+        AFTER_TAKE.store(3, Ordering::Relaxed); // the scripted take-and-System run is a first-career run only
+        f.from_world = true;
+        let d = new_desktop(f, false);
+        go(f, Phase::Desktop(Box::new(d)));
+        return;
     }
     match router(f) {
         Start::CompanyBranding => match Branding::new(vfs, o, r, &profile_name(f)) {
@@ -684,13 +753,13 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
     }
     let Ok(mut state) = STATE.lock() else { return };
     let Some(f) = state.as_mut() else { return };
-    if matches!(f.phase, Phase::Driving) && crate::ui::route::job_generation() != f.card_gen {
+    if matches!(f.phase, Phase::Driving | Phase::Done) && crate::ui::route::job_generation() != f.card_gen {
         f.card_gen = crate::ui::route::job_generation();
         if let Some(c) = crate::ui::route::job() {
             f.card = Some(c);
         }
     }
-    let pending = if matches!(f.phase, Phase::Driving) {
+    let pending = if matches!(f.phase, Phase::Driving | Phase::Done) {
         PENDING.lock().ok().and_then(|mut p| p.take())
     } else {
         None
@@ -707,7 +776,8 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32), s
         );
         if let Some(p) = screen {
             go(f, p);
-            ask_shot("career-1-results.png");
+            println!("playcheck: results {}", f.deliveries);
+            ask_shot(&if f.deliveries <= 1 { "career-1-results.png".to_string() } else { format!("career-1-results-{}.png", f.deliveries) });
         } else {
             ACTIVE.store(!matches!(f.phase, Phase::Driving | Phase::Done), Ordering::Relaxed);
             return;
@@ -1069,6 +1139,25 @@ mod tests {
             Some(())
         );
         assert_eq!(callback_count, 0);
+    }
+
+    /// `--career-deliver-after 20,5`: each taken job fires its own offset once, measured from its own take, never before a take.
+    #[test]
+    fn career_deliver_after_fires_once_per_taken_job() {
+        let mut a = After { offsets: vec![20.0, 5.0], next: 0, armed: false, due: None, booked: false, taken: 0 };
+        assert_eq!(after_step(&mut a, 100.0), None, "no ticket yet: nothing fires");
+        a.armed = true; // job 1 taken at 100 s
+        assert_eq!(after_step(&mut a, 100.0), None);
+        assert_eq!(after_step(&mut a, 119.9), None);
+        assert_eq!(after_step(&mut a, 120.0), Some(true));
+        assert_eq!(after_step(&mut a, 121.0), None, "fires once");
+        assert_eq!(after_step(&mut a, 500.0), None, "and not again with no new take");
+        a.armed = true; // job 2 taken at 600 s
+        assert_eq!(after_step(&mut a, 600.0), None);
+        assert_eq!(after_step(&mut a, 605.0), Some(true));
+        a.armed = true; // a third take has no offset: it is never booked
+        assert_eq!(after_step(&mut a, 700.0), None);
+        assert_eq!(after_step(&mut a, 10_000.0), None);
     }
 
     #[test]
