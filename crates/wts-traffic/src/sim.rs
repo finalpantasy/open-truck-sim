@@ -462,6 +462,8 @@ pub struct Sim {
     road_asked: u32,
     /// Per Traffic Area of the signal set: its density rules and urban flag.
     area_masks: Vec<(u32, bool)>,
+    /// Lane flag bit 20 (traffic-complete 27.13) per edge: 0 not read yet, 1 rural, 2 urban. Read once per edge, at its start.
+    urban_lane: Vec<std::sync::atomic::AtomicU8>,
     /// Game hour (0..24) for the rule tables; ours: 12:00 until the game clock is handed in.
     hour: f32,
     pub stats: Stats,
@@ -697,9 +699,10 @@ impl Sim {
         let stop_rule = graph.names.iter().position(|n| n == "stop").map_or(u16::MAX, |i| i as u16);
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
+        let edge_count = graph.edges.len();
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -717,6 +720,7 @@ impl Sim {
             self.area_masks.push(m);
         }
         self.candidates_at = [f64::NAN; 2];
+        self.urban_lane.iter().for_each(|c| c.store(0, std::sync::atomic::Ordering::Relaxed));
     }
 
     /// The rules a lane spot keeps (traffic-complete 3.3 to 3.6.1): the areas found by the octagon query become records in
@@ -730,6 +734,22 @@ impl Sim {
 
     fn ranged_mask(&self) -> u32 {
         self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
+    }
+
+    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Read at the lane
+    /// start (declared stand-in for the per-position test), once per edge, then cached.
+    pub(crate) fn lane_urban(&self, edge: u32) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(cell) = self.urban_lane.get(edge as usize) else { return false };
+        match cell.load(Relaxed) {
+            0 => {
+                let first = at(&self.graph, edge, 0.0).0;
+                let urban = self.area_cover([first[0], first[2]]).1;
+                cell.store(1 + u8::from(urban), Relaxed);
+                urban
+            }
+            v => v == 2,
+        }
     }
 
     /// The area density rules and the urban flag at a ground point.
@@ -2219,6 +2239,40 @@ mod tests {
         path[0] = 3;
         sim.cars[0] = Car { alive: true, edge: 0, s: 700.0, speed: 20.0, age: 20.0, path, path_len: 1, position: [1200.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         sim
+
+    }
+    /// The two-lane split with edge 0 `length` long and one Traffic Area `rule` (urban when `urban`) over `poly`.
+    fn area_split_sim(length: f32, poly: Vec<[f64; 2]>, urban: bool) -> Sim {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        edges[0].length = length;
+        g.edges = edges.into();
+        let mut signals = SignalSet::default();
+        signals.areas.push(crate::areas::Area::new("city_area".into(), poly, 0.0));
+        let mut sim = Sim::new(Arc::new(g), Arc::new(signals), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut density = Density::default();
+        density.rules.push(crate::density::Rule { name: "s_lane".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false });
+        density.by_area.insert("city_area".into(), (vec![], urban));
+        sim.set_density(density);
+        sim.cars[0] = Car { alive: true, edge: 0, s: 100.0, speed: 13.9, age: 20.0, position: [600.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim
+    }
+
+    #[test]
+    fn lane_bit_20_is_set_inside_an_urban_area_and_clear_outside_every_one_27_13() {
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let away = vec![[3000.0, 1900.0], [3200.0, 1900.0], [3200.0, 2100.0], [3000.0, 2100.0]];
+        assert!(area_split_sim(1000.0, around.clone(), true).lane_urban(0), "inside a city_area polygon");
+        assert!(!area_split_sim(1000.0, away, true).lane_urban(0), "outside every urban_area polygon");
+        assert!(!area_split_sim(1000.0, around, false).lane_urban(0), "covered by an area whose rule is not urban");
+    }
+
+    #[test]
+    fn an_urban_lane_under_500_m_gives_no_keep_right_but_a_rural_one_does_27_12_rule_1() {
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        assert_eq!(area_split_sim(400.0, around.clone(), true).lc_direction(0), 0, "urban, 400 m: no keep right");
+        assert_eq!(area_split_sim(400.0, around.clone(), false).lc_direction(0), 1, "rural, 400 m: keep right");
+        assert_eq!(area_split_sim(1000.0, around, true).lc_direction(0), 1, "urban, 1000 m with 900 m left: applies");
     }
 
     #[test]
