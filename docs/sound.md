@@ -320,3 +320,22 @@ range (MS-RUN-1, nine sectors).
 - Still open: chase full throttle 8 dB loud, engine brake in the cab (ours +13 dB, stock none), 4 kHz band 11 dB low in the cab,
   the window blend law and FMOD EQ shape (reader questions RQ-SND-EQ1 and RQ-SND-EQ2 in sound-rules), the fader reading the
   player's own `s_*_volume` values instead of the defaults.
+
+## 2026-12-12: lane sound-e3 (cone angle read, faders from the player's settings, engine-brake level)
+
+- `mixer_rules` test: ran (25 passed, `cargo test -p wts-audio --test mixer_rules --release`), plus two new tests (registration fader, faders from config).
+- Faders (MX-1) now come from the player's own `s_master_volume` / `s_*_volume` / `s_*_mute` lines (`mixer_bus::Faders::from_config`; the profile
+  given by `--profile`, `config.cfg` then `config_local.cfg`, a missing line keeps the registration default). They multiply the engine, exhaust,
+  turbo and noise buses (event path) and the one-shot slots (effects, interior, the horns, loops) on the FMOD-event path; the synth path keeps
+  its calibrated levels. Not measured against stock for one-shots (the default profile gives -8.5 dB on them now).
+- The sound reads the drive model's effective engine-brake level (`truck-physics-complete` N3 `[code]`: counts only in gear and without
+  accelerator input) instead of the raw key.
+- Read (bank data, `[data]`): the engine, exhaust and turbo events carry the built-in parameter "Event Cone Angle" (0..180 degrees, the angle
+  between the event's forward vector and the direction to the listener) that automates the event's three-band EQ: engine mid band 0 dB to -5 dB
+  at 40.9..180 degrees and high band 0 to -9 dB at 60..180, exhaust mid and high 0 to -15 dB, low band 0 on both. Ours applies none of it (the
+  reader marks the three-band EQ "decoded as a kind, not applied"). Behind the truck (chase) it is -5/-9 and -15/-15 dB; in the cab (about 133
+  degrees from the 6.2 offsets) about -3/-5.5 and -9/-9 dB. It cannot explain the chase gap in the 62 Hz band (low band 0 dB).
+- Chase gap (+8 dB, `sound-levels.md` 12-12) is geometry: the stock run had the Frac Tank trailer coupled, so the chase camera sat
+  about 23 m back (`cameras-complete` 3.2: trailer term; 7.06 m back, 4.28 up without a trailer), and ours ran `--preview-truck` with no
+  trailer (camera 7 m back). With the inverse rule min/d at the engine's 7.5 m minimum: about -2 dB at ours, about -10 dB at stock: 8 dB apart,
+  the gap seen. Not a defect of the rule; to confirm, run ours with the same trailer.
