@@ -312,3 +312,6 @@ Reads in `A:/dev/wts-re/specs/traffic-complete.md` 22.13 (traffic-c3): a pair is
 
 ## Stand times at the Barstow junctions (traffic-c4, 2026-12-12)
 Spec `traffic-complete.md` 22.14. Near both junctions (40 m) stock and ours show no stand of 1 s or more; the signals 80 to 135 m west hold vehicles 5 to 58 s in both. The old "longest wait at a hold 8 to 12 s" counted any stand with a slot ahead; it now counts only holds where the slot is the nearest obstacle. Measure: `wts-traffic run --at X,Y,Z --heading 0 --hour 12 --real --seconds 300 --stops "X,Z,R;..."` or `OTS_TRAFFIC_STOPS="X,Z,R;..." ots play ... --traffic --traffic-park 0 --time 12:00`; `OTS_TRAFFIC_ROW_TRACE=1` prints who a vehicle waits for after 3 s.
+
+## Lane ends and lane changes (traffic-c5, 2026-12-12)
+Spec `traffic-complete.md` 22.15. A vehicle on a lane with no next lane no longer brakes for the lane end and is removed on reaching it (9.5a); before, it stopped 3 m short and stood there when something else stopped it first (36.7 s hold of the slot at -95888,13383). Lane changes: stock 0.19 to 0.51 per km on multilane roads at Barstow, ours 0 (the sim does not change lanes; `lane_change.rs` is not wired; blocked on GAME-LCSEARCH, `run/lanes/re-questions.md`).
