@@ -113,6 +113,8 @@ mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, o
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
 #[path = "truck_limit.rs"]
 pub(crate) mod truck_limit; // truck limit hook (truck_limit.rs): sign rules, stored limit, country table
+#[path = "map_triggers.rs"]
+pub(crate) mod map_triggers; // map offence triggers (map_triggers.rs): speed cameras into RulesInput.reported
 #[path = "rules_hook.rs"]
 pub(crate) mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel and fatigue; --rules adds fines
 #[path = "econ_hook.rs"]
