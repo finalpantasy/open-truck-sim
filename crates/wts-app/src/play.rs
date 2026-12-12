@@ -1001,8 +1001,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut rules_hook = rules_hook::Hook::new(&vfs, &spec, rules_on); // rules hook
     rules_hook.start_limits(&vfs, &c.map, graph.clone(), c.map == "usa"); // truck limit hook (truck_limit.rs): L for fines and the HUD sign
     if let Some((dir, slot)) = save_hook.stock.as_ref() { rules_hook.load_save(dir, slot, save_hook.loaded.is_some() && !truck_arg_given, &mut damage_hook, job.is_some()); } // rules hook
+    let mut service_owned = false; // service repair hook: the serviced truck is the player's own (DMG-65); a desktop take's company truck clears it
     if let Some(script) = service_repair_args { // service repair hook (service_repair.rs): owned = the truck came from the profile's save, else a company truck
         let owned = save_hook.loaded.is_some() && !truck_arg_given && save_hook.stock.is_some();
+        service_owned = owned;
         let prices = match (owned, save_hook.stock.as_ref(), service_preset.as_ref()) {
             (true, Some((dir, slot)), _) => crate::service_repair::prices_of_save(&vfs, dir, slot).filter(|p| *p != crate::service_repair::Prices::default()).or_else(|| { // the save has no truck block (save_buy/save.rs: the app then builds the profile brand's truck_desktop preset, save.rs load_stock fallback, play.rs "resolves the brand through truck_desktop"): price the truck the app actually built
                 let brand = wts_save::profile::Profile::open(dir).ok()?.brand.clone();
@@ -1499,7 +1501,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 ticket.set_cargo_damage(damage_hook.cargo_damage());
             }
         } // damage hook (damage_hook.rs)
-        crate::service_repair::frame(cur.position, dt as f32, job.is_some(), &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
+        crate::service_repair::frame(cur.position, dt as f32, job.is_some(), service_owned, &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
@@ -1856,6 +1858,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 job_menu::Act::None => {}
             }
             if let Some(d) = m.take_swap() { // company truck hook (company_truck.rs): its parts in the frame its chunk went in
+                service_owned = false; // a company truck replaced the driven one: repaired free (service_repair.rs DMG-65)
                 (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
                 flares.prepare(&mut f.renderer);
                 TruckDraw { wheels, outside, inside, steering_wheel, cab, wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = d;
