@@ -97,3 +97,17 @@ fn the_w900_plays_its_own_horn_and_air_brake_and_no_air_gear() {
     assert!(held > 0.01 && after < 0.05 * held);
 }
 
+
+/// `sound-rules` 6.2 `[measured]`: a rig runs four `tires/asphalt` instances (one per wheel group) and two `aero_noise` instances (one per side).
+#[test]
+fn a_rig_runs_four_tire_and_two_aero_instances() {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let Ok(vfs) = Vfs::open(Path::new(&game)) else {
+        eprintln!("no game install at {game}: skipped");
+        return;
+    };
+    let read = |p: &str| vfs.read(p).ok();
+    let data = load_event_data(&read, "sound/truck/kenworth_w900.bank").expect("W900 banks");
+    let truck = EventTruck::from_loaded(&data, Arc::new(SynthBank::new(6)), Arc::new(OnceLock::new())).expect("events");
+    assert_eq!(truck.instance_counts(), (4, 2));
+}

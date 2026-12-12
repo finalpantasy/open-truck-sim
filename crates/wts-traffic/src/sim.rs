@@ -2130,7 +2130,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vehicle_whose_planned_lane_has_another_index_changes_lanes_with_a_blend_24_3() {
+    fn a_lane_change_moves_across_with_a_blend_and_no_jump_24_6() {
         let mut sim = split_sim();
         let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
@@ -2149,15 +2149,59 @@ mod tests {
     }
 
     #[test]
-    fn a_vehicle_with_no_route_index_step_never_changes_lanes() {
+    fn keep_right_moves_a_vehicle_off_a_lane_that_is_not_the_rightmost_27_4() {
+        // Edge 0 is P 1 of Q 2; the next lane (edge 2, item 8) is on another road item, so there is no route record.
+        let run = |speed: f32, age: f32| {
+            let mut sim = split_sim();
+            sim.cars[0].path[0] = 2;
+            sim.cars[0].speed = speed;
+            sim.cars[0].age = age;
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            let mut first = None;
+            for k in 0..(30 * 6) {
+                sim.step(1.0 / 30.0, &player, &mut out);
+                if first.is_none() && sim.cars[0].edge == 1 {
+                    first = Some(k as f32 / 30.0);
+                }
+            }
+            (sim.stats.lane_changes, sim.cars[0].edge, first)
+        };
+        let (n, edge, _) = run(20.0, 20.0);
+        assert_eq!((n, edge), (1, 1), "moved one lane right");
+        // Age 0: the move waits for age 2.5 s (and the child's 1 s).
+        let (n, edge, at) = run(20.0, 0.0);
+        assert_eq!((n, edge), (1, 1));
+        assert!(at.is_some_and(|t| t >= 2.4), "not before age 2.5 s: {at:?}");
+    }
+
+    #[test]
+    fn a_vehicle_on_the_rightmost_lane_with_no_route_step_never_changes_lanes() {
         let mut sim = split_sim();
-        sim.cars[0].path[0] = 2;
+        sim.cars[0] = Car { edge: 1, position: [1200.0, 0.0, 2004.0], ..sim.cars[0] };
+        sim.cars[0].path[0] = 3;
         let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
         for _ in 0..(30 * 6) {
             sim.step(1.0 / 30.0, &player, &mut out);
         }
-        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0));
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 1));
+    }
+
+    #[test]
+    fn a_follower_still_on_the_lane_before_the_target_lane_blocks_the_change_24_2() {
+        // Vehicle 0 at the start of edge 2 (P 1 of item 8); vehicle 1 3 m before the end of edge 1, which continues into edge 3.
+        // The follower search B continues into the lane before the target lane and must find it (traffic-c9: an overlap at
+        // (-96087, 12152) came from a change made in front of a follower there).
+        let mut sim = split_sim();
+        sim.cars[0] = Car { edge: 2, s: 1.0, path: [NONE; PATH], path_len: 0, position: [1501.0, 0.0, 2000.0], ..sim.cars[0] };
+        sim.cars[1] = Car { alive: true, edge: 1, s: 997.0, speed: 20.0, age: 20.0, path: { let mut p = [NONE; PATH]; p[0] = 3; p }, path_len: 1, position: [1497.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..30 {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 2), "blocked by the vehicle behind on the lane before");
     }
 
     #[test]
@@ -2192,19 +2236,6 @@ mod tests {
         }
         assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (1, 1), "moved to the right lane, which continues");
         assert!(sim.cars[0].path_len > 0 && sim.cars[0].route_sib == NONE, "and plans on from there");
-    }
-
-    #[test]
-    fn without_a_sibling_search_the_dead_lane_never_changes() {
-        // The sibling check done and empty (the state before 6.11 forced changes): nothing asks for an index step.
-        let mut sim = left_lane_ends();
-        sim.cars[0].sib_for = 0;
-        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
-        let mut out = [Pose::default(); MAX_VEHICLES];
-        for _ in 0..(30 * 6) {
-            sim.step(1.0 / 30.0, &player, &mut out);
-        }
-        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0));
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! the money events, the HUD lane draws the view).
 //!
 //! The time scale follows the item under the truck (rules.md 1.3.1, see [`Under`]).
-//! Not wired yet: speed limits, wrong way, red
-//! lights, map offence triggers, police, contacts, the country, rest areas and gas station zones.
+//! Map speed cameras: map_triggers.rs. Not wired yet: wrong way, red
+//! lights, other map offence triggers (agri, border), police, contacts, the country, rest areas and gas station zones.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
@@ -59,6 +59,8 @@ pub struct Hook {
     scale: wts_rules::fatigue::TimeScaleSetter,
     /// The truck limit L (truck_limit.rs); none until [`Hook::start_limits`].
     limit: Option<super::truck_limit::TruckLimit>,
+    /// Map offence triggers (map_triggers.rs): cameras into `reported`; started with `--rules`.
+    triggers: Option<super::map_triggers::MapTriggers>,
 }
 
 /// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
@@ -145,13 +147,16 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, diagnostics, physical_m: 0.0, resume_vehicle: false, simple: true, rank: 0, previous_link: None, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL), limit: None }
+        Hook { rules, diagnostics, physical_m: 0.0, resume_vehicle: false, simple: true, rank: 0, previous_link: None, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL), limit: None, triggers: None }
     }
 
     /// Starts the truck limit reader (enforcement.md 3.2, 9.23, 9.27.2): L feeds the speeding and camera fines and the
     /// HUD limit sign. `miles`: ATS rule and table values are mph.
     pub fn start_limits(&mut self, vfs: &std::sync::Arc<Vfs>, map: &str, graph: std::sync::Arc<Graph>, miles: bool) {
         self.limit = Some(super::truck_limit::TruckLimit::start(vfs.clone(), map.to_string(), graph, miles));
+        if self.diagnostics {
+            self.triggers = Some(super::map_triggers::MapTriggers::start(vfs.clone(), map.to_string()));
+        }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -205,8 +210,13 @@ impl Hook {
         // enforcement.md 3.2: L each frame from the lane under the truck (rules-complete.md b.8, CHK-FINE-02 reader 2026-12-12).
         let speed_limit_mps = self.limit.as_mut().map_or(0.0, |t| t.frame(graph, s.position));
         crate::hud_stock::feed::limit(speed_limit_mps);
+        let reported = self.triggers.as_mut().and_then(|t| t.frame(s.position, s.speed)); // map camera (rules-complete.md b.9)
+        if let Some(f) = self.triggers.as_ref().and_then(|t| t.fired) {
+            println!("map trigger: offence {} fired by item {:#x} at x {:.1} z {:.1} speed {:.2} m/s", f.offence, f.uid, s.position[0], s.position[2], s.speed); // triggers exist only with diagnostics
+        }
         let input = RulesInput {
             dt,
+            reported,
             speed_limit_mps,
             time_scale: scale,
             speed_mps: s.speed,
