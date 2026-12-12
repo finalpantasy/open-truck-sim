@@ -303,9 +303,14 @@ impl Sim {
             }
             start += g.edges[e as usize].length;
         }
-        let turning = merge_at.is_some_and(|m| m.2);
-        let merge = merge_at.filter(|m| join || m.2).map(|(map, object, _)| (map.mode(object), self.slot_participants(map, object)));
         let (p, q) = self.slots[c.edge as usize];
+        // The participant scan runs only for slot modes 4 and 5 (bit 41 reads nothing else) and for a lane_join ahead or a turning slot.
+        let merge = merge_at.filter(|m| join || m.2).map(|(map, object, _)| {
+            let mode = map.mode(object);
+            (mode, if matches!(mode, 4 | 5) { self.slot_participants(map, object) } else { 0 })
+        });
+        // J6 (27.8 J4 preconditions): own lane Q >= 2, a non-empty participant list and another participant (>= 2 slots with one).
+        let turning = q >= 2 && merge_at.is_some_and(|m| m.2) && merge.is_some_and(|(_, n)| n >= 2);
         // J6 sets bit 40 (P = Q) or 39 (P = 1) for a turning vehicle: the same nibble split as the join rule.
         lc::join_bits(p, q, join || turning, merge)
     }
