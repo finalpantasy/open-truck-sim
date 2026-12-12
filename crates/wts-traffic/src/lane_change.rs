@@ -1022,6 +1022,9 @@ pub struct OvertakeIn {
     pub passed: bool,
     /// Leader speed minus own speed.
     pub leader_gain: f32,
+    /// The vehicle is no longer held up (the 12.2 refill condition). Declared stub: the stock exit of Wait is unread (traffic.md 9
+    /// gives only "the score stays >= 0 and the leader keeps moving"), so Wait ends once the held-up condition clears.
+    pub held_cleared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1042,7 +1045,7 @@ impl Overtake {
     pub fn tick(&mut self, i: &OvertakeIn) -> OvertakeOut {
         match *self {
             Overtake::Wait => {
-                if i.score < 0.0 || i.leader_stopped {
+                if i.score < 0.0 || i.leader_stopped || i.held_cleared {
                     return OvertakeOut::End;
                 }
                 if i.close.is_some_and(|t| (0.0..=OVERTAKE_TIME).contains(&t)) {
@@ -1156,6 +1159,10 @@ mod tests {
         let mut w = Overtake::Wait;
         w.tick(&OvertakeIn { close: Some(1.0), speed: 3.0, ..base });
         assert_eq!(w, Overtake::Signal(10.0));
+        // Wait ends when the held-up condition clears (declared stub, traffic-c11); it goes on while held.
+        let mut w = Overtake::Wait;
+        assert_eq!(w.tick(&base), OvertakeOut::Keep);
+        assert_eq!(w.tick(&OvertakeIn { held_cleared: true, ..base }), OvertakeOut::End);
         // Pass aborts when the leader speeds up by more than 2.5 m/s relative.
         let mut p = Overtake::Pass(5.0);
         assert_eq!(p.tick(&OvertakeIn { leader_gain: 3.0, ..base }), OvertakeOut::End);
