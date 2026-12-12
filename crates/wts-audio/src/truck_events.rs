@@ -62,6 +62,8 @@ impl Default for BusGains {
 pub struct LoadedEvents {
     /// `engine/engine`, `engine/exhaust`, `engine/turbo` of the truck's bank.
     pub engine: [Option<EventInstance>; 3],
+    /// The master x category faders of the player's settings (one-shot buses use them; the engine buses carry them in `buses`).
+    pub faders: crate::mixer_bus::Faders,
     /// `asphalt`, `gravel`, `grass`, `rumble` of `tires.bank`.
     pub tires: [Option<EventInstance>; 4],
     /// `noise/aero_noise` of `noise.bank`.
@@ -90,6 +92,11 @@ fn three<const N: usize>(v: Option<Vec<Option<EventInstance>>>) -> [Option<Event
 
 /// Loads event bank bytes and `master.bank` bus gains off-thread.
 pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str) -> Option<LoadedEvents> {
+    load_event_data_with(read, truck_bank, crate::mixer_bus::Faders::default())
+}
+
+/// [`load_event_data`] with the faders the player set (`mixer_bus::Faders::from_config`).
+pub fn load_event_data_with(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str, faders: crate::mixer_bus::Faders) -> Option<LoadedEvents> {
     let bank_bytes = read(truck_bank)?;
     let bank_guids = String::from_utf8_lossy(&read(&format!("{truck_bank}.guids"))?).into_owned();
     let tire_bytes = read("sound/tires/tires.bank")?;
@@ -106,19 +113,19 @@ pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str)
     {
         master.apply_guids(&String::from_utf8_lossy(&mg));
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_engine") {
-            buses.engine = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.engine = db_to_gain(db) * faders.engine;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_exhaust") {
-            buses.exhaust = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.exhaust = db_to_gain(db) * faders.exhaust;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_turbo") {
-            buses.turbo = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.turbo = db_to_gain(db) * faders.turbo;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_noise") {
-            buses.noise = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.noise = db_to_gain(db) * faders.noise;
         }
     }
-    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default() })
+    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default(), faders })
 }
 
 fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Vec<Option<EventInstance>>> {
@@ -220,6 +227,7 @@ impl EventTruck {
         let mut tires = data.tires.clone();
         let mut wind = [data.wind.clone()];
         let mut oneshots = OneShots::new(synth, real);
+        oneshots.faders = Some(data.faders);
         // The engine event plays its own start and stop parts (E2, E4 in the sound audit): no one-shot copies.
         oneshots.engine_shots = eng[0].is_none();
         // The truck's own slots play the effects their bank events define (audit F1 to F5).
