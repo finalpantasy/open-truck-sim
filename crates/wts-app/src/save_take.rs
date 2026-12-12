@@ -230,6 +230,19 @@ fn build_truck(vfs: &Vfs, path: String, quick: bool, h: u32, state: &str) -> Res
     Ok((truck, wear.fuel_relative))
 }
 
+/// The first job's trailer as the first save holds it: the variant of `def` (a `trailer_def.` name), its chain in save order with
+/// plates, wheels, paint and the visible load, the `trailer` unit first. Units of cargo = cargo_kg / the cargo's unit mass.
+pub(crate) fn first_job_trailer_units(vfs: &Vfs, def: &str, cargo: &str, cargo_kg: f32, hq_city: &str) -> Result<Vec<TextUnit>> {
+    let state = country_of(vfs, hq_city).with_context(|| format!("no country for city {hq_city}"))?;
+    let def = def.strip_prefix("trailer_def.").unwrap_or(def);
+    let variant = variant_of_def(vfs, def)?;
+    let cargo = format!("cargo.{}", cargo.strip_prefix("cargo.").unwrap_or(cargo));
+    let unit_mass = num(&cargo_def(vfs, &cargo).with_context(|| format!("no def for {cargo}"))?, "mass").unwrap_or(1.0).max(f32::EPSILON);
+    let units = ((cargo_kg / unit_mass).round() as u32).max(1);
+    let (chain, _) = job_chain(vfs, &variant, &format!("trailer_def.{def}"), &cargo, units, 0, &state, None)?;
+    Ok(chain)
+}
+
 /// 3, 7.2, 7.3: the variant's chain in save order, each member loaded, plated and given its load
 /// model; and whether the job is articulated (the trailer def has more than one mass ratio).
 fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32, seed: u32, state: &str, own_plate: Option<&str>) -> Result<(Vec<TextUnit>, bool)> {
@@ -1257,3 +1270,4 @@ mod tests {
         }
     }
 }
+

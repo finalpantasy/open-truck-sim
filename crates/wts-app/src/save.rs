@@ -367,6 +367,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
     let (money, locked_screens) = INITIAL.lock().unwrap_or_else(|e| e.into_inner()).clone().context("new career: no initial save values (run with --econ)")?;
     let job = state.job.as_ref().context("new career: no first job to save")?;
     let stock = job.stock.clone();
+    let rig = stock.as_ref().map(|(j, def)| (def.clone(), j.cargo.clone(), j.cargo_kg));
     let place = |p: [f64; 3], r: [f32; 4]| Placement { pos: p, rot: [r[3], r[0], r[1], r[2]] };
     let start = CareerStart {
         // The first job is picked in the HQ city.
@@ -399,7 +400,14 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
             }
         }
     });
-    first::game_with_truck(&start, parts.as_deref().unwrap_or(&[])).map_err(|e| anyhow::anyhow!("{e}"))
+    let trailer_parts = FIRST_VFS.lock().unwrap_or_else(|e| e.into_inner()).clone().zip(rig).and_then(|(vfs, (def, cargo, kg))| match stock_take::first_job_trailer_units(&vfs, &def, &cargo, kg, &job.city) {
+        Ok(units) => Some(units),
+        Err(e) => {
+            println!("save: no trailer units for the first save ({e:#}); a bare trailer is written");
+            None
+        }
+    });
+    first::game_with_units(&start, parts.as_deref().unwrap_or(&[]), trailer_parts.as_deref().unwrap_or(&[])).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 static FIRST_VFS: Mutex<Option<Arc<wts_formats::vfs::Vfs>>> = Mutex::new(None);
