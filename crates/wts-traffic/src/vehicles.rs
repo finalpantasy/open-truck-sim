@@ -56,6 +56,7 @@ pub fn load(vfs: &Vfs, storage: &str, truck: bool) -> Vec<VehicleDef> {
     let all = units(vfs, storage);
     // The car and truck types leave every mover field unset: their speed-class defaults apply.
     let d = if truck { TypeDefaults::TRUCK } else { TypeDefaults::OTHER };
+    let global = car_colors(vfs);
     let mut out = Vec::new();
     for v in all.iter().filter(|u| u.kind == "traffic_vehicle") {
         let mut def = VehicleDef { name: v.short_name().to_string(), truck, chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), max_speed_kph: num(v.get("max_speed"), false).unwrap_or(d.max_speed * 3.6), mass: num(v.get("vehicle_mass"), false).unwrap_or(d.mass), engine_power: num(v.get("engine_power"), false).unwrap_or(d.engine_power), deceleration_limit: num(v.get("deceleration_limit"), false).unwrap_or(d.deceleration_limit), safe_distance: num(v.get("safe_distance"), true).unwrap_or(d.safe_distance), trailer: v.all("trailer_chains").next().is_some(), displacement_limit: v.get("displacement_limit").and_then(|x| x.split('#').next()?.trim().parse().ok()).unwrap_or(-1.0) };
@@ -64,6 +65,9 @@ pub fn load(vfs: &Vfs, storage: &str, truck: bool) -> Vec<VehicleDef> {
             if f.len() == 3 {
                 def.colors.push([f[0], f[1], f[2]]);
             }
+        }
+        if def.colors.is_empty() {
+            def.colors = global.clone(); // spec 19.1: an empty color[] takes the global list
         }
         for name in v.all("accessories") {
             let name = name.trim();
@@ -119,4 +123,25 @@ mod tests {
         assert_eq!(TypeDefaults::OTHER.engine_power, 70.0);
         assert_eq!((TypeDefaults::TRUCK.deceleration_limit, TypeDefaults::OTHER.deceleration_limit), (7.0, 9.0));
     }
+
+    /// Reads the player's install (skips when it is not there): 20 global colours, and a vehicle with an empty `color[]` gets them.
+    #[test]
+    fn empty_color_array_takes_the_global_list_tq5() {
+        let game = std::path::PathBuf::from(std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Ok(vfs) = Vfs::open(&game) else { return };
+        let global = car_colors(&vfs);
+        assert!(global.len() >= 2, "def/car_colors.sii gave {} colours", global.len());
+        let cars = load(&vfs, "def/vehicle/traffic_storage_car.sii", false);
+        assert!(!cars.is_empty() && cars.iter().all(|c| !c.colors.is_empty()), "a car kept an empty colour list");
+        let distinct: std::collections::HashSet<[u32; 3]> = cars.iter().flat_map(|c| c.colors.iter().map(|x| x.map(f32::to_bits))).collect();
+        assert!(distinct.len() > 5, "only {} distinct colours", distinct.len());
+    }
+
+}
+
+/// The global paint list `/def/car_colors.sii` (traffic.md TQ-5, spec 19.1 [code]+[data]: the program names the file; stock 1.62.2 holds 20 `color[]`
+/// entries). A `traffic_vehicle` with an empty `color[]` takes index round((n - 1) r) of it. Empty when the file is missing.
+pub fn car_colors(vfs: &Vfs) -> Vec<[f32; 3]> {
+    let Some(u) = units(vfs, "def/car_colors.sii").into_iter().find(|u| u.all("color").next().is_some()) else { return Vec::new() };
+    u.all("color").filter_map(|c| match crate::signals::floats(c)[..] { [r, g, b] => Some([r, g, b]), _ => None }).collect()
 }
