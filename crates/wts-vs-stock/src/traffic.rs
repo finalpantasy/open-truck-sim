@@ -25,9 +25,24 @@ pub struct Summary {
     pub min_gap: Option<f64>,
 }
 
-pub fn count_trace(text: &str) -> Counts {
+/// Stock's window: vehicles within this many meters of the spot (27.20 method, `memwatch lanetrack --r 400`).
+pub const WINDOW_M: f64 = 400.0;
+
+/// The `x,z` after " at " of a trace line (where the vehicle was when it changed lane).
+fn trace_xz(l: &str) -> Option<[f64; 2]> {
+    let r = l.split(" at ").nth(1)?.split_whitespace().next()?;
+    let (x, z) = r.split_once(',')?;
+    Some([x.parse().ok()?, z.parse().ok()?])
+}
+
+/// Counts the real lateral changes (every trace line is one `lc_switch`) that happened within `WINDOW_M` of `spot`.
+pub fn count_trace(text: &str, spot: [f64; 2]) -> Counts {
     let mut c = Counts::default();
     for l in text.lines().filter(|l| l.starts_with("lc trace")) {
+        match trace_xz(l) {
+            Some(p) if (p[0] - spot[0]).hypot(p[1] - spot[1]) <= WINDOW_M => {}
+            _ => continue,
+        }
         c.lines += 1;
         let why = l
             .split(" why ")
@@ -54,7 +69,7 @@ fn after<'a>(l: &'a str, key: &str) -> Option<&'a str> {
 pub fn parse_summary(text: &str) -> Summary {
     let mut s = Summary::default();
     for l in text.lines() {
-        if let Some(r) = l.strip_prefix("lane changes ") {
+        if let Some(r) = l.strip_prefix("window lane changes ") {
             s.changes = r
                 .split_whitespace()
                 .next()
@@ -129,10 +144,11 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
             &log,
         )?;
         let text = std::fs::read_to_string(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let (c, s) = (count_trace(&text), parse_summary(&text));
+        let spot_xz = [xz[0].trim().parse::<f64>().map_err(|e| e.to_string())?, xz[1].trim().parse::<f64>().map_err(|e| e.to_string())?];
+        let (c, s) = (count_trace(&text, spot_xz), parse_summary(&text));
         if s.km <= 0.0 {
             return Err(format!(
-                "{}: no 'lane changes ... over N km' line (run failed? see the log)",
+                "{}: no 'window lane changes ... over N km' line (run failed? see the log)",
                 log.display()
             ));
         }
@@ -147,19 +163,23 @@ mod tests {
     use super::*;
     use crate::table;
 
+    const SPOT: [f64; 2] = [-95700.0, 12500.0];
+
     const TRACE: &str = "lc trace t 3.0: slot 1 at -95700.0,12500.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why keep_right fx 0.10 left 50\n\
-lc trace t 4.0: slot 2 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why lane_join fx 0.10 left 50\n\
-lc trace t 5.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why route_record fx 0.10 left 50\n\
-lc trace t 6.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why overtake_pull fx 0.10 left 50\n\
-lc trace t 7.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why other fx 0.10 left 50\n\
+lc trace t 4.0: slot 2 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why lane_join fx 0.10 left 50\n\
+lc trace t 5.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why route_record fx 0.10 left 50\n\
+lc trace t 6.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why overtake_pull fx 0.10 left 50\n\
+lc trace t 7.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why other fx 0.10 left 50\n\
+lc trace t 8.0: slot 4 at -95000.0,12500.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why keep_right fx 0.10 left 50\n\
 t 10.0 s: 5 alive\n\
 spawned 378, taken out: far 293, lane end 38, stuck 2; most alive 47; smallest bumper gap 0.66 m; vehicle-steps moving 5\n\
-lane changes 5 over 80.0 km on lanes of roads with 2 or more lanes: 0.06 per km\n";
+lane changes 99 over 300.0 km on lanes of roads with 2 or more lanes: 0.33 per km\n\
+window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of roads with 2 or more lanes: 0.06 per km\n";
 
     #[test]
     fn counts_trace_by_rule() {
         assert_eq!(
-            count_trace(TRACE),
+            count_trace(TRACE, SPOT),
             Counts {
                 keep_right: 1,
                 join: 1,
@@ -192,7 +212,7 @@ lane changes 5 over 80.0 km on lanes of roads with 2 or more lanes: 0.06 per km\
     fn rows_judge_per_km_against_the_range() {
         let r = refs();
         let all: Vec<&Ref> = r.iter().collect();
-        let rows = spot_rows(&all, &count_trace(TRACE), &parse_summary(TRACE));
+        let rows = spot_rows(&all, &count_trace(TRACE, SPOT), &parse_summary(TRACE));
         let v: Vec<_> = rows.iter().map(|x| x.verdict().name()).collect();
         // 5/80 = 0.0625 < 0.07 FAIL; route 1/80 = 0.0125 in 0.01..0.19 PASS; gap 0.66 >= 0 PASS; stuck info.
         assert_eq!(v, ["FAIL", "PASS", "PASS", "info"]);

@@ -548,6 +548,11 @@ impl Sim {
         car.lc_len = ex.length;
         car.lc_left = ex.length;
         self.stats.lane_changes += 1;
+        if let Some((w, r)) = self.window {
+            if (old_at[0] - w[0]).hypot(old_at[2] - w[1]) <= r {
+                self.stats.win_lane_changes += 1;
+            }
+        }
         if *LC_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_LC_TRACE").is_some()) {
             let ((po, qo), (pt, qt)) = (self.slots[c.edge as usize], self.slots[t as usize]);
             println!("lc trace t {:.1}: slot {i} at {:.1},{:.1} v {:.1} age {:.1} P{po}/Q{qo} -> P{pt}/Q{qt} edge {} -> {} item {} why {} fx {:.2} left {:.0}", self.time, old_at[0], old_at[2], c.speed, c.age, c.edge, t, g.edges[t as usize].item, why_name(c.lc_why), c.forward[0], g.edges[c.edge as usize].length - c.s);
