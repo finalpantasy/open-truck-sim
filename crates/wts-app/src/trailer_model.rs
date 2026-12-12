@@ -474,16 +474,22 @@ impl TrailerDraw {
         self.wheels.iter_mut().flat_map(|w| &mut w.parts).for_each(|p| p.0 += first);
     }
 
-    /// The wheel centers in the truck's frame (x right, y up, z back) with the trailer at `pose`, for the tire sound
-    /// (`sound-rules` E6-2): fills `out` and returns how many.
-    pub fn wheel_centers(&self, truck: (DVec3, Quat), pose: (DVec3, Quat), out: &mut [[f32; 3]]) -> usize {
-        let back = truck.1.inverse();
-        let (rot, pos) = ((back * pose.1).normalize(), back * (pose.0 - truck.0).as_vec3());
+    /// The wheel centers in the trailer's own frame (x right, y up, z back), for the tire sound (`sound-rules` E6-2): fills
+    /// `out` and returns how many. The caller groups them there and moves only the emitter points into the truck's frame
+    /// with [`Self::place_in_truck`].
+    pub fn wheel_centers(&self, out: &mut [[f32; 3]]) -> usize {
         let n = self.wheels.len().min(out.len());
         for (o, w) in out.iter_mut().zip(&self.wheels) {
-            *o = (pos + rot * w.center).to_array();
+            *o = w.center.to_array();
         }
         n
+    }
+
+    /// Moves a point in the trailer's frame into the truck's frame with the trailer at `pose`.
+    pub fn place_in_truck(truck: (DVec3, Quat), pose: (DVec3, Quat)) -> impl Fn([f32; 3]) -> [f32; 3] {
+        let back = truck.1.inverse();
+        let (rot, pos) = ((back * pose.1).normalize(), back * (pose.0 - truck.0).as_vec3());
+        move |p| (pos + rot * glam::Vec3::from(p)).to_array()
     }
 
     /// Writes this frame's instances: the trailer at `pose`, seen from the

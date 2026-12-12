@@ -463,8 +463,8 @@ impl TruckSound for EventTruck {
             let tractor_gain = self.buses.noise * cab_gain;
             let trailer_gain = self.buses.trailer * cab_gain;
             let (n1, n2) = (wheels.tractor_n.min(MAX_SIDES), wheels.trailer_n.min(MAX_SIDES));
-            drive_tires(&mut self.tractor_tires, &wheels.tractor, n1, s.surface, kmh, ti_on, tractor_gain, listener, audio, dt);
-            drive_tires(&mut self.trailer_tires, &wheels.trailer, n2, s.surface, kmh, ti_on, trailer_gain, listener, audio, dt);
+            drive_tires(&mut self.tractor_tires, &wheels.tractor, &wheels.tractor_surface, n1, s.surface, kmh, ti_on, tractor_gain, listener, audio, dt);
+            drive_tires(&mut self.trailer_tires, &wheels.trailer, &wheels.trailer_surface, n2, s.surface, kmh, ti_on, trailer_gain, listener, audio, dt);
         }
 
         if let Some(ev) = &mut self.wind {
@@ -722,12 +722,12 @@ fn extra_wind(wind: &[Option<EventInstance>; 1]) -> Vec<EventInstance> {
     wind[0].iter().flat_map(|w| (1..WIND_INSTANCES).map(|k| w.reseeded(k as u64))).collect()
 }
 
-/// Plays one vehicle's tire emitters for a frame: wheels `0..n` (offsets `at`) play the `surface` event, the rest play
+/// Plays one vehicle's tire emitters for a frame: wheels `0..n` (offsets `at`) play their own surface in `own`, else the `surface` event, the rest play
 /// nothing. A surface change stops the old event and starts the new one in this call.
 #[allow(clippy::too_many_arguments)]
-fn drive_tires(wheels: &mut [TireWheel], at: &[[f32; 3]], n: usize, surface: Surface, kmh: f32, on: bool, gain: f32, listener: [f32; 3], audio: &mut Handle, dt: f32) {
+fn drive_tires(wheels: &mut [TireWheel], at: &[[f32; 3]], own: &[Option<Surface>], n: usize, surface: Surface, kmh: f32, on: bool, gain: f32, listener: [f32; 3], audio: &mut Handle, dt: f32) {
     for (i, w) in wheels.iter_mut().enumerate() {
-        let change = w.slot.set((i < n).then_some(surface));
+        let change = w.slot.set((i < n).then(|| own.get(i).copied().flatten().unwrap_or(surface)));
         if let Some(old) = change.stop
             && let Some(ev) = &mut w.ev[surface_index(old)]
         {
@@ -765,5 +765,31 @@ mod surface_tests {
         assert_eq!(slot.current(), Some(Surface::Gravel));
         assert_eq!(slot.set(None), SurfaceChange { stop: Some(Surface::Gravel), start: None });
         assert_eq!(slot.current(), None);
+    }
+
+    fn wheels_with_blank_events(n: usize) -> Vec<TireWheel> {
+        (0..n).map(|_| TireWheel { slot: SurfaceSlot::default(), ev: std::array::from_fn(|_| Some(EventInstance::blank())) }).collect()
+    }
+
+    /// E6-2 through `drive_tires` itself, with no game install: each wheel swaps alone, the old surface's event is stopped,
+    /// and a wheel past `n` (a detached trailer) stops its event.
+    #[test]
+    fn drive_tires_stops_the_old_event_and_swaps_one_wheel() {
+        let (mut audio, _mixer) = crate::mixer::new(crate::mixer::Config::default());
+        let mut w = wheels_with_blank_events(3);
+        let at = [[0.0; 3]; 3];
+        let run = |w: &mut Vec<TireWheel>, own: &[Option<Surface>], n: usize, audio: &mut Handle| drive_tires(w, &at, own, n, Surface::Asphalt, 50.0, true, 1.0, [0.0; 3], audio, 0.01);
+        run(&mut w, &[], 3, &mut audio);
+        assert!(w.iter().all(|t| t.slot.current() == Some(Surface::Asphalt)));
+        // Wheel 1 alone goes onto gravel.
+        run(&mut w, &[None, Some(Surface::Gravel), None], 3, &mut audio);
+        assert_eq!(w.iter().map(|t| t.slot.current()).collect::<Vec<_>>(), [Some(Surface::Asphalt), Some(Surface::Gravel), Some(Surface::Asphalt)]);
+        assert!(w[1].ev[surface_index(Surface::Asphalt)].as_ref().unwrap().is_stopped(), "the old event must be stopped");
+        assert!(!w[1].ev[surface_index(Surface::Gravel)].as_ref().unwrap().is_stopped());
+        assert!(!w[0].ev[surface_index(Surface::Asphalt)].as_ref().unwrap().is_stopped());
+        // The trailer detaches: wheels past n stop.
+        run(&mut w, &[], 1, &mut audio);
+        assert_eq!(w.iter().filter(|t| t.slot.current().is_some()).count(), 1);
+        assert!(w[2].ev[surface_index(Surface::Asphalt)].as_ref().unwrap().is_stopped());
     }
 }

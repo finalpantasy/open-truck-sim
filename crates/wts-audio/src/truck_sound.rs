@@ -49,11 +49,17 @@ pub struct WheelSet {
     pub tractor_n: usize,
     pub trailer: [[f32; 3]; MAX_SIDES],
     pub trailer_n: usize,
+    /// Per-emitter surface under each wheel; `None` plays the state's `surface` (`sound-rules` E6-2: each wheel changes alone).
+    pub tractor_surface: [Option<Surface>; MAX_SIDES],
+    pub trailer_surface: [Option<Surface>; MAX_SIDES],
 }
+
+/// Tractor tire emitters sit this far below the eye point, on every axle (`sound-rules` E6-2).
+pub const TRACTOR_EMITTER_DROP: f32 = 1.90;
 
 impl Default for WheelSet {
     fn default() -> Self {
-        WheelSet { tractor: [[0.0; 3]; MAX_SIDES], tractor_n: 0, trailer: [[0.0; 3]; MAX_SIDES], trailer_n: 0 }
+        WheelSet { tractor: [[0.0; 3]; MAX_SIDES], tractor_n: 0, trailer: [[0.0; 3]; MAX_SIDES], trailer_n: 0, tractor_surface: [None; MAX_SIDES], trailer_surface: [None; MAX_SIDES] }
     }
 }
 
@@ -68,10 +74,24 @@ impl WheelSet {
         w
     }
 
+    /// Puts every tractor emitter at the fixed height below the eye (`sound-rules` E6-2).
+    pub fn fix_tractor_height(&mut self) {
+        for a in &mut self.tractor[..self.tractor_n] {
+            a[1] = -TRACTOR_EMITTER_DROP;
+        }
+    }
+
     /// One emitter per axle side from wheel centers in the vehicle's frame (x right, y up, z back): wheels within
     /// [`AXLE_GROUP`] meters along z are one axle, and the dual wheels on one side of the centerline (x < 0 is left)
     /// make one side. The emitter is the mean of the group, relative to `eye`. Nearest the front first.
     pub fn axle_sides(centers: &[[f32; 3]], eye: [f32; 3]) -> ([[f32; 3]; MAX_SIDES], usize) {
+        Self::axle_sides_placed(centers, |c| c, eye)
+    }
+
+    /// [`axle_sides`](Self::axle_sides) for a vehicle that sits turned and moved in the truck's frame (a coupled trailer): wheels
+    /// are grouped in the vehicle's own frame, so the sides stay apart however far it articulates, and only each group's mean
+    /// goes through `place` into the frame of `eye`.
+    pub fn axle_sides_placed(centers: &[[f32; 3]], place: impl Fn([f32; 3]) -> [f32; 3], eye: [f32; 3]) -> ([[f32; 3]; MAX_SIDES], usize) {
         let mut at = [[0.0; 3]; MAX_SIDES];
         // Each group: z of the axle (first wheel), side, sum of the centers, wheels in it.
         let mut groups = [(0.0f32, false, [0.0f32; 3], 0u32); MAX_SIDES];
@@ -97,7 +117,8 @@ impl WheelSet {
         groups[..n].sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         for (o, g) in at.iter_mut().zip(&groups[..n]) {
             let m = g.3 as f32;
-            *o = [g.2[0] / m - eye[0], g.2[1] / m - eye[1], g.2[2] / m - eye[2]];
+            let p = place([g.2[0] / m, g.2[1] / m, g.2[2] / m]);
+            *o = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
         }
         (at, n)
     }
@@ -349,5 +370,37 @@ mod wheel_tests {
         let (_, n) = WheelSet::axle_sides(&w, [0.0; 3]);
         assert_eq!(n, 6);
         assert_eq!(WheelSet::axle_sides(&[], [0.0; 3]).1, 0);
+    }
+
+    #[test]
+    fn trailer_sides_stay_four_at_any_articulation() {
+        // A 2-axle trailer: wheel rows 9.6 and 12.3 m behind the kingpin, +-0.95 m, kingpin 0.4 m right of the truck's centerline.
+        let local = [[-0.95f32, 0.5, 9.6], [0.95, 0.5, 9.6], [-0.95, 0.5, 12.3], [0.95, 0.5, 12.3]];
+        for deg in [0.0f32, 8.0, 20.0, 45.0] {
+            let (s, c) = deg.to_radians().sin_cos();
+            let place = |p: [f32; 3]| [0.4 + p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c];
+            let (at, n) = WheelSet::axle_sides_placed(&local, place, [0.0; 3]);
+            assert_eq!(n, 4, "{deg} deg");
+            for (i, l) in local.iter().enumerate() {
+                let w = place(*l);
+                assert!((at[i][0] - w[0]).abs() < 1e-4 && (at[i][2] - w[2]).abs() < 1e-4, "{deg} deg emitter {i}: {:?} against {w:?}", at[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn grouping_after_rotation_merges_sides() {
+        // The old order (rotate into the truck frame, then group) loses emitters at 8 degrees: what the fix replaces.
+        let local = [[-0.95f32, 0.5, 9.6], [0.95, 0.5, 9.6], [-0.95, 0.5, 12.3], [0.95, 0.5, 12.3]];
+        let (s, c) = 8.0f32.to_radians().sin_cos();
+        let turned: Vec<[f32; 3]> = local.iter().map(|p| [0.4 + p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]).collect();
+        assert!(WheelSet::axle_sides(&turned, [0.0; 3]).1 < 4);
+    }
+
+    #[test]
+    fn tractor_emitters_sit_1_90_below_the_eye() {
+        let mut w = WheelSet::from_offsets(&[[0.0, 0.3, 1.0], [1.0, -4.0, 2.0]], &[]);
+        w.fix_tractor_height();
+        assert_eq!((w.tractor[0][1], w.tractor[1][1]), (-1.9, -1.9));
     }
 }

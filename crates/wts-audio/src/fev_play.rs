@@ -487,6 +487,31 @@ impl EventInstance {
         }
     }
 
+    /// A silent event with no instruments, for tests that check which instance is stopped or started.
+    #[cfg(test)]
+    pub(crate) fn blank() -> EventInstance {
+        EventInstance {
+            params: Vec::new(),
+            players: Vec::new(),
+            tracks: Vec::new(),
+            master: Track { volume_db: 0.0, volume: Vec::new(), gain: 1.0 },
+            jumps: Vec::new(),
+            cursor: 0.0,
+            finished: false,
+            seed: 1,
+            min_distance: 4.0,
+            max_distance: 55.0,
+            rolloff: 3,
+            eq: [Vec::new(), Vec::new(), Vec::new()],
+        }
+    }
+
+    /// Whether [`EventInstance::stop`] ran and no [`EventInstance::restart`] followed.
+    #[cfg(test)]
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.finished
+    }
+
     /// Stops every voice of the event.
     pub fn stop(&mut self, audio: &mut Handle, fade: f32) {
         for p in &mut self.players {

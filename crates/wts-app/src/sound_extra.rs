@@ -32,14 +32,29 @@ thread_local! {
 pub fn tractor_wheels(centers: &[[f32; 3]], eye: glam::Vec3) {
     let mut w = WHEELS.get();
     (w.tractor, w.tractor_n) = wts_audio::truck_sound::WheelSet::axle_sides(centers, eye.to_array());
+    w.fix_tractor_height(); // E6-2: a fixed 1.90 m below the eye
     WHEELS.set(w);
 }
 
-/// The coupled trailer's tire emitters from its wheel centers in the truck's chassis frame (none: no trailer coupled).
-pub fn trailer_wheels(centers: &[[f32; 3]], eye: glam::Vec3) {
+/// The coupled trailer's tire emitters: wheel centers in the trailer's own frame, `place` moves a point into the truck's
+/// frame (none: no trailer coupled).
+pub fn trailer_wheels(centers: &[[f32; 3]], place: impl Fn([f32; 3]) -> [f32; 3], eye: glam::Vec3) {
     let mut w = WHEELS.get();
-    (w.trailer, w.trailer_n) = wts_audio::truck_sound::WheelSet::axle_sides(centers, eye.to_array());
+    (w.trailer, w.trailer_n) = wts_audio::truck_sound::WheelSet::axle_sides_placed(centers, place, eye.to_array());
     WHEELS.set(w);
+}
+
+/// Logs the tire emitter counts to the session log when they change or the trailer's articulation reaches a new 5 degree band,
+/// so a drive shows the counts held through a turn (`sound-rules` E6-2). Allocates only when it logs.
+pub fn note_tires(articulation_deg: f32) {
+    thread_local! { static LAST: std::cell::Cell<(usize, usize, i32)> = const { std::cell::Cell::new((usize::MAX, usize::MAX, 0)) }; }
+    let w = WHEELS.get();
+    let band = (articulation_deg.abs() / 5.0) as i32;
+    let (a, b, c) = LAST.get();
+    if (a, b) != (w.tractor_n, w.trailer_n) || band > c {
+        LAST.set((w.tractor_n, w.trailer_n, band.max(if (a, b) == (w.tractor_n, w.trailer_n) { c } else { 0 })));
+        crate::diag::note(&format!("tires: tractor {} trailer {} emitters at {articulation_deg:.1} deg articulation", w.tractor_n, w.trailer_n));
+    }
 }
 
 /// Engine numbers the torque scale needs, from the truck's spec.
