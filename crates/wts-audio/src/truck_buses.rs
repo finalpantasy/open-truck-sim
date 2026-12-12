@@ -46,7 +46,7 @@ pub const DISTANCE: &[(&str, f32, f32)] = &[
     ("horn_air/default", 5.6, 400.0),
     ("horn/default", 5.6, 200.0),
     ("horn/volvo", 6.0, 200.0),
-    ("engine/engine", 7.5, 200.0),
+    ("engine/engine", 6.75, 200.0), // min measured from the stock runtime (RQ-SND-RO1, LV-27)
     ("engine/exhaust", 7.3, 150.0),
     ("engine/turbo", 5.0, 200.0),
     ("engine/start_bad", 5.0, 250.0),
@@ -145,10 +145,15 @@ pub fn event_rolloff(path: &str, distance: f32) -> f32 {
     distance_range(path).map_or(1.0, |(min, max)| rolloff(min, max, distance, table_kind(path)))
 }
 
+/// The engine event's inverse-law minimum distance as measured from the shipped FMOD Studio runtime (`sound-rules`
+/// LV-27: 6.75 / d above 12 m, level flat to about 6 m). The bank header reads 8 m, 1.2 to 1.5 dB too loud from 12 m on.
+const ENGINE_EVENT_MIN: f32 = 6.75;
+
 /// Roll-off of `path` heard from `listener`, with the event's own distances from its bank (`min`, `max`; 0 or
 /// less: not read, the [`DISTANCE`] row is used).
 pub fn listener_rolloff(path: &str, wheel: Option<[f32; 3]>, min: f32, max: f32, kind: Rolloff, listener: [f32; 3]) -> f32 {
     let d = source_distance(path, wheel, listener);
+    let min = if max > min && path.strip_prefix("event:/").unwrap_or(path) == "engine/engine" { ENGINE_EVENT_MIN } else { min };
     if max > 0.0 && max > min { rolloff(min, max, d, kind) } else { event_rolloff(path, d) }
 }
 
@@ -212,12 +217,32 @@ mod tests {
         assert!((d - (0.39f32 * 0.39 + 1.9 * 1.9 + 4.86 * 4.86).sqrt()).abs() < 1e-4);
         let g = listener_rolloff("tires/asphalt", Some(drive_left), 4.0, 55.0, tapered, eye);
         assert!((g - 4.0 / d).abs() < 1e-4, "{g}");
-        // A camera 20 m behind the eye: engine 21.46 m, inverse 7.5 / d.
+        // A camera 20 m behind the eye: engine 21.46 m, inverse 6.75 / d (RQ-SND-RO1, measured stock).
         let behind = [0.0, 0.0, 20.0];
         let engine = listener_rolloff("event:/engine/engine", None, 7.5, 300.0, tapered, behind);
-        assert!((engine - 7.5 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4, "{engine}");
+        assert!((engine - 6.75 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4, "{engine}");
         // No bank distances: the table row (engine 7.5..200).
         assert!((listener_rolloff("engine/engine", None, 0.0, 0.0, tapered, behind) - engine).abs() < 1e-6);
+    }
+
+    #[test]
+    /// RQ-SND-RO1 (LV-27, LV-28), stock FMOD Studio 2.03.11 measured: event-only level relative to the level at 3 m.
+    #[test]
+    fn engine_and_exhaust_events_roll_off_like_the_measured_stock_events() {
+        let tapered = Rolloff::InverseTapered;
+        let at = |path: &str, min: f32, max: f32, d: f32| 20.0 * listener_rolloff(path, None, min, max, if path.ends_with("exhaust") { Rolloff::LinearSquared } else { tapered }, [0.56, -1.43, -1.46 + d]).log10();
+        // Engine bank header 8..200 m; the listener is d m from the emitter (the listener sits d m behind the emitter, on its z axis).
+        let near = at("event:/engine/engine", 8.0, 200.0, 3.0);
+        for (d, stock) in [(12.0, -5.0), (18.9, -9.0), (27.5, -12.3), (40.0, -15.6), (80.0, -21.6)] {
+            let got = at("event:/engine/engine", 8.0, 200.0, d) - near;
+            assert!((got - stock).abs() <= 0.7, "engine {d} m: ours {got}, stock {stock}");
+        }
+        // Exhaust, relative to 6 m: nearly flat to 12 m, then steep.
+        let near = at("event:/engine/exhaust", 8.0, 150.0, 6.0);
+        for (d, stock) in [(12.0, -0.5), (18.9, -1.4), (27.5, -2.6), (40.0, -4.5), (80.0, -12.4)] {
+            let got = at("event:/engine/exhaust", 8.0, 150.0, d) - near;
+            assert!((got - stock).abs() <= 0.7, "exhaust {d} m: ours {got}, stock {stock}");
+        }
     }
 
     #[test]
