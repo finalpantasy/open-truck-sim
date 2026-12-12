@@ -263,6 +263,8 @@ pub struct Faders {
     pub exhaust: f32,
     pub turbo: f32,
     pub noise: f32,
+    /// `s_trailer_volume`: the trailer bus (the trailer tire events, `sound-rules` E6-2).
+    pub trailer: f32,
     pub effects: f32,
     pub interior: f32,
 }
@@ -270,7 +272,7 @@ pub struct Faders {
 impl Default for Faders {
     fn default() -> Self {
         let f = registration_fader();
-        Faders { engine: f, exhaust: f, turbo: f, noise: f, effects: f, interior: f }
+        Faders { engine: f, exhaust: f, turbo: f, noise: f, trailer: f, effects: f, interior: f }
     }
 }
 
@@ -293,6 +295,7 @@ impl Faders {
             exhaust: cat("s_truck_exhaust_volume", "s_truck_exhaust_mute"),
             turbo: cat("s_truck_turbo_volume", "s_truck_turbo_mute"),
             noise: cat("s_truck_noise_volume", "s_truck_noise_mute"),
+            trailer: cat("s_trailer_volume", "s_trailer_mute"),
             effects: cat("s_truck_effects_volume", "s_truck_effects_mute"),
             interior: cat("s_interior_volume", "s_interior_mute"),
         }

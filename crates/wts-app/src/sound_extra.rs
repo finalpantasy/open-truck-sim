@@ -14,8 +14,32 @@ thread_local! {
 /// -z forward): the listener for the next frame's distance roll-off (`sound-rules` 6.2). `play.rs` calls it once a
 /// frame after the camera (sound hook 5).
 pub fn listener(cam: [f64; 3], pos: glam::DVec3, rot: glam::Quat, eye: glam::Vec3) {
-    let local = rot.inverse() * (glam::DVec3::from(cam) - pos).as_vec3() - eye;
-    LISTENER.set(local.to_array());
+    LISTENER.set(local_listener(cam, pos, rot, eye));
+}
+
+/// The camera against the cab eye point in truck axes (`sound-rules` E6-5: outside the cab the listener is the camera itself,
+/// at its own position, with no clamp and no offset).
+pub fn local_listener(cam: [f64; 3], pos: glam::DVec3, rot: glam::Quat, eye: glam::Vec3) -> [f32; 3] {
+    (rot.inverse() * (glam::DVec3::from(cam) - pos).as_vec3() - eye).to_array()
+}
+
+thread_local! {
+    /// Where the tire events sit (`sound-rules` E6-2), set by [`tractor_wheels`] and [`trailer_wheels`] after the frame.
+    static WHEELS: std::cell::Cell<wts_audio::truck_sound::WheelSet> = std::cell::Cell::new(wts_audio::truck_sound::WheelSet::default());
+}
+
+/// The tractor's tire emitters from its wheel centers in the chassis frame (one per axle side, from the truck's own data).
+pub fn tractor_wheels(centers: &[[f32; 3]], eye: glam::Vec3) {
+    let mut w = WHEELS.get();
+    (w.tractor, w.tractor_n) = wts_audio::truck_sound::WheelSet::axle_sides(centers, eye.to_array());
+    WHEELS.set(w);
+}
+
+/// The coupled trailer's tire emitters from its wheel centers in the truck's chassis frame (none: no trailer coupled).
+pub fn trailer_wheels(centers: &[[f32; 3]], eye: glam::Vec3) {
+    let mut w = WHEELS.get();
+    (w.trailer, w.trailer_n) = wts_audio::truck_sound::WheelSet::axle_sides(centers, eye.to_array());
+    WHEELS.set(w);
 }
 
 /// Engine numbers the torque scale needs, from the truck's spec.
@@ -92,6 +116,7 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, shaft_omega: f32, lights: &c
         wnd_right,
         flash_to_pass: false, // no flash-to-pass key in `ots play` yet
         listener: LISTENER.get(),
+        wheels: WHEELS.get(),
         ..Default::default()
     }
 }
@@ -106,6 +131,25 @@ fn feeds(eb_enabled: bool, eb_key: f32, level: u8, levels: u8, shaft_omega: f32)
         wts_audio::engine_brake::EbInputs { enabled: eb_enabled, toggle: false, axis1: eb_key, axis2: 0.0 },
         wts_audio::engine_brake::RetarderInputs { count: i32::from(levels), lever1: lever, lever2: 0.0, shaft_omega: shaft_omega.abs() },
     )
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::local_listener;
+    use glam::{DVec3, Quat, Vec3};
+
+    /// `sound-rules` E6-5: chase camera 24.1 m behind and 5.6 m above the engine emitter, no clamp.
+    #[test]
+    fn the_listener_is_the_camera_in_truck_axes() {
+        let (pos, rot) = (DVec3::new(100.0, 10.0, -50.0), Quat::from_rotation_y(1.0));
+        let eye = Vec3::new(-0.56, 2.4, -0.3);
+        let cam = pos + (rot * Vec3::new(0.0, 8.0, 24.0)).as_dvec3();
+        let l = local_listener(cam.to_array(), pos, rot, eye);
+        assert!((Vec3::from(l) - Vec3::new(0.56, 5.6, 24.3)).length() < 1e-3, "{l:?}");
+        // Far away it is still the real position: no clamp.
+        let far = local_listener((pos + DVec3::new(0.0, 0.0, 900.0)).to_array(), pos, Quat::IDENTITY, Vec3::ZERO);
+        assert_eq!(far, [0.0, 0.0, 900.0]);
+    }
 }
 
 #[cfg(test)]

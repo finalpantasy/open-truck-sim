@@ -16,8 +16,9 @@ use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::cab_eq::{CabUnits, cab_paths};
 use crate::mixer::{Filter, Handle, Sound, VoiceParams};
-use crate::truck_buses::{cone_angle_deg, listener_rolloff};
+use crate::truck_buses::{Rolloff, cone_angle_deg, listener_rolloff};
 use crate::truck_slots::{SlotEvents, SlotProto};
+use crate::truck_sound::MAX_SIDES;
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
 use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
 
@@ -49,11 +50,13 @@ pub struct BusGains {
     pub exhaust: f32,
     pub turbo: f32,
     pub noise: f32,
+    /// `outside/exterior/trailer` (`s_trailer_volume`): the trailer's tire events.
+    pub trailer: f32,
 }
 
 impl Default for BusGains {
     fn default() -> Self {
-        Self { engine: 1.0, exhaust: 1.0, turbo: 1.0, noise: 1.0 }
+        Self { engine: 1.0, exhaust: 1.0, turbo: 1.0, noise: 1.0, trailer: 1.0 }
     }
 }
 
@@ -66,6 +69,8 @@ pub struct LoadedEvents {
     pub faders: crate::mixer_bus::Faders,
     /// `asphalt`, `gravel`, `grass`, `rumble` of `tires.bank`.
     pub tires: [Option<EventInstance>; 4],
+    /// `tires/asphalt`, `tires/gravel`, `tires/grass`, `tires/rumble` of `trailer_tires.bank` (none when the install has no such bank).
+    pub trailer_tires: [Option<EventInstance>; 4],
     /// `noise/aero_noise` of `noise.bank`.
     pub wind: Option<EventInstance>,
     /// The truck's own sound slots ([`crate::truck_slots`]); empty until [`LoadedEvents::with_slots`].
@@ -105,6 +110,10 @@ pub fn load_event_data_with(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: 
     let noise_guids = String::from_utf8_lossy(&read("sound/truck/noise.bank.guids")?).into_owned();
     let engine = three(Some(parse_bank_with_cache(&bank_bytes, &bank_guids, &["event:/engine/engine", "event:/engine/exhaust", "event:/engine/turbo"])?));
     let tires = three(parse_bank_with_cache(&tire_bytes, &tire_guids, &["event:/asphalt", "event:/gravel", "event:/grass", "event:/rumble"]));
+    let trailer_tires = match (read("sound/trailer/trailer_tires.bank"), read("sound/trailer/trailer_tires.bank.guids")) {
+        (Some(b), Some(g)) => three(parse_bank_with_cache(&b, &String::from_utf8_lossy(&g), &["event:/tires/asphalt", "event:/tires/gravel", "event:/tires/grass", "event:/tires/rumble"])),
+        _ => [None, None, None, None],
+    };
     let [wind] = three(parse_bank_with_cache(&noise_bytes, &noise_guids, &["event:/noise/aero_noise"]));
 
     let mut buses = BusGains::default();
@@ -124,8 +133,11 @@ pub fn load_event_data_with(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: 
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_noise") {
             buses.noise = db_to_gain(db) * faders.noise;
         }
+        if let Some(db) = master.bus_chain_db("bus:/outside/exterior/trailer") {
+            buses.trailer = db_to_gain(db) * faders.trailer;
+        }
     }
-    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default(), faders })
+    Some(LoadedEvents { engine, tires, trailer_tires, wind, slots: Vec::new(), buses, cab: CabUnits::default(), faders })
 }
 
 fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Vec<Option<EventInstance>>> {
@@ -215,13 +227,12 @@ pub struct EventTruck {
     engine: Option<EventInstance>,
     exhaust: Option<EventInstance>,
     turbo: Option<EventInstance>,
-    tire_asphalt: Option<EventInstance>,
-    tire_gravel: Option<EventInstance>,
-    tire_grass: Option<EventInstance>,
-    tire_rumble: Option<EventInstance>,
+    /// One tire emitter per tractor axle side (`sound-rules` E6-2), each with an instance per surface of `tires.bank`; only the
+    /// wheel's current surface plays. Sized to [`MAX_SIDES`] at load, so no frame allocates.
+    tractor_tires: Vec<TireWheel>,
+    /// The same for the trailer's axle sides, from `trailer_tires.bank`, on the trailer bus.
+    trailer_tires: Vec<TireWheel>,
     wind: Option<EventInstance>,
-    /// `sound-rules` 6.2 measured: four `tires/asphalt` instances (one per wheel group) and two aero_noise instances (one per side) run at once; these are the instances beyond the first of each.
-    tire_more: Vec<(Surface, EventInstance)>,
     wind_more: Vec<EventInstance>,
     buses: BusGains,
     oneshots: OneShots,
@@ -250,7 +261,8 @@ impl EventTruck {
     /// Clones the loaded instances (no parsing or decoding here: `load_event_data` did that on the loader thread).
     pub fn from_loaded(data: &LoadedEvents, synth: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> Option<Self> {
         let mut eng = data.engine.clone();
-        let mut tires = data.tires.clone();
+        let tractor_tires = tire_wheels(&data.tires);
+        let trailer_tires = tire_wheels(&data.trailer_tires);
         let mut wind = [data.wind.clone()];
         let mut oneshots = OneShots::new(synth, real);
         oneshots.faders = Some(data.faders);
@@ -260,7 +272,7 @@ impl EventTruck {
         if !data.slots.is_empty() {
             oneshots.slots = Some(SlotEvents::new(&data.slots));
         }
-        let (tire_more, wind_more) = extra_instances(&tires, &wind);
+        let wind_more = extra_wind(&wind);
         Some(Self {
             life: [Life::default(); 3],
             cab_units: data.cab,
@@ -270,11 +282,8 @@ impl EventTruck {
             engine: eng[0].take(),
             exhaust: eng[1].take(),
             turbo: eng[2].take(),
-            tire_asphalt: tires[0].take(),
-            tire_gravel: tires[1].take(),
-            tire_grass: tires[2].take(),
-            tire_rumble: tires[3].take(),
-            tire_more,
+            tractor_tires,
+            trailer_tires,
             wind_more,
             wind: wind[0].take(),
             buses: data.buses,
@@ -294,10 +303,21 @@ impl EventTruck {
         self.buses
     }
 
-    /// Running instances of the asphalt tire event and of the aero event (`sound-rules` 6.2: four and two for a rig).
+    /// Tire emitters playing now: tractor axle sides and trailer axle sides (`sound-rules` E6-2).
+    pub fn tire_counts(&self) -> (usize, usize) {
+        let n = |w: &[TireWheel]| w.iter().filter(|t| t.slot.current().is_some()).count();
+        (n(&self.tractor_tires), n(&self.trailer_tires))
+    }
+
+    /// The surface each tractor tire emitter plays, front axle first; `None` for an emitter not placed.
+    pub fn tractor_surfaces(&self) -> Vec<Option<Surface>> {
+        self.tractor_tires.iter().map(|t| t.slot.current()).collect()
+    }
+
+    /// Running instances of the tire events and of the aero event (E6-2: six, four and two for a Volvo rig).
     pub fn instance_counts(&self) -> (usize, usize) {
-        let n = |s: Surface| usize::from(self.tire_asphalt.is_some() && s == Surface::Asphalt) + self.tire_more.iter().filter(|(t, _)| *t == s).count();
-        (n(Surface::Asphalt), usize::from(self.wind.is_some()) + self.wind_more.len())
+        let (a, b) = self.tire_counts();
+        (a + b, usize::from(self.wind.is_some()) + self.wind_more.len())
     }
 
     pub fn set_solo(&mut self, solo: Option<EventLayer>) {
@@ -321,9 +341,11 @@ impl EventTruck {
         for ev in [&mut self.engine, &mut self.exhaust, &mut self.turbo].into_iter().flatten() {
             ev.advance(1.5);
         }
-        if let Some(t) = &mut self.tire_asphalt {
-            t.set_parameter("speed", kmh);
-            t.advance(0.1);
+        for w in self.tractor_tires.iter_mut().chain(&mut self.trailer_tires) {
+            for t in w.ev.iter_mut().flatten() {
+                t.set_parameter("speed", kmh);
+                t.advance(0.1);
+            }
         }
         if let Some(w) = &mut self.wind {
             w.set_parameter("aero_speed", kmh);
@@ -390,7 +412,7 @@ impl TruckSound for EventTruck {
         self.oneshots.cab_route = Some(dry);
         let cab_gain = 1.0;
         let listener = s.listener;
-        let far = |ev: &EventInstance, event: &str| listener_rolloff(event, ev.min_distance, ev.max_distance, listener);
+        let far = |ev: &EventInstance, event: &str| listener_rolloff(event, None, ev.min_distance, ev.max_distance, Rolloff::from_bank(ev.rolloff), listener);
         // No pitch change in the cab: stock applies no `interior_sound_pitch` to the truck (`sound-rules` 7; audit E6).
         let kmh = (s.speed.abs() * KMH).min(200.0);
         let play = engine_play(s.engine_on, s.cranking);
@@ -434,34 +456,15 @@ impl TruckSound for EventTruck {
             }
         }
 
-        let tires = [
-            (Surface::Asphalt, &mut self.tire_asphalt),
-            (Surface::Gravel, &mut self.tire_gravel),
-            (Surface::Grass, &mut self.tire_grass),
-            (Surface::Rumble, &mut self.tire_rumble),
-        ];
-        for (surf, slot) in tires {
-            if let Some(ev) = slot {
-                ev.set_parameter("speed", if s.surface == surf { kmh } else { 0.0 });
-                ev.set_parameter("skid_speed", 0.0);
-                ev.set_parameter("wetness", 0.0);
-                ev.set_parameter("note", 1.0);
-                ev.advance(dt);
-                let active = f32::from(u8::from(ti_on && s.surface == surf && kmh > 0.2));
-                let bus = self.buses.noise * cab_gain * far(ev, "tires/asphalt") * active;
-                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
-            }
-        }
-
-        for (surf, ev) in &mut self.tire_more {
-            ev.set_parameter("speed", if s.surface == *surf { kmh } else { 0.0 });
-            ev.set_parameter("skid_speed", 0.0);
-            ev.set_parameter("wetness", 0.0);
-            ev.set_parameter("note", 1.0);
-            ev.advance(dt);
-            let active = f32::from(u8::from(ti_on && s.surface == *surf && kmh > 0.2));
-            let bus = self.buses.noise * cab_gain * far(ev, "tires/asphalt") * active;
-            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+        {
+            let _zone = tracy_client::Client::running().map(|c| c.span(tire_zone(), 0));
+            // E6-2: the tractor's tires on `truck_noise`, the trailer's on the trailer bus (`s_trailer_volume`).
+            let wheels = &s.wheels;
+            let tractor_gain = self.buses.noise * cab_gain;
+            let trailer_gain = self.buses.trailer * cab_gain;
+            let (n1, n2) = (wheels.tractor_n.min(MAX_SIDES), wheels.trailer_n.min(MAX_SIDES));
+            drive_tires(&mut self.tractor_tires, &wheels.tractor, n1, s.surface, kmh, ti_on, tractor_gain, listener, audio, dt);
+            drive_tires(&mut self.trailer_tires, &wheels.trailer, n2, s.surface, kmh, ti_on, trailer_gain, listener, audio, dt);
         }
 
         if let Some(ev) = &mut self.wind {
@@ -501,10 +504,6 @@ impl TruckSound for EventTruck {
             &mut self.engine,
             &mut self.exhaust,
             &mut self.turbo,
-            &mut self.tire_asphalt,
-            &mut self.tire_gravel,
-            &mut self.tire_grass,
-            &mut self.tire_rumble,
             &mut self.wind,
         ]
         .into_iter()
@@ -512,7 +511,7 @@ impl TruckSound for EventTruck {
         {
             ev.stop(audio, 0.05);
         }
-        for ev in self.tire_more.iter_mut().map(|(_, e)| e).chain(self.wind_more.iter_mut()) {
+        for ev in self.tractor_tires.iter_mut().chain(&mut self.trailer_tires).flat_map(|w| w.ev.iter_mut().flatten()).chain(self.wind_more.iter_mut()) {
             ev.stop(audio, 0.05);
         }
         self.oneshots.stop(audio);
@@ -657,22 +656,114 @@ mod tests {
     }
 }
 
-/// Instances of the rig's tire and aero events (`sound-rules` 6.2 `[measured]`): four `tires/asphalt` (one per wheel group, each
-/// at event volume 1.0; the other surface events are kept the same way) and two `aero_noise` (one per side) run at once.
-/// Returns the instances beyond the first of each, with their own random streams so the samples they pick differ.
-pub const TIRE_INSTANCES: usize = 4;
+/// Tire emitter slots per vehicle: one per axle side (`sound-rules` E6-2), as many as [`MAX_SIDES`] allows.
+pub const TIRE_INSTANCES: usize = MAX_SIDES;
+/// Instances of the rig's aero event (`sound-rules` E6-3): one per side.
 pub const WIND_INSTANCES: usize = 2;
 
-fn extra_instances(tires: &[Option<EventInstance>; 4], wind: &[Option<EventInstance>; 1]) -> (Vec<(Surface, EventInstance)>, Vec<EventInstance>) {
-    let surfaces = [Surface::Asphalt, Surface::Gravel, Surface::Grass, Surface::Rumble];
-    let mut more = Vec::new();
-    for (surf, t) in surfaces.into_iter().zip(tires) {
-        for k in 1..TIRE_INSTANCES {
-            if let Some(t) = t {
-                more.push((surf, t.reseeded(k as u64)));
-            }
-        }
+fn tire_zone() -> &'static tracy_client::SpanLocation {
+    tracy_client::span_location!("truck sound: tires")
+}
+
+/// Index of a surface in a wheel's instance array.
+fn surface_index(s: Surface) -> usize {
+    match s {
+        Surface::Asphalt => 0,
+        Surface::Gravel => 1,
+        Surface::Grass => 2,
+        Surface::Rumble => 3,
     }
-    let wind_more = wind[0].iter().flat_map(|w| (1..WIND_INSTANCES).map(|k| w.reseeded(k as u64))).collect();
-    (more, wind_more)
+}
+
+/// What a wheel's surface change asks for: the instance to stop and the one to start, in the same frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SurfaceChange {
+    pub stop: Option<Surface>,
+    pub start: Option<Surface>,
+}
+
+/// The surface event one wheel plays: exactly one at a time (`sound-rules` E6-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SurfaceSlot {
+    cur: Option<Surface>,
+}
+
+impl SurfaceSlot {
+    pub fn current(&self) -> Option<Surface> {
+        self.cur
+    }
+
+    /// The wheel should now play `want` (`None`: not at all). A change stops the old surface's event and starts the new one
+    /// together, so the wheel never plays two and never none while it rolls on a surface.
+    pub fn set(&mut self, want: Option<Surface>) -> SurfaceChange {
+        if self.cur == want {
+            return SurfaceChange::default();
+        }
+        let change = SurfaceChange { stop: self.cur, start: want };
+        self.cur = want;
+        change
+    }
+}
+
+/// One tire emitter: its surface slot and its instance of each surface's event (`asphalt`, `gravel`, `grass`, `rumble`).
+struct TireWheel {
+    slot: SurfaceSlot,
+    ev: [Option<EventInstance>; 4],
+}
+
+/// A pool of [`TIRE_INSTANCES`] emitters of a bank's four surface events, each with its own random stream so the samples
+/// the wheels pick differ.
+fn tire_wheels(bank: &[Option<EventInstance>; 4]) -> Vec<TireWheel> {
+    (0..TIRE_INSTANCES).map(|k| TireWheel { slot: SurfaceSlot::default(), ev: std::array::from_fn(|i| bank[i].as_ref().map(|e| e.reseeded((k * 4 + i) as u64))) }).collect()
+}
+
+/// The aero event's instances beyond the first, with their own random streams.
+fn extra_wind(wind: &[Option<EventInstance>; 1]) -> Vec<EventInstance> {
+    wind[0].iter().flat_map(|w| (1..WIND_INSTANCES).map(|k| w.reseeded(k as u64))).collect()
+}
+
+/// Plays one vehicle's tire emitters for a frame: wheels `0..n` (offsets `at`) play the `surface` event, the rest play
+/// nothing. A surface change stops the old event and starts the new one in this call.
+#[allow(clippy::too_many_arguments)]
+fn drive_tires(wheels: &mut [TireWheel], at: &[[f32; 3]], n: usize, surface: Surface, kmh: f32, on: bool, gain: f32, listener: [f32; 3], audio: &mut Handle, dt: f32) {
+    for (i, w) in wheels.iter_mut().enumerate() {
+        let change = w.slot.set((i < n).then_some(surface));
+        if let Some(old) = change.stop
+            && let Some(ev) = &mut w.ev[surface_index(old)]
+        {
+            ev.stop(audio, 0.05);
+        }
+        if let Some(new) = change.start
+            && let Some(ev) = &mut w.ev[surface_index(new)]
+        {
+            ev.restart();
+        }
+        let Some(cur) = w.slot.current() else { continue };
+        let Some(ev) = &mut w.ev[surface_index(cur)] else { continue };
+        ev.set_parameter("speed", kmh);
+        ev.set_parameter("skid_speed", 0.0);
+        ev.set_parameter("wetness", 0.0);
+        ev.set_parameter("note", 1.0);
+        ev.advance(dt);
+        let active = f32::from(u8::from(on && kmh > 0.2));
+        let level = gain * listener_rolloff("tires/asphalt", at.get(i).copied(), ev.min_distance, ev.max_distance, Rolloff::from_bank(ev.rolloff), listener) * active;
+        ev.apply(audio, &|g, pitch| VoiceParams { gain: g * level, pitch, cab: true, ..VoiceParams::default() });
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    /// `sound-rules` E6-2: one surface event per wheel; a change stops the old event and starts the new one together.
+    #[test]
+    fn a_wheel_plays_one_surface_and_swaps_in_one_step() {
+        let mut slot = SurfaceSlot::default();
+        assert_eq!(slot.set(Some(Surface::Asphalt)), SurfaceChange { stop: None, start: Some(Surface::Asphalt) });
+        assert_eq!(slot.set(Some(Surface::Asphalt)), SurfaceChange::default());
+        assert_eq!(slot.set(Some(Surface::Gravel)), SurfaceChange { stop: Some(Surface::Asphalt), start: Some(Surface::Gravel) });
+        assert_eq!(slot.current(), Some(Surface::Gravel));
+        assert_eq!(slot.set(None), SurfaceChange { stop: Some(Surface::Gravel), start: None });
+        assert_eq!(slot.current(), None);
+    }
 }

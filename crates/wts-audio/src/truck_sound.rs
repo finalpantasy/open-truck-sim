@@ -34,6 +34,75 @@ pub enum TurnSignal {
     Hazard,
 }
 
+/// Most axle sides the tractor or the trailer sounds can place (four axles).
+pub const MAX_SIDES: usize = 8;
+
+/// Meters along z within which wheels count as one axle.
+const AXLE_GROUP: f32 = 0.3;
+
+/// Where the tire events sit: one emitter per axle side of the tractor and of the trailer, from the truck's own wheel data
+/// (`sound-rules` E6-2). Offsets are from the cab eye point in the same axes as [`TruckSoundState::listener`] (x right,
+/// y up, z back).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelSet {
+    pub tractor: [[f32; 3]; MAX_SIDES],
+    pub tractor_n: usize,
+    pub trailer: [[f32; 3]; MAX_SIDES],
+    pub trailer_n: usize,
+}
+
+impl Default for WheelSet {
+    fn default() -> Self {
+        WheelSet { tractor: [[0.0; 3]; MAX_SIDES], tractor_n: 0, trailer: [[0.0; 3]; MAX_SIDES], trailer_n: 0 }
+    }
+}
+
+impl WheelSet {
+    /// A set from emitter offsets already relative to the eye (tests and offline measurements); extra offsets past [`MAX_SIDES`] are dropped.
+    pub fn from_offsets(tractor: &[[f32; 3]], trailer: &[[f32; 3]]) -> WheelSet {
+        let mut w = WheelSet::default();
+        w.tractor_n = tractor.len().min(MAX_SIDES);
+        w.tractor[..w.tractor_n].copy_from_slice(&tractor[..w.tractor_n]);
+        w.trailer_n = trailer.len().min(MAX_SIDES);
+        w.trailer[..w.trailer_n].copy_from_slice(&trailer[..w.trailer_n]);
+        w
+    }
+
+    /// One emitter per axle side from wheel centers in the vehicle's frame (x right, y up, z back): wheels within
+    /// [`AXLE_GROUP`] meters along z are one axle, and the dual wheels on one side of the centerline (x < 0 is left)
+    /// make one side. The emitter is the mean of the group, relative to `eye`. Nearest the front first.
+    pub fn axle_sides(centers: &[[f32; 3]], eye: [f32; 3]) -> ([[f32; 3]; MAX_SIDES], usize) {
+        let mut at = [[0.0; 3]; MAX_SIDES];
+        // Each group: z of the axle (first wheel), side, sum of the centers, wheels in it.
+        let mut groups = [(0.0f32, false, [0.0f32; 3], 0u32); MAX_SIDES];
+        let mut n = 0;
+        for c in centers {
+            let right = c[0] >= 0.0;
+            let at_group = groups[..n].iter().position(|g| g.1 == right && (g.0 - c[2]).abs() <= AXLE_GROUP);
+            let g = match at_group {
+                Some(g) => g,
+                None if n < MAX_SIDES => {
+                    groups[n] = (c[2], right, [0.0; 3], 0);
+                    n += 1;
+                    n - 1
+                }
+                None => continue,
+            };
+            for k in 0..3 {
+                groups[g].2[k] += c[k];
+            }
+            groups[g].3 += 1;
+        }
+        // Nearest the front first (the most negative z), left before right.
+        groups[..n].sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (o, g) in at.iter_mut().zip(&groups[..n]) {
+            let m = g.3 as f32;
+            *o = [g.2[0] / m - eye[0], g.2[1] / m - eye[1], g.2[2] / m - eye[2]];
+        }
+        (at, n)
+    }
+}
+
 /// One frame of the truck, as sound needs it. Small and `Copy`: it is built on
 /// the stack every frame.
 ///
@@ -101,6 +170,8 @@ pub struct TruckSoundState {
     /// The listener (the camera) from the cab eye point in truck axes, meters: x right, y up, z back
     /// (`truck_buses::source_offset`). Zeros: at the eye point.
     pub listener: [f32; 3],
+    /// Where the tire events sit ([`WheelSet`]); no wheels placed (the default) plays no tire event.
+    pub wheels: WheelSet,
     /// Stalk and switch positions, for the click sounds (`sound-rules` section 8): the blinker stalk's side
     /// (not the hazard), the hazard switch, the wiper stalk's mode, the retarder lever's level, the light switch
     /// (0 off, 1 parking, 2 low beam), the high beam and the flash-to-pass.
@@ -174,6 +245,7 @@ impl Default for TruckSoundState {
             cabin_rot: 0.0,
             rpm_limit: 2500.0,
             listener: [0.0; 3],
+            wheels: WheelSet::default(),
             stalk: TurnSignal::Off,
             hazard_switch: false,
             wiper_mode: 0,
@@ -241,5 +313,41 @@ mod sc2_tests {
         let none = TruckSoundState { retarder_inputs: Some(RetarderInputs { count: 0, ..r }), ..s };
         assert_eq!(none.retarder(), (0.0, None));
         assert_eq!(TruckSoundState::default().retarder(), (0.0, None));
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// A 6x4 tractor with the Volvo VNL's numbers (`sound-rules` E6-2) in the chassis frame: eye 0.56 m left of the centerline
+    /// and 2.4 m above the wheel centers, steer wheels single, drive wheels dual (centers 0.17 m either side of the axle side).
+    #[test]
+    fn dual_wheels_make_one_emitter_per_axle_side() {
+        let eye = [-0.56, 2.4, 0.0];
+        let mut w = Vec::new();
+        for (z, dual) in [(-1.43, false), (3.47, true), (4.86, true)] {
+            for k in [-1.0f32, 1.0] {
+                let x = if dual { 0.97 * k } else { 1.13 * k };
+                for d in if dual { vec![-0.17, 0.17] } else { vec![0.0] } {
+                    w.push([x + d, 0.5, z]);
+                }
+            }
+        }
+        let (at, n) = WheelSet::axle_sides(&w, eye);
+        assert_eq!(n, 6);
+        // Spec check values, cab-eye x right, y up, z forward, so z here is the negative of the spec's.
+        let want = [[-0.57, -1.9, -1.43], [1.69, -1.9, -1.43], [-0.41, -1.9, 3.47], [1.53, -1.9, 3.47], [-0.41, -1.9, 4.86], [1.53, -1.9, 4.86]];
+        for (a, b) in at.iter().zip(want) {
+            assert!(a.iter().zip(b).all(|(p, q)| (p - q).abs() < 0.02), "{a:?} against {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_trailer_axle_side_count_follows_its_axles() {
+        let w: Vec<[f32; 3]> = [6.0f32, 7.3, 8.6].iter().flat_map(|&z| [[-0.9, 0.5, z], [-1.2, 0.5, z], [0.9, 0.5, z], [1.2, 0.5, z]]).collect();
+        let (_, n) = WheelSet::axle_sides(&w, [0.0; 3]);
+        assert_eq!(n, 6);
+        assert_eq!(WheelSet::axle_sides(&[], [0.0; 3]).1, 0);
     }
 }
