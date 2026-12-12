@@ -742,8 +742,13 @@ impl Sim {
         self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
     }
 
-    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Read at the lane
+    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Road lanes: both ends (27.18 add. 2); prefab lanes read at the lane
     /// start (declared stand-in for the per-position test), once per edge, then cached.
+    /// Bit 20 of an edge, for probes (`--urban-at`).
+    pub fn lane_is_urban(&self, edge: u32) -> bool {
+        self.lane_urban(edge)
+    }
+
     pub(crate) fn lane_urban(&self, edge: u32) -> bool {
         // Relaxed is enough: the value is a pure function of the areas, so a double compute stores the same byte, and resets take &mut self.
         use std::sync::atomic::Ordering::Relaxed;
@@ -751,7 +756,13 @@ impl Sim {
         match cell.load(Relaxed) {
             0 => {
                 let first = at(&self.graph, edge, 0.0).0;
-                let urban = self.area_cover([first[0], first[2]]).1;
+                let mut urban = self.area_cover([first[0], first[2]]).1;
+                // 27.18 add. 2: a road item's lanes are urban only when BOTH end points are inside an urban area. Prefab lanes keep the
+                // start-point test until RT-URBAN-PREFAB.
+                if urban && self.graph.edges[edge as usize].kind == kind::ROAD {
+                    let last = at(&self.graph, edge, self.graph.edges[edge as usize].length).0;
+                    urban = self.area_cover([last[0], last[2]]).1;
+                }
                 cell.store(1 + u8::from(urban), Relaxed);
                 urban
             }
@@ -1978,7 +1989,7 @@ mod tests {
     #[test]
     fn gather_is_wired_an_inside_area_rule_replaces_the_lane_rule_of_its_type() {
         // traffic-complete 3.6 step 2 through the sim's candidate refresh: inside the area only the area rule stays.
-        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let around = vec![[400.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [400.0, 2100.0]];
         assert_eq!(gathered_mask(around, false), 0b10);
     }
 
@@ -2287,7 +2298,7 @@ mod tests {
 
     #[test]
     fn lane_bit_20_is_set_inside_an_urban_area_and_clear_outside_every_one_27_13() {
-        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let around = vec![[400.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [400.0, 2100.0]];
         let away = vec![[3000.0, 1900.0], [3200.0, 1900.0], [3200.0, 2100.0], [3000.0, 2100.0]];
         assert!(area_split_sim(1000.0, around.clone(), true).lane_urban(0), "inside a city_area polygon");
         assert!(!area_split_sim(1000.0, away, true).lane_urban(0), "outside every urban_area polygon");
@@ -2295,10 +2306,21 @@ mod tests {
     }
 
     #[test]
+    fn a_road_lane_is_urban_only_when_both_ends_lie_inside_an_urban_area_27_18_add2() {
+        // Edge 0 runs x 500..1500 at z 2000. Stock freeway rows (27.18 add. 2 item 3): start inside + end outside = rural;
+        // both inside = urban; start outside + end inside = rural; both outside = rural.
+        let poly = |x0: f64, x1: f64| vec![[x0, 1900.0], [x1, 1900.0], [x1, 2100.0], [x0, 2100.0]];
+        assert!(area_split_sim(1000.0, poly(400.0, 1600.0), true).lane_urban(0), "both ends inside");
+        assert!(!area_split_sim(1000.0, poly(400.0, 1000.0), true).lane_urban(0), "start inside, end outside: rural over the whole item");
+        assert!(!area_split_sim(1000.0, poly(1000.0, 1600.0), true).lane_urban(0), "start outside, end inside: rural");
+        assert!(!area_split_sim(1000.0, poly(3000.0, 3200.0), true).lane_urban(0), "both outside");
+    }
+
+    #[test]
     fn the_start_gate_lets_a_car_move_to_an_otherwise_unusable_urban_lane_27_13_24_12() {
         // Car on the right lane (edge 1, P = Q), target the left lane (edge 0, P 1 of 2, not the rightmost): usable only with bit 20
         // (24.12 rule 5) for a car of patience 0.5 at 13.9 m/s. Urban area: the gate passes; rural: it refuses.
-        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let around = vec![[400.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [400.0, 2100.0]];
         let gate = |urban: bool| {
             let mut sim = area_split_sim(1000.0, around.clone(), urban);
             sim.cars[0] = Car { alive: true, edge: 1, s: 100.0, speed: 13.9, age: 20.0, position: [600.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
@@ -2311,7 +2333,7 @@ mod tests {
 
     #[test]
     fn the_urban_cache_is_reset_when_the_density_makes_an_area_urban_27_13() {
-        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let around = vec![[400.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [400.0, 2100.0]];
         let mut sim = area_split_sim(1000.0, around, false);
         assert!(!sim.lane_urban(0), "rural, now cached");
         let mut density = Density::default();
@@ -2323,7 +2345,7 @@ mod tests {
 
     #[test]
     fn an_urban_lane_under_500_m_gives_no_keep_right_but_a_rural_one_does_27_12_rule_1() {
-        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let around = vec![[400.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [400.0, 2100.0]];
         assert_eq!(area_split_sim(400.0, around.clone(), true).lc_direction(0), 0, "urban, 400 m: no keep right");
         assert_eq!(area_split_sim(400.0, around.clone(), false).lc_direction(0), 1, "rural, 400 m: keep right");
         assert_eq!(area_split_sim(1000.0, around, true).lc_direction(0), 1, "urban, 1000 m with 900 m left: applies");
