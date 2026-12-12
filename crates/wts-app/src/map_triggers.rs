@@ -188,7 +188,7 @@ struct State {
     fired: bool,
     /// FINE-47: the offence latched at entry whose report did not fit the frame buffer; sent on a later frame whatever the
     /// truck does then (speed, position).
-    pending: Option<(f32, f32)>,
+    pending: Option<f32>,
 }
 
 /// A latched offence whose site left the list before its report was sent (FINE-47): still sent once.
@@ -248,10 +248,21 @@ impl MapTriggers {
         }
         self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { inside: s.inside, fired: s.fired, pending: s.pending })).collect();
         self.sites = new;
+        // A uid that comes back while its orphan is unsent keeps the pending offence: sent once, not fired again.
+        let mut k = 0;
+        while k < self.orphans.len() {
+            match self.sites.iter().position(|n| n.uid == self.orphans[k].uid) {
+                Some(i) => {
+                    self.state[i] = State { inside: true, fired: true, pending: self.orphans[k].report.latched };
+                    self.orphans.swap_remove(k);
+                }
+                None => k += 1,
+            }
+        }
     }
 
     /// `speed_mps` signed forward speed. Returns the offence report of a trigger that fired this frame.
-    pub fn frame(&mut self, p: [f64; 3], speed_mps: f32, limit_mps: f32) -> Reports {
+    pub fn frame(&mut self, p: [f64; 3], speed_mps: f32, over_mps: f32) -> Reports {
         wts_trace::zone!("map triggers");
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -303,7 +314,7 @@ impl MapTriggers {
                 // A full buffer must not drop a site: the offence is latched now and sent on a later frame.
                 let pushed = out.push(Report { offence: s.offence, hold_s: s.hold_s, latched: None });
                 if !pushed {
-                    st.pending = Some((speed_mps, limit_mps));
+                    st.pending = Some(over_mps);
                     continue;
                 }
                 self.fired = Some(Fired { offence: s.offence, uid: s.uid });
@@ -454,11 +465,11 @@ mod tests {
         let mut t = MapTriggers::with_sites(sites);
         let p = [17441.0, 10.0, -19270.0];
         let l = 24.5872;
-        let first = t.frame(p, 120.0 / 3.6, l);
+        let first = t.frame(p, 120.0 / 3.6, 120.0 / 3.6 - l);
         assert!(first.as_slice().iter().all(|r| r.latched.is_none()), "sent in the entry frame: nothing to latch");
-        let late = t.frame(p, 100.0 / 3.6, l - 1.0);
+        let late = t.frame(p, 100.0 / 3.6, 100.0 / 3.6 - (l - 1.0));
         assert_eq!(late.as_slice().len(), 1);
-        assert_eq!(late.as_slice()[0].latched, Some((120.0 / 3.6, l)), "speed and L of the entry frame");
+        assert_eq!(late.as_slice()[0].latched, Some(120.0 / 3.6 - l), "overspeed of the entry frame");
     }
 
     #[test]
@@ -471,6 +482,45 @@ mod tests {
         t.swap(Arc::new(sites[..4].to_vec())); // uid 5 is gone
         assert_eq!(t.frame(p, 30.0, 24.5872).as_slice().len(), 1, "the latched offence is not lost");
         assert!(t.frame(p, 30.0, 24.5872).is_empty(), "and sent once");
+    }
+
+    #[test]
+    // A13-FIX FINE-47: a deferred site entered with L <= 0 is fined with the overspeed stored at entry, not the later frame's |v| - L
+    fn deferred_site_entered_without_a_limit_is_fined_as_at_entry() {
+        let mut d = RulesDefs::default();
+        d.police.offence_probability = vec![1.0; 14];
+        d.police.fine_amounts = vec![100.0; 14];
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let l = 24.5872;
+        // an earlier speeding frame stores 30.58 - L
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.58, speed_limit_mps: l, ..Default::default() }, &mut ev);
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        let entry = t.frame(p, 30.58, o.resolved_overspeed(30.58, 0.0)); // L <= 0 at entry
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.58, speed_limit_mps: 0.0, reported: entry, ..Default::default() }, &mut ev);
+        let n = o.issued.len();
+        let late = t.frame(p, 26.0, o.resolved_overspeed(26.0, l)); // a frame later: L > 0, slower
+        assert_eq!(late.as_slice().len(), 1);
+        assert_eq!(late.as_slice()[0].latched, Some(30.58 - l), "the overspeed stored at the L <= 0 entry, not 26.0 - L");
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 26.0, speed_limit_mps: l, reported: late, ..Default::default() }, &mut ev);
+        assert_eq!(o.issued.len(), n + 1);
+        assert_eq!(o.issued[n].1, o.issued[0].1, "same amount as the sites sent in the entry frame");
+    }
+
+    #[test]
+    // A13-FIX FINE-47: the uid of an unsent pending site leaves the list and returns while the truck is inside: one fine
+    fn pending_site_whose_uid_returns_is_fined_once() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites.clone());
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0, 5.0).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        t.swap(Arc::new(sites[..4].to_vec())); // uid 5 is gone, orphaned
+        t.swap(Arc::new(sites.clone())); // and back before the orphan was sent
+        assert_eq!(t.frame(p, 30.0, 5.0).as_slice().len(), 1, "the one latched offence");
+        assert!(t.frame(p, 30.0, 5.0).is_empty(), "not fired again");
+        assert!(t.orphans.is_empty());
     }
 
     #[test]
