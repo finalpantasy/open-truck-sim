@@ -1,15 +1,19 @@
 //! The sim side of AI lane changes (traffic-complete 24.3): every vehicle tick asks the direction function, runs the route task
 //! and the child task of `lane_change.rs`, and moves the vehicle to the neighbor lane edge with a lateral blend.
 //!
-//! Wired triggers: the route split within 400 m (24.4 c: the planned next lane is a road lane with another index). Not wired,
+//! Wired triggers: the route record within 400 m (24.4 c: a lane of the own road item with another index) and keep right (27.4:
+//! P != Q, no route record, 20 km/h, age 2.5 s, gate +1). Not wired,
 //! because the data is not in our lane graph: the plan-word bits of lane join, junction pairs, overtake, blocked, road block and
-//! yield (25.4 events), keep right (the "lane preference nibbles" are unread), the 24.8/24.9 rule checks (always true), the oncoming
+//! yield (25.4 events), the 24.8/24.9 rule checks (always true), the oncoming
 //! view lane (found by [`neighbor`], never entered: no overtake task), trains. A lane that ends with no next lane is not a trigger.
 //! Class test: our lanes carry no access mask (reader question in docs/traffic.md, traffic-c7); the proxy is "a density rule of the vehicle's type names the lane's type". The forced change toward a sibling lane (6.11) is `route_sib`, set by `Sim::plan`.
 //! Curve shape: a cosine blend over `max(v x 2.5 s, 10 m)` (24.6); the edge switches at the start of the blend (stock: when the
 //! reference point crosses), the blend only carries the lateral offset.
 
 use super::*;
+
+/// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
+static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
 /// The lanes of every road item, in graph order, with their side bit (24.11 step 1).
@@ -124,10 +128,12 @@ impl Sim {
             Some(mk(j, (o.x - o.rear) - (p + self.kinds[j].front)))
         } else {
             let prev = &self.prev[self.prev_at[t as usize] as usize..self.prev_at[t as usize + 1] as usize];
-            prev.iter().copied().find(|&e| drivable(g, e)).and_then(|pe| {
+            // Every vehicle on a lane before is behind its end (the bound was -1.0, which found none). Stock steps to "the" previous
+            // lane; where our graph has several (lanes merging), the nearest follower over all of them.
+            prev.iter().copied().filter(|&e| drivable(g, e)).filter_map(|pe| {
                 let len = g.edges[pe as usize].length;
-                self.lc_pick(i, pe, -1.0, false).filter(|&(p, j)| (o.x - o.rear) + (len - p - self.kinds[j].front) < 100.0 + o.x).map(|(p, j)| mk(j, (o.x - o.rear) + (len - p) - self.kinds[j].front))
-            })
+                self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + (len - p - self.kinds[j].front) < 100.0 + o.x).map(|(p, j)| mk(j, (o.x - o.rear) + (len - p) - self.kinds[j].front))
+            }).min_by(|a, b| a.gap.total_cmp(&b.gap))
         };
         (follower, leader)
     }
@@ -195,19 +201,23 @@ impl Sim {
         if c.path_len == 0 {
             return None;
         }
+        // 24.4 c, 27.3 item 6: the record lane lies on the own road item; the next lane of the following piece is not a record.
         let ne = &self.graph.edges[c.path[0] as usize];
-        (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0).then_some(c.path[0])
+        (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0 && ne.item == self.graph.edges[c.edge as usize].item).then_some(c.path[0])
     }
 
-    /// Direction function (24.4), the route rule only (the plan-word rules have no data here).
+    /// Direction function (24.4): the route rule and keep right (27.4); the plan-word rules have no data here.
     fn lc_direction(&self, i: usize) -> i32 {
         let c = &self.cars[i];
         let g = &*self.graph;
-        let Some(delta) = self.lc_route_delta(i) else { return 0 };
         let remaining = g.edges[c.edge as usize].length - c.s;
+        // 27.4: the lane's flag word copied this tick; P != Q = not the rightmost lane. The route object's context test is false
+        // (base class), so "no obstruction" always holds.
+        let (p, q) = self.slots[c.edge as usize];
         let din = lc::DirIn {
-            state_low5: false, state_bit8: false, lane_flags: 0, restrict: Restrict(0), route_lane_applies: true, route_next: Some((remaining, delta)), speed: c.speed,
-            age: c.age, pref_nibbles_differ: false, route_no_obstruction: false, state_free: false,
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: Restrict(0), route_lane_applies: true,
+            route_next: self.lc_route_delta(i).map(|d| (remaining, d)), speed: c.speed, age: c.age, pref_nibbles_differ: p != q,
+            route_no_obstruction: true, state_free: false,
         };
         lc::direction(&din, &mut |d| self.lc_gate(i, d))
     }
@@ -302,6 +312,10 @@ impl Sim {
         car.lc_len = ex.length;
         car.lc_left = ex.length;
         self.stats.lane_changes += 1;
+        if *LC_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_LC_TRACE").is_some()) {
+            let ((po, qo), (pt, qt)) = (self.slots[c.edge as usize], self.slots[t as usize]);
+            println!("lc trace t {:.1}: slot {i} at {:.1},{:.1} v {:.1} age {:.1} P{po}/Q{qo} -> P{pt}/Q{qt} edge {} -> {} item {}", self.time, old_at[0], old_at[2], c.speed, c.age, c.edge, t, g.edges[t as usize].item);
+        }
         self.plan(i);
     }
 
