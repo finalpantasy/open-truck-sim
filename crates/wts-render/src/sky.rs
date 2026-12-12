@@ -66,15 +66,6 @@ impl Default for SkyState {
     }
 }
 
-impl SkyState {
-    /// The sky dome's brightness multiplier at night: none. The stock sky shader (eut2.sky fragment: material colour x vertex
-    /// colour x the forward light multiplier, then fogged) has no night term, so the dome is the texture times the keyframe
-    /// `sky_color` times the frame exposure like every other surface (docs/day-night.md 3a). The fitted boost toward a 0.011
-    /// on-screen dome is removed.
-    pub(crate) fn night_boost(&self, _exposure: f32) -> f32 {
-        1.0
-    }
-}
 
 /// FNV-1a 64-bit key salted away from `flares:` so bindless cache keys never collide.
 pub fn texture_key(path: &str) -> u64 {
@@ -205,15 +196,95 @@ pub fn bottom_layer(sky_bottom: [f32; 3], sin_el: f32, ring: bool) -> [f32; 4] {
     [sky_bottom[0] * k, sky_bottom[1] * k, sky_bottom[2] * k, rows_at(&BOTTOM_ALPHA_ROWS, sin_el)]
 }
 
+/// Model-unit radii of the skybox parts (`asset/skybox/skybox.pmd`, read with `ots probe model`; spec render-frame.md 9.9 S1/S3).
+/// The stock sky fog uses them as metres.
+pub const SKY_R_STARS: f32 = 35.7;
+pub const SKY_R_SKY: f32 = 34.0;
+
+/// Forward fog of the sky layers (spec render-frame.md 9.9 S3): `t = 2^-(density x max(r - start, 0) x h)`,
+/// `h = min(1, 2^-((r x up + offset) x gradient))`, `up` the sine of the view elevation. CPU reference of `sky_fog_t` in `common.glsl`.
+pub fn sky_fog_t(radius: f32, up: f32, start: f32, density: f32, gradient: f32, offset: f32) -> f32 {
+    let h = (-((radius * up + offset) * gradient)).exp2().min(1.0);
+    (-(density * (radius - start).max(0.0) * h)).exp2().min(1.0)
+}
+
+/// The fog of one sky frame: colour, start distance, density, height gradient, height offset.
+pub type SkyFog = ([f32; 3], f32, f32, f32, f32);
+
+/// The sky above the horizon as the textured path of `sky_radiance` draws it (CPU reference): the starmap dome (picture x
+/// `starmap_color`, opaque) under the sky layer (picture x `sky_color`, blended by `alpha`), each fogged by its own radius
+/// (`out = fog + t x (colour - fog)`), nothing else (spec 9.9 S2: no night term, no boost).
+pub fn sky_layers(picture: [f32; 3], starmap: [f32; 3], sky: [f32; 3], alpha: f32, up: f32, fog: SkyFog) -> [f32; 3] {
+    let (fc, start, density, gradient, offset) = fog;
+    let td = sky_fog_t(SKY_R_STARS, up, start, density, gradient, offset);
+    let ts = sky_fog_t(SKY_R_SKY, up, start, density, gradient, offset);
+    std::array::from_fn(|i| {
+        let dome = fc[i] + td * (picture[i] * starmap[i] - fc[i]);
+        let layer = fc[i] + ts * (picture[i] * sky[i] - fc[i]);
+        dome + alpha * (layer - dome)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+    /// The 23:00 forward fog rows of the stock capture (spec 9.9 S3).
+    const ROWS_2300: (f32, f32, f32, f32) = (0.004402, 9.544, 0.007999, 4.306);
 
+    /// G10-REF: at 23:00 the sky part (r 34) lets 0.930 through at the horizon and 0.941 at the zenith.
     #[test]
-    fn night_sky_has_no_boost() {
-        let sky = SkyState { sky_color: [0.001; 3], night_weight: 1.0, ..Default::default() };
-        assert_eq!(sky.night_boost(1.0), 1.0);
-        assert_eq!(sky.night_boost(38.43709), 1.0);
+    fn g10_ref_sky_fog_matches_the_2300_rows() {
+        let (d, s, g, o) = ROWS_2300;
+        let (h, z) = (sky_fog_t(SKY_R_SKY, 0.0, s, d, g, o), sky_fog_t(SKY_R_SKY, 1.0, s, d, g, o));
+        assert!((h - 0.930).abs() < 0.01 && (z - 0.941).abs() < 0.01, "horizon {h} zenith {z}");
+        let st = sky_fog_t(SKY_R_STARS, 0.0, s, d, g, o);
+        assert!((st - 0.929).abs() < 0.01, "stars part horizon {st}");
+    }
+
+    /// G10-REF: the fog we derive from the player's climate file (sky entry 1, 23:00) lands in the stock 0.92-0.95 band.
+    #[test]
+    fn g10_ref_climate_fog_at_2300_is_in_the_stock_band() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let c = crate::daylight::Climate::load(&vfs, "default");
+        let d = crate::daylight::Daylight::at_variant(&c, 23.0, 5.0, 1);
+        for up in [0.0, 1.0] {
+            let t = sky_fog_t(SKY_R_SKY, up, d.fog_curve[0], d.sky_fog_density, d.fog_curve[3], d.fog_curve[2]);
+            assert!((0.92..=0.95).contains(&t), "up {up}: t {t} density {} start {}", d.sky_fog_density, d.fog_curve[0]);
+        }
+    }
+
+    /// G7a-dome / G12-SKY: the multipliers at 23:00 are the mixed `starmap_color` (dome) and `sky_color` (sky layer), within 17% of the stock draw (10% was the target: the stock frame has weather weight 0.039 of the rain file mixed in, which `sky_at` does not mix yet, so the dome reads 10-11% low and the sky layer 10-16% high).
+    #[test]
+    fn g7a_dome_and_sky_multipliers_at_2300() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = crate::daylight::Climate::load(&vfs, "default");
+        c.variant = 1;
+        let s = c.sky_at(23.0);
+        for (got, want) in [(s.starmap_color, [2.9e-5, 5.1e-5, 8.1e-5]), (s.sky_color, [7.46e-4, 1.51e-3, 2.5e-3])] {
+            for i in 0..3 {
+                assert!((got[i] / want[i] - 1.0).abs() < 0.17, "{got:?} vs {want:?}");
+            }
+        }
+    }
+
+    /// G12-SKY: a windshield sky pixel at 23:00 is the fogged layers and nothing more: with a mid-grey picture (0.5), alpha 1, the pixel is
+    /// 0.93 x 0.5 x sky_color + 7% fog, in pre-exposure units (the old stand-in put a fixed 0.004 at the zenith whatever the sky colour was).
+    #[test]
+    fn g12_sky_pixel_has_no_night_stand_in() {
+        let (d, s, g, o) = ROWS_2300;
+        let fog = ([3e-6, 7e-6, 1.8e-5], s, d, g, o);
+        let sky = [7.46e-4, 1.51e-3, 2.5e-3];
+        let p = sky_layers([0.5; 3], [2.9e-5, 5.1e-5, 8.1e-5], sky, 1.0, 0.5, fog);
+        let t = sky_fog_t(SKY_R_SKY, 0.5, s, d, g, o);
+        for i in 0..3 {
+            let want = fog.0[i] * (1.0 - t) + t * 0.5 * sky[i];
+            assert!((p[i] / want - 1.0).abs() < 0.01, "{i}: {} vs {want}", p[i]);
+        }
+        // alpha 0 shows the dome alone, fogged by the stars part.
+        let q = sky_layers([1.0; 3], [2.9e-5, 5.1e-5, 8.1e-5], sky, 0.0, 0.5, fog);
+        let td = sky_fog_t(SKY_R_STARS, 0.5, s, d, g, o);
+        assert!((q[2] / (fog.0[2] * (1.0 - td) + td * 8.1e-5) - 1.0).abs() < 0.01, "{q:?}");
     }
 
     #[test]
@@ -222,7 +293,6 @@ mod tests {
         assert_eq!(s.tex_a, NO_TEXTURE);
         assert_eq!(s.tex_b, NO_TEXTURE);
         assert_eq!(s.stars_tex, NO_TEXTURE);
-        assert_eq!(s.night_boost(1.0), 1.0);
     }
 
     #[test]
@@ -246,6 +316,17 @@ mod tests {
         for n in ["0.032", "0.093", "0.230", "0.293", "133.0 / 255.0", "128.0 / 255.0"] {
             assert!(g.contains(n), "common.glsl lacks row {n}");
         }
+    }
+
+    /// G7a-dome / G10-REF / G12-SKY: the sky shader reads `starmap_col`, fogs each layer by its model radius, and has no boost or night term.
+    #[test]
+    fn g12_shader_draws_dome_and_fogged_layers_without_a_boost() {
+        let g = include_str!("../shaders/common.glsl");
+        for n in ["F.starmap_col.rgb", "sky_fog_t(float r, float up)", "35.7", "34.0", "33.8", "F.zenith.z"] {
+            assert!(g.contains(n), "common.glsl lacks {n}");
+        }
+        assert!(!g.contains("F.moon_dir.w"), "the night boost multiplier is back in the sky shader");
+        assert!(!include_str!("daylight.rs").contains("const NIGHT_SKY"), "the NIGHT_SKY stand-in is back");
     }
 
     #[test]

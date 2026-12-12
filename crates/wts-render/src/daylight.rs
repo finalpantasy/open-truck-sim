@@ -367,6 +367,8 @@ pub struct Daylight {
     pub disc: [f32; 3],
     pub sky_top: [f32; 3],
     pub stars: f32,
+    /// Fog density of the sky layers: the climate value as mixed, without the 0.0018 cap of the world pass (spec render-frame.md 9.9 S3).
+    pub sky_fog_density: f32,
     /// Added to the ambient light on surfaces at night, in place of street lamp pools.
     pub lamp_fill: [f32; 3],
     pub grade: Grade,
@@ -451,7 +453,8 @@ impl Daylight {
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
         // throw (no lamp pools yet).
-        let sky_top = scale(sky, NIGHT_SKY * dark / (lum(sky).max(1e-9) * exposure));
+        // The sky has no night stand-in (spec render-frame.md 9.9 S2/S5): the textured sky is drawn from the keyframe colours (common.glsl).
+        let sky_top = [0.0; 3];
         let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
         // No stand-in fill: the stock light pass adds only the records' own rows (spec render-frame.md 9.8c G1).
         let lamp_fill = [0.0; 3];
@@ -464,6 +467,7 @@ impl Daylight {
             fog: mix3("fog_color"),
             fog_sun: mix3("fog_color2"),
             fog_curve: [mix1("fog_offset"), mix_geo1("fog_density").min(FOG_DENSITY_CAP), FOG_HEIGHT_OFFSET, mix_geo1("fog_vgradient")],
+            sky_fog_density: mix_geo1("fog_density"),
             exposure,
             night,
             disc: scale(mix3("sun_color"), 0.6),
@@ -564,7 +568,6 @@ pub(crate) fn night_unit(dark: f32, exposure_used: f32) -> f32 {
     (NIGHT_EXPOSURE / exposure_used.max(1e-4)).powf(dark.min(1.0))
 }
 /// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
-const NIGHT_SKY: f32 = 0.004;
 const NIGHT_STARS: f32 = 0.5;
 
 /// Fog height offset (m) of the stock day frame; the file has no such key.
