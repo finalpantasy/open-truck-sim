@@ -197,6 +197,11 @@ impl State {
                             ui.selectable_value(&mut s.graphics.shadows, i as u8, *n);
                         }
                     });
+                    egui::ComboBox::from_label("Shadow quality").selected_text(["Stock", "Stable", "Soft (PCSS)", "Ultra"][usize::from(s.graphics.shadow_mode.min(3))]).show_ui(ui, |ui| {
+                        for (i, n) in ["Stock", "Stable", "Soft (PCSS)", "Ultra"].iter().enumerate() {
+                            ui.selectable_value(&mut s.graphics.shadow_mode, i as u8, *n);
+                        }
+                    });
                 }
                 Tab::Sound => {
                     ui.checkbox(&mut s.sound.muted, "Mute");

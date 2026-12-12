@@ -17,6 +17,7 @@ use super::job_menu::Menu;
 pub struct Hook {
     ui: Ui,
     market_sent: bool,
+    last_shadow_mode: u8,
     /// CPU time of `Ui::frame` (egui pass, tessellation, overlay adds): frames, total and worst, microseconds; frames with a screen open.
     cost: (u64, f64, f64),
     idle: (u64, f64),
@@ -46,7 +47,8 @@ pub fn take(args: &mut Vec<String>, bindings: &Bindings) -> Option<Hook> {
         Some(other) => eprintln!("ots play: --ui-show {other}: debug, menu, settings, graphics, sound, controls, units or market"),
         None => {}
     }
-    Some(Hook { ui, market_sent: false, cost: (0, 0.0, 0.0), idle: (0, 0.0) })
+    let last_shadow_mode = ui.settings().graphics.shadow_mode;
+    Some(Hook { ui, market_sent: false, last_shadow_mode, cost: (0, 0.0, 0.0), idle: (0, 0.0) })
 }
 
 impl Hook {
@@ -85,6 +87,17 @@ impl Hook {
         let t = std::time::Instant::now();
         let open = self.ui.visible();
         let res = self.ui.frame(overlay, r, window, dt, &info);
+        let sm = self.ui.settings().graphics.shadow_mode;
+        if sm != self.last_shadow_mode {
+            self.last_shadow_mode = sm;
+            let mode = match sm {
+                1 => wts_render::ShadowMode::Stable,
+                2 => wts_render::ShadowMode::Soft,
+                3 => wts_render::ShadowMode::Ultra,
+                _ => wts_render::ShadowMode::Stock,
+            };
+            r.set_shadow_mode(mode)?;
+        }
         let us = t.elapsed().as_secs_f64() * 1e6;
         if open {
             self.cost = (self.cost.0 + 1, self.cost.1 + us, self.cost.2.max(us));
