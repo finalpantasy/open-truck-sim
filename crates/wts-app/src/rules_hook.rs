@@ -57,6 +57,8 @@ pub struct Hook {
     log: wts_rules::fines_rules::OffenceLog,
     under: Under,
     scale: wts_rules::fatigue::TimeScaleSetter,
+    /// The truck limit L (truck_limit.rs); none until [`Hook::start_limits`].
+    limit: Option<super::truck_limit::TruckLimit>,
 }
 
 /// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
@@ -143,7 +145,13 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, diagnostics, physical_m: 0.0, resume_vehicle: false, simple: true, rank: 0, previous_link: None, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL) }
+        Hook { rules, diagnostics, physical_m: 0.0, resume_vehicle: false, simple: true, rank: 0, previous_link: None, events: Vec::with_capacity(8), start_liters, told: 0, fines: Default::default(), log: Default::default(), under: Under::default(), scale: wts_rules::fatigue::TimeScaleSetter::new(wts_rules::fatigue::TIME_COMPRESSION_NORMAL), limit: None }
+    }
+
+    /// Starts the truck limit reader (enforcement.md 3.2, 9.23, 9.27.2): L feeds the speeding and camera fines and the
+    /// HUD limit sign. `miles`: ATS rule and table values are mph.
+    pub fn start_limits(&mut self, vfs: &std::sync::Arc<Vfs>, map: &str, graph: std::sync::Arc<Graph>, miles: bool) {
+        self.limit = Some(super::truck_limit::TruckLimit::start(vfs.clone(), map.to_string(), graph, miles));
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -194,8 +202,12 @@ impl Hook {
         // R5F-6: held = parking brake. Not wired yet: screen_open and multiplayer (no source here).
         let scale = self.scale.update(&wts_rules::fatigue::ScaleSituation { held: s.flags & 2 != 0, speed_mps: s.speed, on_item, slow_item: in_city, multiplayer: false, screen_open: false });
         SCALE.store(scale.to_bits(), Relaxed);
+        // enforcement.md 3.2: L each frame from the lane under the truck (rules-complete.md b.8, CHK-FINE-02 reader 2026-12-12).
+        let speed_limit_mps = self.limit.as_mut().map_or(0.0, |t| t.frame(graph, s.position));
+        crate::hud_stock::feed::limit(speed_limit_mps);
         let input = RulesInput {
             dt,
+            speed_limit_mps,
             time_scale: scale,
             speed_mps: s.speed,
             rpm: s.rpm,

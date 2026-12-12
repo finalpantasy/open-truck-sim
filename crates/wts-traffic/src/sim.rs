@@ -198,6 +198,9 @@ impl Part {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pose {
     pub alive: bool,
+    /// What the vehicle waited for at its last step: the obstacle kind (5 the player, 100 + slot another vehicle, below that a rule or signal) and the gap to it, meters.
+    pub lead_kind: u8,
+    pub lead_gap: f32,
     pub position: [f64; 3],
     /// Unit vector of travel.
     pub forward: [f32; 3],
@@ -265,6 +268,13 @@ struct Car {
     lat: f32,
     lat_target: f32,
     lat_timer: f32,
+    /// Lane change (lane_wire.rs): the route task, the child task, and the lateral blend (offset now, at the start, length and distance left).
+    lc_task: Option<crate::lane_change::RouteTask>,
+    lc_child: Option<crate::lane_change::ChangeTask>,
+    lc_off: f32,
+    lc_off0: f32,
+    lc_len: f32,
+    lc_left: f32,
 }
 
 /// What the right-of-way query needs of vehicle `j`.
@@ -289,7 +299,10 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
     if row && nearest_kind == 6 && speed < 0.5 { prev + dt } else { 0.0 }
 }
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, vtype: u16::MAX, pick: u32::MAX };
+#[path = "lane_wire.rs"]
+pub mod lane_wire;
+
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -332,13 +345,21 @@ pub struct Stats {
     /// Sum and count of the applied lateral offset of vehicles above 5 m/s, sampled every step (spec 18.7 check 17).
     pub lat_sum: f64,
     pub lat_n: u64,
+    /// Lane changes started (lane_wire.rs) and meters driven on lanes of a road with two or more lanes in their direction.
+    pub lane_changes: u64,
+    pub multilane_m: f64,
+    /// Route tasks created, tasks that ran out of patience, and ticks where the planned next road lane had another index.
+    pub lc_tasks: u64,
+    pub lc_failed: u64,
+    pub lc_delta_ticks: u64,
 }
 
 pub struct Sim {
     /// First overlaps, one line each (the two vehicles, lanes and states).
     pub overlap_log: Vec<String>,
-    /// Stock AI lane changes (`lane_change.rs`, spec A 23 to 25); off until the sim is wired to the lane search (GAME-LCSEARCH).
+    /// Stock AI lane changes (`lane_wire.rs` over `lane_change.rs`, spec 23 to 25, per-tick 24.3); `OTS_TRAFFIC_LANE_CHANGES=0` turns them off.
     pub lane_changes: bool,
+    roads: crate::sim::lane_wire::Roads,
     graph: Arc<Graph>,
     signals: Arc<SignalSet>,
     kinds: Vec<Kind>,
@@ -649,7 +670,7 @@ impl Sim {
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1186,6 +1207,9 @@ impl Sim {
                 continue;
             }
             self.plan(i);
+            if self.lane_changes {
+                self.lane_change_tick(i, dt);
+            }
             let car = self.cars[i];
             let kind_i = self.kinds[i];
             let e = &g.edges[car.edge as usize];
@@ -1436,6 +1460,10 @@ impl Sim {
             let step = speed * dt;
             c.s += step;
             c.travelled += step;
+            if self.slots[c.edge as usize].1 >= 2 {
+                self.stats.multilane_m += f64::from(step);
+            }
+            Sim::lc_blend(c, step);
             c.still = if speed < 0.1 { c.still + dt } else { 0.0 };
             c.age += dt;
             let mut gone = false;
@@ -1492,11 +1520,12 @@ impl Sim {
                 self.stats.lat_sum += f64::from(c.lat);
                 self.stats.lat_n += 1;
             }
-            if c.lat != 0.0 {
+            let lat = c.lat + c.lc_off;
+            if lat != 0.0 {
                 let f = c.forward;
                 let h = f[0].hypot(f[2]).max(1e-6);
-                c.position[0] += f64::from(-f[2] / h * c.lat);
-                c.position[2] += f64::from(f[0] / h * c.lat);
+                c.position[0] += f64::from(-f[2] / h * lat);
+                c.position[2] += f64::from(f[0] / h * lat);
             }
             let rw = c.row_only;
             c.held = holds_red;
@@ -1526,7 +1555,7 @@ impl Sim {
             self.touching = self.touching & !(1u64 << i) | u64::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s };
+            *o = Pose { lead_kind: c.lead.0, lead_gap: c.lead.1, alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s };
         }
         self.stats.queued = queued;
         self.stats.peak_queued = self.stats.peak_queued.max(queued);
@@ -2011,5 +2040,65 @@ mod tests {
         assert!(!danger_on_path(&g("speed_limit"), 0, 90.0, 96.0), "other kinds are not tested");
         // The vehicle's own lane: a rule at its start lies behind the rear.
         assert!(danger_on_path(&rb, 1, 15.0, 20.0) && !danger_on_path(&rb, 1, 25.0, 30.0));
+    }
+
+    /// Two lanes of road item 7 (edge 0 left, edge 1 right), both continuing into item 8 (edge 2 left, edge 3 right); the planned path
+    /// of the vehicle on edge 0 enters edge 3, the right lane: the route rule (24.4 c) asks for one step right.
+    fn two_lane_split() -> Graph {
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16| wts_nav::Edge { first_point, succ_start, length: 1000.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 1, 7, 0), mk(2, 1, 1, 7, 1), mk(4, 2, 0, 8, 0), mk(6, 2, 0, 8, 1)];
+        let points = vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0], [500.0, 0.0, 2004.0], [1500.0, 0.0, 2004.0], [1500.0, 0.0, 2000.0], [2500.0, 0.0, 2000.0], [1500.0, 0.0, 2004.0], [2500.0, 0.0, 2004.0]];
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), succ: vec![3u32, 3u32].into(), ..Graph::default() }
+    }
+
+    fn split_sim() -> Sim {
+        let mut sim = Sim::new(Arc::new(two_lane_split()), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut path = [NONE; PATH];
+        path[0] = 3;
+        sim.cars[0] = Car { alive: true, edge: 0, s: 700.0, speed: 20.0, age: 20.0, path, path_len: 1, position: [1200.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim
+    }
+
+    #[test]
+    fn a_vehicle_whose_planned_lane_has_another_index_changes_lanes_with_a_blend_24_3() {
+        let mut sim = split_sim();
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut zs = Vec::new();
+        for _ in 0..(30 * 6) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            zs.push(out[0].position[2]);
+        }
+        assert_eq!(sim.stats.lane_changes, 1, "one change");
+        assert_eq!(sim.cars[0].edge, 1, "on the right lane");
+        assert_eq!(sim.cars[0].lc_left, 0.0, "blend finished");
+        let (lo, hi) = (zs.iter().copied().fold(f64::MAX, f64::min), zs.iter().copied().fold(f64::MIN, f64::max));
+        assert!(lo < 2001.0 && hi > 2003.0, "moved across the 4 m spacing: {lo} {hi}");
+        let jump = zs.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+        assert!(jump < 0.2, "no jump between lanes: {jump} m per step");
+    }
+
+    #[test]
+    fn a_vehicle_with_no_route_index_step_never_changes_lanes() {
+        let mut sim = split_sim();
+        sim.cars[0].path[0] = 2;
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 6) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0));
+    }
+
+    #[test]
+    fn a_vehicle_alongside_on_the_target_lane_holds_the_change_until_it_clears_24_2() {
+        let mut sim = split_sim();
+        sim.cars[1] = Car { alive: true, edge: 1, s: 700.0, speed: 20.0, age: 20.0, position: [1200.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..30 {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 0), "blocked by the vehicle beside it");
     }
 }

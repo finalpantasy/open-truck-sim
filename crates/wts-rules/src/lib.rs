@@ -29,6 +29,7 @@ pub mod service;
 pub mod stations;
 pub mod tollgate;
 pub mod tolls;
+pub mod truck_limit;
 pub mod tolls_rules;
 
 pub use events::{MoneyReason, RulesEvent};

@@ -326,10 +326,15 @@ impl Painter {
 /// (`w` pixels wide), inside `rect`. Where lines overlap the larger coverage stays.
 fn line(mask: &mut [f32], w: usize, rect: [f32; 4], a: [f32; 2], b: [f32; 2], half: f32) {
     let pad = half + 1.0;
-    let x0 = (a[0].min(b[0]) - pad).max(rect[0]).floor();
-    let x1 = (a[0].max(b[0]) + pad).min(rect[0] + rect[2]).ceil();
-    let y0 = (a[1].min(b[1]) - pad).max(rect[1]).floor();
-    let y1 = (a[1].max(b[1]) + pad).min(rect[1] + rect[3]).ceil();
+    // A widget may reach past the canvas (a screen laid out larger than the design size): the
+    // mask is the canvas, so the rectangle is cut to it too.
+    let h = (mask.len() / w.max(1)) as f32;
+    let (left, top) = (rect[0].max(0.0), rect[1].max(0.0));
+    let (right, bottom) = ((rect[0] + rect[2]).min(w as f32), (rect[1] + rect[3]).min(h));
+    let x0 = (a[0].min(b[0]) - pad).max(left).floor();
+    let x1 = (a[0].max(b[0]) + pad).min(right).ceil();
+    let y0 = (a[1].min(b[1]) - pad).max(top).floor();
+    let y1 = (a[1].max(b[1]) + pad).min(bottom).ceil();
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -352,6 +357,14 @@ fn line(mask: &mut [f32], w: usize, rect: [f32; 4], a: [f32; 2], b: [f32; 2], ha
 #[cfg(test)]
 mod tests {
     use super::line;
+
+    #[test]
+    fn a_rectangle_past_the_canvas_does_not_index_past_the_mask() {
+        // A widget rectangle larger than the canvas, or starting left of it, indexed out of bounds.
+        let mut mask = vec![0.0f32; 32 * 32];
+        line(&mut mask, 32, [-8.0, -8.0, 80.0, 80.0], [-10.0, -10.0], [90.0, 90.0], 2.0);
+        assert_eq!(mask[5 * 32 + 5], 1.0);
+    }
 
     #[test]
     fn a_line_covers_its_width_and_stays_inside_the_rectangle() {

@@ -111,6 +111,8 @@ pub(crate) mod interior_eye; // cameras-complete.md ICAM-1..4: prefix-match eye 
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
 mod stall; // progress hook (stall.rs): the scripted run fails when the truck stands under throttle
+#[path = "truck_limit.rs"]
+pub(crate) mod truck_limit; // truck limit hook (truck_limit.rs): sign rules, stored limit, country table
 #[path = "rules_hook.rs"]
 pub(crate) mod rules_hook; // rules hook (rules_hook.rs, crates/wts-rules): fuel and fatigue; --rules adds fines
 #[path = "econ_hook.rs"]
@@ -666,6 +668,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Some(pair) => pair,
         None => (Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?), Jobs::new(c.jobs)),
     };
+    crate::save::set_vfs(vfs.clone()); // the first save builds the truck's units from its preset
     let mut weather_args: Vec<String> = rain_arg.into_iter().flat_map(|v| ["--weather".to_string(), v]).collect();
     let weather_def = save_hook.loaded.as_ref().and_then(|s| s.weather.as_deref());
     let mut weather = crate::weather::Weather::take_with_default(&vfs, &mut weather_args, weather_def)?;
@@ -994,6 +997,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut day = crate::daynight::DayNight::new(&vfs, &mut day_args, Some(&truck_name))?;
     let mut damage_hook = crate::damage_hook::Hook::default(); // damage hook
     let mut rules_hook = rules_hook::Hook::new(&vfs, &spec, rules_on); // rules hook
+    rules_hook.start_limits(&vfs, &c.map, graph.clone(), c.map == "usa"); // truck limit hook (truck_limit.rs): L for fines and the HUD sign
     if let Some((dir, slot)) = save_hook.stock.as_ref() { rules_hook.load_save(dir, slot, save_hook.loaded.is_some() && !truck_arg_given, &mut damage_hook, job.is_some()); } // rules hook
     if let Some(script) = service_repair_args { // service repair hook (service_repair.rs): owned = the truck came from the profile's save, else a company truck
         let owned = save_hook.loaded.is_some() && !truck_arg_given && save_hook.stock.is_some();

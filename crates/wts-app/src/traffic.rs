@@ -786,6 +786,7 @@ impl TrafficDraw {
         renderer.remove_movers();
         let r = self.traffic.report();
         let s = r.stats;
+        println!("traffic lane changes: {} started over {:.1} km on multilane lanes ({:.2} per km); route tasks {}, out of patience {}, ticks with a planned next road lane of another index {}", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9), s.lc_tasks, s.lc_failed, s.lc_delta_ticks);
         println!(
             "traffic: {} vehicles at the end, most {} at once (pool {MAX_VEHICLES}, wanted {TARGET}); spawned {}, taken out: far {}, lane end {}, stuck {}; most standing at a signal {}; smallest bumper gap {:.2} m; {} steps in {} jobs, {:.1} us per step, slowest job {} us; signals {} with {} lenses, read again {} times; lit lenses now red {} yellow {} green {}; pictures {}",
             s.alive, s.peak_alive, s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_at_red, s.min_gap, s.steps, r.jobs, r.step_us_mean, r.job_us_max, self.signals.signals.len(), self.signals.lenses.len(), self.reads, self.lens_used[0], self.lens_used[1], self.lens_used[2], self.pictures
