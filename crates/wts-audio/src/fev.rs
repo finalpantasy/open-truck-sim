@@ -496,6 +496,8 @@ pub struct Bank {
     pub modulators: Vec<Modulator>,
     /// Effects by GUID: the type number from `BEFB`/`SEFB`.
     pub effects: BTreeMap<Guid, u32>,
+    /// Spatializer effects (kind 27) by GUID: roll-off type, minimum and maximum distance from the effect's parameter block (`PMEF`).
+    pub spatial: BTreeMap<Guid, Spatial>,
     /// Names from a `.bank.guids` file, when one was applied.
     pub names: BTreeMap<Guid, String>,
     /// Chunks that did not match the layout we know: `(chunk id, message)`.
@@ -503,6 +505,46 @@ pub struct Bank {
     pub problems: Vec<(String, String)>,
     /// Count of chunk types the reader does not interpret at all.
     pub skipped: BTreeMap<String, u32>,
+}
+
+/// A spatializer effect's distance settings (`sound-rules` E6-4: pan DSP parameters 11 roll-off type, 12 minimum, 13 maximum).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spatial {
+    /// 0 linear-squared, 3 inverse-tapered (FMOD's roll-off numbering).
+    pub rolloff: u32,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Effect type number of the spatializer (the pan DSP) in `BEFB`.
+const SPATIALIZER_KIND: u32 = 27;
+
+/// Reads the spatializer settings from a `PMEF` block: a u32 parameter count, then each parameter as a u32 type
+/// (3 = data: a u16 length and that many bytes; anything else a 4-byte value) in FMOD's pan DSP order, where
+/// parameter 11 is the roll-off type (int) and 12 and 13 the minimum and maximum distance (float).
+fn spatial_params(d: &[u8]) -> Option<Spatial> {
+    let mut r = R::new(d);
+    let count = r.u32().ok()?;
+    if count < 14 {
+        return None;
+    }
+    let mut out = Spatial { rolloff: 0, min: 0.0, max: 0.0 };
+    for i in 0..14 {
+        let ty = r.u32().ok()?;
+        if ty == 3 {
+            let n = usize::from(r.u16().ok()?);
+            r.bytes(n).ok()?;
+            continue;
+        }
+        let v = r.u32().ok()?;
+        match i {
+            11 => out.rolloff = v,
+            12 => out.min = f32::from_bits(v),
+            13 => out.max = f32::from_bits(v),
+            _ => {}
+        }
+    }
+    (out.max > out.min && out.min >= 0.0).then_some(out)
 }
 
 // ---------------------------------------------------------------- parsing
@@ -669,6 +711,7 @@ impl Bank {
         let mut pending_bus: Option<(BusKind, Vec<u8>)> = None;
         let mut pending_inst: Option<(Guid, InstrumentKind)> = None;
         let mut pending_multi: Option<Guid> = None;
+        let mut pending_fx: Option<(Guid, u32)> = None;
         while i < list.len() {
             let c = &list[i];
             i += 1;
@@ -925,6 +968,15 @@ impl Bank {
                     let mut r = R::new(d);
                     if let (Ok(g), Ok(kind)) = (r.guid(), r.u32()) {
                         bank.effects.insert(g, kind);
+                        pending_fx = Some((g, kind));
+                    }
+                }
+                b"PMEF" => {
+                    // The parameter block of the effect head just before it; only the spatializer (kind 27) is read.
+                    if let Some((g, SPATIALIZER_KIND)) = pending_fx.take()
+                        && let Some(sp) = spatial_params(d)
+                    {
+                        bank.spatial.insert(g, sp);
                     }
                 }
                 b"MODB" => bank.modulators.push(Modulator { raw: d.to_vec() }),
@@ -933,6 +985,11 @@ impl Bank {
             }
         }
         Ok(bank)
+    }
+
+    /// The spatializer settings on an event's master track (or, failing that, its group tracks), when it has one.
+    pub fn spatializer(&self, e: &Event) -> Option<Spatial> {
+        [&e.master_bus].into_iter().chain(&e.tracks).filter_map(|g| self.buses.get(g)).flat_map(|b| b.pre_effects.iter().chain(&b.effect_chain)).find_map(|fx| self.spatial.get(fx).copied())
     }
 
     /// Takes names from the text of a `.bank.guids` file: `{guid} event:/path` per line.
@@ -1333,4 +1390,45 @@ pub const EFFECT_THREE_EQ: u32 = 28;
 pub fn autopitch_factor(root: f32, at_min: f32, parameter_min: f32, v: f32) -> f32 {
     let span = root - parameter_min;
     if span.abs() < 1e-9 { 1.0 } else { at_min + (1.0 - at_min) * (v - parameter_min) / span }
+}
+
+#[cfg(test)]
+mod spatial_tests {
+    use super::*;
+
+    /// A spatializer parameter block as `spatial_params` reads it: a count, then each parameter as a type and a value, the data
+    /// parameter (type 3) with a u16 length first.
+    fn block(rolloff: u32, min: f32, max: f32) -> Vec<u8> {
+        let mut b = 24u32.to_le_bytes().to_vec();
+        for i in 0..24u32 {
+            match i {
+                10 => {
+                    b.extend(3u32.to_le_bytes());
+                    b.extend(0u16.to_le_bytes());
+                }
+                11 => {
+                    b.extend(1u32.to_le_bytes());
+                    b.extend(rolloff.to_le_bytes());
+                }
+                12 | 13 => {
+                    b.extend(0u32.to_le_bytes());
+                    b.extend((if i == 12 { min } else { max }).to_le_bytes());
+                }
+                _ => {
+                    b.extend(0u32.to_le_bytes());
+                    b.extend(0u32.to_le_bytes());
+                }
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn the_spatializer_block_gives_the_rolloff_type_and_distances() {
+        let sp = spatial_params(&block(3, 4.0, 55.0)).expect("read");
+        assert_eq!(sp, Spatial { rolloff: 3, min: 4.0, max: 55.0 });
+        assert_eq!(spatial_params(&block(0, 1.0, 20.0)).map(|s| s.rolloff), Some(0));
+        assert_eq!(spatial_params(&block(3, 4.0, 55.0)[..40]), None);
+        assert_eq!(spatial_params(&[]), None);
+    }
 }

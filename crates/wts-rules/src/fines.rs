@@ -1,4 +1,4 @@
-//! Offences and fines, after the behavior spec `rules.md` section 2 (lane C2). Amounts, delays,
+//! Offences and fines, aftei.reported.as_slice().first().is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0) the behavior spec `rules.md` section 2 (lane C2). Amounts, delays,
 //! probabilities and messages come from `police_data.sii`.
 //!
 //! Raised here (2.4): police speeding, wrong way, crash with a car, no lights, red light, skipped
@@ -170,7 +170,7 @@ impl Offences {
                 now[n] |= *hold > 0.0;
             }
         }
-        if let Some(r) = i.reported {
+        if let Some(r) = i.reported.as_slice().first() {
             let n = usize::from(r.offence);
             if n < COUNT {
                 self.hold_s[n] = r.hold_s;
@@ -182,41 +182,55 @@ impl Offences {
             let n = k.index();
             let was = std::mem::replace(&mut self.prev[n], now[n]);
             // A fresh report is its own event even when the last frame held one of the same id.
-            let holds = now[n] && (!(k.is_one_shot() && was) || i.reported.is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0));
+            let holds = now[n] && (!(k.is_one_shot() && was) || i.reported.as_slice().first().is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0));
             if !holds {
                 if self.timer_s[n] > 0.0 {
                     self.timer_s[n] = (self.timer_s[n] - i.dt * d.police.timer_decrease_rate).max(0.0);
                 }
                 continue;
             }
-            self.timer_s[n] += i.dt;
-            let delay = d.police.offence_check_delay.get(n).copied().unwrap_or(0.0);
-            let police_delay = d.police.offence_police_check_delay.get(n).copied().unwrap_or(0.0);
-            let due = self.timer_s[n] >= delay || (i.police_near && self.police_cooldown_s <= 0.0 && self.timer_s[n] >= police_delay);
-            if !due {
-                continue;
-            }
-            self.timer_s[n] = 0.0;
-            // The fine attempt (spec 2.3).
-            let u = self.draw();
-            let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
-            let police_p = d.police.offence_police_probability.get(n).copied().unwrap_or(0.0);
-            if !(u < p || (i.police_near && u < police_p)) {
-                continue;
-            }
-            // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
-            // special transport job (enforcement.md 9.6).
-            // rules-complete.md FINE-22 special transport job active: wrong way and red light are not fined.
-            if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
-                continue;
-            }
-            let amount = fine_amount(d, k, i.player_level, i.police_near, over);
-            let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
-            self.police_cooldown_s = d.police.police_nearby_offence_timer;
-            self.issued.push((k, amount));
-            events.push(RulesEvent::Offence { kind: k, message, amount, overspeed_mps: over });
-            events.push(RulesEvent::Money { reason: MoneyReason::Fine(k), amount });
+            self.try_issue(d, i, k, over, events);
         }
+        // FINE-47: a site entered in the same frame runs its own attempt; there is no per-frame limit.
+        for r in i.reported.as_slice().iter().skip(1) {
+            let n = usize::from(r.offence);
+            if n < COUNT {
+                self.hold_s[n] = r.hold_s;
+                self.prev[n] = true;
+                self.try_issue(d, i, KINDS[n], over, events);
+            }
+        }
+    }
+
+    /// One held offence this frame: the timer, the due test, the probability draw and the fine (spec 2.3).
+    fn try_issue(&mut self, d: &RulesDefs, i: &RulesInput, k: OffenceKind, over: f32, events: &mut Vec<RulesEvent>) {
+        let n = k.index();
+        self.timer_s[n] += i.dt;
+        let delay = d.police.offence_check_delay.get(n).copied().unwrap_or(0.0);
+        let police_delay = d.police.offence_police_check_delay.get(n).copied().unwrap_or(0.0);
+        let due = self.timer_s[n] >= delay || (i.police_near && self.police_cooldown_s <= 0.0 && self.timer_s[n] >= police_delay);
+        if !due {
+            return;
+        }
+        self.timer_s[n] = 0.0;
+        let u = self.draw();
+        let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
+        let police_p = d.police.offence_police_probability.get(n).copied().unwrap_or(0.0);
+        if !(u < p || (i.police_near && u < police_p)) {
+            return;
+        }
+        // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
+        // special transport job (enforcement.md 9.6).
+        // rules-complete.md FINE-22 special transport job active: wrong way and red light are not fined.
+        if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
+            return;
+        }
+        let amount = fine_amount(d, k, i.player_level, i.police_near, over);
+        let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
+        self.police_cooldown_s = d.police.police_nearby_offence_timer;
+        self.issued.push((k, amount));
+        events.push(RulesEvent::Offence { kind: k, message, amount, overspeed_mps: over });
+        events.push(RulesEvent::Money { reason: MoneyReason::Fine(k), amount });
     }
 }
 
@@ -269,7 +283,7 @@ mod tests {
         let mut o = Offences::default();
         let mut ev = Vec::new();
         for id in [3u8, 7, 9, 6] {
-            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0 }), ..Default::default() }, &mut ev);
+            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0 }).into(), ..Default::default() }, &mut ev);
         }
         assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 140), (OffenceKind::SkippedWeighing, 480), (OffenceKind::SkippedInspection, 2040)]);
     }
@@ -496,7 +510,7 @@ mod tests {
         let mut ev = Vec::new();
         let fires = crate::enforcement::speed_over(96.0, v);
         let report = fires.then_some(Report { offence: 3, hold_s: 0.0 });
-        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: v, speed_limit_mps: limit, reported: report, ..Default::default() }, &mut ev);
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: v, speed_limit_mps: limit, reported: report.into(), ..Default::default() }, &mut ev);
         o.issued
     }
 
@@ -520,9 +534,9 @@ mod tests {
         // The speeding detection stores 30.58 - 24.5872 (no fine: offence 6 never fires without police here).
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.58, speed_limit_mps: 24.5872, ..Default::default() }, &mut ev);
         let rep = Some(Report { offence: 3, hold_s: 0.0 });
-        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 0.0, reported: rep, ..Default::default() }, &mut ev);
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 0.0, reported: rep.into(), ..Default::default() }, &mut ev);
         assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 540)], "L <= 0: stale stored overspeed");
-        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 24.5872, reported: rep, ..Default::default() }, &mut ev);
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 24.5872, reported: rep.into(), ..Default::default() }, &mut ev);
         assert_eq!(o.issued[1], (OffenceKind::SpeedingCamera, 140), "L > 0: recomputed, stored ignored");
     }
 }

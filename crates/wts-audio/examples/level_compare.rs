@@ -13,11 +13,15 @@ use wts_audio::decode::{self, wav_bytes};
 use wts_audio::fev::Bank;
 use wts_audio::mixer::{self, Config};
 use wts_audio::truck_events::{EventLayer, EventTruck, load_event_data};
-use wts_audio::truck_sound::{Surface, TruckSound, TruckSoundState};
+use wts_audio::truck_sound::{Surface, TruckSound, TruckSoundState, WheelSet};
 use wts_audio::truck_synth::{RATE, RealSamples, SynthBank, SynthLayer, SynthTruck};
 use wts_formats::vfs::Vfs;
 
 const STEP_HZ: u32 = 60;
+/// The spec's Volvo VNL 6x4 and 2-axle trailer (`sound-rules` E6-2 check values; cab-eye x right, y up, z back): the offline
+/// measurement has no truck data, so it uses these emitters.
+const VOLVO_TRACTOR: [[f32; 3]; 6] = [[-0.56, -1.91, -1.43], [1.70, -1.91, -1.43], [-0.40, -1.90, 3.47], [1.53, -1.90, 3.47], [-0.39, -1.90, 4.86], [1.53, -1.90, 4.86]];
+const VOLVO_TRAILER: [[f32; 3]; 4] = [[-0.37, -1.87, 13.10], [1.51, -1.88, 13.07], [-0.39, -1.88, 15.84], [1.52, -1.87, 15.88]];
 const RENDER_SECS: f32 = 5.0;
 const SKIP_SECS: f32 = 2.0;
 
@@ -80,7 +84,7 @@ fn render_steady(truck: &mut dyn TruckSound, state: TruckSoundState) -> Vec<f32>
 fn state_for(mph: f32, in_cab: bool) -> TruckSoundState {
     let speed = mph / 2.236_936;
     let (rpm, load, gear, turbo) = if mph < 45.0 { (1150.0, 0.35, 9, 0.25) } else { (1400.0, 0.45, 12, 0.45) };
-    TruckSoundState { engine_on: true, rpm, throttle: load, engine_load: load, turbo, speed, gear, surface: Surface::Asphalt, in_cab, ..TruckSoundState::default() }
+    TruckSoundState { engine_on: true, rpm, throttle: load, engine_load: load, turbo, speed, gear, surface: Surface::Asphalt, in_cab, wheels: WheelSet::from_offsets(&VOLVO_TRACTOR, &VOLVO_TRAILER), ..TruckSoundState::default() }
 }
 
 fn main() -> Result<()> {

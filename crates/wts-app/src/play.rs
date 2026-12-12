@@ -67,7 +67,7 @@ use wts_jobs::io::Io;
 use wts_nav::Graph;
 use wts_nav::query::LanePoint;
 use wts_render::present::Presenter;
-use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, SharedChunk, ViewDistance};
+use wts_render::{ArenaReserve, Options, RenderConfig, Renderer, ShadowConfig, ShadowMode, SharedChunk, ViewDistance};
 use wts_stream::{SectorIndex, StreamConfig, Streamer, WorldPos};
 use wts_world::{SectorBuilder, WorldLoader};
 
@@ -560,6 +560,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if view_step > 4 {
         bail!("--view takes 0..4");
     }
+    let shadow_cfg = match take(&mut args, "--shadow-mode") {
+        Some(m) => ShadowConfig::for_mode(ShadowMode::parse(&m).with_context(|| format!("--shadow-mode {m} (expected stock|stable|soft|ultra)"))?),
+        None => ShadowConfig::from_env(),
+    };
     let truck_arg = take(&mut args, "--truck");
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size_arg = take(&mut args, "--size");
@@ -608,7 +612,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (d, k) = (RESERVE_BASE, RESERVE_SCALE[view_step as usize]);
             let scale = |n: u32| (f64::from(n) * k).min(f64::from(u32::MAX)) as u32;
             let reserve = ArenaReserve { vertices: scale(d.vertices), indices: scale(d.indices), meshlets: scale(d.meshlets), meshlet_vertices: scale(d.meshlet_vertices), meshlet_triangles: scale(d.meshlet_triangles), draws: scale(d.draws), instances: scale(d.instances), materials: d.materials };
-            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), ..RenderConfig::default() };
+            let config = RenderConfig { view: ViewDistance::from_step(view_step), upload_bytes_per_frame: 4 << 20, reserve: Some(reserve), defer_drops: true, texture_budget: texture_mib.map(|m| m << 20), shadow: shadow_cfg, ..RenderConfig::default() };
             Renderer::with_config(Options { width: frame_w, height: frame_h, supersample, mesh_shaders: None, lod_pixels: 1.0 }, config)
         }
     };
@@ -1001,8 +1005,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut rules_hook = rules_hook::Hook::new(&vfs, &spec, rules_on); // rules hook
     rules_hook.start_limits(&vfs, &c.map, graph.clone(), c.map == "usa"); // truck limit hook (truck_limit.rs): L for fines and the HUD sign
     if let Some((dir, slot)) = save_hook.stock.as_ref() { rules_hook.load_save(dir, slot, save_hook.loaded.is_some() && !truck_arg_given, &mut damage_hook, job.is_some()); } // rules hook
+    let mut service_owned = false; // service repair hook: the serviced truck is the player's own (DMG-65); a desktop take's company truck clears it
     if let Some(script) = service_repair_args { // service repair hook (service_repair.rs): owned = the truck came from the profile's save, else a company truck
         let owned = save_hook.loaded.is_some() && !truck_arg_given && save_hook.stock.is_some();
+        service_owned = owned;
         let prices = match (owned, save_hook.stock.as_ref(), service_preset.as_ref()) {
             (true, Some((dir, slot)), _) => crate::service_repair::prices_of_save(&vfs, dir, slot).filter(|p| *p != crate::service_repair::Prices::default()).or_else(|| { // the save has no truck block (save_buy/save.rs: the app then builds the profile brand's truck_desktop preset, save.rs load_stock fallback, play.rs "resolves the brand through truck_desktop"): price the truck the app actually built
                 let brand = wts_save::profile::Profile::open(dir).ok()?.brand.clone();
@@ -1499,7 +1505,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 ticket.set_cargo_damage(damage_hook.cargo_damage());
             }
         } // damage hook (damage_hook.rs)
-        crate::service_repair::frame(cur.position, dt as f32, job.is_some(), &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
+        crate::service_repair::frame(cur.position, dt as f32, job.is_some(), service_owned, &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
@@ -1614,11 +1620,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: trailer, camera, flares");
         let mut trailer_pose = None; // flares hook
         let mut chase_trailer = None; // chase camera hook
+        crate::sound_extra::trailer_wheels(&[], eye); // sound hook 5: no trailer tire emitters unless one is coupled below
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
             let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
             let turned = Quat::from_array(tprev.orientation).slerp(Quat::from_array(tcur.orientation), t as f32).normalize();
             tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
+            if coupled {
+                let mut at_wheels = [[0.0f32; 3]; 16]; // sound hook 5: the coupled trailer's tire emitters (sound_extra.rs)
+                let n = tr.wheel_centers((pos, rot), (at, turned), &mut at_wheels);
+                crate::sound_extra::trailer_wheels(&at_wheels[..n], eye);
+            }
             trailer_pose = Some((at, turned));
             chase_trailer = coupled.then(|| chase_cam::Trailer { forward: (turned * Vec3::NEG_Z).as_dvec3(), length: f64::from(tr.length) }); // chase_cam.rs
             trailer_watch.see(&tcur, coupled);
@@ -1643,6 +1655,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
+        let mut tractor_at = [[0.0f32; 3]; 16];
+        let tractor_n = wheels.len().min(16);
+        for (o, w) in tractor_at.iter_mut().zip(&wheels) {
+            *o = w.center.to_array();
+        }
+        crate::sound_extra::tractor_wheels(&tractor_at[..tractor_n], eye); // sound hook 5: the tractor's tire emitters
         map_sound.frame(&mut sound, cam.position, day.hours().unwrap_or(12.0), dt as f32); // map sound hook 2 of 2: ambient areas, point sounds, reverb numbers (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
         flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });
@@ -1856,6 +1874,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 job_menu::Act::None => {}
             }
             if let Some(d) = m.take_swap() { // company truck hook (company_truck.rs): its parts in the frame its chunk went in
+                service_owned = false; // a company truck replaced the driven one: repaired free (service_repair.rs DMG-65)
                 (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
                 flares.prepare(&mut f.renderer);
                 TruckDraw { wheels, outside, inside, steering_wheel, cab, wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = d;

@@ -286,8 +286,13 @@ void main() {
     // Far vegetation takes one filtered shadow tap instead of four.
     bool soft = (M.m.y & MAT_VEG) == 0u || dot(i_rel, i_rel) < F.veg.w * F.veg.w;
     // The vehicle cube's faces have no shadows (behaviour spec of the stock game: sun, ambient and fog only).
-    float sh = d <= 0.0 ? 0.0 : is_cube_view() ? 1.0 : sun_shadow(i_cam, n, soft);
-    if (graze < 1.0 && d > 0.0 && !is_cube_view()) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
+    bool sun_active = F.shadow_ctrl.x == 0u || max(F.sun_color.r, max(F.sun_color.g, F.sun_color.b)) > 0.002;
+    float sh = (d <= 0.0 || !sun_active) ? 0.0 : is_cube_view() ? 1.0 : sun_shadow(i_cam, n, soft);
+    if (graze < 1.0 && d > 0.0 && sun_active && !is_cube_view()) sh = mix(sun_shadow(i_cam + L * LEAF_LIFT, n, false), sh, graze);
+    if (F.shadow_ctrl.z != 0u && d > 0.0 && pc.bucket < MIRROR_BUCKET && PASS != 2u) {
+        float sss = texelFetch(sampler2D(sss_tex, samp), ivec2(gl_FragCoord.xy), 0).r;
+        sh = min(sh, sss);
+    }
     sh = mix(1.0, sh, F.weather2.y);
     if (g_ao_on) sh = min(sh, 1.0 + F.weather2.y * (ao_light(L) - 1.0));
     float wet, wet_puddle;
