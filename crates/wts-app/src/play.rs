@@ -1620,7 +1620,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: trailer, camera, flares");
         let mut trailer_pose = None; // flares hook
         let mut chase_trailer = None; // chase camera hook
-        crate::sound_extra::trailer_wheels(&[], eye); // sound hook 5: no trailer tire emitters unless one is coupled below
+        crate::sound_extra::trailer_wheels(&[], |p| p, eye); // sound hook 5: no trailer tire emitters unless one is coupled below
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
             let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
@@ -1628,8 +1628,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
             if coupled {
                 let mut at_wheels = [[0.0f32; 3]; 16]; // sound hook 5: the coupled trailer's tire emitters (sound_extra.rs)
-                let n = tr.wheel_centers((pos, rot), (at, turned), &mut at_wheels);
-                crate::sound_extra::trailer_wheels(&at_wheels[..n], eye);
+                let n = tr.wheel_centers(&mut at_wheels);
+                crate::sound_extra::trailer_wheels(&at_wheels[..n], trailer_model::TrailerDraw::place_in_truck((pos, rot), (at, turned)), eye);
+                crate::sound_extra::note_tires(((rot.inverse() * turned) * Vec3::NEG_Z).x.atan2(-((rot.inverse() * turned) * Vec3::NEG_Z).z).to_degrees()); // sound hook 5: log emitter counts per articulation band
             }
             trailer_pose = Some((at, turned));
             chase_trailer = coupled.then(|| chase_cam::Trailer { forward: (turned * Vec3::NEG_Z).as_dvec3(), length: f64::from(tr.length) }); // chase_cam.rs
