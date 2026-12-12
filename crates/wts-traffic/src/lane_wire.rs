@@ -5,7 +5,7 @@
 //! because the data is not in our lane graph: the plan-word bits of lane join, junction pairs, overtake, blocked, road block and
 //! yield (25.4 events), keep right (the "lane preference nibbles" are unread), the 24.8/24.9 rule checks (always true), the oncoming
 //! view lane (found by [`neighbor`], never entered: no overtake task), trains. A lane that ends with no next lane is not a trigger.
-//! Class test: our lanes carry no access mask; the proxy is "a density rule of the vehicle's type names the lane's type".
+//! Class test: our lanes carry no access mask (reader question in docs/traffic.md, traffic-c7); the proxy is "a density rule of the vehicle's type names the lane's type". The forced change toward a sibling lane (6.11) is `route_sib`, set by `Sim::plan`.
 //! Curve shape: a cosine blend over `max(v x 2.5 s, 10 m)` (24.6); the edge switches at the start of the blend (stock: when the
 //! reference point crosses), the blend only carries the lateral offset.
 
@@ -159,7 +159,7 @@ impl Sim {
         let e = self.lc_eval(i, dir, false, 2.0, 2.0);
         let Some(t) = e.target else {
             // not a same-direction lane: the gate still sees the lookup result and the score (-1 or worse)
-            return lc::gate(&Restrict(0), &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false });
+            return lc::gate(&Restrict(0), &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false });
         };
         let k = &self.kinds[i];
         let (pt, qt) = self.slots[t as usize];
@@ -167,39 +167,44 @@ impl Sim {
         let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), false, Restrict(0), c.ch.p, k.trailer, k.max_speed);
         let remaining = g.edges[c.edge as usize].length - c.s;
         let route_item = (c.path_len > 0).then(|| g.edges[c.path[0] as usize].item);
-        let reaches = |e: u32| route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it));
+        // A forced change (6.11): the route continues through the sibling, not the own lane.
+        let forced = c.route_sib != NONE;
+        let reaches = |e: u32| if forced { e != c.edge } else { route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it)) };
         lc::gate(&Restrict(0), &lc::GateIn {
             dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
-            near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge),
+            near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
         })
     }
 
     /// Index step the planned next road lane asks for (target index minus own index), when there is a route-next lane on the same road.
     fn lc_route_delta(&self, i: usize) -> Option<i32> {
         let c = &self.cars[i];
-        let g = &*self.graph;
-        if c.path_len == 0 || self.roads.at.get(c.edge as usize).is_none_or(|a| a.0 == u32::MAX) {
+        self.lc_route_next(i).map(|n| i32::from(self.slots[n as usize].0) - i32::from(self.slots[c.edge as usize].0))
+    }
+
+    /// The route-next lane on the same road (24.4 c): the sibling a forced change aims for (6.11), else the planned next lane when it is a
+    /// road lane.
+    pub(super) fn lc_route_next(&self, i: usize) -> Option<u32> {
+        let c = &self.cars[i];
+        if self.roads.at.get(c.edge as usize).is_none_or(|a| a.0 == u32::MAX) {
             return None;
         }
-        let ne = &g.edges[c.path[0] as usize];
-        (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0).then(|| i32::from(self.slots[c.path[0] as usize].0) - i32::from(self.slots[c.edge as usize].0))
+        if c.route_sib != NONE {
+            return Some(c.route_sib);
+        }
+        if c.path_len == 0 {
+            return None;
+        }
+        let ne = &self.graph.edges[c.path[0] as usize];
+        (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0).then_some(c.path[0])
     }
 
     /// Direction function (24.4), the route rule only (the plan-word rules have no data here).
     fn lc_direction(&self, i: usize) -> i32 {
         let c = &self.cars[i];
         let g = &*self.graph;
-        if c.path_len == 0 || self.roads.at.get(c.edge as usize).is_none_or(|a| a.0 == u32::MAX) {
-            return 0;
-        }
-        let next = c.path[0];
-        let ne = &g.edges[next as usize];
-        // A route-next lane on the same road: a road lane after this one.
-        if ne.kind != kind::ROAD || ne.flags & eflag::NOT_ROAD_LANE != 0 {
-            return 0;
-        }
+        let Some(delta) = self.lc_route_delta(i) else { return 0 };
         let remaining = g.edges[c.edge as usize].length - c.s;
-        let delta = i32::from(self.slots[next as usize].0) - i32::from(self.slots[c.edge as usize].0);
         let din = lc::DirIn {
             state_low5: false, state_bit8: false, lane_flags: 0, restrict: Restrict(0), route_lane_applies: true, route_next: Some((remaining, delta)), speed: c.speed,
             age: c.age, pref_nibbles_differ: false, route_no_obstruction: false, state_free: false,
@@ -289,6 +294,8 @@ impl Sim {
             car.path = [NONE; PATH];
             car.path_len = 0;
             car.dead_end = false;
+            car.sib_for = NONE;
+            car.route_sib = NONE;
         }
         car.lc_off0 = off;
         car.lc_off = off;
