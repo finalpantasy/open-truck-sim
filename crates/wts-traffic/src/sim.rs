@@ -1084,8 +1084,24 @@ impl Sim {
     /// shifted by this lane's length). Without it a vehicle appears a few meters behind one that just left this lane (seen in the app: a car
     /// created 4.4 m before the lane end, 1.9 m inside the rear of a vehicle 0.3 m into the next lane). Behind (the only previous lane) stays open.
     fn occupants_through_next(&self, edge: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
-        if let [next] = self.graph.successors(edge) {
-            crate::spawn_check::add_next_lane(occ, &self.occupants(*next), length, s, front, back);
+        // Only lane-to-lane continue links are next lanes (the lane-change neighbors are not).
+        let mut nexts = self.graph.successors(edge).iter().filter(|&&l| link::kind(l) == link::CONTINUE);
+        if let (Some(&n), None) = (nexts.next(), nexts.next()) {
+            crate::spawn_check::add_next_lane(occ, &self.occupants(link::edge(n)), length, s, front, back);
+        }
+        // Behind, the same rule mirrored (6.6 "exactly one previous lane (behind), starts at its length"): the only previous
+        // lane, then its only previous lane, while nothing is found behind and range is left (22.12 item 5).
+        let range = front + back + crate::spawn_check::QUERY_EXTRA;
+        let (mut lane, mut shift) = (edge, 0.0f32);
+        for _ in 0..8 {
+            let list = &self.prev[self.prev_at[lane as usize] as usize..self.prev_at[lane as usize + 1] as usize];
+            let [p] = list else { break };
+            shift += self.graph.edges[*p as usize].length;
+            if shift > s + range {
+                break;
+            }
+            crate::spawn_check::add_prev_lane(occ, &self.occupants(*p), shift, length, s, front, back);
+            lane = *p;
         }
     }
 
