@@ -268,7 +268,12 @@ impl MapTriggers {
             // FINE-47: no per-frame limit; every passing site fires in the frame it is entered (fixed buffer, no allocation).
             if !st.fired && s.conds.iter().all(|c| c.passes(kmh)) {
                 st.fired = true;
-                out.push(Report { offence: s.offence, hold_s: s.hold_s });
+                // A full buffer must not drop a site silently: leave `fired` unset so the site retries next frame.
+                let pushed = out.push(Report { offence: s.offence, hold_s: s.hold_s });
+                if !pushed {
+                    st.fired = false;
+                    continue;
+                }
                 self.fired = Some(Fired { offence: s.offence, uid: s.uid });
             }
         }
@@ -301,6 +306,17 @@ mod tests {
             z += f64::from(v * dt);
         }
         o.issued
+    }
+
+    #[test]
+    // A10-NITS: a fifth site entered in one frame is not lost; it fires the next frame the truck is still inside.
+    fn fifth_site_in_one_frame_is_deferred_not_dropped() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        assert_eq!(t.frame(p, 30.0).as_slice().len(), 1);
+        assert!(t.frame(p, 30.0).is_empty());
     }
 
     const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
