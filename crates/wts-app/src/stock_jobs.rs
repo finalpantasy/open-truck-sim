@@ -27,8 +27,16 @@ pub fn remember_save(game: &wts_save::game::GameSave) {
 }
 
 fn active_save() -> Option<wts_save::game::GameSave> {
-    let g = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().map(|(doc, text)| if *text { wts_save::game::GameSave::from_text(doc.clone()) } else { wts_save::game::GameSave::new(doc.clone()) })
+    {
+        let g = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((doc, text)) = g.as_ref() {
+            return Some(if *text { wts_save::game::GameSave::from_text(doc.clone()) } else { wts_save::game::GameSave::new(doc.clone()) });
+        }
+    }
+    // Test hook, explicit: `OTS_OFFER_SAVE=<game.sii>` lists that stock save's offers in a run that has no
+    // profile (the menu script runs only without a loaded save).
+    let path = std::env::var_os("OTS_OFFER_SAVE")?;
+    wts_save::profile::load_game_file(Path::new(&path)).ok()
 }
 
 /// What the take records of a listed offer (`save_quick::record`): every field of the row, so the
