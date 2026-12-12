@@ -367,6 +367,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
     let (money, locked_screens) = INITIAL.lock().unwrap_or_else(|e| e.into_inner()).clone().context("new career: no initial save values (run with --econ)")?;
     let job = state.job.as_ref().context("new career: no first job to save")?;
     let stock = job.stock.clone();
+    let rig = stock.as_ref().map(|(j, def)| (def.clone(), j.cargo.clone(), j.cargo_kg));
     let place = |p: [f64; 3], r: [f32; 4]| Placement { pos: p, rot: [r[3], r[0], r[1], r[2]] };
     let start = CareerStart {
         // The first job is picked in the HQ city.
@@ -388,7 +389,32 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
     std::fs::create_dir_all(slot_dir)?;
     wts_save::atomic::write_atomic(&slot_dir.join("info.sii"), first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
     println!("save: new career \"{}\": first save", profile.name);
-    first::game(&start).map_err(|e| anyhow::anyhow!("{e}"))
+    // The truck's own units (first-job take: the Truck Preference file, new wear), so stock finds its engine, transmission, chassis and cabin.
+    let parts = FIRST_VFS.lock().unwrap_or_else(|e| e.into_inner()).clone().and_then(|vfs| {
+        let brand = if profile.brand.is_empty() { state.truck.name.replacen('.', "_", 1) } else { profile.brand.clone() };
+        match stock_take::first_job_truck_units(&vfs, &brand, &job.city) {
+            Ok((units, _)) => Some(units),
+            Err(e) => {
+                println!("save: no truck units for the first save ({e:#}); a lone data.sii accessory is written");
+                None
+            }
+        }
+    });
+    let trailer_parts = FIRST_VFS.lock().unwrap_or_else(|e| e.into_inner()).clone().zip(rig).and_then(|(vfs, (def, cargo, kg))| match stock_take::first_job_trailer_units(&vfs, &def, &cargo, kg, &job.city) {
+        Ok(units) => Some(units),
+        Err(e) => {
+            println!("save: no trailer units for the first save ({e:#}); a bare trailer is written");
+            None
+        }
+    });
+    first::game_with_units(&start, parts.as_deref().unwrap_or(&[]), trailer_parts.as_deref().unwrap_or(&[])).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+static FIRST_VFS: Mutex<Option<Arc<wts_formats::vfs::Vfs>>> = Mutex::new(None);
+
+/// The game archives, for the first save's truck units.
+pub fn set_vfs(vfs: Arc<wts_formats::vfs::Vfs>) {
+    *FIRST_VFS.lock().unwrap_or_else(|e| e.into_inner()) = Some(vfs);
 }
 
 /// Captures and writes immediately for tests that don't use the play loop.
@@ -1355,6 +1381,38 @@ fn definition_files(vfs: &wts_formats::vfs::Vfs, name: &str) -> Vec<wts_freight:
 mod career_tests {
     use super::*;
     use wts_save::profile::{NewProfile, Profile};
+
+    #[test]
+    fn first_job_truck_units_round_trip_through_the_first_save() {
+        use wts_save::first::{self, CareerStart};
+        use wts_save::game::Placement;
+        let dir = std::env::temp_dir().join(format!("ots_first_truck_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("def/vehicle/truck_desktop")).unwrap();
+        std::fs::write(dir.join("def/city.sii"), "SiiNunit\n{\ncity_data : city.barstow {\n country: california\n}\n}").unwrap();
+        let preset = "vehicle : .truck {\n accessories[]: .data\n accessories[]: .engine\n accessories[]: .gear\n accessories[]: .chassis\n accessories[]: .cabin\n accessories[]: .paint\n}\n\
+vehicle_accessory : .data {\n data_path: \"/def/vehicle/truck/volvo.vnr_e/data.sii\"\n}\n\
+vehicle_accessory : .engine {\n data_path: \"/def/vehicle/truck/volvo.vnr_e/engine/e.sii\"\n}\n\
+vehicle_accessory : .gear {\n data_path: \"/def/vehicle/truck/volvo.vnr_e/transmission/t.sii\"\n}\n\
+vehicle_accessory : .chassis {\n data_path: \"/def/vehicle/truck/volvo.vnr_e/chassis/c.sii\"\n}\n\
+vehicle_accessory : .cabin {\n data_path: \"/def/vehicle/truck/volvo.vnr_e/cabin/b.sii\"\n}\n\
+vehicle_paint_job_accessory : .paint {\n base_color: (1, 0, 0)\n data_path: \"/def/vehicle/truck/volvo.vnr_e/paint_job/p.sii\"\n}\n";
+        std::fs::write(dir.join("def/vehicle/truck_desktop/volvo_vnr_e.sii"), preset).unwrap();
+        let vfs = crate::save_quick::test_vfs(&dir);
+        let (units, fuel) = stock_take::first_job_truck_units(&vfs, "volvo_vnr_e", "barstow").unwrap();
+        assert_eq!(fuel, 1.0);
+        assert_eq!(units.len(), 7, "the vehicle and its six accessories");
+        let at = Placement { pos: [1.0, 2.0, 3.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "barstow".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "volvo.vnr_e".into(), truck_at: at, trailer: None, job: None, face: 1, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let game = first::game_with_truck(&start, &units).unwrap();
+        let (_, paths) = game.driven_truck_fuel().unwrap().unwrap();
+        for part in ["/engine/e.sii", "/transmission/t.sii", "/chassis/c.sii", "/cabin/b.sii", "/paint_job/p.sii"] {
+            assert!(paths.iter().any(|p| p.ends_with(part)), "{part} missing in {paths:?}");
+        }
+        assert_eq!(game.summary().unwrap().truck_def.as_deref(), Some("/def/vehicle/truck/volvo.vnr_e/data.sii"));
+        drop(vfs);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn career_history_replays_two_same_route_deliveries_and_reloads() {

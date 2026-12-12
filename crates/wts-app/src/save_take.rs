@@ -194,11 +194,23 @@ pub fn build_runtime(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn, o: Offe
 
 /// 4: the company truck's units (the `vehicle` first) and its `fuel_relative`.
 fn company_truck(vfs: &Vfs, g: &GameSave, o: &OfferIn, t: &TakeIn, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
+    let _ = g;
     let quick = t.first_job_truck.is_none();
     let path = match t.first_job_truck {
         Some(name) => format!("def/vehicle/truck_desktop/{name}.sii"),
         None => format!("def/vehicle/truck_company/{}.sii", o.company_truck),
     };
+    build_truck(vfs, path, quick, h, state)
+}
+
+/// The player's first-job truck as the first save holds it (`truck_desktop/<brand>.sii`, new wear, a plate of the
+/// HQ city's country): the `vehicle` first, then every accessory, and its `fuel_relative`.
+pub(crate) fn first_job_truck_units(vfs: &Vfs, brand: &str, hq_city: &str) -> Result<(Vec<TextUnit>, f32)> {
+    let state = country_of(vfs, hq_city).with_context(|| format!("no country for city {hq_city}"))?;
+    build_truck(vfs, format!("def/vehicle/truck_desktop/{brand}.sii"), false, 0, &state)
+}
+
+fn build_truck(vfs: &Vfs, path: String, quick: bool, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
     let mut truck = read_units(&read_text(vfs, &path)?).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
     // 7.5: an engine def of `type: electric` makes the truck electric.
     let electric = truck.iter().filter_map(|u| def_unit(vfs, u)).any(|d| d.kind == "accessory_engine_data" && d.get("type").is_some_and(|v| v.first().is_some_and(|t| t.trim().trim_matches('"') == "electric")));
@@ -216,6 +228,19 @@ fn company_truck(vfs: &Vfs, g: &GameSave, o: &OfferIn, t: &TakeIn, h: u32, state
     root.set_arr("wheels_wear", vec!["0".into(); wheels]);
     root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
     Ok((truck, wear.fuel_relative))
+}
+
+/// The first job's trailer as the first save holds it: the variant of `def` (a `trailer_def.` name), its chain in save order with
+/// plates, wheels, paint and the visible load, the `trailer` unit first. Units of cargo = cargo_kg / the cargo's unit mass.
+pub(crate) fn first_job_trailer_units(vfs: &Vfs, def: &str, cargo: &str, cargo_kg: f32, hq_city: &str) -> Result<Vec<TextUnit>> {
+    let state = country_of(vfs, hq_city).with_context(|| format!("no country for city {hq_city}"))?;
+    let def = def.strip_prefix("trailer_def.").unwrap_or(def);
+    let variant = variant_of_def(vfs, def)?;
+    let cargo = format!("cargo.{}", cargo.strip_prefix("cargo.").unwrap_or(cargo));
+    let unit_mass = num(&cargo_def(vfs, &cargo).with_context(|| format!("no def for {cargo}"))?, "mass").unwrap_or(1.0).max(f32::EPSILON);
+    let units = ((cargo_kg / unit_mass).round() as u32).max(1);
+    let (chain, _) = job_chain(vfs, &variant, &format!("trailer_def.{def}"), &cargo, units, 0, &state, None)?;
+    Ok(chain)
 }
 
 /// 3, 7.2, 7.3: the variant's chain in save order, each member loaded, plated and given its load
@@ -1245,3 +1270,4 @@ mod tests {
         }
     }
 }
+

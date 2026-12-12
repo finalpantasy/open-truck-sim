@@ -102,7 +102,9 @@ pub enum Key {
 
 struct State {
     prices: Prices,
-    payer: Payer,
+    /// The player has a job (a quick job on the company truck: every job this app starts), refreshed every frame.
+    job_active: bool,
+    keys: Vec<Key>,
     points: Vec<[f64; 3]>,
     scan_center: Option<[f64; 2]>,
     scanning: bool,
@@ -117,6 +119,8 @@ struct Script {
     damage: f32,
     clock: f64,
     next: usize,
+    /// `--service-repair-job 1|0`: arm only while a job is (not) active, so the scenario meets the state it names.
+    want_job: Option<bool>,
     armed: bool,
 }
 
@@ -128,11 +132,15 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 }
 
 /// `--service-repair` and `--service-repair-script D`: removes them from the arguments; true when the feature is on.
-pub fn take(args: &mut Vec<String>) -> Option<Option<f32>> {
+pub fn take(args: &mut Vec<String>) -> Option<Option<(f32, Option<bool>)>> {
     let mut script = None;
+    let want_job = args.iter().position(|a| a == "--service-repair-job").map(|i| {
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i)).is_some_and(|v| v == "1")
+    });
     if let Some(i) = args.iter().position(|a| a == "--service-repair-script") {
         args.remove(i);
-        script = Some((i < args.len()).then(|| args.remove(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.35));
+        script = Some(((i < args.len()).then(|| args.remove(i)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.35), want_job));
     }
     let on = args.iter().position(|a| a == "--service-repair").map(|i| args.remove(i)).is_some();
     (on || script.is_some()).then_some(script)
@@ -142,11 +150,32 @@ pub fn on() -> bool {
     state().is_some()
 }
 
-/// Starts the hook. `owned`: the truck was loaded from the profile's save (the player's vehicle), else a company truck.
-pub fn init(prices: Prices, owned: bool, script: Option<f32>) {
-    let payer = if owned { Payer::Player } else { Payer::Company };
-    println!("service-repair: on, payer {}, accessory prices engine {:?} transmission {:?} chassis {:?} cabin {:?} wheels {:?}", if owned { "player" } else { "company" }, prices.engine, prices.transmission, prices.chassis, prices.cabin, prices.wheels);
-    *state() = Some(State { prices, payer, points: Vec::new(), scan_center: None, scanning: false, near_shortcut: false, screen: Screen::Closed, queue: Vec::new(), script: script.map(|damage| Script { damage, clock: 0.0, next: 0, armed: false }), log: Vec::new() });
+/// Who pays, from the live job state (DC-4 measured 12-12): a job in this app is a quick job on the company truck, which
+/// the player does not pay for; with no job the player's own truck is repaired at the player's cost. An owned truck on a
+/// freight-market job is not stated by the spec: it stays player-pays (re-questions line 2026-12-12 repair-a6b).
+pub fn payer_for(job_active: bool) -> Payer {
+    if job_active { Payer::Company } else { Payer::Player }
+}
+
+/// Starts the hook.
+pub fn init(prices: Prices, script: Option<(f32, Option<bool>)>) {
+    println!("service-repair: on, accessory prices engine {:?} transmission {:?} chassis {:?} cabin {:?} wheels {:?}", prices.engine, prices.transmission, prices.chassis, prices.cabin, prices.wheels);
+    if prices == Prices::default() {
+        println!("service-repair: WARNING no accessory prices were read, every total will be $0 and a repair will do nothing");
+    }
+    *state() = Some(State {
+        prices,
+        job_active: false,
+        keys: Vec::with_capacity(8),
+        points: Vec::new(),
+        scan_center: None,
+        scanning: false,
+        near_shortcut: false,
+        screen: Screen::Closed,
+        queue: Vec::with_capacity(8),
+        script: script.map(|(damage, want_job)| Script { damage, clock: 0.0, next: 0, want_job, armed: false }),
+        log: Vec::new(),
+    });
 }
 
 /// A real key from the window. True when the hook took it.
@@ -193,10 +222,12 @@ pub struct World<'a> {
     pub map: &'a str,
 }
 
-/// Once a frame: scans for points, runs the test script, applies queued keys. `damage` is the live truck.
-pub fn frame(pos: [f64; 3], dt: f32, damage: &mut crate::damage_hook::Hook, world: World<'_>) {
+/// Once a frame: scans for points, runs the test script, applies queued keys. `damage` is the live truck, `job_active`
+/// whether the player has a job now.
+pub fn frame(pos: [f64; 3], dt: f32, job_active: bool, damage: &mut crate::damage_hook::Hook, world: World<'_>) {
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
+    s.job_active = job_active;
     if let Some(p) = NEW_POINTS.lock().unwrap_or_else(|e| e.into_inner()).take() {
         s.points = p;
         s.scanning = false;
@@ -207,14 +238,16 @@ pub fn frame(pos: [f64; 3], dt: f32, damage: &mut crate::damage_hook::Hook, worl
         s.scan_center = Some([pos[0], pos[2]]);
         scan(world.vfs.clone(), world.map.to_string(), [pos[0], pos[2]]);
     }
-    let mut keys: Vec<Key> = Vec::new();
+    let mut keys = std::mem::take(&mut s.keys); // no allocation: the same Vec every frame
+    keys.clear();
     if let Some(sc) = s.script.as_mut() {
         sc.clock += f64::from(dt);
-        if !sc.armed && sc.clock > 3.0 {
+        if !sc.armed && sc.clock > 3.0 && sc.want_job.is_none_or(|w| w == job_active) {
             sc.armed = true;
-            damage.shortcut_set_damage(sc.damage);
+            sc.clock = 4.0 - 1.0;
+            damage.shortcut_raise_damage(sc.damage);
             s.near_shortcut = true;
-            println!("service-repair: SHORTCUT (test only, fires once): every truck part's damage set to {:.2} and the truck treated as standing at a service point", sc.damage);
+            println!("service-repair: SHORTCUT (test only, fires once): every truck part's damage raised to at least {:.2}, and the truck counts as at a service point until the repair is confirmed; job active {job_active}", sc.damage);
         }
         let steps = [Key::Enter, Key::Enter, Key::RepairAll, Key::Enter];
         if sc.armed && sc.next < steps.len() && sc.clock > 4.0 + sc.next as f64 {
@@ -222,13 +255,17 @@ pub fn frame(pos: [f64; 3], dt: f32, damage: &mut crate::damage_hook::Hook, worl
             sc.next += 1;
         }
     }
-    keys.extend(std::mem::take(&mut s.queue));
+    keys.extend(s.queue.drain(..));
     let here = near(s, pos);
-    for k in keys {
+    for k in keys.drain(..) {
         step(s, k, damage, here);
     }
+    s.keys = keys;
     if !near(s, pos) && s.screen != Screen::Closed {
         s.screen = Screen::Closed;
+    }
+    if s.script.as_ref().is_some_and(|sc| sc.next >= 4) {
+        s.near_shortcut = false; // single use: the shortcut ends with its last key whether or not the repair went through
     }
     let _ = &s.log;
 }
@@ -245,11 +282,36 @@ fn step(s: &mut State, k: Key, damage: &mut crate::damage_hook::Hook, here: bool
     }
 }
 
+/// What one confirm does (DC-11, DC-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The player would pay but the charge cannot be booked (no bank account): nothing changes.
+    Refuse,
+    Apply(Settled),
+}
+
+pub fn plan(sum: i64, payer: Payer, insurance: Option<(i64, f32)>, can_book: bool) -> Plan {
+    let s = settle(sum, payer, insurance);
+    if payer == Payer::Player && s.pay > 0 && !can_book { Plan::Refuse } else { Plan::Apply(s) }
+}
+
 fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
     let q = quote(&s.prices, damage.truck());
+    let payer = payer_for(s.job_active);
     let before_damage = damage.truck_damage();
-    let settled = settle(q.total, s.payer, Some(BASE_INSURANCE));
     let money_before = crate::fly::play::econ_hook::balance();
+    println!("service-repair: rows engine={} transmission={} chassis={} cabin={} wheels={} sum={} job={}", q.rows[0], q.rows[1], q.rows[2], q.rows[3], q.rows[4], q.total, u8::from(s.job_active));
+    s.screen = Screen::Closed;
+    s.near_shortcut = false;
+    let settled = match plan(q.total, payer, Some(BASE_INSURANCE), money_before.is_some()) {
+        Plan::Refuse => {
+            let msg = "Repair refused: the charge cannot be booked (no bank account in this run).";
+            println!("service-repair: {msg}");
+            crate::hud::notice(msg);
+            return;
+        }
+        Plan::Apply(p) => p,
+    };
     if settled.pay > 0 {
         crate::fly::play::econ_hook::book_repair(settled.pay);
     }
@@ -259,7 +321,7 @@ fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
     let money_after = crate::fly::play::econ_hook::balance();
     println!(
         "service-repair: result payer={} total={} pay={} money_before={} money_after={} damage_before={:.4} damage_after={:.4}",
-        if s.payer == Payer::Player { "player" } else { "company" },
+        if payer == Payer::Player { "player" } else { "company" },
         q.shown,
         settled.pay,
         money_before.map_or("-".into(), |m| m.to_string()),
@@ -267,7 +329,6 @@ fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
         before_damage,
         damage.truck_damage()
     );
-    s.screen = Screen::Closed;
 }
 
 /// Prompt and screens, over the world.
@@ -446,5 +507,28 @@ mod shown_total {
         assert_eq!(wts_damage::coinsured(77_465, Some(BASE_INSURANCE)), 7_746);
         assert_eq!(settle(33_335, Payer::Player, Some(BASE_INSURANCE)).pay, 3_333);
         assert_eq!(settle(77_465, Payer::Company, Some(BASE_INSURANCE)).pay, 0);
+    }
+}
+
+#[cfg(test)]
+mod review_fixes {
+    use super::*;
+
+    // The payer follows the live job: starting a quick job at the service point turns the charge off, ending it turns it on.
+    #[test]
+    fn payer_follows_the_live_job() {
+        assert_eq!(payer_for(false), Payer::Player);
+        assert_eq!(payer_for(true), Payer::Company);
+        assert_eq!(settle(33_335, payer_for(true), Some(BASE_INSURANCE)).pay, 0);
+        assert_eq!(settle(33_335, payer_for(false), Some(BASE_INSURANCE)).pay, 3_333);
+    }
+
+    // A charge that cannot be booked is refused and nothing is cleared; a free repair needs no account.
+    #[test]
+    fn unbookable_charge_is_refused() {
+        assert_eq!(plan(33_335, Payer::Player, Some(BASE_INSURANCE), false), Plan::Refuse);
+        assert_eq!(plan(33_335, Payer::Player, Some(BASE_INSURANCE), true), Plan::Apply(Settled { pay: 3_333, clear: true }));
+        assert_eq!(plan(33_335, Payer::Company, Some(BASE_INSURANCE), false), Plan::Apply(Settled { pay: 0, clear: true }));
+        assert_eq!(plan(0, Payer::Player, Some(BASE_INSURANCE), false), Plan::Apply(Settled { pay: 0, clear: false }));
     }
 }
