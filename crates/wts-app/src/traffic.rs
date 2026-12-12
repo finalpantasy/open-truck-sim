@@ -335,10 +335,11 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut placed: Vec<Placed> = Vec::new();
     let mut slots: Vec<Vec<PartInst>> = Vec::new();
     let mut kinds: Vec<Kind> = Vec::new();
+    let mut paint_rng = 0x5EED_0F_1A_17u64;
     for slot in 0..MAX_VEHICLES {
         let which = if slot % 5 == 4 && !trucks.is_empty() { trucks[(slot / 5) % trucks.len()] } else { cars[slot % cars.len()] };
         let c = &choices[which];
-        let paint = if c.def.colors.is_empty() { [1.0; 3] } else { c.def.colors[(slot * 7 + 3) % c.def.colors.len()] };
+        let paint = if c.def.colors.is_empty() { [1.0; 3] } else { c.def.colors[wts_traffic::vehicles::paint_index(c.def.colors.len(), wts_traffic::vehicles::uniform23(&mut paint_rng))] };
         let mut draws_of = |model: usize, variant: &str, look: &str| -> Vec<(u32, u32)> {
             let m = models[model];
             let v = m.variants.iter().position(|&t| t == wts_formats::token(variant)).unwrap_or(0);

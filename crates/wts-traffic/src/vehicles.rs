@@ -145,3 +145,36 @@ pub fn car_colors(vfs: &Vfs) -> Vec<[f32; 3]> {
     let Some(u) = units(vfs, "def/car_colors.sii").into_iter().find(|u| u.all("color").next().is_some()) else { return Vec::new() };
     u.all("color").filter_map(|c| match crate::signals::floats(c)[..] { [r, g, b] => Some([r, g, b]), _ => None }).collect()
 }
+
+/// The paint entry a vehicle takes from a `color[]` list of `n` entries: `round((n - 1) r)` for the vehicle's number `r` in [0, 1)
+/// (spec 18.9 [code]; `r` is a 23-bit uniform draw of the vehicle's own generator), so the first and last entries get half the weight.
+pub fn paint_index(n: usize, r: f32) -> usize {
+    if n == 0 { 0 } else { (((n - 1) as f32) * r.clamp(0.0, 1.0)).round() as usize }
+}
+
+/// One 23-bit uniform in [0, 1) from a xorshift state (the draw shape of spec 7.2.1 step 4; the generator itself is ours).
+pub fn uniform23(state: &mut u64) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    ((*state >> 40) & 0x7F_FFFF) as f32 / 8_388_608.0
+}
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+
+    #[test]
+    fn ends_get_half_weight() {
+        let n = 20;
+        let mut hist = vec![0u32; n];
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..190_000 {
+            hist[paint_index(n, uniform23(&mut s))] += 1;
+        }
+        let mid = hist[1..n - 1].iter().sum::<u32>() as f32 / (n - 2) as f32;
+        for e in [hist[0], hist[n - 1]] {
+            assert!((e as f32 / mid - 0.5).abs() < 0.08, "end {e} vs middle {mid}");
+        }
+    }
+}
