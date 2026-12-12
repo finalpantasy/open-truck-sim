@@ -203,6 +203,7 @@ impl Sim {
         // A forced change (6.11): the route continues through the sibling, not the own lane. Otherwise (27.12) the route step test does
         // not read the plan: the lane must list an allowed next lane (6.11a items 1 to 4). Class access is not modeled on edges, so any
         // continuing successor counts.
+        // Declared divergence from 27.12 (the step test does not read the plan): the forced change keeps its sibling-only step.
         let forced = c.route_sib != NONE && c.route_forced;
         let reaches = |e: u32| if forced { e != c.edge } else { g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE) };
         lc::gate(&rs, &lc::GateIn {
@@ -211,10 +212,10 @@ impl Sim {
         })
     }
 
-    /// A route record is held (27.12 rule 2): the sibling record or a planned next lane that is a road lane on the own item (27.3 item 6:
-    /// a next lane of the following piece is not a record).
+    /// A route record is held (27.12 rule 2): a lane on any road item. 27.3 writes the record only for a sibling (`route_sib`, read even when the
+    /// edge has no road slot), and a planned next lane on the own item counts; the planned lane of a following piece is not a record.
     fn lc_record_any(&self, i: usize) -> bool {
-        self.lc_route_next(i).is_some()
+        self.cars[i].route_sib != NONE || self.lc_route_next(i).is_some()
     }
 
     /// Index step the planned next road lane asks for (target index minus own index), when there is a route-next lane on the same road.
@@ -231,7 +232,8 @@ impl Sim {
             return None;
         }
         if c.route_sib != NONE {
-            return Some(c.route_sib);
+            // A record lane on another road item is held (see `lc_record_any`) but is no step for the route rule.
+            return (self.graph.edges[c.route_sib as usize].item == self.graph.edges[c.edge as usize].item).then_some(c.route_sib);
         }
         if c.path_len == 0 {
             return None;
@@ -242,7 +244,7 @@ impl Sim {
     }
 
     /// Direction function (24.4): the route rule and keep right (27.4); the plan-word rules have no data here.
-    fn lc_direction(&self, i: usize) -> i32 {
+    pub(super) fn lc_direction(&self, i: usize) -> i32 {
         self.lc_direction_why(i).0
     }
 
@@ -256,7 +258,7 @@ impl Sim {
         let (p, q) = self.slots[c.edge as usize];
         let rs = self.lc_restrict(i);
         // 27.12 rule 1: the applicability test of 24.4 c guards the route rule and keep right.
-        let route_lane_applies = !LANE_FLAG_BIT20 || (g.edges[c.edge as usize].length >= 500.0 && remaining >= 100.0);
+        let route_lane_applies = route_lane_applies(LANE_FLAG_BIT20, g.edges[c.edge as usize].length, remaining);
         let din = lc::DirIn {
             state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies,
             record_any: self.lc_record_any(i),
@@ -283,7 +285,8 @@ impl Sim {
         let k = &self.kinds[i];
         let reach = (c.speed * 8.0).max(60.0);
         let map = if self.row { self.conflicts.as_deref() } else { None };
-        // The participant scan is O(vehicles); bit 41 only acts together with bit 39 or 40, which need a lane_join ahead (C9-FIX 2).
+        // The participant scan is O(vehicles); bit 41 only acts together with bit 39 or 40. Those come from a lane_join ahead (25.4 id 17)
+        // or from a turning vehicle at the slot (J6, 27.8), so the scan is made only for one of the two (C9-FIX 2, C11-FIX).
         let (mut join, mut merge_at) = (false, None);
         let mut start = -c.s;
         for n in 0..=c.path_len as usize {
@@ -296,17 +299,23 @@ impl Sim {
             if let Some(map) = map.filter(|_| merge_at.is_none())
                 && let Some(sl) = map.slots_on(e).iter().find(|sl| start + sl.start - k.front > 0.0)
             {
-                merge_at = Some((map, sl.object));
+                // Turning state (J6): the slot lane piece bends. Stub for the plan entry turn word (edges carry no turn data), judged
+                // with the same straight test as the stop-line check.
+                let turning = !super::straight_end(g, &[sl.edge], g.edges[sl.edge as usize].length);
+                merge_at = Some((map, sl.object, turning));
             }
             start += g.edges[e as usize].length;
         }
-        let merge = merge_at.filter(|_| join).map(|(map, object)| (map.mode(object), self.slot_participants(map, object)));
+        let turning = merge_at.is_some_and(|m| m.2);
+        let merge = merge_at.filter(|m| join || m.2).map(|(map, object, _)| (map.mode(object), self.slot_participants(map, object)));
         let (p, q) = self.slots[c.edge as usize];
-        lc::join_bits(p, q, join, merge)
+        // J6 sets bit 40 (P = Q) or 39 (P = 1) for a turning vehicle: the same nibble split as the join rule.
+        lc::join_bits(p, q, join || turning, merge)
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
     fn slot_participants(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
+        #[cfg(test)]
         self.merge_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let g = &*self.graph;
         let mut first = NONE;
@@ -541,5 +550,24 @@ impl Sim {
             let progress = 1.0 - c.lc_left / c.lc_len;
             c.lc_off = c.lc_off0 * 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
         }
+    }
+}
+
+/// 27.12 rule 1: the applicability test of 24.4 c for the route rule and keep right: the lane-flag bit 20 clear, or a lane of at least 500 m
+/// with at least 100 m left.
+fn route_lane_applies(bit20: bool, length: f32, remaining: f32) -> bool {
+    !bit20 || (length >= 500.0 && remaining >= 100.0)
+}
+
+#[cfg(test)]
+mod c12_tests {
+    use super::route_lane_applies;
+
+    #[test]
+    fn the_route_rule_applicability_test_27_12_rule_1() {
+        assert!(route_lane_applies(false, 70.0, 10.0), "bit 20 clear: always");
+        assert!(route_lane_applies(true, 500.0, 100.0));
+        assert!(!route_lane_applies(true, 499.0, 300.0), "lane under 500 m");
+        assert!(!route_lane_applies(true, 750.0, 99.9), "under 100 m left");
     }
 }
