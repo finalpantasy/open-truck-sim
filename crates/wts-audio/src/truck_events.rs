@@ -220,6 +220,9 @@ pub struct EventTruck {
     tire_grass: Option<EventInstance>,
     tire_rumble: Option<EventInstance>,
     wind: Option<EventInstance>,
+    /// `sound-rules` 6.2 measured: four `tires/asphalt` instances (one per wheel group) and two aero_noise instances (one per side) run at once; these are the instances beyond the first of each.
+    tire_more: Vec<(Surface, EventInstance)>,
+    wind_more: Vec<EventInstance>,
     buses: BusGains,
     oneshots: OneShots,
     load: f32,
@@ -257,6 +260,7 @@ impl EventTruck {
         if !data.slots.is_empty() {
             oneshots.slots = Some(SlotEvents::new(&data.slots));
         }
+        let (tire_more, wind_more) = extra_instances(&tires, &wind);
         Some(Self {
             life: [Life::default(); 3],
             cab_units: data.cab,
@@ -270,6 +274,8 @@ impl EventTruck {
             tire_gravel: tires[1].take(),
             tire_grass: tires[2].take(),
             tire_rumble: tires[3].take(),
+            tire_more,
+            wind_more,
             wind: wind[0].take(),
             buses: data.buses,
             oneshots,
@@ -286,6 +292,12 @@ impl EventTruck {
 
     pub fn buses(&self) -> BusGains {
         self.buses
+    }
+
+    /// Running instances of the asphalt tire event and of the aero event (`sound-rules` 6.2: four and two for a rig).
+    pub fn instance_counts(&self) -> (usize, usize) {
+        let n = |s: Surface| usize::from(self.tire_asphalt.is_some() && s == Surface::Asphalt) + self.tire_more.iter().filter(|(t, _)| *t == s).count();
+        (n(Surface::Asphalt), usize::from(self.wind.is_some()) + self.wind_more.len())
     }
 
     pub fn set_solo(&mut self, solo: Option<EventLayer>) {
@@ -441,11 +453,31 @@ impl TruckSound for EventTruck {
             }
         }
 
+        for (surf, ev) in &mut self.tire_more {
+            ev.set_parameter("speed", if s.surface == *surf { kmh } else { 0.0 });
+            ev.set_parameter("skid_speed", 0.0);
+            ev.set_parameter("wetness", 0.0);
+            ev.set_parameter("note", 1.0);
+            ev.advance(dt);
+            let active = f32::from(u8::from(ti_on && s.surface == *surf && kmh > 0.2));
+            let bus = self.buses.noise * cab_gain * far(ev, "tires/asphalt") * active;
+            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+        }
+
         if let Some(ev) = &mut self.wind {
             ev.set_parameter("aero_speed", kmh);
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
             // audio-mixer MX-15 [code]: the aero events run at aero_speed >= 3.0 with s_noise_aero nonzero (registration default 1; the cvar is not read here yet).
+            let active = f32::from(u8::from(wi_on && wind_runs(kmh, s.in_cab)));
+            let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
+            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+        }
+
+        for ev in &mut self.wind_more {
+            ev.set_parameter("aero_speed", kmh);
+            ev.set_parameter("aero_wnd", 0.0);
+            ev.advance(dt);
             let active = f32::from(u8::from(wi_on && wind_runs(kmh, s.in_cab)));
             let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
@@ -478,6 +510,9 @@ impl TruckSound for EventTruck {
         .into_iter()
         .flatten()
         {
+            ev.stop(audio, 0.05);
+        }
+        for ev in self.tire_more.iter_mut().map(|(_, e)| e).chain(self.wind_more.iter_mut()) {
             ev.stop(audio, 0.05);
         }
         self.oneshots.stop(audio);
@@ -620,4 +655,24 @@ mod tests {
         let db = bank.bus_chain_db("bus:/outside/exterior/truck_noise").unwrap();
         assert!((db - (-11.0)).abs() < 1e-5, "{db}");
     }
+}
+
+/// Instances of the rig's tire and aero events (`sound-rules` 6.2 `[measured]`): four `tires/asphalt` (one per wheel group, each
+/// at event volume 1.0; the other surface events are kept the same way) and two `aero_noise` (one per side) run at once.
+/// Returns the instances beyond the first of each, with their own random streams so the samples they pick differ.
+pub const TIRE_INSTANCES: usize = 4;
+pub const WIND_INSTANCES: usize = 2;
+
+fn extra_instances(tires: &[Option<EventInstance>; 4], wind: &[Option<EventInstance>; 1]) -> (Vec<(Surface, EventInstance)>, Vec<EventInstance>) {
+    let surfaces = [Surface::Asphalt, Surface::Gravel, Surface::Grass, Surface::Rumble];
+    let mut more = Vec::new();
+    for (surf, t) in surfaces.into_iter().zip(tires) {
+        for k in 1..TIRE_INSTANCES {
+            if let Some(t) = t {
+                more.push((surf, t.reseeded(k as u64)));
+            }
+        }
+    }
+    let wind_more = wind[0].iter().flat_map(|w| (1..WIND_INSTANCES).map(|k| w.reseeded(k as u64))).collect();
+    (more, wind_more)
 }

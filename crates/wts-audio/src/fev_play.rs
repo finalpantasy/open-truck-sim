@@ -460,6 +460,18 @@ impl EventInstance {
         }
     }
 
+    /// A copy with its own random stream (stream `k` of the same event), for the rig's further instances of one event.
+    pub fn reseeded(&self, k: u64) -> EventInstance {
+        let mut c = self.clone();
+        c.seed ^= 0xd1b5_4a32_d192_ed03u64.wrapping_mul(k + 1);
+        c
+    }
+
+    /// Debug: (sample id, gain, rate) of every active player.
+    pub fn layer_dump(&self) -> Vec<(u32, f32, f32)> {
+        self.players.iter().filter(|p| p.active).map(|p| (p.sounds.get(p.choice).map_or(0, |s| s.0), p.gain, p.rate)).collect()
+    }
+
     /// Starts the instance again from the top of its timeline, as FMOD's start on a stopped instance does. Voices
     /// still sounding are stopped by the next [`EventInstance::apply`] (their players are no longer active).
     pub fn restart(&mut self) {
