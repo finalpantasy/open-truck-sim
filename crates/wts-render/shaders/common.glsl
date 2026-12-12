@@ -100,6 +100,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 lamp_col[64];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
     vec4 lamp_dir[64];  // xyz direction of the cone; w cosine of the half inner angle
     vec4 lamp_amb[64];  // rgb colour sent all round; w cut range: full strength out to it (m)
+    vec4 lamp_att[64];  // map light falloff: x flags (1 inverse-square, 2 distance along the axis), y scale, z bias, w 1/range
     // Mirror views (src/mirrors.rs): up to four, each with three command buckets after the cascades.
     uvec4 mirror_n;         // x: views, y: texture slot of the mirror picture sheet, z: commands per mirror bucket,
                             // w: bit v set = view v is drawn this frame

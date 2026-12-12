@@ -84,13 +84,26 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
         if (d2 >= r2) continue;
         vec3 Ll = to * inversesqrt(max(d2, 1e-6));
         float co = F.lamp_col[i].w;
-        float cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
-        // Full strength out to the cut range, then a smooth fade to nothing at the range.
         float cut = F.lamp_amb[i].w;
-        float fall = 1.0 - smoothstep(abs(cut), F.lamp_pos[i].w, sqrt(d2));
-        // A vehicle lamp (negative cut range): the colour is the light one metre away, and it
-        // thins with the square of the distance, fading out over the range past the cut.
-        if (cut < 0.0) fall *= min(1.0 / max(d2, 0.01), 16.0);
+        float cone, fall;
+        if (cut < 0.0) {
+            // A vehicle lamp (negative cut range, ours): the colour is the light one metre away, and it
+            // thins with the square of the distance, fading out over the range past the cut.
+            cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
+            fall = (1.0 - smoothstep(abs(cut), F.lamp_pos[i].w, sqrt(d2))) * min(1.0 / max(d2, 0.01), 16.0);
+        } else {
+            // A map light follows the stock light pass (spec render-frame.md L1): inverse-square 1 / (d^2 + 1) or the linear
+            // ramp, times the window (1 - min(1, (D / range)^4))^2, where D is the distance along the cone axis for a
+            // light flagged so and the plain distance otherwise; the cone is a linear ramp from the outer cosine over
+            // `cone_scale`. The cone scale 1 / (inner - outer cosine) is inferred (the upload step is unread).
+            vec4 at = F.lamp_att[i];
+            uint fl = uint(at.x + 0.5);
+            float Dd = (fl & 2u) != 0u ? max(dot(-to, F.lamp_dir[i].xyz), 0.0) : sqrt(d2);
+            float u2 = Dd * at.w; u2 *= u2;
+            float win = 1.0 - min(1.0, u2 * u2);
+            fall = ((fl & 1u) != 0u ? 1.0 / (d2 + 1.0) : clamp(Dd * at.y + at.z, 0.0, 1.0)) * win * win;
+            cone = co < -1.5 ? 1.0 : clamp((dot(-Ll, F.lamp_dir[i].xyz) - co) / max(F.lamp_dir[i].w - co, 1e-3), 0.0, 1.0);
+        }
         float nl = max(dot(n, Ll), 0.0);
         if (cut > 0.0) lamp_ground += (F.lamp_col[i].rgb * max(Ll.y, 0.0) * cone + F.lamp_amb[i].rgb) * fall;
         body += c.rgb * F.lamp_amb[i].rgb * fall;

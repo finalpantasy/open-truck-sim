@@ -237,12 +237,57 @@ const DECLINATION: f32 = 23.44;
 
 /// Sun azimuth (degrees clockwise from north) and elevation (degrees up) at a clock hour.
 pub fn sun_angles(hours: f32) -> (f32, f32) {
-    let h = ((hours - SOLAR_NOON) * 15.0).to_radians();
-    let (lat, dec) = (LATITUDE.to_radians(), DECLINATION.to_radians());
+    sky_angles((hours - SOLAR_NOON) * 15.0, DECLINATION)
+}
+
+/// Azimuth and elevation (degrees) of a body at an hour angle and a declination (degrees), seen from our latitude.
+fn sky_angles(hour_angle: f32, declination: f32) -> (f32, f32) {
+    let h = hour_angle.to_radians();
+    let (lat, dec) = (LATITUDE.to_radians(), declination.to_radians());
     let el = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos()).clamp(-1.0, 1.0).asin();
     let az = h.sin().atan2(h.cos() * lat.sin() - dec.tan() * lat.cos()).to_degrees() + 180.0;
     (az.rem_euclid(360.0), el.to_degrees())
 }
+
+/// Game minutes at the start of the day being shown (the moon's phase follows total game minutes, spec render-frame.md N2).
+/// Set once by the caller from the save's clock or `--game-minutes`; 0 until then.
+static DAY_START_MINUTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_day_start_minutes(minutes: f64) {
+    DAY_START_MINUTES.store(minutes.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn day_start_minutes() -> f64 {
+    f64::from_bits(DAY_START_MINUTES.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The moon's cycle in game minutes (29.53 days; spec render-frame.md N2).
+const MOON_CYCLE_MINUTES: f64 = 42525.0;
+/// The moon's wobble of its orbit plane, degrees at most (spec N2).
+const MOON_WOBBLE: f32 = 3.0;
+
+/// Where the moon is (spec render-frame.md N2, `[code]`): azimuth and elevation in degrees, and the cycle fraction `f`
+/// (0 new, 0.5 full). `game_minutes` is the total game time at this instant. The moon takes the sun's place in the sky frame
+/// (hour angle, declination), shifted by a whole turn times `f` in hour angle, and its declination swings up to 3 degrees
+/// with `cos(2 pi f)` through a slow factor of the orbit value. The sign of the hour-angle shift is the moon trailing the sun
+/// (it crosses the meridian later), which is how the spec words it; the picture has not been checked against it `[inferred]`.
+pub fn moon_angles(hours: f32, game_minutes: f64) -> (f32, f32, f32) {
+    let x = (game_minutes.rem_euclid(MOON_CYCLE_MINUTES) / MOON_CYCLE_MINUTES) as f32 + 0.2;
+    let f = x.fract();
+    let turn = std::f32::consts::TAU * f;
+    let s = (x * std::f32::consts::FRAC_PI_3 + std::f32::consts::FRAC_PI_6).sin();
+    let declination = DECLINATION + MOON_WOBBLE * s.signum() * s.abs().sqrt() * turn.cos();
+    let (az, el) = sky_angles((hours - SOLAR_NOON) * 15.0 - 360.0 * f, declination);
+    (az, el.clamp(-89.99, 89.99), f)
+}
+
+/// The moon at a clock hour of the day shown (see [`set_day_start_minutes`]).
+pub fn moon_now(hours: f32) -> (f32, f32, f32) {
+    moon_angles(hours, day_start_minutes() + f64::from(hours) * 60.0)
+}
+
+/// Lowest elevation of the directional light's source, degrees (spec render-frame.md SH-1: 25).
+pub const LIGHT_FLOOR: f32 = 25.0;
 
 /// The entry used when `def/climate.sii` gives no clear count, and for files
 /// read through `load_file`. It was the closest single fit to one measured
@@ -354,11 +399,14 @@ impl Daylight {
         // E4 and exposure.md X7: min_scale, max_scale and target_gray mix in log2 space.
         let mix_exp = |key: &str| around.map_or(0.0, |(a, b, w)| mix_log(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
         let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
-        // The light never comes from under 8 degrees: shadows there stretch without end.
-        let light_dir = if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
+        // The sun's light never comes from under 8 degrees (ours; the stock floor is 25, SH-1, not taken up yet because dusk and dawn
+        // were fitted with 8). Under -7 degrees the light is the moon's (spec N2) with the stock 25 degree floor.
+        let (maz, mel, _) = moon_now(hours);
+        let moon_dir = dir(maz, mel);
+        let light_dir = if el < MOON_PHASE_BELOW { dir(maz, mel.max(LIGHT_FLOOR)) } else if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
         let specular = mix3("specular");
         // The file's diffuse mixed by elevation, then the moon-phase factor once the sun is under -7 degrees.
-        let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), dir(az + 180.0, -el)));
+        let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), moon_dir));
         let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], w));
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -464,7 +512,7 @@ impl Climate {
             sky_bottom: mix3("sky_bottom_color"),
             sun_halo: mix3("sun_halo_color"),
             sun_opacity: mix1("sun_opacity").clamp(0.0, 1.0),
-            moon_dir: dir(az + 180.0, (-el).max(8.0)),
+            moon_dir: { let (maz, mel, _) = moon_now(hours); dir(maz, mel) },
             moon_color: mix3("moon_color"),
             moon_halo: mix3("moon_halo_color"),
             moon_halo_scale: mix1("moon_halo_scale").max(0.05),
@@ -546,6 +594,14 @@ pub struct MapLight {
     /// Cosines of the half inner and half outer angle; an outer cosine of -2 shines all round.
     pub cos_inner: f32,
     pub cos_outer: f32,
+}
+
+/// A map light with its falloff row (spec render-frame.md L1, L2d): what `set_map_lights` takes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StockLamp {
+    pub light: MapLight,
+    /// x: flags (bit 0 inverse-square, bit 1 distance along the cone axis), y: scale, z: bias, w: 1 / range (0 = no window).
+    pub att: [f32; 4],
 }
 
 /// One flare quad (docs/day-night.md): a camera-facing rectangle of a flare texture, added
@@ -799,6 +855,27 @@ mod tests {
         assert!((night_unit(1.0, 1.0) - 1.0).abs() < 1e-6, "the exposure they were fitted at changes nothing");
         let half = night_unit(0.5, 38.05);
         assert!(half < 1.0 && half > 1.0 / 38.05);
+    }
+
+    #[test]
+    fn moon_follows_the_sun_by_the_cycle_fraction() {
+        // New moon (orbit value 1.0): within the 3 degree wobble of the sun, so p is near 0 and the diffuse factor near 0.
+        let (az, el) = sun_angles(13.0);
+        let (maz, mel, f) = moon_angles(13.0, 0.8 * MOON_CYCLE_MINUTES);
+        assert!(f < 1e-3 || f > 0.999, "f {f}");
+        assert!(dir(az, el).dot(dir(maz, mel)) > 0.998, "new moon stands at the sun");
+        // Full moon (orbit value 1.5): at solar midnight it is up high, not below the horizon like the old mirrored sun.
+        let (_, mel, f) = moon_angles(0.792, 0.3 * MOON_CYCLE_MINUTES);
+        assert!((f - 0.5).abs() < 1e-3, "f {f}");
+        assert!(mel > 60.0, "full moon at midnight is at {mel}");
+        // p from the real vectors stays close to 0.5 - 0.5 cos(2 pi f) (spec N2).
+        for gm in [0.0, 5000.0, 12757.5, 20000.0, 30000.0, 40000.0] {
+            let (az, el) = sun_angles(23.0);
+            let (maz, mel, f) = moon_angles(23.0, gm);
+            let p = 0.5 - 0.5 * dir(az, el).dot(dir(maz, mel));
+            let want = 0.5 - 0.5 * (std::f32::consts::TAU * f).cos();
+            assert!((p - want).abs() < 0.35, "gm {gm}: p {p} vs {want}");
+        }
     }
 
     #[test]

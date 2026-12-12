@@ -211,6 +211,8 @@ pub struct Frame {
     pub lamp_dir: [[f32; 4]; MAX_LAMPS],
     /// rgb colour sent all round, at any surface angle; w cut range: full strength out to it (m)
     pub lamp_amb: [[f32; 4]; MAX_LAMPS],
+    /// Falloff of a map light: x flags (bit 0 inverse-square, bit 1 distance along the cone axis), y scale, z bias, w 1 / range (0 = no window); 0 for a vehicle lamp
+    pub lamp_att: [[f32; 4]; MAX_LAMPS],
     /// Mirror views (`mirrors.rs`). x: views, y: texture slot of the picture sheet, z: commands per mirror bucket, w: bit v = view v is drawn this frame
     pub mirror_n: [u32; 4],
     /// x: draw distance in metres, y: smallest radius drawn (px)
@@ -315,7 +317,7 @@ mod tests {
         assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
         // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
-        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 5 + 16 * 5 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5 + 16 * 3);
+        assert_eq!(size_of::<Frame>(), 64 * 2 + 16 * 2 + 16 * 5 + 16 * 6 + 64 * 5 + 16 * 5 + 16 * 6 + 16 + 64 * MAX_LAMPS + 16 * MAX_LAMPS + 16 * 14 + 16 * 8 + 16 + 64 * MAX_FLARES + 32 + (128 + 80 + 64) * MAX_MIRRORS + 16 * 8 + 32 + 64 * 12 + 32 + 16 * 5 + 16 * 3);
     }
 
     #[test]

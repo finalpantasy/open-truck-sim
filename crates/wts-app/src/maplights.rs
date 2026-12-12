@@ -22,33 +22,54 @@ use wts_formats::locator;
 use wts_formats::vfs::Vfs;
 use wts_jobs::{Jobs, Priority};
 use wts_render::Renderer;
-use wts_render::daylight::MapLight;
+use wts_render::daylight::{MapLight, StockLamp};
 
 use crate::flares::{FlareDef, MapFlare};
 use wts_render::gpu_types::MAX_LAMPS;
 use wts_stream::SectorId;
 use wts_world::{SECTOR_SIZE, SectorPackage, WorldLoader};
 
-/// Scene light units per lux on the ground straight under a lamp (lumens over the cone's solid
-/// angle, over the square of the cut range). With 0.15 the template street lamp of 6,500 lumens
-/// in a 130 degree cone gets the strength measured for a street lamp in the stock 11:00 pm
-/// frame (2.22 on its strongest channel; behaviour spec, night frame).
-const LUMEN: f32 = 0.06;
-/// The same for units set up in lux.
+/// Scene light units per candela of a vehicle lamp (crate::flares, fitted; the map lights use the stock rule
+/// of spec render-frame.md L2a and have no such constant).
 pub(crate) const LUX: f32 = 0.06;
 /// The cone's axis in the locator's own frame.
 const AXIS: Vec3 = Vec3::NEG_Z;
 /// Lights farther than this from the camera are left out, metres.
 const FAR: f32 = 400.0;
 
+/// How a unit's `setup` turns its numbers into light (spec render-frame.md L2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Setup {
+    Lumen,
+    Candela,
+    Lux,
+}
+
+/// One `light_source` unit as the file gives it.
 #[derive(Debug, Clone, Copy)]
 struct LightDef {
-    color: [f32; 3],
+    setup: Setup,
+    /// `(intensity, hue in degrees, saturation in percent)` of the diffuse and the ambient colour.
+    diffuse: [f32; 3],
     ambient: [f32; 3],
+    /// Solid angle the lumens spread over (spec L2a); 1 for candela and lux.
+    omega: f32,
     range: f32,
     cut: f32,
     cos_inner: f32,
     cos_outer: f32,
+    spot: bool,
+    forward: bool,
+    /// `fade_distance` and `fade_span`, metres; none without both keys.
+    fade: Option<[f32; 2]>,
+}
+
+/// A light of a sector: the renderer's record, its falloff row and the stock distance fade.
+#[derive(Debug, Clone, Copy)]
+struct Placed {
+    light: MapLight,
+    att: [f32; 4],
+    fade: Option<[f32; 2]>,
 }
 
 /// One flare of a model, in the model's frame.
@@ -80,7 +101,8 @@ struct ModelLight {
     def: LightDef,
 }
 
-/// `(amount, hue in degrees, saturation in percent)` to linear rgb times the amount.
+/// `(amount, hue in degrees, saturation in percent)` to linear rgb times the amount. Fitted (gamma 1.8): only the
+/// vehicle lamps of crate::flares still use it; the map lights use [`record_colour`].
 pub(crate) fn hue_sat(v: [f32; 3]) -> [f32; 3] {
     let (h, s) = (v[1].rem_euclid(360.0) / 60.0, (v[2] / 100.0).clamp(0.0, 1.0));
     let f = |n: f32| {
@@ -91,6 +113,50 @@ pub(crate) fn hue_sat(v: [f32; 3]) -> [f32; 3] {
         srgb.powf(1.8) * v[0]
     };
     [f(5.0), f(3.0), f(1.0)]
+}
+
+/// The colour a hue/saturation triple becomes (spec render-frame.md L2a, `[code]`): HSV(hue, saturation, 1), each channel
+/// decoded from sRGB, then scaled so its luminance is `intensity / omega / (1000 pi)`.
+fn record_colour(t: [f32; 3], omega: f32) -> [f32; 3] {
+    let (h, s) = ((t[1] / 360.0).clamp(0.0, 1.0) * 6.0, (t[2] / 100.0).clamp(0.0, 1.0));
+    let f = |n: f32| {
+        let k = (n + h).rem_euclid(6.0);
+        let c = 1.0 - s * k.min(4.0 - k).clamp(0.0, 1.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let lin = [f(5.0), f(3.0), f(1.0)];
+    let y = (0.2126729 * lin[0] + 0.7151522 * lin[1] + 0.072175 * lin[2]).clamp(0.001, 1.0);
+    let k = t[0] / omega * 0.001 / std::f32::consts::PI / y;
+    lin.map(|v| v * k)
+}
+
+/// The per-light draw of spec render-frame.md L2b: intensity x 0.8..1.0, hue +-2 degrees, saturation +-10 points, from
+/// one state per light. The game's generator is shared and order dependent, so exact values are not reproducible;
+/// ours is a hash of the light's place, steady between runs.
+fn randomise(t: [f32; 3], u: [f32; 3]) -> [f32; 3] {
+    [t[0] * (1.0 - 0.2 * u[0]), (t[1] + 4.0 * u[1] - 2.0).clamp(0.0, 360.0), (t[2] + 20.0 * u[2] - 10.0).clamp(0.0, 100.0)]
+}
+
+/// Three numbers in [0, 1) from a place (splitmix64 on its bits).
+fn unit_triple(p: [f64; 3]) -> [f32; 3] {
+    let mut x = p.iter().fold(0x9E37_79B9_7F4A_7C15u64, |a, v| a ^ v.to_bits().wrapping_mul(0xBF58_476D_1CE4_E5B9).rotate_left(23));
+    std::array::from_fn(|_| {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    })
+}
+
+/// The falloff row of a light (spec L2d): flags, scale, bias, 1 / range.
+fn falloff_row(def: &LightDef) -> [f32; 4] {
+    let flags = if def.setup == Setup::Lux { 0.0 } else { 1.0 } + if def.forward { 2.0 } else { 0.0 };
+    if def.setup != Setup::Lux {
+        return [flags, 0.0, 0.0, 1.0 / def.range];
+    }
+    // Lux units are linear with the attenuation start at 0: an omni light ramps (range - D) / range; a spot has no distance term.
+    if def.spot { [flags, 0.0, 1.0, 0.0] } else { [flags, -1.0 / def.range, 1.0, 1.0 / def.range] }
 }
 
 pub(crate) fn floats3(s: &str) -> Option<[f32; 3]> {
@@ -120,17 +186,31 @@ fn light_defs(vfs: &Vfs, dir: &str, out: &mut Defs) {
             let point = u.get("type").is_some_and(|t| t.trim() == "point") || one("outer_angle").is_none();
             let outer = one("outer_angle").unwrap_or(360.0).clamp(1.0, 360.0);
             let inner = one("inner_angle").unwrap_or(0.0).clamp(0.0, outer);
-            let lux = u.get("setup").is_some_and(|s| s.contains("lux"));
-            // Lumens spread over the cone (or the whole sphere) give the strength towards any
-            // one direction; lux is taken as the light arriving anywhere inside the range.
-            let sphere = 4.0 * std::f32::consts::PI;
-            let solid = if point { sphere } else { 2.0 * std::f32::consts::PI * (1.0 - (outer.to_radians() * 0.5).cos()).max(0.05) };
+            let setup = match u.get("setup").map(|s| s.trim()) {
+                Some(s) if s.starts_with("lumen") => Setup::Lumen,
+                Some(s) if s.starts_with("candela") => Setup::Candela,
+                Some(s) if s.starts_with("lux") => Setup::Lux,
+                _ => continue,
+            };
+            // Spec render-frame.md L2a: the lumens spread over the light's solid angle, a spot's the mean of its inner and outer cone
+            // (each half angle 0..90 degrees); candela and lux are taken as they are.
+            let cone = |deg: f32| 2.0 * std::f32::consts::PI * (1.0 - (deg * 0.5).clamp(0.0, 90.0).to_radians().cos());
+            let omega = match setup {
+                Setup::Lumen if point => 4.0 * std::f32::consts::PI,
+                Setup::Lumen => 0.5 * (cone(inner) + cone(outer)),
+                _ => 1.0,
+            };
+            // Spec L2d: a spot's outer angle is held to 5..175 degrees.
+            let (inner, outer) = if point { (inner, outer) } else { let o = outer.clamp(5.0, 175.0); (inner.min(o), o) };
             let cut = one("cut_range").unwrap_or(range / 3.0).clamp(0.5, range);
-            let (kd, ka) = if lux { (LUX, LUX) } else { (LUMEN / (solid * cut * cut), LUMEN / (sphere * cut * cut)) };
-            let color = u.get("diffuse_color").and_then(floats3).map_or([0.0; 3], |c| hue_sat(c).map(|v| v * kd));
-            let ambient = u.get("ambient_color").and_then(floats3).map_or([0.0; 3], |c| hue_sat(c).map(|v| v * ka));
             let cos = |deg: f32| (deg.to_radians() * 0.5).cos();
-            out.lights.insert(u.name.clone(), LightDef { color, ambient, range, cut, cos_inner: cos(inner), cos_outer: if point { -2.0 } else { cos(outer) } });
+            let fade = one("fade_distance").zip(one("fade_span")).map(|(d, s)| [d, s]);
+            let forward = u.get("forward_distance").is_some_and(|v| v.trim() == "true");
+            let triple = |k: &str| u.get(k).and_then(floats3).unwrap_or([0.0; 3]);
+            out.lights.insert(
+                u.name.clone(),
+                LightDef { setup, diffuse: triple("diffuse_color"), ambient: triple("ambient_color"), omega, range, cut, cos_inner: cos(inner), cos_outer: if point { -2.0 } else { cos(outer) }, spot: !point, forward, fade },
+            );
         }
     }
 }
@@ -153,7 +233,7 @@ fn light_of(defs: &HashMap<String, LightDef>, hookup: &str) -> Option<LightDef> 
 }
 
 /// One sector's lights and flares.
-type Lamps = (Vec<MapLight>, Vec<MapFlare>);
+type Lamps = (Vec<Placed>, Vec<MapFlare>);
 
 struct Shared {
     vfs: Arc<Vfs>,
@@ -223,15 +303,22 @@ impl Shared {
                 flares.push(MapFlare { position: (origin + (basis * f.at).as_dvec3()).to_array(), dir: (basis * f.dir).try_normalize().unwrap_or(Vec3::NEG_Y), def: f.def.clone() });
             }
             for l in &lamps.lights {
-                out.push(MapLight {
-                    position: (origin + (basis * l.at).as_dvec3()).to_array(),
-                    dir: (basis * l.dir).try_normalize().unwrap_or(Vec3::NEG_Y),
-                    color: l.def.color,
-                    ambient: l.def.ambient,
-                    range: l.def.range,
-                    cut: l.def.cut,
-                    cos_inner: l.def.cos_inner,
-                    cos_outer: l.def.cos_outer,
+                let position = (origin + (basis * l.at).as_dvec3()).to_array();
+                let u = unit_triple(position);
+                let d = &l.def;
+                out.push(Placed {
+                    light: MapLight {
+                        position,
+                        dir: (basis * l.dir).try_normalize().unwrap_or(Vec3::NEG_Y),
+                        color: record_colour(randomise(d.diffuse, u), d.omega),
+                        ambient: record_colour(randomise(d.ambient, u), d.omega),
+                        range: d.range,
+                        cut: d.cut,
+                        cos_inner: d.cos_inner,
+                        cos_outer: d.cos_outer,
+                    },
+                    att: falloff_row(d),
+                    fade: d.fade,
                 });
             }
         }
@@ -249,8 +336,8 @@ pub struct MapLights {
     /// The flares within reach of the last pick's place.
     flares: Vec<MapFlare>,
     pending: Vec<SectorId>,
-    near: Vec<(f32, MapLight)>,
-    out: Vec<MapLight>,
+    near: Vec<(f32, Placed)>,
+    out: Vec<StockLamp>,
     last: Option<DVec3>,
     sent: bool,
 }
@@ -315,7 +402,7 @@ impl MapLights {
         }
         self.near.clear();
         for l in self.sectors.values().flat_map(|s| &s.0) {
-            let d = DVec3::from(l.position).distance(at) as f32;
+            let d = DVec3::from(l.light.position).distance(at) as f32;
             if d < FAR && self.near.len() < self.near.capacity() {
                 self.near.push((d, *l));
             }
@@ -326,12 +413,20 @@ impl MapLights {
         let edge = self.near.get(MAX_LAMPS).map_or(FAR, |l| l.0).max(1.0);
         self.out.clear();
         for (d, l) in self.near.iter().take(MAX_LAMPS) {
-            let w = ((edge - d) / (0.2 * edge)).clamp(0.0, 1.0);
-            self.out.push(MapLight { color: l.color.map(|v| v * w), ambient: l.ambient.map(|v| v * w), ..*l });
+            let mut w = ((edge - d) / (0.2 * edge)).clamp(0.0, 1.0);
+            // Spec render-frame.md L2c: the record's colours are multiplied by 1 - fade, fade = clamp((d^2 - fade_distance^2) / fade_span^2, 0, 1)
+            // (both cvar factors 1). The unit is lit (on = 1); the switch-on ramp is not played.
+            if let Some([fd, fs]) = l.fade {
+                w *= 1.0 - ((d * d - fd * fd) / (fs * fs).max(1e-4)).clamp(0.0, 1.0);
+            }
+            if w <= 0.0 {
+                continue;
+            }
+            self.out.push(StockLamp { light: MapLight { color: l.light.color.map(|v| v * w), ambient: l.light.ambient.map(|v| v * w), ..l.light }, att: l.att });
         }
         if shared.log && changed {
             for (d, l) in self.near.iter().take(8) {
-                eprintln!("map lights: near {d:.1} m, {:.1} m up, range {:.1} cut {:.1} colour {:.3?} dir {:.2?} cos {:.2}", l.position[1] - at.y, l.range, l.cut, l.color, l.dir, l.cos_outer);
+                eprintln!("map lights: near {d:.1} m, {:.1} m up, range {:.1} cut {:.1} colour {:.3?} dir {:.2?} cos {:.2}", l.light.position[1] - at.y, l.light.range, l.light.cut, l.light.color, l.light.dir, l.light.cos_outer);
             }
             eprintln!("map lights: {} within {FAR} m, pick ends at {edge:.0} m", self.near.len());
         }
@@ -350,6 +445,42 @@ impl LightCounter {
 
     /// World positions of the lights (flares not counted) the sector's models carry.
     pub(crate) fn positions(&self, pkg: &SectorPackage) -> Vec<[f64; 3]> {
-        self.0.sector(pkg).0.iter().map(|l| l.position).collect()
+        self.0.sector(pkg).0.iter().map(|l| l.light.position).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spec render-frame.md L2e worked example: 6,500 lm, hue 41, saturation 54, spot 5 to 130 degrees.
+    #[test]
+    fn record_colour_matches_the_worked_example() {
+        let omega = 0.5 * (2.0 * std::f32::consts::PI * (1.0 - (2.5f32).to_radians().cos()) + 2.0 * std::f32::consts::PI * (1.0 - (65.0f32).to_radians().cos()));
+        assert!((omega - 1.8169).abs() < 1e-3, "omega {omega}");
+        let c = record_colour([6500.0, 41.0, 54.0], omega);
+        for (got, want) in c.iter().zip([1.642, 1.074, 0.294]) {
+            assert!((got - want).abs() / want < 0.01, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn randomisation_stays_in_the_stock_ranges() {
+        for i in 0..200 {
+            let u = unit_triple([i as f64 * 7.3, 1.0, -(i as f64)]);
+            let r = randomise([1000.0, 41.0, 54.0], u);
+            assert!((800.0..=1000.0).contains(&r[0]) && (39.0..=43.0).contains(&r[1]) && (44.0..=64.0).contains(&r[2]), "{r:?}");
+        }
+        assert_eq!(unit_triple([1.0, 2.0, 3.0]), unit_triple([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn lux_spots_have_no_distance_term_and_lumen_lights_are_inverse_square() {
+        let mut d = LightDef { setup: Setup::Lux, diffuse: [0.0; 3], ambient: [0.0; 3], omega: 1.0, range: 20.0, cut: 5.0, cos_inner: 1.0, cos_outer: 0.5, spot: true, forward: false, fade: None };
+        assert_eq!(falloff_row(&d), [0.0, 0.0, 1.0, 0.0]);
+        d.spot = false;
+        assert_eq!(falloff_row(&d), [0.0, -0.05, 1.0, 0.05]);
+        d.setup = Setup::Lumen;
+        assert_eq!(falloff_row(&d), [1.0, 0.0, 0.0, 0.05]);
     }
 }
