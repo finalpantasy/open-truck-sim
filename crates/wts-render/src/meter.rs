@@ -50,19 +50,16 @@ pub struct Meter {
 /// Stock metering from the exposure behaviour spec (exposure.md section 3, runtime-measured.md
 /// section 3): a 32-bin histogram one stop per bin, bin `i` standing for 65504 * 2^(i + 0.5 - 32);
 /// the darkest and brightest 2% of the samples by count dropped; target stops
-/// S = log2(1 / mean), held inside the measured limits 2^-11 and 2^3 (Barstow; Bakersfield read
-/// 2^4); the adapted scale approaches the target with a time constant of about 23 s (measured,
+/// S = log2(1 / mean), with no stop clamp (the old 2^-11..2^3 pair were histogram bin outputs, 9.8c G2); the adapted scale approaches the target with a time constant of about 23 s (measured,
 /// brightening direction only; taken for both). The tone curve is fed adapted * SPEC_SCALE.
 pub mod spec {
-    /// Lowest and highest target in stops (measured clamp pair 0.000488, 7.996 at Barstow).
-    pub const LO: f32 = -11.0;
-    pub const HI: f32 = 3.0;
     /// Measured approach time constant, seconds.
     pub const TAU: f32 = 23.0;
     /// The tone-map constant `tonemap_params[0].x` of the day capture: E = adapted * 0.2645.
     pub const SCALE: f32 = 0.2645;
 
     /// Target exposure scale (2^S) for a set of scene-linear luminances.
+    // OPEN (spec 9.8c G2): the cab panel adaptation term is not read; no value is chosen here.
     pub fn target(lums: impl Iterator<Item = f32>) -> f32 {
         let mut bins = [0u32; 32];
         let top = 65504f32.log2();
@@ -83,7 +80,8 @@ pub mod spec {
         }
         let l = sum / kept.max(1.0);
         let l2 = 65504.0 * ((31.99 + (l / 65504.0).clamp((-32f32).exp2(), 1.0).log2()).max(0.0) - 32.0).exp2();
-        (1.0 / l2.max(1e-4)).log2().clamp(LO, HI).exp2()
+        // No stop clamp (spec render-frame.md 9.8c G2): only the soft min_scale / max_scale limits of the keyframe bound the target.
+        1.0 / l2.max(1e-4)
     }
 }
 
