@@ -2,6 +2,18 @@
 
 Set by the owner on 2026-12-04. Every agent working here reads this first.
 
+## Model routing for OTS
+
+The coordinator reviews and integrates changes. Assign independent, bounded
+work in separate checkouts. Work inline when that shortens the path to a verified fix.
+
+- **Sol High** (`gpt-6.2-sol`, high) is the default for substantial engineering,
+  debugging and technical investigations.
+- **Luna Max** (`gpt-6-luna`, max) handles bounded implementation, tests and
+  repetitive work with clear acceptance criteria.
+- **Astra** (`gpt-6.3-astra`, low or medium) is reserved for exceptionally difficult
+  problems. Follow the owner's approval requirements before using it.
+
 ## What it is
 
 A new truck-driving engine written in Rust that plays the content from the player's own
@@ -13,10 +25,23 @@ system that runs them is ours.
 The bar: peak performance and better graphics than any driving game, on every CPU core and
 fully GPU-driven.
 
-## Why a new engine and not a recomp
+## How the compatibility experiment fits (2026-12-11)
 
-- A static recomp of `amtrucks.exe` gives back the same program on the same CPU, with the same
-  limits. It can at best match SCS's speed.
+The goal remains an independent, modern Rust/Vulkan engine. The priorities for
+improvement are traffic behavior, rendering, dynamic skies and weather, and
+performance. Preserve the player's existing content and saves where possible.
+
+A separate local experiment runs a translated copy of the player's executable
+to test which systems OTS can replace independently. Keep the translator and
+its generated output outside this repository. Reaching the cab establishes
+compatibility. To demonstrate an engine replacement, identify a subsystem,
+run our implementation in its place, and verify both the intended change and
+the behavior of surrounding systems. Keep the original path available for comparison.
+
+## Why build an independent engine
+
+- Static recompilation alone preserves the original engine's design. It gives us
+  no guarantee of better performance or easier changes.
 - A decomp gives readable SCS code and SCS's design. It goes stale with every SCS update, and
   it can never be shared.
 - A new engine is fast by design. It survives SCS updates because only the file parsers

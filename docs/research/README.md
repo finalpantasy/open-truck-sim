@@ -78,6 +78,36 @@ Kept outside the repo (clean room, never pushed): `wts-re/specs/truck-drivetrain
 
 ## Ledger: tested on our data
 
+### Sky projection, 2026-12-11
+
+Run `cargo run --release -p wts-render --example sky_ray -- GAME_DIR [U V ...]`
+to check the player's dome mesh. On the local ATS install the linear polar mapping
+in `common.glsl` differs from the 485 vertex V coordinates by 0.0045555 on average
+and 0.0112064 at most. Inverting the mesh UVs at 806 triangle centroids reproduced
+their model-space directions to within 2e-14 degrees. Another 52 triangles have
+zero UV area and no unique inverse.
+
+The parked OpenGL cab test sampled eight matching pixels above the collapsed
+strip in four views. At fixed pixels the view-space azimuth varied by less than
+0.0003°. The dome azimuth changes were −20.3597° looking left, +39.1733°
+looking right and −1.1759° back at center after 93.33 seconds. Subtracting
+linear drift between the center captures gave −20.0042° and +40.0045° against
+the camera presets of −20° and +40° (right positive). A separate stationary
+control showed −1.0417° drift over 81.76 seconds. The clock kept running.
+
+Reproduce with `sky_ray GAME_DIR --turn FRACTION U0 V0 U1 V1 U2 V2 ...`.
+Each group represents the same pixel before, during and after a turn. FRACTION
+is elapsed time at the middle capture divided by the full interval. Local data
+is in `run/forge-drive/sky-proof/run-20261211-204816/`. This establishes relative
+cab yaw for the moving dome. Absolute heading, mirror transforms and the
+cause of the drift remain unverified. Keep fixed celestial directions separate.
+
+| Separate runtime experiment | Measurement | Retest |
+| --- | --- | --- |
+| 2026-12-11, local OpenGL sky draw replacement, stopped in the cab at night | The model reader identified the sky by its normalized index sequence. A constant fragment shader replaced 942 draws. The sky brightened in the windshield and mirror, the cab and road darkened, and the original night view returned after disabling the override. The count held through 1,200 more frames. Local captures and events in `run/forge-drive/sky-proof/`. | Verify direction, exposure and reflection consistency before using a real sky model. Two lower dome parts share a fingerprint. Skip ambiguous matches. This test exercised the compatibility runtime only. |
+| 2026-12-11, same local setup with native packed arithmetic and quicksave reload | 715 swap intervals in 59.91 s, 11.93 FPS, median 74.64 ms, p95 130.18 ms, max 2070.72 ms. The truck drove and stopped after reload. Local evidence in `run/forge-drive/proof-20261211-200052/`. | Repeat from the same save with matched inputs and background load. Starting positions, input durations and concurrent workloads differed. |
+| 2026-12-11, local Linux compatibility build on Windows, OpenGL, 960×540, traffic off, RTX 4090 | First minute after the driving HUD appeared, including stops and a quicksave. 371 swap intervals in 59.95 s, 6.19 FPS, median 147.44 ms, p95 259.49 ms, max 777.19 ms. Capture took 30.95 ms total. Local evidence in `run/forge-drive/proof-20261211-193527/first-minute.json`. | Repeat with concurrent load recorded and again on an idle machine. This sample cannot establish OTS Vulkan performance or an optimization gain. |
+
 Engine state for all rows dated 2026-12-05: no windowed app, no mirrors, no traffic, flat
 shading model, package format v2, gate route near Barstow only (49 km, 46 sectors), one PC.
 

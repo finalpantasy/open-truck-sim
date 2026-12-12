@@ -1,7 +1,7 @@
 # Open Truck Sim: rules for every agent
 
 Open Truck Sim (formerly World Truck Sim): crates keep the `wts-*` prefix, the program is `ots`.
-Read `docs/goal.md` first: the goal, the performance rules and the milestones.
+Read `docs/goal.md` first for model routing, goals, performance rules and milestones.
 
 Checked by code, not repeated here: `just lint` (crates/wts-lint: no Python, no SCS or decompiler files,
 no executable addresses, no user paths, parser sources cited, no `target-cpu=native` in configs, this
