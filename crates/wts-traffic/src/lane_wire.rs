@@ -16,6 +16,28 @@ use super::*;
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
+/// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
+const WHY_ROUTE_FORCED: u8 = 10;
+const WHY_ROUTE_RECORD: u8 = 11;
+const WHY_ROUTE_PATH: u8 = 12;
+const WHY_OVERTAKE_PULL: u8 = 13;
+const WHY_OVERTAKE_RETURN: u8 = 14;
+
+fn why_name(w: u8) -> &'static str {
+    match w {
+        lc::WHY_KEEP_RIGHT => "keep_right",
+        lc::WHY_JOIN => "lane_join",
+        lc::WHY_PAIR => "junction_pair",
+        lc::WHY_ONCOMING => "oncoming_return",
+        WHY_ROUTE_FORCED => "route_forced",
+        WHY_ROUTE_RECORD => "route_record",
+        WHY_ROUTE_PATH => "route_path_next",
+        WHY_OVERTAKE_PULL => "overtake_pull",
+        WHY_OVERTAKE_RETURN => "overtake_return",
+        _ => "other",
+    }
+}
+
 /// The held-up timer's manager cycle, seconds (traffic-complete 27.11 item 2).
 const HELD_CYCLE: f32 = 0.1;
 
@@ -211,6 +233,11 @@ impl Sim {
 
     /// Direction function (24.4): the route rule and keep right (27.4); the plan-word rules have no data here.
     fn lc_direction(&self, i: usize) -> i32 {
+        self.lc_direction_why(i).0
+    }
+
+    /// [`Sim::lc_direction`] and the diagnostic reason: `lc::WHY_*`, with the route rule split by the record it read (`WHY_ROUTE_*`).
+    fn lc_direction_why(&self, i: usize) -> (i32, u8) {
         let c = &self.cars[i];
         let g = &*self.graph;
         let remaining = g.edges[c.edge as usize].length - c.s;
@@ -223,7 +250,14 @@ impl Sim {
             route_next: self.lc_route_delta(i).map(|d| (remaining, d)), speed: c.speed, age: c.age, pref_nibbles_differ: p != q,
             route_no_obstruction: true, state_free: false,
         };
-        lc::direction(&din, &mut |d| self.lc_gate(i, d, rs))
+        let (dir, why) = lc::direction_why(&din, &mut |d| self.lc_gate(i, d, rs));
+        let why = match why {
+            lc::WHY_ROUTE if c.route_sib != NONE && c.route_forced => WHY_ROUTE_FORCED,
+            lc::WHY_ROUTE if c.route_sib != NONE => WHY_ROUTE_RECORD,
+            lc::WHY_ROUTE => WHY_ROUTE_PATH,
+            w => w,
+        };
+        (dir, why)
     }
 
     /// Plan-word bits 39 to 41 of this tick (25.4 id 17, J2; 27.8): a `lane_join` rule on the own lane or the planned lanes, and the
@@ -366,11 +400,13 @@ impl Sim {
             lc::OvertakeOut::PullOut => {
                 car.ot = Some(ot);
                 car.lc_child = Some(ChangeTask::new(-1, false));
+                car.lc_why = WHY_OVERTAKE_PULL;
                 self.stats.overtake_pulls += 1;
             }
             lc::OvertakeOut::Return => {
                 car.ot = Some(ot);
                 car.lc_child = Some(ChangeTask::new(1, true));
+                car.lc_why = WHY_OVERTAKE_RETURN;
             }
             lc::OvertakeOut::End => car.ot = None,
         }
@@ -387,12 +423,13 @@ impl Sim {
             return;
         }
         if c.lc_task.is_none() && c.lc_child.is_none() {
-            let dir = self.lc_direction(i);
+            let (dir, why) = self.lc_direction_why(i);
             if self.lc_route_delta(i).is_some_and(|d| d != 0) {
                 self.stats.lc_delta_ticks += 1;
             }
             if dir != 0 {
                 self.cars[i].lc_task = Some(RouteTask::new(dir));
+                self.cars[i].lc_why = why;
                 self.stats.lc_tasks += 1;
             }
             return;
@@ -473,7 +510,7 @@ impl Sim {
         self.stats.lane_changes += 1;
         if *LC_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_LC_TRACE").is_some()) {
             let ((po, qo), (pt, qt)) = (self.slots[c.edge as usize], self.slots[t as usize]);
-            println!("lc trace t {:.1}: slot {i} at {:.1},{:.1} v {:.1} age {:.1} P{po}/Q{qo} -> P{pt}/Q{qt} edge {} -> {} item {}", self.time, old_at[0], old_at[2], c.speed, c.age, c.edge, t, g.edges[t as usize].item);
+            println!("lc trace t {:.1}: slot {i} at {:.1},{:.1} v {:.1} age {:.1} P{po}/Q{qo} -> P{pt}/Q{qt} edge {} -> {} item {} why {} fx {:.2} left {:.0}", self.time, old_at[0], old_at[2], c.speed, c.age, c.edge, t, g.edges[t as usize].item, why_name(c.lc_why), c.forward[0], g.edges[c.edge as usize].length - c.s);
         }
         self.plan(i);
     }

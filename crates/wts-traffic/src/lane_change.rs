@@ -694,40 +694,53 @@ pub struct DirIn {
     pub state_free: bool,
 }
 
+/// Diagnostic reason tags: which rule of 24.4 (or which task) started a lane change; trace output only.
+pub const WHY_OTHER: u8 = 0;
+pub const WHY_KEEP_RIGHT: u8 = 1;
+pub const WHY_ROUTE: u8 = 2;
+pub const WHY_JOIN: u8 = 3;
+pub const WHY_PAIR: u8 = 4;
+pub const WHY_ONCOMING: u8 = 5;
+
 /// traffic-complete 24.4
 pub fn direction(d: &DirIn, gate: &mut dyn FnMut(i32) -> bool) -> i32 {
+    direction_why(d, gate).0
+}
+
+/// [`direction`] and the rule that answered (`WHY_*`).
+pub fn direction_why(d: &DirIn, gate: &mut dyn FnMut(i32) -> bool) -> (i32, u8) {
     if d.state_low5 || d.state_bit8 {
-        return 0;
+        return (0, WHY_OTHER);
     }
     let rs = &d.restrict;
     if d.lane_flags & ONCOMING == 0 {
         // 25.5 rule 2 a to c. When a holds but its gate fails, b and c are skipped (the "else if" chain) and the route rules run: stated reading.
         if rs.bit(40) && (rs.bit(38) || rs.bit(41)) {
             if gate(-1) {
-                return -1;
+                return (-1, WHY_JOIN);
             }
         } else if rs.bit(39) && (rs.bit(38) || rs.bit(41)) && gate(1) {
-            return 1;
+            return (1, WHY_JOIN);
         } else if rs.bit(43) && rs.bit(45) && gate(-1) {
-            return -1;
+            return (-1, WHY_PAIR);
         }
         if d.route_lane_applies {
             if let Some((remaining, delta)) = d.route_next {
                 if remaining >= 400.0 || delta == 0 {
-                    return 0;
+                    return (0, WHY_OTHER);
                 }
                 let step = delta.signum();
-                return if gate(step) { step } else { 0 };
+                return (if gate(step) { step } else { 0 }, WHY_ROUTE);
             }
         }
         if d.route_next.is_none() && d.speed >= 5.5556 && d.age >= 2.5 && d.pref_nibbles_differ && d.route_no_obstruction && gate(1) {
-            return 1;
+            return (1, WHY_KEEP_RIGHT);
         }
-        0
+        (0, WHY_OTHER)
     } else if d.state_free {
-        1
+        (1, WHY_ONCOMING)
     } else {
-        0
+        (0, WHY_OTHER)
     }
 }
 
@@ -1468,6 +1481,10 @@ mod tests {
         assert_eq!(direction(&DirIn { route_next: Some((400.0, -2)), ..dirin() }, &mut yes), 0);
         assert_eq!(direction(&DirIn { route_next: Some((300.0, 0)), ..dirin() }, &mut yes), 0);
         assert_eq!(direction(&DirIn { route_next: Some((300.0, 3)), ..dirin() }, &mut no), 0);
+        // diagnostic reason of the rule that answered
+        assert_eq!(direction_why(&dirin(), &mut yes), (1, WHY_KEEP_RIGHT));
+        assert_eq!(direction_why(&DirIn { route_next: Some((300.0, -2)), ..dirin() }, &mut yes), (-1, WHY_ROUTE));
+        assert_eq!(direction_why(&DirIn { restrict: bits(&[40, 41]), ..dirin() }, &mut yes), (-1, WHY_JOIN));
         // restriction A with B: left if the gate passes
         let a = bits(&[40, 38]);
         assert_eq!(direction(&DirIn { restrict: a, ..dirin() }, &mut yes), -1);
