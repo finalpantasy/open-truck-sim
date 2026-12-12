@@ -12,9 +12,11 @@
 
 use super::*;
 
+use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
+
 /// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
+static REC_BOX: std::sync::OnceLock<Option<[f32; 4]>> = std::sync::OnceLock::new();
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
 const WHY_ROUTE_FORCED: u8 = 10;
@@ -240,6 +242,13 @@ impl Sim {
         (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0 && ne.item == self.graph.edges[c.edge as usize].item).then_some(c.path[0])
     }
 
+    /// 27.12 rule 1 for a vehicle at `s` on `edge`: the lane is the whole road chain (27.19 item 6), so the 500 m / 100 m test uses the chain's length
+    /// and the distance left along the chain, not the road piece's.
+    pub(super) fn rule1_applies(&self, edge: u32, s: f32) -> bool {
+        let total = self.chains.total(edge);
+        route_lane_applies(self.lane_urban(edge), total, total - self.chains.offset(edge) - s)
+    }
+
     /// Direction function (24.4): the route rule and keep right (27.4); the plan-word rules have no data here.
     pub(super) fn lc_direction(&self, i: usize) -> i32 {
         self.lc_direction_why(i).0
@@ -255,7 +264,7 @@ impl Sim {
         let (p, q) = self.slots[c.edge as usize];
         let rs = self.lc_restrict(i);
         // 27.12 rule 1: the applicability test of 24.4 c guards the route rule and keep right.
-        let route_lane_applies = route_lane_applies(self.lane_urban(c.edge), g.edges[c.edge as usize].length, remaining);
+        let route_lane_applies = self.rule1_applies(c.edge, c.s);
         let din = lc::DirIn {
             state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies,
             record_any: self.lc_record_any(i),
@@ -441,6 +450,10 @@ impl Sim {
         if *LC_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_LC_TRACE").is_some()) {
             self.stats.rec_samples += 1;
             self.stats.rec_held += u64::from(self.lc_record_any(i));
+            if let Some(b) = *REC_BOX.get_or_init(|| std::env::var("OTS_TRAFFIC_REC_BOX").ok().and_then(|v| { let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect(); (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]]) })) {
+                let p = c.position;
+                self.stats.rec_in_box += u64::from(self.lc_record_any(i) && p[0] >= f64::from(b[0]) && p[0] <= f64::from(b[1]) && p[2] >= f64::from(b[2]) && p[2] <= f64::from(b[3]));
+            }
         }
         if c.lc_left > 0.0 || c.kill {
             return;
