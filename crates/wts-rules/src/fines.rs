@@ -1,4 +1,4 @@
-//! Offences and fines, aftei.reported.as_slice().first().is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0) the behavior spec `rules.md` section 2 (lane C2). Amounts, delays,
+//! Offences and fines, after the behavior spec `rules.md` section 2 (lane C2). Amounts, delays,
 //! probabilities and messages come from `police_data.sii`.
 //!
 //! Raised here (2.4): police speeding, wrong way, crash with a car, no lights, red light, skipped
@@ -177,7 +177,7 @@ impl Offences {
                 now[n] = true;
             }
         }
-        self.police_cooldown_s = (self.police_cooldown_s - i.dt).max(0.0);
+        let mut ticked = [false; COUNT];
         for k in KINDS {
             let n = k.index();
             let was = std::mem::replace(&mut self.prev[n], now[n]);
@@ -189,7 +189,8 @@ impl Offences {
                 }
                 continue;
             }
-            self.try_issue(d, i, k, over, events);
+            ticked[n] = true;
+            self.try_issue(d, i, k, over, true, events);
         }
         // FINE-47: a site entered in the same frame runs its own attempt; there is no per-frame limit.
         for r in i.reported.as_slice().iter().skip(1) {
@@ -197,18 +198,27 @@ impl Offences {
             if n < COUNT {
                 self.hold_s[n] = r.hold_s;
                 self.prev[n] = true;
-                self.try_issue(d, i, KINDS[n], over, events);
+                // The timer advances once per frame per offence, even with two reports of one id.
+                let tick = !ticked[n];
+                ticked[n] = true;
+                self.try_issue(d, i, KINDS[n], over, tick, events);
             }
+        }
+        // FINE-46: after the loop, unclamped (may end slightly below 0); attempts never read it.
+        if self.police_cooldown_s > 0.0 {
+            self.police_cooldown_s -= i.dt;
         }
     }
 
     /// One held offence this frame: the timer, the due test, the probability draw and the fine (spec 2.3).
-    fn try_issue(&mut self, d: &RulesDefs, i: &RulesInput, k: OffenceKind, over: f32, events: &mut Vec<RulesEvent>) {
+    fn try_issue(&mut self, d: &RulesDefs, i: &RulesInput, k: OffenceKind, over: f32, tick: bool, events: &mut Vec<RulesEvent>) {
         let n = k.index();
-        self.timer_s[n] += i.dt;
+        if tick {
+            self.timer_s[n] += i.dt;
+        }
         let delay = d.police.offence_check_delay.get(n).copied().unwrap_or(0.0);
         let police_delay = d.police.offence_police_check_delay.get(n).copied().unwrap_or(0.0);
-        let due = self.timer_s[n] >= delay || (i.police_near && self.police_cooldown_s <= 0.0 && self.timer_s[n] >= police_delay);
+        let due = self.timer_s[n] >= delay || (i.police_listed && self.police_cooldown_s <= 0.0 && self.timer_s[n] >= police_delay);
         if !due {
             return;
         }
@@ -216,7 +226,7 @@ impl Offences {
         let u = self.draw();
         let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
         let police_p = d.police.offence_police_probability.get(n).copied().unwrap_or(0.0);
-        if !(u < p || (i.police_near && u < police_p)) {
+        if !(u < p || (i.police_near_attempt && u < police_p)) {
             return;
         }
         // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
@@ -225,7 +235,7 @@ impl Offences {
         if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
             return;
         }
-        let amount = fine_amount(d, k, i.player_level, i.police_near, over);
+        let amount = fine_amount(d, k, i.player_level, i.police_near_attempt, over);
         let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
         self.police_cooldown_s = d.police.police_nearby_offence_timer;
         self.issued.push((k, amount));
@@ -238,7 +248,7 @@ impl Offences {
 mod tests {
     use super::*;
     use crate::defs::fixture::defs;
-    use crate::input::Report;
+    use crate::input::{Report, Reports};
 
     /// The fixture with the stock numbers the spec quotes, so its worked and measured examples hold.
     fn spec_defs() -> RulesDefs {
@@ -347,7 +357,7 @@ mod tests {
     // tolls-enforcement-complete O3, O2
     fn police_use_the_shorter_delay_and_then_cool_down() {
         let d = defs();
-        let cop = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_near: true, ..Default::default() };
+        let cop = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_listed: true, police_near_attempt: true, ..Default::default() };
         let mut o = Offences::default();
         let mut ev = Vec::new();
         let mut first = None;
@@ -503,6 +513,69 @@ mod tests {
 
     /// rules-complete.md 6.2 CHK-FINE-02 reader 2026-12-12 [code], 13c stock passes [measured]: level 6, truck limit 55 mph,
     /// camera N = 96 km/h. The camera's N only decides firing; the amount is `v - L` at that frame.
+    #[test]
+    // rules-complete FINE-45: the timer early check follows the police list, the attempt follows the near value
+    fn fine_45_timer_uses_list_attempt_uses_region() {
+        let mut d = defs();
+        d.police.offence_probability = vec![0.0; COUNT];
+        d.police.offence_police_probability = vec![1.0; COUNT];
+        // listed but not near at the attempt: the early timer opens the attempt, the police probability does not apply
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let i = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_listed: true, police_near_attempt: false, ..Default::default() };
+        for _ in 0..200 {
+            o.step(&d, &i, &mut ev);
+        }
+        assert!(o.issued.is_empty(), "attempt not near: no police probability");
+        // near at the attempt but list empty: the timer takes the long delay, so no early attempt
+        let mut o = Offences::default();
+        let i = RulesInput { police_listed: false, police_near_attempt: true, ..i };
+        o.step(&d, &RulesInput { dt: d.police.offence_police_check_delay[6].max(0.5) + 0.1, ..i }, &mut ev);
+        assert!(o.issued.is_empty(), "list empty: the early delay does not apply");
+        // both set (the stub): fined
+        let mut o = Offences::default();
+        let mut i = i;
+        i.set_police_listed(true);
+        for _ in 0..200 {
+            o.step(&d, &i, &mut ev);
+        }
+        assert!(!o.issued.is_empty());
+    }
+
+    #[test]
+    // rules-complete FINE-46: the cooldown drops after the loop, unclamped, and never gates an immediate attempt
+    fn fine_46_cooldown_after_loop() {
+        let mut d = defs();
+        sure(&mut d);
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        o.police_cooldown_s = 0.3;
+        o.step(&d, &RulesInput { dt: 1.0, ..Default::default() }, &mut ev);
+        assert!((o.police_cooldown_s - -0.7).abs() < 1e-6, "unclamped, got {}", o.police_cooldown_s);
+        // a camera report during the cooldown is still fined
+        let mut o = Offences::default();
+        o.police_cooldown_s = 20.0;
+        let reported: Reports = Some(Report { offence: 3, hold_s: 0.0 }).into();
+        o.step(&d, &RulesInput { dt: 0.016, speed_mps: 30.0, speed_limit_mps: 25.0, reported, ..Default::default() }, &mut ev);
+        assert_eq!(o.issued.len(), 1);
+    }
+
+    #[test]
+    // A10-NITS: two reports of one offence in one frame advance its timer once
+    fn two_reports_one_frame_tick_the_timer_once() {
+        let mut d = defs();
+        d.police.offence_probability = vec![0.0; COUNT];
+        d.police.offence_police_probability = vec![0.0; COUNT];
+        d.police.offence_check_delay = vec![1000.0; COUNT];
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let mut reported = Reports::default();
+        reported.push(Report { offence: 1, hold_s: 5.0 });
+        reported.push(Report { offence: 1, hold_s: 5.0 });
+        o.step(&d, &RulesInput { dt: 1.0, reported, ..Default::default() }, &mut ev);
+        assert!((o.timer_s[1] - 1.0).abs() < 1e-6, "got {}", o.timer_s[1]);
+    }
+
     fn camera_pass(v: f32, limit: f32) -> Vec<(OffenceKind, i64)> {
         let mut d = spec_defs();
         sure(&mut d);

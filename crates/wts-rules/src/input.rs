@@ -32,8 +32,11 @@ pub struct RulesInput {
     /// A map trigger or console reported an offence this frame (camera 3, weighing 7, inspection 9,
     /// border 10, shoulder 11): the id and how long it stays active.
     pub reported: Reports,
-    /// A police car is near the player.
-    pub police_near: bool,
+    /// The police list is non-empty (FINE-45 a): gates the timer early check.
+    pub police_listed: bool,
+    /// Police near at an attempt (FINE-45 b): probability and fine factor. The region lookup is the declared stub
+    /// FINE-POLICE-REGION; until it exists use `set_police_listed`, which makes it equal `police_listed`.
+    pub police_near_attempt: bool,
     /// The player drives a car: no break rule (R5F-4).
     pub car_mode: bool,
     /// A cutscene is playing (R5F-4).
@@ -69,6 +72,14 @@ pub const MAX_REPORTS: usize = 4;
 pub struct Reports {
     items: [Report; MAX_REPORTS],
     len: u8,
+}
+
+impl RulesInput {
+    /// Declared stub for FINE-POLICE-REGION: with no region data the attempt value equals the list value (FINE-45).
+    pub fn set_police_listed(&mut self, listed: bool) {
+        self.police_listed = listed;
+        self.police_near_attempt = listed;
+    }
 }
 
 impl Reports {
