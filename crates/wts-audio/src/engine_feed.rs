@@ -171,6 +171,24 @@ mod tests {
         }
     }
 
+    // sound-rules LV-9 [measured]: steady full throttle reads load 1, a coast 0, an upshift's throttle cut drops it to 0.
+    #[test]
+    fn lv9_load_full_throttle_coast_and_upshift() {
+        let mut i = FeedIn { state: 2, inhibit: false, omega: 130.0, a: 0.0334, x: 1.0, s_prev: 0.05, temp: 90.0, starter: 0.0, rpm_limit: 2500.0, phase: 0.0, dt: 1.0 / 60.0, accel: 1.0, eb_level: 0.0, turbo: 0.0, retarder: 0.0, draw: 0.0 };
+        let run = |i: &mut FeedIn, x: f32, frames: usize| -> f32 {
+            i.x = x;
+            let mut load = 0.0;
+            for _ in 0..frames {
+                let o = feed_step(i);
+                i.s_prev = o.s_new;
+                load = o.load;
+            }
+            load
+        };
+        assert!(run(&mut i, 1.0, 60) >= 0.99, "steady full pedal");
+        assert!(run(&mut i, 0.0, 60) <= 0.01, "upshift cut or coast");
+        assert!(run(&mut i, 1.0, 60) >= 0.99, "back to full");
+    }
     // sound-complete SC-21
 // sound-complete 3, 6, SC-21: load feed against the oracle rows (idle 0.05).
     #[test]
