@@ -17,6 +17,9 @@ static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
+/// Lane flag bit 20 of the vehicle's lane-flag copy. Its source is unread (OPEN RT-B20): declared stub, false keeps the old behavior
+/// for the clauses it gates (27.12 rule 1, lane_usable 24.12).
+const LANE_FLAG_BIT20: bool = false;
 const WHY_ROUTE_FORCED: u8 = 10;
 const WHY_ROUTE_RECORD: u8 = 11;
 const WHY_ROUTE_PATH: u8 = 12;
@@ -195,16 +198,23 @@ impl Sim {
         let k = &self.kinds[i];
         let (pt, qt) = self.slots[t as usize];
         let (po, qo) = self.slots[c.edge as usize];
-        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), false, rs, c.ch.p, k.trailer, k.max_speed);
+        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), LANE_FLAG_BIT20, rs, c.ch.p, k.trailer, k.max_speed);
         let remaining = g.edges[c.edge as usize].length - c.s;
-        let route_item = (c.path_len > 0).then(|| g.edges[c.path[0] as usize].item);
-        // A forced change (6.11): the route continues through the sibling, not the own lane.
+        // A forced change (6.11): the route continues through the sibling, not the own lane. Otherwise (27.12) the route step test does
+        // not read the plan: the lane must list an allowed next lane (6.11a items 1 to 4). Class access is not modeled on edges, so any
+        // continuing successor counts.
         let forced = c.route_sib != NONE && c.route_forced;
-        let reaches = |e: u32| if forced { e != c.edge } else { route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it)) };
+        let reaches = |e: u32| if forced { e != c.edge } else { g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE) };
         lc::gate(&rs, &lc::GateIn {
             dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
             near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
         })
+    }
+
+    /// A route record is held (27.12 rule 2): the sibling record or a planned next lane that is a road lane on the own item (27.3 item 6:
+    /// a next lane of the following piece is not a record).
+    fn lc_record_any(&self, i: usize) -> bool {
+        self.lc_route_next(i).is_some()
     }
 
     /// Index step the planned next road lane asks for (target index minus own index), when there is a route-next lane on the same road.
@@ -245,8 +255,11 @@ impl Sim {
         // (base class), so "no obstruction" always holds.
         let (p, q) = self.slots[c.edge as usize];
         let rs = self.lc_restrict(i);
+        // 27.12 rule 1: the applicability test of 24.4 c guards the route rule and keep right.
+        let route_lane_applies = !LANE_FLAG_BIT20 || (g.edges[c.edge as usize].length >= 500.0 && remaining >= 100.0);
         let din = lc::DirIn {
-            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true,
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies,
+            record_any: self.lc_record_any(i),
             route_next: self.lc_route_delta(i).map(|d| (remaining, d)), speed: c.speed, age: c.age, pref_nibbles_differ: p != q,
             route_no_obstruction: true, state_free: false,
         };
