@@ -102,8 +102,10 @@ pub enum Key {
 
 struct State {
     prices: Prices,
-    /// The player has a job (a quick job on the company truck: every job this app starts), refreshed every frame.
+    /// The player has a job, refreshed every frame (only the test shortcut reads it; the payer follows the truck).
     job_active: bool,
+    /// The serviced truck is the player's own (DMG-65), refreshed every frame; never decided by the job.
+    truck_owned: bool,
     keys: Vec<Key>,
     points: Vec<[f64; 3]>,
     scan_center: Option<[f64; 2]>,
@@ -150,11 +152,10 @@ pub fn on() -> bool {
     state().is_some()
 }
 
-/// Who pays, from the live job state (DC-4 measured 12-12): a job in this app is a quick job on the company truck, which
-/// the player does not pay for; with no job the player's own truck is repaired at the player's cost. An owned truck on a
-/// freight-market job is not stated by the spec: it stays player-pays (re-questions line 2026-12-12 repair-a6b).
-pub fn payer_for(job_active: bool) -> Payer {
-    if job_active { Payer::Company } else { Payer::Player }
+/// Who pays, by the serviced truck (rules-complete DMG-65; measured CHK-DMG-07 13c): the player's own truck pays even
+/// while a job runs; a company truck (a quick job's) is repaired for nothing and its damage still clears.
+pub fn payer_for(truck_owned: bool) -> Payer {
+    if truck_owned { Payer::Player } else { Payer::Company }
 }
 
 /// Starts the hook.
@@ -166,6 +167,7 @@ pub fn init(prices: Prices, script: Option<(f32, Option<bool>)>) {
     *state() = Some(State {
         prices,
         job_active: false,
+        truck_owned: false,
         keys: Vec::with_capacity(8),
         points: Vec::new(),
         scan_center: None,
@@ -224,10 +226,11 @@ pub struct World<'a> {
 
 /// Once a frame: scans for points, runs the test script, applies queued keys. `damage` is the live truck, `job_active`
 /// whether the player has a job now.
-pub fn frame(pos: [f64; 3], dt: f32, job_active: bool, damage: &mut crate::damage_hook::Hook, world: World<'_>) {
+pub fn frame(pos: [f64; 3], dt: f32, job_active: bool, truck_owned: bool, damage: &mut crate::damage_hook::Hook, world: World<'_>) {
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
     s.job_active = job_active;
+    s.truck_owned = truck_owned;
     if let Some(p) = NEW_POINTS.lock().unwrap_or_else(|e| e.into_inner()).take() {
         s.points = p;
         s.scanning = false;
@@ -297,7 +300,7 @@ pub fn plan(sum: i64, payer: Payer, insurance: Option<(i64, f32)>, can_book: boo
 
 fn confirm(s: &mut State, damage: &mut crate::damage_hook::Hook) {
     let q = quote(&s.prices, damage.truck());
-    let payer = payer_for(s.job_active);
+    let payer = payer_for(s.truck_owned);
     let before_damage = damage.truck_damage();
     let money_before = crate::fly::play::econ_hook::balance();
     println!("service-repair: rows engine={} transmission={} chassis={} cabin={} wheels={} sum={} job={}", q.rows[0], q.rows[1], q.rows[2], q.rows[3], q.rows[4], q.total, u8::from(s.job_active));
@@ -514,13 +517,14 @@ mod shown_total {
 mod review_fixes {
     use super::*;
 
-    // The payer follows the live job: starting a quick job at the service point turns the charge off, ending it turns it on.
+    // DMG-65: the truck decides, not the job. An owned truck pays the coinsured total on a freight-market job too;
+    // a quick-job company truck is free.
     #[test]
-    fn payer_follows_the_live_job() {
-        assert_eq!(payer_for(false), Payer::Player);
-        assert_eq!(payer_for(true), Payer::Company);
-        assert_eq!(settle(33_335, payer_for(true), Some(BASE_INSURANCE)).pay, 0);
-        assert_eq!(settle(33_335, payer_for(false), Some(BASE_INSURANCE)).pay, 3_333);
+    fn dmg_65_owned_truck_on_job_pays() {
+        assert_eq!(payer_for(true), Payer::Player);
+        assert_eq!(payer_for(false), Payer::Company);
+        assert_eq!(settle(33_335, payer_for(true), Some(BASE_INSURANCE)).pay, 3_333);
+        assert_eq!(settle(33_335, payer_for(false), Some(BASE_INSURANCE)), Settled { pay: 0, clear: true });
     }
 
     // A charge that cannot be booked is refused and nothing is cleared; a free repair needs no account.
