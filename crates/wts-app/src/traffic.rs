@@ -142,6 +142,8 @@ pub(super) struct TrafficDraw {
     lens_first: [usize; 3],
     lens_used: [usize; 3],
     poses: [Pose; MAX_VEHICLES],
+    /// OTS_TRAFFIC_STOPS="X,Z,R;..." : stands of vehicles near a spot, for the stock comparison (wts-traffic stops.rs).
+    stop_logs: Vec<wts_traffic::stops::StopLog>,
     /// Per pool slot: origin to front and to rear, half width (`Kind`), for the job trailer test (spawn_sweep.rs).
     boxes: Vec<[f32; 3]>,
     front: f32,
@@ -460,6 +462,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         lens_first,
         lens_used: [0; 3],
         poses: [Pose::default(); MAX_VEHICLES],
+        stop_logs: std::env::var("OTS_TRAFFIC_STOPS").map_or_else(|_| Vec::new(), |t| wts_traffic::stops::StopLog::parse(&t)),
         front: -first + 1.5,
         back: last + 1.5,
         trailer_ends: None,
@@ -524,6 +527,10 @@ impl TrafficDraw {
             player.count = 2;
         }
         self.traffic.frame_at_hour(jobs, dt, player, hour, &mut self.poses);
+        let now = self.traffic.time();
+        for l in &mut self.stop_logs {
+            l.update(&self.poses, now);
+        }
 
         let origin = (pos / ORIGIN_GRID).round() * ORIGIN_GRID;
         renderer.set_movers_origin(origin.to_array());
@@ -771,6 +778,11 @@ impl TrafficDraw {
     /// End of the run: the numbers, and the checks of a scripted run.
     pub(super) fn summary(&mut self, renderer: &mut Renderer, failures: &mut Vec<String>) {
         self.traffic.finish();
+        for (n, l) in self.stop_logs.iter_mut().enumerate() {
+            for line in l.report(&format!("#{n}")) {
+                println!("traffic: {line}");
+            }
+        }
         renderer.remove_movers();
         let r = self.traffic.report();
         let s = r.stats;

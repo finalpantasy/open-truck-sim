@@ -4,6 +4,7 @@
 //! --time HH:MM      start the clock there (no flag: the fixed 1:00 pm frame, as before)
 //! --time-rate X     game hours per real second while the clock runs (default 0.1)
 //! --headlights      start with the low beams on
+//! env OTS_GAME_MINUTES=N   game minutes at midnight of the day shown (the moon's phase follows it, spec render-frame.md N2; default 0)
 //! keys in play:  T +30 min   G -30 min   Y clock runs / stops   L low beams
 //! ```
 //! The light of each hour comes from the game's own clear-weather file
@@ -116,6 +117,9 @@ impl DayNight {
         let rate_arg = take(args, "--time-rate").map(|s| s.parse()).transpose().context("--time-rate")?;
         let rate: f32 = rate_arg.unwrap_or(0.1);
         let headlights = flag(args, "--headlights");
+        if let Some(m) = std::env::var("OTS_GAME_MINUTES").ok().and_then(|v| v.trim().parse::<f64>().ok()) {
+            wts_render::daylight::set_day_start_minutes(m);
+        }
         let climate = Climate::load(vfs, "default");
         if hours.is_some() && climate.is_empty() {
             eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");

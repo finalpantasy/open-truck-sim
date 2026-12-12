@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 ash = { workspace = true }
-bytemuck = { workspace = true }
+bytemuck = { workspace = true, features = ["min_const_generics"] }
 glam = { workspace = true }
 fontdue = "0.9"
 gpu-allocator = { workspace = true }

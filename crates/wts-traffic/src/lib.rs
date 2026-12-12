@@ -33,6 +33,7 @@ pub mod sim;
 pub mod spawn_check;
 pub mod spawn_cond;
 pub mod speed;
+pub mod stops;
 pub mod timers;
 pub mod train_rules;
 pub mod trains;
