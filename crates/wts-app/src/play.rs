@@ -806,6 +806,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         } else {
             (lane, heading) = j.start;
         }
+        if first_picked && let Some(brand) = save_hook.first_take_brand()
+            && let Some(take) = j.first_take_for_save(&vfs, brand, econ_hook::minute()) {
+                let placement = crate::save_quick::node_placement(j.stand.0, j.start.1);
+                save_hook.note_take(take, crate::save::Progress::default(), crate::save::TrailerPose { placement: Some(placement), coupled: true });
+            }
     }
     if econ_on && !job_from_save && job.is_some() && save_hook.stock.is_some() { save_hook.loaded = None; } // econ hook: --job with --profile starts at the job's yard with its trailer; the save gives the money
     if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
@@ -1421,20 +1426,25 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_continue_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
         }
-        if crate::career_hook::cinematic() { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
+        let cinematic = crate::career_hook::cinematic();
+        let delivery_save = !cinematic && save_hook.delivery_due();
+        if delivery_save {
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))), crate::save::StockSlot::Delivery);
+        }
+        let pre_take = !cinematic && crate::save::take_job_save();
+        if pre_take { // save-job-take.md 6 step 2: queue before the job menu can install the take.
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), None), crate::save::StockSlot::Job);
+        }
+        if cinematic { // career hook: no saves while the garage intro plays (firstjob-complete E R41)
             app.quick_save = false;
         } else if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_quick_save(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
-        } else if crate::save::take_job_save() { // first job hook (row 34): `autosave_job` before the job exists, D R20 step 2
-            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), None), crate::save::StockSlot::Job);
-        } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
+        } else if !pre_take && !delivery_save && save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_drive_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))));
-        } else if save_hook.delivery_due(job.as_ref().is_some_and(|j| j.progress().0 == wts_freight::delivery::Stage::Delivered)) && !crate::career_hook::wants() { // a career writes it at Continue (E R46) // save hook: stock's autosave at delivery
-            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
-            save_hook.spawn_autosave(rules_hook.capture(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info()))), crate::save::StockSlot::Delivery);
         }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
@@ -1782,11 +1792,19 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
                 skip_frame = true;
             }
+            let delivered = j.progress().0 == wts_freight::delivery::Stage::Delivered;
+            let booked = econ_hook::frame(j.econ.as_mut(), delivered || crate::career_hook::deliver_now(time_s), day.hours());
+            let (result, results_own_save) = booked.map_or((None, false), |(result, owns_save)| (Some(result), owns_save));
+            if (delivered || result.is_some()) && save_hook.accepts_delivery() {
+                let progress = save_hook.progress(day.hours(), odometer);
+                let tr = trailer.as_ref().map(|_| &tcur);
+                let pose = crate::save::TrailerPose::live(tr, coupled);
+                save_hook.note_delivery(result, results_own_save, progress, pose, || crate::save::snapshot(&c.map, &truck_name, &cur, &last_resume, odometer, tr.map(|t| (cargo_kg, t, coupled)), day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), Some(j.save_info())));
+            }
             if j.over(time_s) && menu.is_none() && !crate::career_hook::holding() { // career hook: the screens after the delivery
                 break;
             }
         }
-        if let Some(j) = job.as_mut() { let done = j.progress().0 == wts_freight::delivery::Stage::Delivered || crate::career_hook::deliver_now(time_s); econ_hook::frame(j.econ.as_mut(), done, day.hours()); } // econ hook: a delivery is paid (career hook: --career-deliver-at, tests)
         // Job menu hook 9 of 9: the keys, a taken job's trailer, the prompts; the scripted key run's pictures and end.
         if let Some(m) = menu.as_mut() {
             // The vehicle bodies a job trailer may not be made in (spawn_sweep.rs): parked ones in the loaded sectors, traffic.
@@ -1794,7 +1812,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 spawn_sweep::parked_bodies(&ground.store, at, reach, viewer, &|id| f.loader.package(id).cloned(), out);
                 traffic.as_ref().inspect(|t| t.bodies(out));
             };
-            let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, coupled, time_s, dt, bodies: &bodies };
+            let mut ctx = job_menu::Ctx { job: &mut job, trailer: &mut trailer, truck_only: truck_only.as_ref(), renderer: &mut f.renderer, jobs: &f.jobs, vfs: &vfs, graph: &graph, spec: &spec, sim: &sim, common: c, hitch: &mut app.hitch, settle: &mut settle, truck: &cur, save_hook: &mut save_hook, save_hours: day.hours(), save_truck_m: odometer, save_trailer: &tcur, coupled, time_s, dt, bodies: &bodies };
             match m.frame(&mut ctx)? {
                 job_menu::Act::Shot(name) => {
                     hud.shot(&mut f.renderer)?;

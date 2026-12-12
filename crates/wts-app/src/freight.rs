@@ -462,6 +462,7 @@ pub(super) struct Job {
     dest_company: String,
     /// Save hook: the job in stock's terms and its trailer definition.
     stock: (wts_save::first::FirstJob, String),
+    first_save_offer: Option<(crate::save::stock_take::OfferIn, u32, [Option<crate::save_quick::Spot>; 3])>,
     pay: f64,
     /// Econ hook: the price to book when delivered; `None` without `--econ`.
     pub econ: Option<super::econ_hook::Ticket>,
@@ -1216,6 +1217,15 @@ impl Job {
                 },
                 l.defs.trailers[o.trailer].name.clone(),
             ),
+            first_save_offer: a.first.then(|| {
+                let offer = crate::save::stock_take::OfferIn {
+                    cargo: format!("cargo.{}", o.cargo), target: format!("{}.{}", dest.company, dest.city), units: o.units,
+                    km: o.map_km as u32, ferry: o.ferry_time, urgency: o.urgency, variant: String::new(),
+                    trailer_definition: l.defs.trailers[o.trailer].name.clone(), company_truck: String::new(), expiration: 0,
+                };
+                let spot = |d| dest.unload_of(d).next().map(|s| (s.position, s.heading));
+                (offer, o.ferry_price, [spot(1), spot(2), spot(3)])
+            }),
             pay: o.pay,
             econ,
             planned_m: o.road_m,
@@ -1330,6 +1340,12 @@ impl Job {
     /// True once: the scripted run or the delivery asks for the trailer to be uncoupled.
     pub fn take_hitch(&mut self) -> bool {
         std::mem::take(&mut self.hitch)
+    }
+
+    pub(super) fn first_take_for_save(&mut self, vfs: &Arc<Vfs>, brand: String, minute: u32) -> Option<Arc<crate::save_quick::Taken>> {
+        let (offer, ferry_price, spots) = self.first_save_offer.take()?;
+        let (company, city) = &self.stock.0.source;
+        Some(crate::save_quick::record_first(vfs, &format!("{company}.{city}"), minute, brand, offer, ferry_price, spots))
     }
 
     /// Snapshots active job & destination metadata for saving (`save` hook).

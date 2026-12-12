@@ -210,6 +210,10 @@ pub(super) struct Ctx<'a> {
     /// The frame loop's move to another place (as F2 does it).
     pub settle: &'a mut Option<([f64; 3], [f64; 2], bool, Instant)>,
     pub truck: &'a TruckState,
+    pub save_hook: &'a mut crate::save::SaveHook,
+    pub save_hours: Option<f32>,
+    pub save_truck_m: f64,
+    pub save_trailer: &'a wts_drive::TrailerState,
     pub coupled: bool,
     pub time_s: f64,
     pub dt: f64,
@@ -295,6 +299,7 @@ pub(super) struct Menu {
     phase: Phase,
     /// The taken job until its trailer is coupled; then the frame loop has it.
     staged: Option<Job>,
+    staged_take: Option<Arc<crate::save_quick::Taken>>,
     building: Option<JoinHandle<Built>>,
     built: Option<(TrailerDraw, Hitch)>,
     placed: bool,
@@ -472,6 +477,7 @@ impl Menu {
             top: 0,
             phase: Phase::Free,
             staged: None,
+            staged_take: None,
             building: None,
             built: None,
             placed: false,
@@ -716,14 +722,15 @@ impl Menu {
             wts_freight::route::search_from_under(&graph, at, under, to, &mut scratch)
         }));
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
+        self.staged_take = None;
         if let Some((company, slot, _, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
             self.used.push((company.clone(), *slot, super::econ_hook::minute()));
-            if self.career && let Some((fj, _)) = job.save_info().0.stock {
+            if self.career {
                 // save_quick.rs: the saves hold this take (the market offer is not in the save)
                 let offer = crate::save::stock_take::OfferIn { cargo: format!("cargo.{}", o.cargo), target: format!("{}.{}", l.sites[o.dest].company, l.sites[o.dest].city), units: o.units, km: o.map_km as u32, ferry: o.ferry_time, urgency: o.urgency, variant: String::new(), trailer_definition: l.defs.trailers[o.trailer].name.clone(), company_truck: self.slots.get(n).and_then(|s| s.3.clone()).unwrap_or_default(), expiration: self.slots.get(n).map_or(0, |s| s.2) };
                 let spot = |d: u8| l.sites[o.dest].unload_of(d).next().map(|s| (s.position, s.heading));
-                crate::save_quick::record(c.vfs, company, *slot, super::econ_hook::minute(), &fj, offer, o.ferry_price, [spot(1), spot(2), spot(3)]);
+                self.staged_take = Some(crate::save_quick::record(c.vfs, company, *slot, super::econ_hook::minute(), offer, o.ferry_price, [spot(1), spot(2), spot(3)]));
             }
         }
         *c.job = None; // the delivered one
@@ -976,6 +983,11 @@ impl Menu {
             }
             // Coupled: the job runs from here (its own route replaces the line to the pick-up).
             *c.job = self.staged.take();
+            if let Some(take) = self.staged_take.take() {
+                let progress = c.save_hook.progress(c.save_hours, c.save_truck_m);
+                let trailer = crate::save::TrailerPose::live(Some(c.save_trailer), c.coupled);
+                c.save_hook.note_take(take, progress, trailer);
+            }
             (self.line, self.gps, self.phase) = (None, None, Phase::Hauling);
         }
         Ok(())
