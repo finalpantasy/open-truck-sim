@@ -279,3 +279,25 @@ MS-4), and `play.rs` calls it twice (map sound hooks 1 and 2). Ambient areas, po
 one-shot layer play; reverb numbers are tracked, not applied (no reverb DSP in the mixer). Open and stubbed: the city
 and no-precipitation tests (MS-RUN-2), the one-shot position (MS-RUN-3, plays from the listener) and the item loading
 range (MS-RUN-1, nine sectors).
+
+## 2026-12-11: recovered ear check, load source, scripted drive through the app (lane sound-e)
+
+- Recovered from `claude/ots-sound-fix-2c2130`: the `ear_check` example (`wts-audio`), the load-from-engine-torque code
+  (`sound_extra::sim_tick`, `torque_scale`) and the 12-08 ear-check table above. Not recovered: the added
+  `default_city` ambience in `truck_events.rs`. Main's map sound players (MS-9) already play the default country
+  ambient on the session, so a second always-on layer would double it. Main's ambient is the map-area version; which
+  areas pick which of the two ambient events is still open (`MS-RUN-2`).
+- `sim_tick` needs one line in `sim_thread.rs` after `rules_hook::sim_tick(truck);` (outside this lane):
+  `crate::sound_extra::sim_tick(truck);`. Until it is there `state` uses the clutch torque as before.
+- Scripted drive, `ots play --city barstow --seconds 50 --hidden --mute --vsync --sound-wav X` with `OTS_KEYS`
+  `2:KeyW:20,26:KeyB:4,32:Semicolon,33:Semicolon,34:Semicolon,40:KeyS:5` (top speed 60 mph, cab view, release):
+  full throttle 10-14 s -12.0 dBFS (1.2 kHz-1.4k rpm, load 0.98-1.0, turbo 0.71-0.73); coast 22-25 s load 0.00-0.09,
+  turbo 0.14-0.25; engine brake (key held 26-30 s, brake 1.0) -12.8 dBFS, 250 Hz band -15.4 against -24.3 under
+  throttle and 62 Hz -20.6 against -12.7; retarder levels 1-3 (32-34 s): four more slot events start (three lever
+  clicks and the retarder loop), RMS -23.3 against -21.1 dBFS in the same drive without the retarder (the truck
+  slows, so the engine is quieter; the loop's own level cannot be separated in the mix); service brake 40-45 s, standing
+  idle 650 rpm -24.7 dBFS. No stock capture of these events exists: engine brake, retarder and service-brake levels
+  are `[unmeasured]` in `sound-rules` (10, S2), so none of them is "verified against stock".
+- Load source before and after (job 9 yard, same keys, standing idle in gear 16-40 s): the clutch-based source read
+  0.19, the engine-torque source reads 0.30; at full throttle 12-14 s 0.55 against 0.89. Stock's value for these
+  states was not measured; only the shift-gap rule (load about 0 at an upshift, 1.3) supports the new source.

@@ -31,19 +31,38 @@ pub struct Engine {
     pub eb_enabled: bool,
 }
 
-/// The extra fields: normalized torque `x` and the zero-torque level `A` (`[inferred]` scale: 0 at the engine's own
-/// friction torque, 1 at the peak torque, so a free-running engine is at `A`), the stalk and switch positions.
-pub fn state(engine: Engine, rpm: f32, torque: f32, shaft_omega: f32, lights: &crate::truck_lights::Frame, lights_on: bool, wiper_mode: u8, dt: f32) -> TruckSoundState {
-    let (wnd_left, wnd_right) = windows::step(dt);
-    // The engine's friction torque at this speed, the term of the drive model's own friction line (a magnitude).
+/// The cylinders' torque before friction of the last physics tick (f32 bits), from the simulation thread; all ones
+/// until [`sim_tick`] is first called (then [`state`] falls back to the clutch torque it is given).
+static GROSS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// On the simulation thread, after a tick (sound hook 6): the engine's own torque, not the clutch's, so the `load`
+/// feed follows the engine in neutral and through a shift as stock does (`sound-rules` 1.3: coasting and every
+/// upshift read about 0, a free rev reads loaded).
+pub fn sim_tick(truck: &wts_drive::Truck) {
+    GROSS.store(truck.gross_engine_torque().to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Normalized engine torque `x` and the zero-load level `A` from the cylinders' torque `gross` (before friction):
+/// 0 with the throttle closed, `A` where the engine just holds its own friction (steady idle, nothing driven), 1 at
+/// peak torque (`[inferred]` scale, `sound-rules` 1.3).
+pub fn torque_scale(engine: Engine, rpm: f32, gross: f32) -> (f32, f32) {
     let w = rpm.max(0.0) / 9.5493;
     let friction = (0.0015 * w + 0.66) * engine.resistance;
     let span = (engine.peak + friction).max(1.0);
+    ((gross / span).clamp(0.0, 1.0), (friction / span).clamp(0.0, 1.0))
+}
+
+/// The extra fields: the torque scale ([`torque_scale`]) and the stalk and switch positions.
+pub fn state(engine: Engine, rpm: f32, torque: f32, shaft_omega: f32, lights: &crate::truck_lights::Frame, lights_on: bool, wiper_mode: u8, dt: f32) -> TruckSoundState {
+    let (wnd_left, wnd_right) = windows::step(dt);
+    let bits = GROSS.load(std::sync::atomic::Ordering::Relaxed);
+    let gross = if bits == u32::MAX { torque + (0.0015 * rpm.max(0.0) / 9.5493 + 0.66) * engine.resistance } else { f32::from_bits(bits) };
+    let (torque_x, torque_zero) = torque_scale(engine, rpm, gross);
     let (level, levels) = crate::brakes::retarder_level();
     let (eb_inputs, retarder_inputs) = feeds(engine.eb_enabled, crate::brakes::engine_brake_level(), level, levels, shaft_omega);
     TruckSoundState {
-        torque_x: ((torque + friction) / span).clamp(0.0, 1.0),
-        torque_zero: (friction / span).clamp(0.0, 1.0),
+        torque_x,
+        torque_zero,
         stalk: lights.stalk,
         hazard_switch: lights.hazard,
         wiper_mode,
@@ -375,5 +394,24 @@ pub mod windows {
             for _ in 0..100 { o = step(0.01); }
             assert!((o.0 - 0.76).abs() < 1e-4, "{o:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    /// `sound-rules` 1.3: the closed throttle reads load 0, a steady idle that drives nothing reads `A`, full torque 1.
+    #[test]
+    fn load_follows_the_engine_not_the_clutch() {
+        let engine = Engine { peak: 2500.0, resistance: 120.0, rpm_limit: 2000.0, eb_enabled: false };
+        let (x, a) = torque_scale(engine, 1300.0, 0.0);
+        assert_eq!(x, 0.0);
+        assert!(a > 0.0 && a < 0.2, "zero-load level {a}");
+        let friction = (0.0015 * 600.0 / 9.5493 + 0.66) * 120.0;
+        let (x, a) = torque_scale(engine, 600.0, friction);
+        assert!((x - a).abs() < 1e-6, "steady idle sits at A: {x} {a}");
+        let (x, _) = torque_scale(engine, 1800.0, 2500.0 + (0.0015 * 1800.0 / 9.5493 + 0.66) * 120.0);
+        assert!((x - 1.0).abs() < 1e-6, "full torque in neutral reads 1: {x}");
     }
 }
