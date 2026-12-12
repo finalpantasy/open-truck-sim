@@ -269,9 +269,13 @@ fn main() -> Result<()> {
             let mut samples: Vec<(f64, u32, u32, u32)> = Vec::with_capacity(seconds as usize + 2);
             samples.push((0.0, 0, 0, 0));
             let mut first_vehicle: Option<f64> = None;
+            let mut stop_logs = take(&mut args, "--stops").map_or_else(Vec::new, |t| wts_traffic::stops::StopLog::parse(&t));
             for step in 0..steps {
                 let t0 = Instant::now();
                 sim.step(STEP as f32, &player, &mut poses);
+                for l in &mut stop_logs {
+                    l.update(&poses, sim.time());
+                }
                 let ns = t0.elapsed().as_nanos();
                 sum += ns;
                 worst = worst.max(ns);
@@ -327,6 +331,11 @@ fn main() -> Result<()> {
                 }
             }
             let s = sim.stats;
+            for (n, l) in stop_logs.iter_mut().enumerate() {
+                for line in l.report(&format!("#{n}")) {
+                    println!("{line}");
+                }
+            }
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
             println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
