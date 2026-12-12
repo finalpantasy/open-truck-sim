@@ -17,9 +17,6 @@ static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
-/// Lane flag bit 20 of the vehicle's lane-flag copy. Its source is unread (OPEN RT-B20): declared stub, false keeps the old behavior
-/// for the clauses it gates (27.12 rule 1, lane_usable 24.12).
-const LANE_FLAG_BIT20: bool = false;
 const WHY_ROUTE_FORCED: u8 = 10;
 const WHY_ROUTE_RECORD: u8 = 11;
 const WHY_ROUTE_PATH: u8 = 12;
@@ -198,7 +195,7 @@ impl Sim {
         let k = &self.kinds[i];
         let (pt, qt) = self.slots[t as usize];
         let (po, qo) = self.slots[c.edge as usize];
-        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), LANE_FLAG_BIT20, rs, c.ch.p, k.trailer, k.max_speed);
+        let usable = |p: u8, q: u8, urban: bool| lc::lane_usable(u32::from(p), u32::from(q), urban, rs, c.ch.p, k.trailer, k.max_speed);
         let remaining = g.edges[c.edge as usize].length - c.s;
         // A forced change (6.11): the route continues through the sibling, not the own lane. Otherwise (27.12) the route step test does
         // not read the plan: the lane must list an allowed next lane (6.11a items 1 to 4). Class access is not modeled on edges, so any
@@ -207,7 +204,7 @@ impl Sim {
         let forced = c.route_sib != NONE && c.route_forced;
         let reaches = |e: u32| if forced { e != c.edge } else { g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE) };
         lc::gate(&rs, &lc::GateIn {
-            dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
+            dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt, self.lane_urban(t)), own_usable: usable(po, qo, self.lane_urban(c.edge)),
             near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
         })
     }
@@ -258,7 +255,7 @@ impl Sim {
         let (p, q) = self.slots[c.edge as usize];
         let rs = self.lc_restrict(i);
         // 27.12 rule 1: the applicability test of 24.4 c guards the route rule and keep right.
-        let route_lane_applies = route_lane_applies(LANE_FLAG_BIT20, g.edges[c.edge as usize].length, remaining);
+        let route_lane_applies = route_lane_applies(self.lane_urban(c.edge), g.edges[c.edge as usize].length, remaining);
         let din = lc::DirIn {
             state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies,
             record_any: self.lc_record_any(i),
