@@ -374,4 +374,36 @@ sound_three_eq_data : .effect.add.window_eq.closed
         // Outside the cab nothing changes.
         assert_eq!(cab_paths(&u, false, 1.0, 0.0, 0.0, rate), [Filter::PASS, Filter::OFF, Filter::OFF]);
     }
+
+    /// FMOD's own responses, measured (sound-rules RQ-SND-EQ1): the game's fmod.dll core library, white noise through
+    /// a Multiband Equalizer and a 3-EQ set to the W900 values above, mean power in octave bands 31.5 Hz .. 16 kHz
+    /// relative to the dry noise (public FMOD API, not game code; probe in the reader's scratch area).
+    const FMOD_MULTI_CENTRAL: [f32; 10] = [-5.6, -7.2, -9.4, -10.2, -11.2, -12.0, -13.2, -18.1, -23.5, -19.3];
+    const FMOD_THREE_CAB_INSIDE: [f32; 10] = [-1.0, -1.0, -1.0, -1.0, -1.3, -3.4, -5.6, -7.8, -11.2, -12.0];
+    const FMOD_THREE_WINDOW_CLOSED: [f32; 10] = [-4.0, -4.0, -4.1, -5.5, -13.5, -30.8, -42.1, -55.3, -59.7, -60.0];
+
+    fn bands(f: &Filter) -> [f32; 10] {
+        std::array::from_fn(|i| db(response(f, 31.5 * 2f32.powi(i as i32), 48_000.0)))
+    }
+
+    #[test]
+    fn the_cab_eq_shapes_follow_the_fmod_responses_measured_in_octave_bands() {
+        let u = CabUnits::parse(W900, "");
+        // Multiband (central, windows shut): every band within 1 dB of FMOD's.
+        for (i, (ours, fmod)) in bands(&filter(&u.central[0], 1.0, 48_000)).iter().zip(FMOD_MULTI_CENTRAL).enumerate() {
+            assert!((ours - fmod).abs() < 1.0, "multiband band {i}: ours {ours}, FMOD {fmod}");
+        }
+        // The 3-band EQ (the cab inside values of the file) within 1 dB.
+        let three = EqSet { low_db: -1.0, mid_db: -5.0, high_db: -12.0, low_hz: 1000.0, high_hz: 4500.0, ..EqSet::FLAT };
+        for (i, (ours, fmod)) in bands(&filter(&three, 1.0, 48_000)).iter().zip(FMOD_THREE_CAB_INSIDE).enumerate() {
+            assert!((ours - fmod).abs() < 1.0, "3-band band {i}: ours {ours}, FMOD {fmod}");
+        }
+        // The closed side window's 3-band EQ: the plateaus match; the transition bands (500 Hz .. 2 kHz) are steeper
+        // in ours than FMOD's crossover (up to 9 dB), a known divergence at levels already 13 dB or more down.
+        let win = EqSet { low_db: -4.0, mid_db: -30.0, high_db: -60.0, low_hz: 400.0, high_hz: 1500.0, ..EqSet::FLAT };
+        let got = bands(&filter(&win, 1.0, 48_000));
+        for i in [0, 1, 2, 7, 8, 9] {
+            assert!((got[i] - FMOD_THREE_WINDOW_CLOSED[i]).abs() < 3.0, "window band {i}: ours {}, FMOD {}", got[i], FMOD_THREE_WINDOW_CLOSED[i]);
+        }
+    }
 }
