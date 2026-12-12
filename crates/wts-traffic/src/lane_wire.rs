@@ -174,7 +174,7 @@ impl Sim {
         let remaining = g.edges[c.edge as usize].length - c.s;
         let route_item = (c.path_len > 0).then(|| g.edges[c.path[0] as usize].item);
         // A forced change (6.11): the route continues through the sibling, not the own lane.
-        let forced = c.route_sib != NONE;
+        let forced = c.route_sib != NONE && c.route_forced;
         let reaches = |e: u32| if forced { e != c.edge } else { route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it)) };
         lc::gate(&rs, &lc::GateIn {
             dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
@@ -450,6 +450,7 @@ impl Sim {
             car.dead_end = false;
             car.sib_for = NONE;
             car.route_sib = NONE;
+            car.route_forced = false;
         }
         car.lc_off0 = off;
         car.lc_off = off;
