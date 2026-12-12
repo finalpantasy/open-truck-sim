@@ -22,7 +22,10 @@ use ash::vk;
 use crate::ctx::Buf;
 
 /// Sample grid.
-pub const GRID: (u32, u32) = (64, 36);
+pub const GRID: (u32, u32) = (64, 32);
+/// Metered rows of the frame: the histogram rectangle is the top 160 rows of the quarter-size 320x180 frame
+/// (spec render-frame.md 9.8c G6, measured in 15 frames); the bottom 20 rows are never read.
+pub const RECT_ROWS: (u32, u32) = (160, 180);
 /// The exposure at a scene level of 1 and how strongly it follows the level (1 would hold
 /// the shown level still, 0 is a fixed exposure): exposure = KEY * level^-STRENGTH. Both are
 /// a least-squares fit in log space to the ten clear-day parity spots: the exposure each spot
@@ -45,6 +48,11 @@ pub struct Meter {
     /// The stock metering of the exposure spec (`Spec`): last target scale and adapted scale.
     spec_target: f32,
     spec_adapted: Option<f32>,
+    /// Weight of each grid cell for `centre_c` = 0 and 1 (`spec::weight`); a cell's weight is their blend.
+    w_flat: Vec<f32>,
+    w_cube: Vec<f32>,
+    /// The centre-weight input `c` of G6 (see `spec::weight`); 0 until the reader question RD3-E2 is answered.
+    pub centre_c: f32,
 }
 
 /// Stock metering from the exposure behaviour spec (exposure.md section 3, runtime-measured.md
@@ -58,21 +66,33 @@ pub mod spec {
     /// The tone-map constant `tonemap_params[0].x` of the day capture: E = adapted * 0.2645.
     pub const SCALE: f32 = 0.2645;
 
-    /// Target exposure scale (2^S) for a set of scene-linear luminances.
+    /// Metering weight of a texel (spec 9.8c G6): `w0 = clamp(1 - r2, 0, 1)` with `r2` the squared distance from the
+    /// rectangle centre scaled so the ellipse just fits the rectangle (`fx`, `fy` in 0..1 across it), then
+    /// `w0 + c (w0^3 - w0)`.
+    // OPEN (reader question RD3-E2): what selects `c` is not read. Measured 1 in the night cab, 0 in day cab, day chase
+    // and night chase. The renderer takes it as an input that defaults to 0; nothing switches it on by camera or hour.
+    pub fn weight(fx: f32, fy: f32, c: f32) -> f32 {
+        let r2 = (2.0 * fx - 1.0).powi(2) + (2.0 * fy - 1.0).powi(2);
+        let w0 = (1.0 - r2).clamp(0.0, 1.0);
+        w0 + c * (w0 * w0 * w0 - w0)
+    }
+
+    /// Target exposure scale (2^S) for (scene-linear luminance, weight) pairs; the weights are the histogram
+    /// increments, so the 2% / 98% trim and the mean run on weighted sums (G6).
     // OPEN (spec 9.8c G2): the cab panel adaptation term is not read; no value is chosen here.
-    pub fn target(lums: impl Iterator<Item = f32>) -> f32 {
-        let mut bins = [0u32; 32];
+    pub fn target(lums: impl Iterator<Item = (f32, f32)>) -> f32 {
+        let mut bins = [0f32; 32];
         let top = 65504f32.log2();
-        let mut total = 0u32;
-        for l in lums {
+        let mut total = 0f32;
+        for (l, w) in lums {
             let i = (l.max(1e-30).log2() - top + 32.0).floor().clamp(0.0, 31.0) as usize;
-            bins[i] += 1;
-            total += 1;
+            bins[i] += w;
+            total += w;
         }
-        let (lower, upper) = (0.02 * total as f32, 0.98 * total as f32);
+        let (lower, upper) = (0.02 * total, 0.98 * total);
         let (mut below, mut sum, mut kept) = (0.0f32, 0.0f32, 0.0f32);
         for (i, &c) in bins.iter().enumerate() {
-            let (a, b) = (below, below + c as f32);
+            let (a, b) = (below, below + c);
             below = b;
             let part = (b.min(upper) - a.max(lower)).max(0.0);
             sum += part * 65504.0 * (i as f32 + 0.5 - 32.0).exp2();
@@ -88,10 +108,15 @@ pub mod spec {
 impl Meter {
     /// `w`, `h`: size of the color image the grid is taken from.
     pub fn new(buf: Buf, w: u32, h: u32) -> Meter {
+        let rows = (h * RECT_ROWS.0 / RECT_ROWS.1).max(1);
+        let cx = |i: u32| ((i % GRID.0) as f32 + 0.5) / GRID.0 as f32;
+        let cy = |i: u32| ((i / GRID.0) as f32 + 0.5) / GRID.1 as f32;
+        let w_flat = (0..GRID.0 * GRID.1).map(|i| spec::weight(cx(i), cy(i), 0.0)).collect();
+        let w_cube = (0..GRID.0 * GRID.1).map(|i| spec::weight(cx(i), cy(i), 1.0)).collect();
         let regions = (0..GRID.0 * GRID.1)
             .map(|i| {
                 let (gx, gy) = (i % GRID.0, i / GRID.0);
-                let (x, y) = (((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1), ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1));
+                let (x, y) = (((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1), ((gy * 2 + 1) * rows / (GRID.1 * 2)).min(h - 1));
                 vk::BufferImageCopy::default()
                     .buffer_offset(u64::from(i) * 4)
                     .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
@@ -100,30 +125,34 @@ impl Meter {
             })
             .collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false, spec_target: 1.0, spec_adapted: None }
+        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false, spec_target: 1.0, spec_adapted: None, w_flat, w_cube, centre_c: 0.0 }
     }
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
     /// `speeds`: shares per second when the picture gets brighter and darker.
     pub fn read(&mut self, exposure: f32, speeds: [f32; 2], curve: &crate::tone::ToneCurve) {
         let n = (GRID.0 * GRID.1) as usize;
-        let mut sum = 0.0f32;
+        let c = self.centre_c;
+        let (mut sum, mut wsum) = (0.0f32, 0.0f32);
         for i in 0..n {
             let px = &self.buf.mapped()[i * 4..i * 4 + 3];
             let (r, g, b) = (px[0] as usize, px[1] as usize, px[2] as usize);
             let shown = 0.2126 * self.to_lin[r] + 0.7152 * self.to_lin[g] + 0.0722 * self.to_lin[b];
-            sum += (untone(shown, curve) / exposure.max(1e-6)).max(1e-5).ln();
+            let w = self.w_flat[i] + c * (self.w_cube[i] - self.w_flat[i]);
+            sum += w * (untone(shown, curve) / exposure.max(1e-6)).max(1e-5).ln();
+            wsum += w;
         }
-        let seen = sum / n as f32;
+        let seen = sum / wsum.max(1e-6);
         self.ln_seen = seen;
         let dt = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = std::time::Instant::now();
         let mapped = self.buf.mapped();
         let to_lin = &self.to_lin;
+        let (w_flat, w_cube) = (&self.w_flat, &self.w_cube);
         self.spec_target = spec::target((0..n).map(|i| {
             let px = &mapped[i * 4..i * 4 + 3];
             let shown = 0.2126 * to_lin[px[0] as usize] + 0.7152 * to_lin[px[1] as usize] + 0.0722 * to_lin[px[2] as usize];
-            untone(shown, curve) / exposure.max(1e-6)
+            (untone(shown, curve) / exposure.max(1e-6), w_flat[i] + c * (w_cube[i] - w_flat[i]))
         }));
         self.spec_adapted = Some(match self.spec_adapted {
             Some(a) if !self.snap => {
@@ -226,6 +255,15 @@ pub mod adapt {
         [[lo, hi, k.scale_override, k.scale_override], [wd, wb, 0.0, 0.0]]
     }
 
+    /// Step 8 of the adapt pass (G6a): last frame's applied stops `s0` blend toward the target `s` by `wd` when the
+    /// target is higher (darker scene, exposure rising) and `wb` otherwise; `None` for the previous value (first frame,
+    /// cleared target) jumps to `s`. OPEN: whether a teleport or camera cut clears the previous value is not read, so
+    /// callers only clear it on the first frame (and for stills).
+    pub fn blend(s: f32, s0: Option<f32>, wd: f32, wb: f32) -> f32 {
+        let s0 = s0.unwrap_or(s);
+        s + (if s > s0 { wd } else { wb }) * (s0 - s)
+    }
+
     /// X8 game-mode overrides. Modes 2 and 12 nudge both speeds toward 0.95 by factor `f`
     /// (`speed + f * max(0.95 - speed, 0)`, no clamp); the power-of-two factors on min/max are
     /// 2^0, so those fields pass through; mode 5 is unchanged. `switch` forces both speeds to
@@ -255,6 +293,17 @@ pub mod adapt {
 
         fn close(a: f32, b: f32, rel: f32) -> bool {
             (a - b).abs() <= rel * b.abs()
+        }
+
+        #[test]
+        fn adaptation_rates_per_second() {
+            let [_, [wd, wb, _, _]] = upload(Some(&kf(0.372, 0.657, 0.36, 0.376, 0.902)), 1.0);
+            assert!((wd - 0.624).abs() < 1e-6 && (wb - 0.098).abs() < 1e-6, "{wd} {wb}");
+            // Darker scene (target 4 stops above): 62% of the gap is left after 1 s; brighter: 10%.
+            assert!((blend(4.0, Some(0.0), wd, wb) - 4.0 * (1.0 - 0.624)).abs() < 1e-5);
+            assert!((blend(-4.0, Some(0.0), wd, wb) - -4.0 * (1.0 - 0.098)).abs() < 1e-5);
+            // Only a missing previous value jumps to the target.
+            assert_eq!(blend(3.0, None, wd, wb), 3.0);
         }
 
         fn kf(min: f32, max: f32, k: f32, d: f32, b: f32) -> Keyframe {
@@ -341,6 +390,25 @@ pub mod adapt {
 #[cfg(test)]
 mod tests {
     use super::untone;
+    use super::spec;
+
+    #[test]
+    fn metering_weight_is_an_ellipse_in_the_rectangle() {
+        assert_eq!(spec::weight(0.5, 0.5, 0.0), 1.0);
+        assert_eq!(spec::weight(0.0, 0.0, 0.0), 0.0); // corner
+        assert_eq!(spec::weight(0.0, 0.5, 0.0), 0.0); // left edge middle: r2 = 1
+        assert!((spec::weight(0.75, 0.5, 0.0) - 0.75).abs() < 1e-6); // r2 = 0.25
+        // c = 1: cubed (w0 = 0.75 -> 0.421875); c = 0.5 half way.
+        assert!((spec::weight(0.75, 0.5, 1.0) - 0.421875).abs() < 1e-6);
+        assert!((spec::weight(0.75, 0.5, 0.5) - 0.5859375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn weighted_target_ignores_zero_weight_texels() {
+        let bright = spec::target([(1.0f32, 1.0f32); 50].into_iter());
+        let mixed = spec::target([(1.0f32, 1.0f32); 50].into_iter().chain([(0.001f32, 0.0f32); 50]));
+        assert!((bright / mixed - 1.0).abs() < 1e-6);
+    }
 
     /// `tonemap` of common.glsl on a luminance.
     fn tone(lum: f32) -> f32 {
