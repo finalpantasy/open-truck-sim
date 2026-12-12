@@ -422,6 +422,12 @@ impl Market {
         })
     }
 
+    /// Queue company `c`'s next road-works flip at `minute` (a save's company event, `param` 2^31,
+    /// save-format.md 4.6), for a market from [`Market::restore`].
+    pub fn schedule_switch(&mut self, c: usize, minute: u32) {
+        self.schedule(minute, Event::Switch(c));
+    }
+
     fn schedule(&mut self, at: u32, e: Event) {
         self.seq += 1;
         self.queue.insert((at, self.seq, e));
