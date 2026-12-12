@@ -87,6 +87,9 @@ fn parse_cam(abs: bool, s: &str) -> Result<Cam> {
     if s.trim() == "seat" {
         return Ok(Cam::Seat);
     }
+    if s.trim() == "chase" {
+        return Ok(Cam::Chase);
+    }
     let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("--cam {s}"))?;
     if v.len() < 4 || v.len() > 6 {
         bail!("--cam takes dist,azimuth,height,fov[,aim_up[,aim_ahead]]");
@@ -102,6 +105,13 @@ enum Cam {
     Fixed([f64; 6]),
     /// `--cam seat`: the driver's own view, from the truck's interior camera.
     Seat,
+    /// `--cam chase`: stock's chase camera at rest (render-frame.md G13), from `chase_cam`.
+    Chase,
+}
+
+/// The chase camera at rest behind a truck at `pos` turned by `rot`: the rule the drive view uses.
+fn chase_still(pos: DVec3, rot: Quat) -> super::chase_cam::Place {
+    super::chase_cam::still_place(pos, rot)
 }
 
 pub(super) struct Teaser {
@@ -350,6 +360,10 @@ impl Teaser {
         match self.cams.get(self.cam)? {
             Cam::Seat => None,
             Cam::Fixed(v) => Some(camera([v[0], v[1], v[2]], v[3], v[4], v[5] as f32)),
+            Cam::Chase => {
+                let (at, yaw, down, fov) = chase_still(pos, rot);
+                Some(camera(at, yaw, down, fov))
+            }
             Cam::Around([dist, azimuth, height, fov, aim_up, aim_ahead]) => {
                 let fwd = (rot * Vec3::NEG_Z).as_dvec3();
                 let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
@@ -415,7 +429,27 @@ impl Teaser {
 pub(super) const HELP: &str = "\
 scripted stills with a truck from the other game (docs/teaser.md):
   --truck-from DIR --truck NAME [--truck-preset def/vehicle/truck_desktop/NAME.sii] [--paint r,g,b]
-  --stand x,z,heading | x,y,z,heading | x,z,lane   --cam dist,azimuth,height,fov[,aim_up[,aim_ahead]] | --cam seat
+  --stand x,z,heading | x,y,z,heading | x,z,lane   --cam dist,azimuth,height,fov[,aim_up[,aim_ahead]] | --cam seat | --cam chase
   --still-list FILE   one picture a line: stand=<as --stand> cam=<as --cam> | cam-abs=<as --cam-abs> out=<png path> (just shots-batch writes it)
   --cam-abs x,y,z,yaw,pitch_down,fov   --frame WxH --ss N --settle S --steer DEG --still DIR --still-name NAME
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G13: the chase still sits where stock's rest chase camera does: 7.06 m back, 4.28 m up, 18 degrees down, 62 degrees wide.
+    #[test]
+    fn chase_still_is_the_rest_pose() {
+        let (pos, rot) = (DVec3::new(100.0, 10.0, -50.0), Quat::from_rotation_y(0.7));
+        let (at, yaw, down, fov) = chase_still(pos, rot);
+        let fwd = (rot * Vec3::NEG_Z).as_dvec3();
+        let rel = DVec3::from_array(at) - pos;
+        assert!((rel.dot(-fwd) - 7.06).abs() < 0.01, "back {}", rel.dot(-fwd));
+        assert!((rel.y - 4.28).abs() < 0.01, "up {}", rel.y);
+        assert!((down - 18.0).abs() < 1e-3);
+        assert!((yaw - super::super::chase_cam::heading_of(rot)).abs() < 1e-3);
+        assert!((fov - crate::cameras::vertical_fov(62.0)).abs() < 1e-3);
+        assert!(matches!(parse_cam(false, "chase"), Ok(Cam::Chase)));
+    }
+}

@@ -415,18 +415,19 @@ impl Daylight {
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
             let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
-            // sky-weather-complete K1a: `A + (B - A) x clamp(c)`, single precision.
-            std::array::from_fn(|i| mix_lin(x[i], y[i], clamp_t(w)))
+            // SW-10 (sky-weather-complete T7b): largest component in log2 space, sqrt-chroma linear.
+            mix_colour(x, y, clamp_t(w))
         };
-        let mix1 = |key: &str| mix3(key)[0];
+        // Scalars stay the K1a linear mix: `A + (B - A) x clamp(c)`, single precision.
+        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_lin(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
         // E4 and exposure.md X7: min_scale, max_scale and target_gray mix in log2 space.
         let mix_exp = |key: &str| around.map_or(0.0, |(a, b, w)| mix_log(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
         let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
-        // The sun's light never comes from under 8 degrees (ours; the stock floor is 25, SH-1, not taken up yet because dusk and dawn
-        // were fitted with 8). Under -7 degrees the light is the moon's (spec N2) with the stock 25 degree floor.
+        // SH-1 / SH-4 (render-frame.md, G11): from -7 degrees up the light comes from the sun's own azimuth at no less than 25 degrees (not mirrored
+        // through the horizon); under -7 degrees it is the moon's with the same floor.
         let (maz, mel, _) = moon_now(hours);
         let moon_dir = dir(maz, mel);
-        let light_dir = if el < MOON_PHASE_BELOW { dir(maz, mel.max(LIGHT_FLOOR)) } else if el >= 0.0 { dir(az, el.max(8.0)) } else { dir(az + 180.0, (-el).max(8.0)) };
+        let light_dir = if el < MOON_PHASE_BELOW { dir(maz, mel.max(LIGHT_FLOOR)) } else { dir(az, el.max(LIGHT_FLOOR)) };
         let specular = mix3("specular");
         // The file's diffuse mixed by elevation, then the moon-phase factor once the sun is under -7 degrees.
         let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), moon_dir));
@@ -512,9 +513,9 @@ impl Climate {
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
             let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, self.variant), b.get(key, self.variant));
-            std::array::from_fn(|i| x[i] + (y[i] - x[i]) * w)
+            mix_colour(x, y, w)
         };
-        let mix1 = |key: &str| mix3(key)[0];
+        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| { let (x, y) = (a.get::<1>(key, self.variant)[0], b.get::<1>(key, self.variant)[0]); x + (y - x) * w });
         let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
             (
                 // Shared copies of the file's strings: called every frame while the clock runs.
@@ -729,6 +730,18 @@ fn clamp_t(t: f32) -> f32 {
 fn mix_log(a: f32, b: f32, t: f32) -> f32 {
     let (la, lb) = (a.max(LOG_FLOOR).log2(), b.max(LOG_FLOOR).log2());
     (la + (lb - la) * t).exp2()
+}
+
+/// SW-10 (`sky-weather-complete.md` T7b): the colour triple mix. Largest component `m` mixed in log2 space, `sqrt(c / m)` mixed linearly,
+/// result `m_mix x chroma_mix^2`.
+pub fn mix_colour(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let m = |c: [f32; 3]| c[0].max(c[1]).max(c[2]).max(LOG_FLOOR);
+    let (ma, mb) = (m(a), m(b));
+    let mm = mix_log(ma, mb, t);
+    std::array::from_fn(|i| {
+        let ch = mix_lin((a[i].max(0.0) / ma).sqrt(), (b[i].max(0.0) / mb).sqrt(), t);
+        mm * ch * ch
+    })
 }
 
 /// S2b: `a + (b - a) t`.
@@ -1098,6 +1111,34 @@ mod sunpost_tests {
             n += 1;
         }
         n
+    }
+    /// G11: at 20:00 (sun about 2 degrees up) and just after sunset (under the horizon, over -7) the light is the sun's own azimuth at 25 degrees.
+    #[test]
+    fn g11_sun_light_floor_is_25_degrees() {
+        let c = Climate::default();
+        let mut seen_under = false;
+        for h in [20.0_f32, 20.25, 20.5, 20.75, 21.0] {
+            let (az, el) = sun_angles(h);
+            if !(MOON_PHASE_BELOW..25.0).contains(&el) {
+                continue;
+            }
+            seen_under |= el < 0.0;
+            let d = Daylight::at(&c, h, 0.0).light_dir;
+            let want = dir(az, 25.0);
+            assert!((d - want).length() < 1e-4, "{h} h el {el}: got {d:?} want {want:?}");
+        }
+        assert!(sun_angles(20.0).1 > 0.0 && sun_angles(20.0).1 < 8.0, "20:00 sun elevation {}", sun_angles(20.0).1);
+        assert!(seen_under, "no sample between the horizon and -7 degrees");
+    }
+    /// G7a / SW-10: grey `sky_color` between the 0 and 6 degree keyframes at t = 0.35 mixes to 0.221 (log2), not the linear 0.257.
+    #[test]
+    fn g7a_sky_colour_mix_is_log_space() {
+        let got = mix_colour([0.1487; 3], [0.4585; 3], 0.35);
+        assert!((got[0] - 0.221).abs() < 0.002, "{got:?}");
+        assert!((got[0] - got[2]).abs() < 1e-6);
+        assert_eq!(mix_colour([0.0; 3], [0.0; 3], 0.5), [0.0; 3]);
+        let c = mix_colour([1.0, 0.5, 0.25], [1.0, 0.5, 0.25], 0.3);
+        assert!((c[1] - 0.5).abs() < 1e-5 && (c[2] - 0.25).abs() < 1e-5, "{c:?}");
     }
     #[test]
     fn s5a_bloom_row() {

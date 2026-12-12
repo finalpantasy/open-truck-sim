@@ -237,6 +237,11 @@ pub fn rest_place(pos: DVec3, rot: Quat, heading_deg: f64, down_deg: f64, dist: 
     (at.to_array(), heading_deg, down_deg, crate::cameras::vertical_fov(FILE_FOV))
 }
 
+/// The camera of a chase still: a fresh chase at rest (default zoom and pitch, straight behind).
+pub fn still_place(pos: DVec3, rot: Quat) -> Place {
+    rest_place(pos, rot, heading_of(rot), ELEVATION_DEFAULT.0, ZOOM_DEFAULT.0)
+}
+
 impl Chase {
     fn max_zoom(trailer: bool) -> f64 {
         ZOOM.1 + if trailer { TRAILER_MAX_EXTRA } else { 0.0 }
