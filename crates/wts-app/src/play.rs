@@ -1010,7 +1010,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             (_, _, Some(preset)) => vfs.read(preset.trim_start_matches('/')).ok().map(|b| crate::service_repair::prices_of_text(&vfs, &String::from_utf8_lossy(&b))),
             _ => None,
         };
-        crate::service_repair::init(prices.unwrap_or_default(), owned, script);
+        crate::service_repair::init(prices.unwrap_or_default(), script);
     }
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
@@ -1497,7 +1497,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 ticket.set_cargo_damage(damage_hook.cargo_damage());
             }
         } // damage hook (damage_hook.rs)
-        crate::service_repair::frame(cur.position, dt as f32, &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
+        crate::service_repair::frame(cur.position, dt as f32, job.is_some(), &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
