@@ -186,6 +186,21 @@ fn main() -> Result<()> {
             if let Some(h) = take(&mut args, "--hour") {
                 sim.set_hour(h.parse()?);
             }
+            // Probe: `--urban-at x,z;x,z` prints bit 20 (27.13) of the nearest MAIN lane edge at each ground point.
+            if let Some(list) = take(&mut args, "--urban-at") {
+                for pt in list.split(';') {
+                    let v: Vec<f64> = pt.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                    let [x, z] = v[..] else {
+                        eprintln!("--urban-at: cannot read point {pt:?}, want x,z");
+                        continue;
+                    };
+                    {
+                        if let Some(h) = graph.nearest_with([x, 24.0, z], 1.0, wts_nav::eflag::MAIN) {
+                            println!("urban-at {x},{z}: edge {} item {} at {:.1},{:.1} urban {}", h.edge, graph.edges[h.edge as usize].item, h.position[0], h.position[2], sim.lane_is_urban(h.edge));
+                        }
+                    }
+                }
+            }
             // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
             let heading_arg = take(&mut args, "--heading");
             let (base_pos, f) = if snap || heading_arg.is_none() {
