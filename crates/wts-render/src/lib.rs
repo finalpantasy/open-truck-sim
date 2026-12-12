@@ -4092,8 +4092,12 @@ impl Renderer {
         self.fixed_grade = g;
     }
 
-    /// The centre-weight input `c` of the metering (spec 9.8c G6; reader question RD3-E2: what selects it is unread).
-    /// Defaults to 0; nothing switches it by camera or hour.
+    /// Sun elevation in radians of the running day light; `None` for the fixed 1:00 pm frame.
+    pub fn sun_elevation(&self) -> Option<f32> {
+        self.daylight.as_ref().map(|d| d.sun_dir.y.clamp(-1.0, 1.0).asin())
+    }
+
+    /// The centre-weight input `c` of the metering (G6, G12): `meter::centre_c`, set each frame by `meter_hook.rs`.
     pub fn set_meter_centre_c(&mut self, c: f32) {
         self.meter.centre_c = c;
     }

@@ -387,9 +387,41 @@ pub mod adapt {
     }
 }
 
+/// G12: the centre-weight input `c` of the metering, once a frame. `sun_elevation` in radians (the value that picks
+/// the sky keyframes); `cab` is the seat camera; `e` is the second-environment weight (G12b: open, callers pass 0).
+/// Cab: `c = 1 - (1 - e) * s`, `s` = 0 at -7 deg and below, 1 at -3 deg and above; every other camera 0.
+pub fn centre_c(sun_elevation: f32, cab: bool, e: f32) -> f32 {
+    if !cab {
+        return 0.0;
+    }
+    let s = ((sun_elevation + 0.122_173_05) * 14.323_945).clamp(0.0, 1.0);
+    1.0 - (1.0 - e.clamp(0.0, 1.0)) * s
+}
+
 #[cfg(test)]
 mod tests {
     use super::untone;
+    use super::centre_c;
+
+    #[test]
+    fn g12_metering_c_cab_night_is_1() {
+        assert_eq!(centre_c((-8.0f32).to_radians(), true, 0.0), 1.0);
+        assert_eq!(centre_c((-30.0f32).to_radians(), true, 0.0), 1.0);
+    }
+
+    #[test]
+    fn g12_metering_c_ramp_minus_5_deg_is_half() {
+        assert!((centre_c((-5.0f32).to_radians(), true, 0.0) - 0.5).abs() < 1e-4);
+        assert!(centre_c((-2.0f32).to_radians(), true, 0.0).abs() < 1e-6);
+        assert!(centre_c(2.1f32.to_radians(), true, 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn g12_metering_c_chase_is_0() {
+        for el in [-30.0f32, -8.0, -5.0, -2.0, 40.0] {
+            assert_eq!(centre_c(el.to_radians(), false, 0.0), 0.0);
+        }
+    }
     use super::spec;
 
     #[test]
