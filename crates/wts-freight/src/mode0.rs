@@ -55,6 +55,11 @@ pub struct Limits {
     pub stop_rules: HashSet<String>,
 }
 
+/// A country id as a `u8`; 256 or more is skipped, not wrapped onto another country.
+pub(crate) fn country_id(v: &str) -> Option<u8> {
+    v.trim().parse::<u32>().ok().and_then(|v| u8::try_from(v).ok())
+}
+
 impl Limits {
     /// `def/country/<state>/speed_limits.sii`, truck units; values are mph (traffic.md 4).
     pub fn load(vfs: &Vfs) -> Limits {
@@ -62,7 +67,7 @@ impl Limits {
         let (files, _) = vfs.list("def/country");
         for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v as u8)) else { continue };
+            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(country_id)) else { continue };
             for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")).iter().filter(|u| u.name.ends_with(".truck")) {
                 let num = |k: &str| u.all(k).map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * 0.447_04).collect::<Vec<f32>>();
                 let (rural, urban) = (num("limit"), num("urban_limit"));
@@ -180,6 +185,14 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn country_id_over_255_is_skipped() {
+        assert_eq!(super::country_id(" 7 "), Some(7));
+        assert_eq!(super::country_id("255"), Some(255));
+        assert_eq!(super::country_id("256"), None);
+        assert_eq!(super::country_id("x"), None);
+    }
+
     #[test]
     fn worked_example_rural_freeway() {
         // route-advisor.md 2.3 (tc 19 there): 55 mph freeway, no events: cost = 19 L x 30.6 / (24.6 x 0.9) / 3 = 8.77 L.

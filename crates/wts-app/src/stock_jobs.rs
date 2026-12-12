@@ -83,6 +83,13 @@ pub(super) struct StockMarket<'d> {
     pub save_misses: Vec<String>,
     /// The save's `economy.visited_cities[]` names (empty for a new career).
     pub save_visited: Vec<String>,
+    /// The save's visited-city count (names or `visited_cities_count`); `None` for a new career.
+    pub save_visited_count: Option<u32>,
+}
+
+/// The visited-city count after a resume: the save's own count is kept; cities reached since only add to it.
+pub(super) fn resumed_visited(saved: Option<u32>, now: usize) -> u32 {
+    saved.map_or(now as u32, |s| s.max(now as u32))
 }
 
 impl<'d> StockMarket<'d> {
@@ -158,6 +165,9 @@ impl<'d> StockMarket<'d> {
                     Ok(o) => o,
                     Err(m) => {
                         misses.push(format!("{name} slot {k}: {m}"));
+                        if due.is_none() {
+                            eprintln!("stock save: {name} slot {k} cannot be placed and has no refill event; it refills now ({m})");
+                        }
                         None
                     }
                 };
@@ -191,6 +201,7 @@ impl<'d> StockMarket<'d> {
         s.market = m;
         s.save_misses = misses;
         s.save_visited = visited_names;
+        s.save_visited_count = Some(visited);
         Ok(s)
     }
 
@@ -270,7 +281,7 @@ impl<'d> StockMarket<'d> {
         let (trucks, units) = (market_input::trucks(vfs), market_input::DefsUnits::new(fdefs));
         let world = market::World { companies: &companies, cargoes: &cargoes, trucks: trucks.clone(), units: &units, rules: market::Rules::default(), skills };
         let market = market::Market::new(&world, 0, 600);
-        Ok(StockMarket { companies, cargoes, market, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs), skills, save_misses: Vec::new(), save_visited: Vec::new() })
+        Ok(StockMarket { companies, cargoes, market, trucks, units, fdefs, econ: wts_economy::EconomyDefs::load(vfs), skills, save_misses: Vec::new(), save_visited: Vec::new(), save_visited_count: None })
     }
 
     /// A career under way: the slots taken so far (company id, slot, minute of the take), the number
@@ -282,8 +293,48 @@ impl<'d> StockMarket<'d> {
                 self.take(c, *slot);
             }
         }
-        self.market.visited_cities = visited as u32;
+        self.market.visited_cities = resumed_visited(self.save_visited_count, visited);
         self.advance(now.max(self.market.now));
+    }
+
+    /// The market as the save's company units hold it: every slot with its refill minute, the
+    /// seeds and the road-works state. The trailer variant is the first storage variant of the
+    /// offer's definition (which variant stock draws is an open reader question).
+    pub fn snapshot(&self, vfs: &Vfs, visited: &[String]) -> wts_save::market_units::MarketSave {
+        let variants = crate::save::stock_take::variants_by_def(vfs);
+        let mut companies = Vec::with_capacity(self.companies.len());
+        // Economy order = ascending map item uid (job-offers-answers 5, measured on S1: 2186 of 2186). Stock hashes `companies[]` in
+        // this order (company_check_hash) and resets the economy ("company mismatch") on any other (measured 12-12).
+        let mut order: Vec<usize> = (0..self.companies.len()).collect();
+        order.sort_by_key(|&c| self.companies[c].uid);
+        for c in order {
+            let co = &self.companies[c];
+            let mut offers = Vec::new();
+            let mut due = Vec::new();
+            for slot in &self.market.slots[c] {
+                due.push(slot.due);
+                offers.push(slot.offer.as_ref().map(|o| {
+                    let def = self.cargoes[o.cargo].trailers[o.trailer].def;
+                    let name = &self.fdefs.trailers[def].name;
+                    let variant = variants.get(name.as_str()).cloned().unwrap_or_else(|| "null".into());
+                    wts_save::market_units::OfferUnit {
+                        target: market::company_id(&self.companies[o.target]),
+                        expiration: o.expiry,
+                        urgency: o.urgency,
+                        km: o.km,
+                        ferry_time: o.ferry_time,
+                        ferry_price: o.ferry_price,
+                        cargo: format!("cargo.{}", self.cargoes[o.cargo].token),
+                        company_truck: o.truck.clone().unwrap_or_default(),
+                        trailer_variant: variant,
+                        trailer_definition: format!("trailer_def.{name}"),
+                        units: o.units,
+                    }
+                }));
+            }
+            companies.push(wts_save::market_units::CompanyUnit { id: market::company_id(co), offers, due, seeds: self.market.seeds[c].clone(), state: self.market.state[c], discovered: visited.contains(&co.city) });
+        }
+        wts_save::market_units::MarketSave { companies }
     }
 
     /// The generator's view of the inputs.
@@ -373,6 +424,62 @@ pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Our save of the market, read back by ours: `OTS_MARKET_OUT=<dir>` gets `game.sii` (text) for the stock game.
+    /// Run: `WTS_GAME=<ats> OTS_MARKET_OUT=run/saves-b2-out cargo test -p wts-app --release market_snapshot_round_trip_env -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn market_snapshot_round_trip_env() -> anyhow::Result<()> {
+        use std::sync::Arc;
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "A:/dev/stock-game/ats".into());
+        let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+        let jobs = Jobs::new(0);
+        let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+        let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+        let fdefs = Defs::load(&vfs);
+        let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+        let mut s = StockMarket::new_career(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, 1)?;
+        s.advance(700);
+        let snap = s.snapshot(&vfs, &["bakersfield".to_string()]);
+        let filled = snap.companies.iter().flat_map(|c| &c.offers).filter(|o| o.is_some()).count();
+        let at = wts_save::game::Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = wts_save::first::CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 700, truck: String::new(), truck_at: at, trailer: None, job: None, face: 10, garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(), driver_pool: vec![], used: None, relations: [0; 20] };
+        let mut save = wts_save::first::game(&start).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(out) = std::env::var_os("OTS_MARKET_OUT") {
+            std::fs::create_dir_all(&out)?;
+            std::fs::write(Path::new(&out).join("game-nomarket.sii"), wts_save::text::to_text(&save.doc))?;
+        }
+        assert!(save.set_market(&snap).map_err(|e| anyhow::anyhow!("{e}"))?);
+        let text = wts_save::text::to_text(&save.doc);
+        if let Some(out) = std::env::var_os("OTS_MARKET_OUT") {
+            std::fs::create_dir_all(&out)?;
+            std::fs::write(Path::new(&out).join("game.sii"), &text)?;
+        }
+        // Reload: the market read from our own file lists the same slots.
+        let back = wts_save::game::GameSave::from_text(wts_save::from_text::to_document(&text).map_err(|e| anyhow::anyhow!("{e}"))?);
+        let r = StockMarket::from_save(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &back, 1, Default::default())?;
+        let (mut same, mut diff) = (0, 0);
+        for (c, co) in s.companies.iter().enumerate() {
+            let ci = r.companies.iter().position(|x| market::company_id(x) == market::company_id(co)).expect("company in the reload");
+            for (k, slot) in s.market.slots[c].iter().enumerate() {
+                let (a, b) = (&slot.offer, &r.market.slots[ci][k].offer);
+                let key = |m: &StockMarket, o: &Option<market::Offer>| o.as_ref().map(|o| (m.cargoes[o.cargo].token.clone(), market::company_id(&m.companies[o.target]), o.units, o.km, o.expiry, o.urgency, o.truck.clone()));
+                if key(&s, a) == key(&r, b) && slot.due == r.market.slots[ci][k].due { same += 1 } else { diff += 1 }
+            }
+        }
+        println!("MARKET filled {filled} slots; reload: {same} slots equal, {diff} different, {} misses {:?}", r.save_misses.len(), r.save_misses.iter().take(3).collect::<Vec<_>>());
+        assert_eq!(diff, 0);
+        assert!(filled > 100 && r.save_misses.is_empty());
+        jobs.shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn resume_keeps_the_saved_visited_count() {
+        assert_eq!(resumed_visited(Some(7), 1), 7);
+        assert_eq!(resumed_visited(Some(7), 9), 9);
+        assert_eq!(resumed_visited(None, 3), 3);
+    }
 
     #[test]
     fn saved_skill_ranks_and_adr_bits_reach_the_market() {
