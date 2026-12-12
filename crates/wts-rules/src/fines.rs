@@ -511,8 +511,6 @@ mod tests {
         assert_eq!(checked, 19584);
     }
 
-    /// rules-complete.md 6.2 CHK-FINE-02 reader 2026-12-12 [code], 13c stock passes [measured]: level 6, truck limit 55 mph,
-    /// camera N = 96 km/h. The camera's N only decides firing; the amount is `v - L` at that frame.
     #[test]
     // rules-complete FINE-45: the timer early check follows the police list, the attempt follows the near value
     fn fine_45_timer_uses_list_attempt_uses_region() {
@@ -576,6 +574,8 @@ mod tests {
         assert!((o.timer_s[1] - 1.0).abs() < 1e-6, "got {}", o.timer_s[1]);
     }
 
+    /// rules-complete.md 6.2 CHK-FINE-02 reader 2026-12-12 [code], 13c stock passes [measured]: level 6, truck limit 55 mph,
+    /// camera N = 96 km/h. The camera's N only decides firing; the amount is `v - L` at that frame.
     fn camera_pass(v: f32, limit: f32) -> Vec<(OffenceKind, i64)> {
         let mut d = spec_defs();
         sure(&mut d);
