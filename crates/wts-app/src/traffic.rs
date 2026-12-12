@@ -40,6 +40,60 @@ use wts_traffic::{Traffic, vehicles};
 
 /// Vehicles kept on the road around the player.
 const TARGET: usize = 24;
+
+/// Traffic is part of visible interactive play, while scripted and hidden runs stay repeatable.
+pub(super) fn resolve_traffic(request_on: bool, request_off: bool, script: bool, hidden: bool, park: bool) -> Result<bool> {
+    if request_on && request_off {
+        bail!("--traffic and --no-traffic cannot be used together");
+    }
+    if park && !script {
+        bail!("--traffic-park requires --script");
+    }
+    let enabled = request_on || (!request_off && !script && !hidden);
+    if park && !enabled {
+        bail!("--traffic-park requires traffic; add --traffic");
+    }
+    Ok(enabled)
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::resolve_traffic;
+
+    #[test]
+    fn visible_interactive_play_including_career_defaults_to_traffic() {
+        // Career play uses the same visible, unscripted play path.
+        assert!(resolve_traffic(false, false, false, false, false).unwrap());
+    }
+
+    #[test]
+    fn scripted_and_hidden_runs_default_to_traffic_off() {
+        assert!(!resolve_traffic(false, false, true, false, false).unwrap());
+        assert!(!resolve_traffic(false, false, false, true, false).unwrap());
+        assert!(!resolve_traffic(false, false, true, true, false).unwrap());
+    }
+
+    #[test]
+    fn explicit_switches_override_the_mode_default() {
+        assert!(resolve_traffic(true, false, true, true, false).unwrap());
+        assert!(resolve_traffic(true, false, false, true, false).unwrap());
+        assert!(!resolve_traffic(false, true, false, false, false).unwrap());
+    }
+
+    #[test]
+    fn contradictory_switches_are_rejected() {
+        assert!(resolve_traffic(true, true, false, false, false).is_err());
+    }
+
+    #[test]
+    fn traffic_park_requires_script_and_active_traffic() {
+        assert!(resolve_traffic(true, false, true, false, true).unwrap());
+        assert!(resolve_traffic(false, false, false, false, true).is_err());
+        assert!(resolve_traffic(false, false, true, true, true).is_err());
+        assert!(resolve_traffic(false, true, true, false, true).is_err());
+    }
+}
+
 /// Different car and truck models loaded.
 const CAR_MODELS: usize = 8;
 const TRUCK_MODELS: usize = 2;
