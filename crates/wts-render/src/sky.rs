@@ -67,17 +67,12 @@ impl Default for SkyState {
 }
 
 impl SkyState {
-    /// The climate sample can outlive many meter updates, even with the game clock paused.
-    /// Evaluate the existing Barstow night fit with the exposure used by this frame's tonemapper.
-    pub(crate) fn night_boost(&self, exposure: f32) -> f32 {
-        if self.night_weight == 0.0 {
-            return 1.0;
-        }
-        const NIGHT_SKY_DOME: f32 = 0.011;
-        let [r, g, b] = self.sky_color;
-        let sky_lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) * 0.022;
-        let target = if sky_lum > 1e-8 { (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0) } else { 1.0 };
-        1.0 + (target - 1.0) * self.night_weight
+    /// The sky dome's brightness multiplier at night: none. The stock sky shader (eut2.sky fragment: material colour x vertex
+    /// colour x the forward light multiplier, then fogged) has no night term, so the dome is the texture times the keyframe
+    /// `sky_color` times the frame exposure like every other surface (docs/day-night.md 3a). The fitted boost toward a 0.011
+    /// on-screen dome is removed.
+    pub(crate) fn night_boost(&self, _exposure: f32) -> f32 {
+        1.0
     }
 }
 
@@ -190,17 +185,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frozen_sky_tracks_frame_exposure() {
-        let mut sky = SkyState { sky_color: [0.001; 3], night_weight: 1.0, ..Default::default() };
-        let initial = sky.night_boost(1.0);
-        let adapted = 38.43709;
-        assert!(initial > 1.0);
-        assert!((sky.night_boost(adapted) * adapted / initial - 1.0).abs() < 1e-5);
-        assert_eq!(sky.night_boost(1000.0), 1.0);
-        sky.night_weight = 0.5;
-        assert_eq!(sky.night_boost(1.0), 1.0 + (initial - 1.0) * 0.5);
-        sky.night_weight = 0.0;
-        assert_eq!(sky.night_boost(adapted), 1.0);
+    fn night_sky_has_no_boost() {
+        let sky = SkyState { sky_color: [0.001; 3], night_weight: 1.0, ..Default::default() };
+        assert_eq!(sky.night_boost(1.0), 1.0);
+        assert_eq!(sky.night_boost(38.43709), 1.0);
     }
 
     #[test]
