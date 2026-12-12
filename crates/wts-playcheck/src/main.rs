@@ -313,7 +313,7 @@ fn repair(exe: &Path, out: &Path, owned: bool, timeout: u64) -> Result<Vec<Strin
         let sc = Scenario { after: "8", first_run: 1, second_after: "", labels: &["booked"], fine: 0 };
         report.extend(run(exe, out, &sc, timeout)?);
         let snap = out.join("after-1");
-        let a = ["play", "--profile", &snap.display().to_string(), "--econ", "--rules", "--hidden", "--mute", "--seconds", "40", "--service-repair-script", "0.35"].iter().map(|x| s(x)).collect();
+        let a = ["play", "--profile", &snap.display().to_string(), "--econ", "--rules", "--hidden", "--mute", "--seconds", "60", "--service-repair-script", "0.35", "--service-repair-job", "0"].iter().map(|x| s(x)).collect();
         (a, snap)
     } else {
         let _ = std::fs::remove_dir_all(out);
@@ -324,14 +324,23 @@ fn repair(exe: &Path, out: &Path, owned: bool, timeout: u64) -> Result<Vec<Strin
         profile.set_brand("peterbilt_389").map_err(|e| format!("brand: {e}"))?;
         profile.set_input_configured().map_err(|e| format!("input: {e}"))?;
         let dir = profile.dir.display().to_string();
-        let a = ["play", "--profile", &dir, "--econ", "--first-job", "--city", "bakersfield", "--seed", "1", "--time", "10:00", "--career", "bakersfield", "--rules", "--career-profile", &dir, "--career-auto", "--playcheck", "--script", "--hidden", "--mute", "--deadline", &timeout.to_string(), "--service-repair-script", "0.35"].iter().map(|x| s(x)).collect();
+        let a = ["play", "--profile", &dir, "--econ", "--first-job", "--city", "bakersfield", "--seed", "1", "--time", "10:00", "--career", "bakersfield", "--rules", "--career-profile", &dir, "--career-auto", "--playcheck", "--script", "--hidden", "--mute", "--deadline", &timeout.to_string(), "--service-repair-script", "0.35", "--service-repair-job", "1"].iter().map(|x| s(x)).collect();
         (a, profile.dir.clone())
     };
     let mut found: Option<Repair> = None;
+    let mut rows: Option<(i64, bool)> = None;
     let mut lines = Vec::new();
     ots(exe, &args, &out.join("repair.log"), Duration::from_secs(timeout), |l| {
         if l.starts_with("service-repair:") || l.starts_with("econ: repair") {
             lines.push(l.to_string());
+        }
+        if let Some(rest) = l.strip_prefix("service-repair: rows ") {
+            let get = |k: &str| rest.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=")));
+            let parts: Vec<i64> = ["engine", "transmission", "chassis", "cabin", "wheels"].iter().filter_map(|k| get(k)?.parse().ok()).collect();
+            let sum: Option<i64> = get("sum").and_then(|v| v.parse().ok());
+            if parts.len() == 5 && sum == Some(parts.iter().sum()) {
+                rows = sum.map(|s| (s, get("job") == Some("1")));
+            }
         }
         found = found.take().or_else(|| parse_repair(l));
         found.is_some()
@@ -340,15 +349,18 @@ fn repair(exe: &Path, out: &Path, owned: bool, timeout: u64) -> Result<Vec<Strin
     report.extend(lines);
     let r = found.ok_or_else(|| format!("no `service-repair: result` line; see {}", out.join("repair.log").display()))?;
     let (b, a) = (r.before.ok_or("no money read (needs --econ)")?, r.after.ok_or("no money read")?);
-    if (r.damage_before - 0.35).abs() > 0.01 || r.damage_after != 0.0 || r.total <= 0 {
-        return Err(format!("damage {} -> {}, total {}: expected 0.35 -> 0 and a positive total", r.damage_before, r.damage_after, r.total));
+    let (sum, job) = rows.ok_or("no `service-repair: rows` line whose five rows add up to its sum")?;
+    // Independent expectation from the logged rows (damage-complete DC-11 step 2 at the base insurance fixed 1000, ratio 0.10).
+    let expected = sum.min(1000.max(sum * 10 / 100));
+    if job == owned {
+        return Err(format!("job state {job} does not match the scenario (owned = {owned}, quick job needs a job, owned none)"));
     }
-    if owned {
-        if r.payer != "player" || r.pay != r.total || a != b - r.total {
-            return Err(format!("owned truck: payer {}, pay {}, total {}, money {b} -> {a}; expected the player to pay the total", r.payer, r.pay, r.total));
-        }
-    } else if r.payer != "company" || r.pay != 0 || a != b {
-        return Err(format!("quick job: payer {}, pay {}, money {b} -> {a}; expected a free repair (DC-4 measured)", r.payer, r.pay));
+    if r.damage_before < 0.34 || r.damage_after != 0.0 || sum <= 0 || r.total != expected {
+        return Err(format!("damage {} -> {}, rows sum {sum}, shown total {}, expected total {expected}", r.damage_before, r.damage_after, r.total));
+    }
+    let want_after = if owned { b - expected } else { b };
+    if a != want_after || r.pay != if owned { expected } else { 0 } || r.payer != if owned { "player" } else { "company" } {
+        return Err(format!("payer {}, pay {}, money {b} -> {a}; expected pay {} and money {want_after}", r.payer, r.pay, if owned { expected } else { 0 }));
     }
     report.push(format!("repair ok: payer {}, total ${}, money {b} -> {a}, damage {:.2} -> {:.2}", r.payer, r.total, r.damage_before, r.damage_after));
     Ok(report)

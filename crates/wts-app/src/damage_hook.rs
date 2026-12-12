@@ -123,9 +123,9 @@ impl Hook {
     }
 
     /// Test only (`--service-repair-script`, fires once, logged by the caller): damage on every truck part.
-    pub fn shortcut_set_damage(&mut self, d: f32) {
+    pub fn shortcut_raise_damage(&mut self, d: f32) {
         for p in [&mut self.damage.cabin, &mut self.damage.chassis, &mut self.damage.engine, &mut self.damage.transmission, &mut self.damage.wheels] {
-            p.damage = d;
+            p.damage = p.damage.max(d);
         }
     }
 
