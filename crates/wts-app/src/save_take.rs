@@ -194,11 +194,23 @@ pub fn build_runtime(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn, o: Offe
 
 /// 4: the company truck's units (the `vehicle` first) and its `fuel_relative`.
 fn company_truck(vfs: &Vfs, g: &GameSave, o: &OfferIn, t: &TakeIn, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
+    let _ = g;
     let quick = t.first_job_truck.is_none();
     let path = match t.first_job_truck {
         Some(name) => format!("def/vehicle/truck_desktop/{name}.sii"),
         None => format!("def/vehicle/truck_company/{}.sii", o.company_truck),
     };
+    build_truck(vfs, path, quick, h, state)
+}
+
+/// The player's first-job truck as the first save holds it (`truck_desktop/<brand>.sii`, new wear, a plate of the
+/// HQ city's country): the `vehicle` first, then every accessory, and its `fuel_relative`.
+pub(crate) fn first_job_truck_units(vfs: &Vfs, brand: &str, hq_city: &str) -> Result<(Vec<TextUnit>, f32)> {
+    let state = country_of(vfs, hq_city).with_context(|| format!("no country for city {hq_city}"))?;
+    build_truck(vfs, format!("def/vehicle/truck_desktop/{brand}.sii"), false, 0, &state)
+}
+
+fn build_truck(vfs: &Vfs, path: String, quick: bool, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
     let mut truck = read_units(&read_text(vfs, &path)?).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
     // 7.5: an engine def of `type: electric` makes the truck electric.
     let electric = truck.iter().filter_map(|u| def_unit(vfs, u)).any(|d| d.kind == "accessory_engine_data" && d.get("type").is_some_and(|v| v.first().is_some_and(|t| t.trim().trim_matches('"') == "electric")));

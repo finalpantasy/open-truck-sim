@@ -666,6 +666,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         Some(pair) => pair,
         None => (Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?), Jobs::new(c.jobs)),
     };
+    crate::save::set_vfs(vfs.clone()); // the first save builds the truck's units from its preset
     let mut weather_args: Vec<String> = rain_arg.into_iter().flat_map(|v| ["--weather".to_string(), v]).collect();
     let weather_def = save_hook.loaded.as_ref().and_then(|s| s.weather.as_deref());
     let mut weather = crate::weather::Weather::take_with_default(&vfs, &mut weather_args, weather_def)?;
