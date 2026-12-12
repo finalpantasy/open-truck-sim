@@ -28,6 +28,7 @@ pub mod lateral;
 pub mod mix;
 pub mod limits;
 pub mod params;
+pub mod route;
 pub mod signals;
 pub mod sim;
 pub mod spawn_check;
