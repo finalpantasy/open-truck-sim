@@ -225,3 +225,18 @@ parity-gaps spec *args:
 play-check scenario="career-two" *args="":
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-check-build -t 580 -- cargo build --release -p wts-app -p wts-playcheck --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" spira-tool heavy --gpu -n play-check-run -t 580 -- "$T/release/play-check.exe" {{scenario}} {{args}}
+
+# Ours against stock, one table with PASS/FAIL per row (crates/wts-vs-stock, docs/vs-stock.md). Areas: traffic (headless, 3 spots, 300 s),
+# sound (release ots at SOUND-LANE, hidden, muted). Stock numbers: $OTS_STOCK_REFS/vs-stock/<area>.tsv (default A:/dev/wts-re/stock-refs).
+# Workers paste the table into the done note. Not `parity` (rule citations) or `parity-score` (pictures).
+vs-stock area:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
+    case "{{area}}" in
+      traffic) pkgs="-p wts-traffic --bin wts-traffic" ;;
+      sound) pkgs="-p wts-app --bin ots" ;;
+      *) echo "areas: traffic, sound"; exit 2 ;;
+    esac
+    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo build --release $pkgs -p wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
+    "$CARGO_TARGET_DIR/release/wts-vs-stock.exe" {{area}}
