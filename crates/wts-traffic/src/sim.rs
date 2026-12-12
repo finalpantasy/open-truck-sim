@@ -279,6 +279,12 @@ struct Car {
     lc_off0: f32,
     lc_len: f32,
     lc_left: f32,
+    /// Held-up timer (12.2, 27.5; NaN until the first update), this step's held-up mark (bit 30, the f = 0 case of 18.14.1),
+    /// the overtake task (type 3) and the slot of the vehicle it passes.
+    held_t: f32,
+    held_mark: bool,
+    ot: Option<crate::lane_change::Overtake>,
+    ot_lead: u32,
 }
 
 /// What the right-of-way query needs of vehicle `j`.
@@ -306,7 +312,7 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: f32::NAN, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -356,6 +362,9 @@ pub struct Stats {
     pub lc_tasks: u64,
     pub lc_failed: u64,
     pub lc_delta_ticks: u64,
+    /// Overtake tasks opened by the held-up timer (27.5), and of them those that pulled out to the left lane.
+    pub overtakes: u64,
+    pub overtake_pulls: u64,
     /// Lanes a vehicle came onto whose chain ends within 250 m (6.11), and of them those with a sibling that continues.
     pub route_no_path: u64,
     pub route_sibling: u64,
@@ -1478,15 +1487,19 @@ impl Sim {
             // Every obstacle goes through the stock following rule (spec 6): vehicles and the
             // player with their speed, lights, stop rules and lane ends as standing leaders.
             let mut nearest = (f32::INFINITY, 0u8);
+            let v_free = plan.ts;
+            let mut nearest_held = false;
             for &(gap, speed, accel, what) in &obstacles {
                 if what == 0 {
                     continue;
                 }
-                follow(&mut plan, &car.ch, car.a, &Lead { gap, v: speed, a: accel }, 0.0, 0.0);
+                let o = follow(&mut plan, &car.ch, car.a, &Lead { gap, v: speed, a: accel }, 0.0, 0.0);
                 if gap < nearest.0 {
                     nearest = (gap, what);
+                    nearest_held = o.held_up;
                 }
             }
+            self.held_update(i, nearest, nearest_held, plan.ts, v_free, dt);
             if let Some(map) = conflicts.as_deref() {
                 let theirs = row_other.map(|(o, room)| { let b = &self.cars[o]; (o, room, b.position, b.edge, b.s, b.speed, b.held, b.queued, b.row_only, b.age, b.lead) });
                 let c = &mut self.cars[i];
@@ -2186,6 +2199,34 @@ mod tests {
             sim.step(1.0 / 30.0, &player, &mut out);
         }
         assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 1));
+    }
+
+    #[test]
+    fn held_up_behind_a_slower_vehicle_the_timer_runs_out_and_an_overtake_pulls_left_27_5() {
+        // Vehicle 0 on the right lane (edge 1, P 2 of 2) behind vehicle 1, whose max speed is 6 m/s; the lane speed is 13.9 m/s.
+        let mut sim = split_sim();
+        sim.kinds[1].max_speed = 6.0;
+        let path = |e: u32| {
+            let mut p = [NONE; PATH];
+            p[0] = e;
+            p
+        };
+        sim.cars[0] = Car { alive: true, edge: 1, s: 100.0, speed: 10.0, age: 20.0, path: path(3), path_len: 1, position: [600.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 1, s: 140.0, speed: 6.0, age: 20.0, path: path(3), path_len: 1, position: [640.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut left_at = None;
+        for k in 0..(30 * 30) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            if left_at.is_none() && sim.cars[0].edge == 0 {
+                left_at = Some(k as f32 / 30.0);
+            }
+        }
+        let t = left_at.expect("pulled out to the left lane");
+        // Patience timer lerp(1, 4, 0.5) = 2.5 s at the most, plus closing in and the signal state.
+        assert!(t > 1.0, "not at once: {t}");
+        assert_eq!(sim.cars[0].edge, 1, "back on the right lane after the pass");
+        assert!(sim.cars[0].s > sim.cars[1].s, "ahead of the slow vehicle");
     }
 
     #[test]
