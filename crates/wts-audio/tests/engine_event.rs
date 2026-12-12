@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use wts_audio::mixer::{self, Config};
 use wts_audio::truck_events::{EventTruck, load_event_data};
-use wts_audio::truck_sound::{TruckSound, TruckSoundState};
+use wts_audio::truck_sound::{Surface, TruckSound, TruckSoundState, WheelSet};
 use wts_audio::truck_synth::{RATE, SynthBank};
 use wts_formats::vfs::Vfs;
 
@@ -98,9 +98,10 @@ fn the_w900_plays_its_own_horn_and_air_brake_and_no_air_gear() {
 }
 
 
-/// `sound-rules` 6.2 `[measured]`: a rig runs four `tires/asphalt` instances (one per wheel group) and two `aero_noise` instances (one per side).
+/// `sound-rules` E6-2, E6-3: a Volvo rig runs six tractor tire emitters, four trailer tire emitters and two aero events, and
+/// each wheel plays only its current surface: a change of surface moves every wheel to the new event in one frame.
 #[test]
-fn a_rig_runs_four_tire_and_two_aero_instances() {
+fn a_rig_runs_one_tire_event_per_axle_side() {
     let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let Ok(vfs) = Vfs::open(Path::new(&game)) else {
         eprintln!("no game install at {game}: skipped");
@@ -108,6 +109,20 @@ fn a_rig_runs_four_tire_and_two_aero_instances() {
     };
     let read = |p: &str| vfs.read(p).ok();
     let data = load_event_data(&read, "sound/truck/kenworth_w900.bank").expect("W900 banks");
-    let truck = EventTruck::from_loaded(&data, Arc::new(SynthBank::new(6)), Arc::new(OnceLock::new())).expect("events");
-    assert_eq!(truck.instance_counts(), (4, 2));
+    let mut truck = EventTruck::from_loaded(&data, Arc::new(SynthBank::new(6)), Arc::new(OnceLock::new())).expect("events");
+    assert_eq!(truck.tire_counts(), (0, 0), "nothing plays before the first frame");
+    let (mut audio, _mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+    let tractor = [[-0.56, -1.91, -1.43], [1.70, -1.91, -1.43], [-0.40, -1.90, 3.47], [1.53, -1.90, 3.47], [-0.39, -1.90, 4.86], [1.53, -1.90, 4.86]];
+    let trailer = [[-0.37, -1.87, 13.10], [1.51, -1.88, 13.07], [-0.39, -1.88, 15.84], [1.52, -1.87, 15.88]];
+    let mut s = TruckSoundState { speed: 14.0, wheels: WheelSet::from_offsets(&tractor, &trailer), ..TruckSoundState::default() };
+    truck.update(&mut audio, &s, STEP);
+    assert_eq!(truck.tire_counts(), (6, 4));
+    assert_eq!(truck.instance_counts(), (10, 2));
+    assert!(truck.tractor_surfaces().iter().take(6).all(|x| *x == Some(Surface::Asphalt)));
+    s.surface = Surface::Gravel;
+    truck.update(&mut audio, &s, STEP);
+    assert!(truck.tractor_surfaces().iter().take(6).all(|x| *x == Some(Surface::Gravel)), "{:?}", truck.tractor_surfaces());
+    s.wheels = WheelSet::from_offsets(&tractor[..2], &[]);
+    truck.update(&mut audio, &s, STEP);
+    assert_eq!(truck.tire_counts(), (2, 0));
 }

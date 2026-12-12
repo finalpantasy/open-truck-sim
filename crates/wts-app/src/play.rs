@@ -1618,11 +1618,17 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: trailer, camera, flares");
         let mut trailer_pose = None; // flares hook
         let mut chase_trailer = None; // chase camera hook
+        crate::sound_extra::trailer_wheels(&[], eye); // sound hook 5: no trailer tire emitters unless one is coupled below
         // Trailer hook: the trailer between its two latest states, in the truck's frame.
         if let Some(tr) = trailer.as_mut().filter(|_| tcur.wheel_count > 0) {
             let at = DVec3::from(tprev.position).lerp(DVec3::from(tcur.position), t);
             let turned = Quat::from_array(tprev.orientation).slerp(Quat::from_array(tcur.orientation), t as f32).normalize();
             tr.frame(&mut f.renderer, (pos, rot), (at, turned), &tcur, coupled, dt as f32);
+            if coupled {
+                let mut at_wheels = [[0.0f32; 3]; 16]; // sound hook 5: the coupled trailer's tire emitters (sound_extra.rs)
+                let n = tr.wheel_centers((pos, rot), (at, turned), &mut at_wheels);
+                crate::sound_extra::trailer_wheels(&at_wheels[..n], eye);
+            }
             trailer_pose = Some((at, turned));
             chase_trailer = coupled.then(|| chase_cam::Trailer { forward: (turned * Vec3::NEG_Z).as_dvec3(), length: f64::from(tr.length) }); // chase_cam.rs
             trailer_watch.see(&tcur, coupled);
@@ -1647,6 +1653,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let cam = crate::career_hook::camera().unwrap_or(cam); // career hook: the garage intro camera
         let cam_pos = WorldPos::new(cam.position[0], cam.position[1], cam.position[2]);
         crate::sound_extra::listener(cam.position, pos, rot, eye); // sound hook 5: the listener for distance roll-off (sound_extra.rs)
+        let mut tractor_at = [[0.0f32; 3]; 16];
+        let tractor_n = wheels.len().min(16);
+        for (o, w) in tractor_at.iter_mut().zip(&wheels) {
+            *o = w.center.to_array();
+        }
+        crate::sound_extra::tractor_wheels(&tractor_at[..tractor_n], eye); // sound hook 5: the tractor's tire emitters
         map_sound.frame(&mut sound, cam.position, day.hours().unwrap_or(12.0), dt as f32); // map sound hook 2 of 2: ambient areas, point sounds, reverb numbers (sound_extra.rs)
         // Flares hook: lamp flares and the vehicles. lamp lights, for this camera.
         flares.frame(&mut f.renderer, &cam, day.map_flares(), &crate::flares::Scene { night: day.night(), truck: (pos, rot), trailer: trailer_pose, lamps: [lights, low_beam, brake_lamp, reverse_lamp], seated });

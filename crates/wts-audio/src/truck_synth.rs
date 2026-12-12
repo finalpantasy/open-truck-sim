@@ -737,7 +737,7 @@ impl OneShots {
                 (Some(_), _) => faders.map_or(1.0, |f| f.of(b)),
                 (None, _) => bus_gain(b, cab, peak::CAB_OUTSIDE, window),
             };
-            level * event_rolloff(event, source_distance(event, s.listener))
+            level * event_rolloff(event, source_distance(event, None, s.listener))
         };
         if !self.started {
             self.started = true;

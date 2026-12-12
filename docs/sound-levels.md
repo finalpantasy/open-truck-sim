@@ -189,3 +189,20 @@ What the table says:
   band was -49.7 against ours -50.1 BEFORE the cone EQ and -58.6 after, so the EQ does not improve the match in the cab. The curves
   are the Kenworth W900's; the stock truck's bank (Peterbilt 362) was not dumped, so the comparison cannot confirm or refute them.
 - Chase coast is 10 to 14 dB quiet in ours (stock -26.5, ours -36.5 / -40.1): cause not isolated (stock may carry more tire and wind noise at 25 mph, or its coast keeps a higher engine level; the capture mixes them). One-shot levels (effects, interior) were not measured in this lane.
+
+## 2026-12-12 (lane sound-e6): per-wheel tire emitters, trailer tires on their own bus, tapered roll-off
+
+Ours: W900 with the install's dry van, `run/sound-e6/ours.sh` (cab roll, coast 6 s, throttle 5 s, brake, cam2, chase roll, coast 6 s,
+throttle 5 s; `OTS_CONE_EQ=0`), before = the build of 11:48 (sound-e5 landed, no per-wheel tires), after = this lane. Stock: W900,
+`stock-refs` S-W900-LANE (windows 3 s earlier than `drive.log`). Our truck accelerates harder (44 mph at the end against stock 26),
+so the chase windows are at a higher speed than stock: indicative only. Windows via `run/sound-e6/win.sh` (overall dBFS; octaves 500 / 1k / 2k Hz).
+
+| Window | Stock W900 | Ours before | Ours after |
+|---|---|---|---|
+| cab coast | -24.5 (-37.5 / -47.3 / -55.4) | -32.7 (-45.0 / -54.1 / -61.2) | -31.4 (-40.3 / -53.2 / -61.0) |
+| cab throttle | -15.1 (-32.5 / -42.1 / -48.7) | -23.2 (-38.9 / -46.1 / -51.7) | -22.9 (-37.0 / -46.1 / -51.5) |
+| chase coast | -24.6 (-38.4 / -43.0 / -47.5) | -36.0 (-43.3 / -46.6 / -52.5) | -31.2 (-40.2 / -43.7 / -48.0) |
+| chase throttle | -14.7 (-32.2 / -37.5 / -40.5) | -28.6 (-39.7 / -42.4 / -45.2) | -23.0 (-35.3 / -37.6 / -39.3) |
+
+Old Peterbilt 362 stock (above): chase coast -26.5, 500 Hz -35, 1 kHz -32; ours after (W900) -31.2, -40.2, -43.7. Aero is silent outside the cab
+(4..8.4 m, type 3). Not tuned. Open: E6-3 second aero emitter (+1.57 m side) not placed; tractor wheel y is the wheel center against the eye.
