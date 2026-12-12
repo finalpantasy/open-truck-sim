@@ -61,6 +61,15 @@ pub fn add_next_lane(occ: &mut Vec<Occupant>, next: &[Occupant], length: f32, s:
     }
 }
 
+/// 6.6 queries "nothing on this lane": behind, the search goes on into the lane's only previous lane (and on, while nothing is
+/// found and range is left), its occupants shifted back by `shift` (the summed length of the lanes between). Added only when no
+/// occupant is behind yet, so a stopped vehicle whose body still overhangs from the previous lane limits the spawn (22.12).
+pub fn add_prev_lane(occ: &mut Vec<Occupant>, prev: &[Occupant], shift: f32, ln: f32, s: f32, a: f32, b: f32) {
+    if nearest_behind(occ, ln.min(s + a), a + b + QUERY_EXTRA).is_none() {
+        occ.extend(prev.iter().map(|o| Occupant { pos: o.pos - shift, ..*o }));
+    }
+}
+
 /// 6.6: the free-space origin on a lane of length `ln` for a vehicle with front extent `a`, rear extent `b`, safety
 /// draw `k` and standstill margin `m_new`, requested at `s`. `has_prev`: the lane has previous lanes. `None` is "no
 /// free space" (retry class).
@@ -283,6 +292,26 @@ mod tests {
             assert!(o + a < leader_rear, "origin {o}: the front {} is not behind the leader's rear {leader_rear}", o + a);
         }
     }
+    #[test]
+    fn a_stopped_vehicle_overhanging_from_the_previous_lane_blocks_the_spawn_6_6() {
+        // The app overlap (-1.60 m): a stopped car's origin 3.4 m before the end of a 20 m previous lane (front 3.5 m past it),
+        // a spawn requested 2.9 m into the lane.
+        let (ln, s, a, b, plen) = (45.0, 2.9, 3.5, 3.5, 20.0);
+        let mut here: Vec<Occupant> = Vec::new();
+        let before = free_space(ln, s, a, b, 0.5, 0.6, true, &here).expect("empty lane");
+        let stopped = Occupant { pos: plen - 3.4, front: 3.5, back: 3.5, speed: 0.0, margin: 0.6 };
+        let front_in_lane = stopped.front - 3.4;
+        assert!(before - b < front_in_lane, "without the previous lane the rear ({}) is inside the stopped front", before - b);
+        add_prev_lane(&mut here, &[stopped], plen, ln, s, a, b);
+        let o = free_space(ln, s, a, b, 0.5, 0.6, true, &here).expect("room further in");
+        assert!(o - b >= front_in_lane + 0.6 - 1e-4, "origin {o}: the rear {} is clear of the overhanging front", o - b);
+        // Out of range behind: no occupant added.
+        let far = Occupant { pos: 0.0, ..stopped };
+        let mut here = Vec::new();
+        add_prev_lane(&mut here, &[far], plen + 300.0, ln, s, a, b);
+        assert_eq!(free_space(ln, 40.0, a, b, 0.5, 0.6, true, &here), Some(40.0));
+    }
+
     #[test]
     fn free_space_follower_pushes_origin_forward() {
         // traffic-complete 6.6 step 2: follower at 40 (front 42) at 10 m/s: lower = 42 + 30 = 72; origin clamped up to lower + B = 74
