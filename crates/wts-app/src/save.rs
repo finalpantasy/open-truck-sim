@@ -460,6 +460,10 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
     if let Some(money) = captured.money {
         money.apply(&mut game)?;
     }
+    // The Quick Job market the player saw (job_menu.rs publishes it): a save without company offers gets them, so a reload lists the same.
+    if let Some(m) = wts_save::market_units::current() {
+        game.set_market(&m).map_err(err)?;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
     profile.write_game(&slot, source_slot, &game, name, now).map_err(|e| anyhow::anyhow!("{e}"))?;
