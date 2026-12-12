@@ -118,6 +118,7 @@ pub(super) fn sim_thread(sim: &Sim, mut spec: TruckSpec, mode: SteeringMode, mut
             lift_axle::apply(truck); // trailer lift axles (lift_axle.rs)
             let state = collide_view::tick(truck, c, &view); // collision hook
             rules_hook::sim_tick(truck); // rules hook
+            crate::sound_extra::sim_tick(truck); // engine load from its own torque (sound-rules 1.3)
             let us = t.elapsed().as_micros() as u64;
             let rs = truck.resume_state();
             let trailer = hitch.as_mut().map(|h| h.tick(truck, &state, toggle && i == 0));

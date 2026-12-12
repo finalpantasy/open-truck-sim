@@ -222,6 +222,7 @@ impl Hook {
                 self.log.add(u64::from(crate::fly::play::econ_hook::minute()), kind.index(), *amount); // rules-complete.md FINE-13
                 crate::hud_toll::show_fine(kind.index(), *overspeed_mps, *amount); // tolls-enforcement-complete.md 3.3a
                 let p = self.fines.pay(u64::from(crate::fly::play::econ_hook::minute()), *kind, *amount); // tolls-enforcement-complete M1, M4
+                crate::fly::play::econ_hook::book_fine(*kind, *amount); // tolls-enforcement-complete M1: the bank balance falls
                 println!("rules: fine booked: balance {} job fines {} (transaction record {}, bus penalty {})", self.fines.balance, self.fines.job_fines, p.transaction_record, p.bus_penalty);
             }
             self.told += 1;

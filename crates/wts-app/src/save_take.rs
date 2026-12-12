@@ -107,6 +107,29 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     build_runtime(vfs, rules, g, t, o)
 }
 
+/// [`variant_of_def`] for every definition at once: the first variant of each (one pass over the storage files).
+pub fn variants_by_def(vfs: &Vfs) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let (files, _) = vfs.list("def/vehicle");
+    for f in files.iter().filter(|f| f.starts_with("trailer_storage") && f.ends_with(".sii")) {
+        let Ok(storage) = read_text(vfs, &format!("def/vehicle/{f}")) else { continue };
+        for inc in storage.lines().filter_map(|l| l.trim().strip_prefix("@include")) {
+            let rel = inc.trim().trim_matches('"');
+            let path = match rel.strip_prefix('/') {
+                Some(a) => a.to_string(),
+                None => format!("def/vehicle/{rel}"),
+            };
+            let Ok(units) = read_def(vfs, &path) else { continue };
+            for u in units.iter().filter(|u| u.kind == "trailer") {
+                if let Some(d) = field(u, "trailer_definition") {
+                    out.entry(d.strip_prefix("trailer_def.").unwrap_or(d).to_string()).or_insert_with(|| u.name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Builds the take of an offer the save has no record of.
 pub fn build_runtime(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn, o: OfferIn) -> Result<Take> {
     let (cargo, units, km, ferry, urgency, variant) = (o.cargo.clone(), o.units, o.km, o.ferry, o.urgency, o.variant.clone());

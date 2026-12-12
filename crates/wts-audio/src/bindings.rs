@@ -153,7 +153,8 @@ mod tests {
         assert!(names.len() >= 5, "found {names:?}");
         let all = [PLAYER_TRUCK, TRAILER_AND_AI, TIRES, REMOTE_TRUCK];
         for n in names {
-            if ["play", "note", "wetness", "daytime"].contains(&n) {
+            // "Event Cone Angle" is FMOD's built-in parameter (it computes it itself in the game); ours sets it by hand.
+            if ["play", "note", "wetness", "daytime", "Event Cone Angle"].contains(&n) {
                 continue;
             }
             assert!(all.iter().any(|t| t.iter().any(|r| r.1.contains(&n))), "{n} is not in any binding table");

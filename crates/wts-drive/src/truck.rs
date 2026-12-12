@@ -1014,6 +1014,17 @@ impl Truck {
         t + (0.0015 * w.max(0.0) + 0.66) * self.c.resistance
     }
 
+    /// The effective throttle after the idle governor, limiter and turbo lag (3.5): the value the engine sound's
+    /// `load` follows (`sound-rules` 1.3, `[code]`).
+    pub fn effective_throttle(&self) -> f32 {
+        self.throttle_eff
+    }
+
+    /// The neutral holding throttle `k_N` (3.5 step 1): the engine sound's zero-load level `A` (`sound-rules` 1.3).
+    pub fn holding_throttle_neutral(&self) -> f32 {
+        self.c.k_neutral
+    }
+
     /// The starter is turning the engine.
     pub fn cranking(&self) -> bool {
         self.crank > 0.0

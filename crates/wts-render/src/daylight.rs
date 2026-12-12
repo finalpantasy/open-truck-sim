@@ -478,6 +478,18 @@ impl Climate {
 /// Exposure once it is fully dark, fitted so the lamp-lit road and gravel at the Barstow
 /// junction land near the stock 11:00 pm picture (road about sRGB 41,32,13).
 const NIGHT_EXPOSURE: f32 = 1.0;
+
+/// How much the picture's own lamp stand-ins (map and vehicle lamp pools, headlight beams, the lamp fill) are scaled for the exposure the
+/// frame really uses. Those stand-ins were fitted in screen terms at the fixed night exposure [`NIGHT_EXPOSURE`]; the stock metering
+/// (exposure.md X1-X4: the soft lower limit from `min_scale` 456) puts the night exposure in the tens, so the same scene numbers show that
+/// many times brighter. Like the sky stand-ins (`sky_top`, stars) and the glow terms, they are divided by the exposure used: `(NIGHT_EXPOSURE /
+/// exposure)^dark`, 1 by day and through dusk until the sun is 4 degrees down, so no day or dusk picture changes.
+pub(crate) fn night_unit(dark: f32, exposure_used: f32) -> f32 {
+    if dark <= 0.0 {
+        return 1.0;
+    }
+    (NIGHT_EXPOSURE / exposure_used.max(1e-4)).powf(dark.min(1.0))
+}
 /// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
 const NIGHT_SKY: f32 = 0.004;
 const NIGHT_STARS: f32 = 0.5;
@@ -773,6 +785,20 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 43);
+    }
+
+    /// The lamp stand-ins are fitted in screen terms at the night exposure 1.0 and divided by the exposure the frame
+    /// uses: no change at all by day or at dusk (dark 0, for any exposure), 1/E once it is fully dark. Before this
+    /// the stock-metered night exposure (about 38 at 23:00 in `run/render-d-night`) showed them 38 times too bright.
+    #[test]
+    fn night_unit_converts_the_fitted_lamp_terms_to_the_used_exposure() {
+        for e in [0.01, 0.165, 1.0, 6.7, 38.05, 700.0] {
+            assert_eq!(night_unit(0.0, e), 1.0, "day exposure {e}");
+        }
+        assert!((night_unit(1.0, 38.05) - 1.0 / 38.05).abs() < 1e-6);
+        assert!((night_unit(1.0, 1.0) - 1.0).abs() < 1e-6, "the exposure they were fitted at changes nothing");
+        let half = night_unit(0.5, 38.05);
+        assert!(half < 1.0 && half > 1.0 / 38.05);
     }
 
     #[test]

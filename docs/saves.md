@@ -73,3 +73,5 @@ the drive timer, F6 and quit write into it as for a stock save, and Continue loa
 
 Not in these saves: company offers, drivers and events (stock loading one is unchecked), and a job taken
 after the first delivery. `ots` has no paid services yet, so their autosaves have nothing to fire on.
+
+Checked against stock 1.62.2.2s (12-12, `run/saves-b3-notes/`): a save loads only when `economy.relations` equals the profile's `cached_stats`, no unit is unowned (a job trailer left by a coupled delivery is removed), and, to avoid the "company mismatch" reset, `economy.companies[]` is in ascending map item uid order with `company_check_hash` set (`wts_save::market_units::COMPANY_CHECK_HASH`). Offer slots per company are its load-point spawn nodes (6837 in all, as stock). Spec: `A:/dev/wts-re/specs/save-format-complete.md` R11 to R14.

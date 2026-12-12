@@ -659,6 +659,8 @@ pub(crate) struct OneShots {
     /// Per looping voice (blinker, reverse, air horn, horn): its base level and the bus gain last sent.
     loop_level: [(f32, f32); 4],
     started: bool,
+    /// MX-1 faders of the player's settings; `Some` only on the FMOD-event path (the synth path keeps its calibrated levels).
+    pub(crate) faders: Option<crate::mixer_bus::Faders>,
     last_gear: i32,
     last_parking: bool,
     brake_peak: f32,
@@ -693,6 +695,7 @@ impl OneShots {
             last_stalk: Stalks::default(),
             loop_level: [(1.0, 1.0); 4],
             started: false,
+            faders: None,
             last_gear: 0,
             last_parking: false,
             brake_peak: 0.0,
@@ -726,11 +729,12 @@ impl OneShots {
         // its own 0.25 factor.
         let window = window_gain(s.cabin_out, s.wnd_left, s.wnd_right);
         let route = self.cab_route;
+        let faders = self.faders;
         let in_cab = f32::from(u8::from(s.in_cab));
         let bus = |b: Bus, event: &str| {
             let level = match (route, b) {
                 (Some(dry), Bus::Interior) => in_cab * dry,
-                (Some(_), _) => 1.0,
+                (Some(_), _) => faders.map_or(1.0, |f| f.of(b)),
                 (None, _) => bus_gain(b, cab, peak::CAB_OUTSIDE, window),
             };
             level * event_rolloff(event, source_distance(event, s.listener))

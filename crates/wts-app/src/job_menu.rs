@@ -529,8 +529,22 @@ impl Menu {
                 let mut slots = Vec::new();
                 if from_slots() {
                     let nav_path = wts_nav::cache::path_for(&common.game)?;
-                    let mut market = super::stock_jobs::StockMarket::new_career_with_skills(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed, skills)?;
+                    // A stock save's own job_offer[] slots first (save-format.md 4.6); the generator for a new career.
+                    let mut visited = visited;
+                    let mut market = match super::stock_jobs::StockMarket::from_active(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed, skills)? {
+                        Some(m) => {
+                            for city in &m.save_visited {
+                                if !visited.contains(city) {
+                                    visited.push(city.clone());
+                                }
+                            }
+                            println!("job menu: the offers are the save's job_offer slots ({} not placed)", m.save_misses.len());
+                            m
+                        }
+                        None => super::stock_jobs::StockMarket::new_career_with_skills(&vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed, skills)?,
+                    };
                     market.resume(&used, visited.len(), now);
+                    wts_save::market_units::publish(market.snapshot(&vfs, &visited));
                     let rows = market.quick_jobs(&graph, &l.sites, &visited);
                     slots = rows.iter().map(|r| (r.company_id.clone(), r.slot, r.offer.expiry, r.offer.truck.clone())).collect();
                     l.offers = rows.into_iter().map(|r| r.row).collect();
@@ -726,9 +740,10 @@ impl Menu {
         if let Some((company, slot, _, _)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
             self.used.push((company.clone(), *slot, super::econ_hook::minute()));
+            wts_save::market_units::taken(company, *slot);
             if self.career {
                 // save_quick.rs: the saves hold this take (the market offer is not in the save)
-                let offer = crate::save::stock_take::OfferIn { cargo: format!("cargo.{}", o.cargo), target: format!("{}.{}", l.sites[o.dest].company, l.sites[o.dest].city), units: o.units, km: o.map_km as u32, ferry: o.ferry_time, urgency: o.urgency, variant: String::new(), trailer_definition: l.defs.trailers[o.trailer].name.clone(), company_truck: self.slots.get(n).and_then(|s| s.3.clone()).unwrap_or_default(), expiration: self.slots.get(n).map_or(0, |s| s.2) };
+                let offer = super::stock_jobs::row_offer_in(&l.sites, &l.defs, o, self.slots.get(n).and_then(|s| s.3.as_deref()), self.slots.get(n).map_or(0, |s| s.2));
                 let spot = |d: u8| l.sites[o.dest].unload_of(d).next().map(|s| (s.position, s.heading));
                 self.staged_take = Some(crate::save_quick::record(c.vfs, company, *slot, super::econ_hook::minute(), offer, o.ferry_price, [spot(1), spot(2), spot(3)]));
             }

@@ -99,3 +99,93 @@ All 16 comparisons now sit within `-1.2 .. +1.0 dB` of the bank playback with `-
 2. `SynthTruck` engine spectrum drops faster above 500 Hz than the W900 bank (`-30.9 / -39.0 dB` vs `-24.7 / -25.4 dB` at 30 mph ext).
 3. `EventTruck` stays opt-in (`--sound events`) until FMOD auto-pitch is settled and passes all 5 pitch windows.
 4. Wet-road tire gain (`wetness`), skid speed, wind gusts (`aero_wnd`), and listening on speakers remain unverified.
+
+## 2026-12-12: stock capture of the scripted drive (lane sound-e2), cab and chase
+
+Stock: ATS 1.62 run through Roadwright's `rw-runner` with audio capture (`RW_CAPTURE_AUDIO`, process loopback to a silent output),
+home `run/sound-e2-stock`, the owner's autosave copied in (a Volvo VNR in a Nevada oil field with a Frac Tank trailer, default
+volumes: master 0.75, every category 0.5), controls by name (`engine`, `geardrive`, `parkingbrake`, `aforward`, `engbraketog`,
+`retarderup`, `abackward`, `cam2`) with the press log in `run/sound-e2-stock/drive.log` and 1 Hz telemetry in `tele.log`.
+Ours: `ots play --city barstow --preview-truck --seconds 90 --hidden --mute --vsync --sound-wav`, keys on the same timeline
+(`OTS_KEYS` in `run/sound-e2/`). Windows measured with `ear_check win` (RMS dBFS, mono), event times relative to the engine
+press (stock) and to the key times (ours); the stock WAV drops silent gaps, so its alignment uses the camera switch (a
+digital-silence gap at the press) and is good to about 1 s; windows keep 1.5 s margins.
+
+| Event window (rel s) | View | Stock RMS | Ours before | Ours after | After minus stock |
+|---|---|---:|---:|---:|---:|
+| idle (5-7.5) | cab | -41.5 | -32.4 | -41.0 | +0.5 |
+| full throttle (14-25) | cab | -29.0 | -17.8 | -26.5 | +2.5 |
+| coast (28-30) | cab | -28.4 | -31.6 | -40.1 | not comparable (a) |
+| engine brake (32-35.5) | cab | -28.4 | -12.1 | -20.5 | +7.9 (b) |
+| retarder 1-3 (41-43.4) | cab | -28.3 | -32.2 | -40.4 | not comparable (a) |
+| service stop (45.5-49.5) | cab | -26.3 | -32.8 | -41.3 | not comparable (a) |
+| full throttle (58-65) | chase | -34.9 | -18.7 | -26.6 | +8.3 (c) |
+| engine brake (70-73.5) | chase | -24.5 | -17.3 | -24.9 | -0.4 |
+| retarder (77.2-79.8) | chase | -21.8 | -31.1 | -39.8 | not comparable (a) |
+| service stop (82-85) | chase | -23.8 | -31.3 | -39.8 | not comparable (a) |
+
+"Ours before" = the same build without the master x category fader. Notes:
+(a) The two trucks are in different states: the stock truck was still rolling in gear (it reached 25 mph, `tele.log`) while ours
+had coasted down to idle, so the engine level is not the same quantity. Only idle and full throttle compare like for like.
+(b) Stock's engine-brake toggle left the cab level at the coast level (-28.4 both), ours rises 13 dB with the brake on. The
+Volvo's engine-brake enable flag may be off, so the stock press may have done nothing in the cab; the chase window at the same
+press is -24.5 against -34.9 on throttle, so stock does react there. Not settled.
+(c) Chase full throttle: ours is 8 dB louder at the camera. Which part (the roll-off from the camera, the exterior send, the
+exterior reverb) is not isolated; see the reader question below.
+Octave bands (62 / 250 / 1000 / 4000 Hz) at cab full throttle: stock -33.4 / -38.4 / -46.8 / -46.6; ours after -27.6 / -41.0 /
+-47.7 / -57.4. So the level gap closes but the 4 kHz band is 10.8 dB low in ours (the earlier "1-4 kHz low" finding): the cab
+EQ settings are read from the truck's data and applied, but the mixed capture cannot say whether that gap is the EQ's shape
+(FMOD's 3-band and multiband filters against our RBJ sections), the tire and wind layers, or window noise.
+
+## 2026-12-12 (lane sound-e4): like-for-like capture, hold engine brake, cone EQ
+
+Stock: ATS 1.62 through `rw-runner` with audio capture, home `run/stock-kit/sound-e4`, the owner's autosave copy (profile "P362 Lab":
+a Peterbilt 362 with the Frac Tank trailer coupled, default volumes), teleported with `ots-stock teleport` to a straight stretch of
+road at (-94330.1, 18.0, 12086.8), heading -1.0929 rad (730 m straight lane, checked with `ots-stock road`), saved, then driven by
+control name: `engine`, `geardrive`, hold `aforward` 14.3 s, hold `motorbrake` 5.1 s (RQ-SND-EB1: the HOLD control, in gear, rolling),
+`cam2` (chase), hold `aforward` 8.2 s, hold `motorbrake` 5.2 s. The truck rolled straight to 26 mph (`run/sound-e4/tele.log`, no
+collision). Capture and press log: `run/sound-e4/stock.wav`, `drive.log`. The capture runs in real time (128 s); windows are
+relative to the engine press at wav 66.4 s (the press log, minus 1.2 s of clock offset seen against the first level jump) and keep
+1.3 to 1.5 s margins. Ours: the same road spot and heading (`--at`, lane 0.0 m), `--trailer` (the install's dry van), view 1 then 2,
+keys on the same timeline (`run/sound-e4/ours.sh`); one binary, `OTS_CONE_EQ=0` for before and 1 for after.
+
+NOT like for like (stated first): ours cannot load the stock truck. `ots play --profile ... --save-slot 3` stops at
+`def/vehicle/truck/peterbilt.362/data.sii: no accessory_truck_data unit` (`truck_model.rs`, not this lane's file), so ours drove the
+default Kenworth W900 with the stock dry van, not the Peterbilt 362 with the Frac Tank. Truck sound bank, engine curves and trailer
+length all differ, so every gap below includes a truck difference that was not separated.
+
+| Event window (s after press) | View | Stock | Ours before cone EQ | Ours after cone EQ | After minus stock |
+|---|---|---:|---:|---:|---:|
+| throttle (12-21.5) | cab | -22.5 | -21.8 | -21.3 | +1.2 |
+| coast (24.3-26) | cab | -29.9 | -30.0 | -30.3 | -0.4 |
+| engine brake HOLD (28.7-31.8) | cab | -18.9 | -21.0 | -21.3 | -2.4 |
+| throttle (41-45.5) | chase | -24.4 | -27.8 | -29.5 | -5.1 |
+| coast (48.3-49.4) | chase | -26.5 | -36.5 | -40.1 | -13.6 |
+| engine brake HOLD (51.4-54.5) | chase | -20.8 | -27.2 | -27.8 | -7.0 |
+
+Octave bands (62 / 250 / 1000 / 4000 Hz, dBFS):
+
+| Window | Stock | Ours before | Ours after |
+|---|---|---|---|
+| cab throttle | -24.7 / -35.6 / -37.0 / -49.7 | -22.6 / -33.3 / -45.7 / -50.1 | -21.9 / -34.4 / -50.4 / -58.6 |
+| cab engine brake | -24.0 / -30.2 / -32.4 / -49.0 | -28.4 / -23.6 / -44.5 / -56.6 | -28.3 / -24.0 / -47.8 / -61.8 |
+| chase throttle | -26.9 / -37.5 / -38.2 / -51.4 | -29.0 / -40.1 / -43.0 / -44.0 | -30.3 / -42.2 / -50.4 / -56.2 |
+| chase engine brake | -25.8 / -32.3 / -33.7 / -51.2 | -35.4 / -30.4 / -42.1 / -49.7 | -36.1 / -30.5 / -45.3 / -56.6 |
+
+Ours during the windows (`ours-after.params.csv`): throttle rpm 1279 load 0.57 (cab) and 1276 / 0.47 (chase); held brake: `brake`
+1.00 in both brake windows, rpm 1151 and 1199, load 0.05. Stock reported no rpm.
+
+What the table says:
+- Chase gap (cameras-complete 3.2, the +8 dB of the e2/e3 tables): refuted as a defect of the roll-off and consistent with camera
+  distance. With a trailer coupled in ours the chase throttle window is -27.8 dB (before cone EQ) against stock -24.4: ours is now
+  3.4 dB QUIET, not 8 dB loud (the earlier ours runs had no trailer, camera 7 m back). The cab-to-chase step is 2.1 dB in stock and
+  6.0 dB in ours before the cone EQ, so a distance difference remains (dry van 53 ft against the Frac Tank), but its sign changed.
+  Not separated from the truck difference.
+- Hold engine brake (RQ-SND-EB1): stock rises 11.0 dB over coast in the cab (-29.9 to -18.9) and 5.7 dB in the chase; ours rises 9.0 dB
+  in the cab (-30.0 to -21.0). With the brake held, `brake` = 1.0 reproduces the size of the step within 2 dB. The earlier "ours 13 dB
+  over stock" was the toggle against the hold control (`engbraketog` selects position 1; N6.2).
+- Cone EQ (RQ-SND-CONE1, `[data]` curves, `[inferred]` angle): applied. Effect in ours: cab throttle high band 4 kHz -8.5 dB and 1 kHz
+  -4.7 dB; chase -12.2 dB at 4 kHz and -7.4 dB at 1 kHz; overall level 0.5 dB (cab) and 1.7 dB (chase). Against stock the cab 4 kHz
+  band was -49.7 against ours -50.1 BEFORE the cone EQ and -58.6 after, so the EQ does not improve the match in the cab. The curves
+  are the Kenworth W900's; the stock truck's bank (Peterbilt 362) was not dumped, so the comparison cannot confirm or refute them.
+- Chase coast is 10 to 14 dB quiet in ours (stock -26.5, ours -36.5 / -40.1): cause not isolated (stock may carry more tire and wind noise at 25 mph, or its coast keeps a higher engine level; the capture mixes them). One-shot levels (effects, interior) were not measured in this lane.

@@ -1301,3 +1301,135 @@ fn stock_slots_env() -> anyhow::Result<()> {
     jobs.shutdown();
     Ok(())
 }
+
+/// `StockMarket::from_save` on a stock save (`OTS_STOCK_SAVE`, default run/offer-saves/s1.sii) and
+/// `OTS_STOCK_CITY` (default barstow): every row is the save's own slot (target, cargo, expiry and
+/// slot index of that company's `job_offer[]`), every live save offer of the city is listed or named
+/// in `save_misses`; prints the mode-0 speed lookup report.
+#[test]
+#[ignore]
+fn stock_save_slots_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let save_path = std::env::var("OTS_STOCK_SAVE").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../run/offer-saves/s1.sii").into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let limits = wts_freight::mode0::Limits::load(&vfs);
+    println!("{}", wts_freight::mode0::lookup_report(&graph, &limits, &wts_freight::mode0::lane_classes(&vfs)));
+    let save = wts_save::profile::load_game_file(Path::new(&save_path)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let s = super::stock_jobs::StockMarket::from_save(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &save, 1, Default::default())?;
+    println!("SAVE now {} visited {} misses {}", s.market.now, s.market.visited_cities, s.save_misses.len());
+    let frac = s.save_misses.iter().filter(|m| m.contains("frac_tank")).count();
+    println!("SAVE misses with a frac_tank trailer (not in Defs::trailers): {frac}");
+    for m in s.save_misses.iter().filter(|m| !m.contains("frac_tank")) {
+        println!("  miss {m}");
+    }
+    let rows = s.quick_jobs(&graph, &fsites, std::slice::from_ref(&city));
+    for r in &rows {
+        let cb = save.block_of(&wts_save::text::parse_id(&format!("company.volatile.{}", r.company_id)).unwrap()).unwrap();
+        let ob = save.block_of(&save.ids(cb, "job_offer").unwrap()[r.slot]).unwrap();
+        assert_eq!(save.text(ob, "target").unwrap(), wts_freight::market::company_id(&s.companies[r.offer.target]), "{}", r.line);
+        assert_eq!(save.int(ob, "expiration_time").unwrap() as u32, r.offer.expiry, "{}", r.line);
+        assert_eq!(save.text(ob, "cargo").unwrap(), format!("cargo.{}", s.cargoes[r.offer.cargo].token), "{}", r.line);
+        println!("SLOT|company.volatile.{}|slot {}|{}", r.company_id, r.slot, r.line);
+    }
+    // Every live offer of the city's companies in the save is a row (or a miss, or has no drive).
+    let mut live = 0;
+    for c in s.companies.iter().enumerate().filter(|(c, co)| co.city == city && s.market.state[*c] != 2).map(|(c, _)| c) {
+        live += s.market.slots[c].iter().filter(|sl| sl.offer.as_ref().is_some_and(|o| o.expiry > s.market.now && s.market.state[o.target] != 2)).count();
+    }
+    println!("SAVE {city}: {} rows of {live} live slots", rows.len());
+    assert!(!rows.is_empty() && rows.len() <= live);
+    jobs.shutdown();
+    Ok(())
+}
+
+/// A stock save's Quick Job offer, listed, taken and saved: every field of the saved `job_offer_data`
+/// slot equals the listed row, the take's `player_job` and trailer and truck, and the slot is cleared
+/// in place (save-job-take.md 5.1). `OTS_STOCK_SAVE` (default run/offer-saves/s1.sii), `OTS_STOCK_CITY`
+/// (default barstow), `WTS_GAME`. Prints one `CMP|` line per field for the comparison table.
+#[test]
+#[ignore]
+fn stock_save_offer_round_trip_env() -> anyhow::Result<()> {
+    let game_dir = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let save_path = std::env::var("OTS_STOCK_SAVE").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../run/offer-saves/s1.sii").into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game_dir))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game_dir))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let load = || wts_save::profile::load_game_file(Path::new(&save_path)).map_err(|e| anyhow::anyhow!("{e}"));
+    let save = load()?;
+    let s = super::stock_jobs::StockMarket::from_save(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &save, 1, Default::default())?;
+    let rows = s.quick_jobs(&graph, &fsites, std::slice::from_ref(&city));
+    assert!(!rows.is_empty(), "no listed offers in {city}");
+    let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
+    let mut taken_any = 0;
+    for r in rows.iter().take(3) {
+        let cb = save.block_of(&wts_save::text::parse_id(&format!("company.volatile.{}", r.company_id)).unwrap()).map_err(err)?;
+        let ob = save.block_of(&save.ids(cb, "job_offer").map_err(err)?[r.slot]).map_err(err)?;
+        // The saved slot, before the take.
+        let slot = |f: &'static str| save.text(ob, f).unwrap_or_default();
+        let num = |f: &'static str| save.int(ob, f).unwrap_or(0);
+        let (s_cargo, s_target, s_tdef, s_truck) = (slot("cargo"), slot("target"), slot("trailer_definition"), slot("company_truck"));
+        let (s_km, s_units, s_ferry_t, s_ferry_p, s_urg, s_exp) = (num("shortest_distance_km"), num("units_count"), num("ferry_time"), num("ferry_price"), num("urgency"), num("expiration_time"));
+        // The menu row (what job_menu lists).
+        let row = &r.row;
+        let menu = (format!("cargo.{}", row.cargo), format!("{}.{}", fsites[row.dest].company, fsites[row.dest].city), fdefs.trailers[row.trailer].name.clone());
+        assert_eq!(s_cargo, menu.0, "cargo {}", r.line);
+        assert_eq!(s_target, menu.1, "target {}", r.line);
+        assert_eq!(s_tdef.trim_start_matches("trailer_def."), menu.2, "trailer {}", r.line);
+        assert_eq!(s_truck, r.offer.truck.clone().unwrap_or_default(), "truck {}", r.line);
+        assert_eq!((s_km, s_units, s_ferry_t, s_ferry_p, s_urg, s_exp), (row.map_km as i64, i64::from(row.units), i64::from(row.ferry_time), i64::from(row.ferry_price), i64::from(row.urgency), i64::from(r.offer.expiry)), "numbers {}", r.line);
+        // The take, as job_menu records it, applied to a fresh copy of the save.
+        let offer = super::stock_jobs::row_offer_in(&fsites, &fdefs, row, r.offer.truck.as_deref(), r.offer.expiry);
+        let now = s.market.now;
+        let t = crate::save_quick::record(&vfs, &r.company_id, r.slot, now, offer, row.ferry_price, [None, None, None]);
+        let mut g = load()?;
+        // The save holds an earlier job: it is dropped first (the app tears it down with its truck; the offer fields do not depend on it).
+        crate::save_quick::apply(&t, &mut g, |g| { let p = g.first("player").map_err(|e| anyhow::anyhow!("{e}"))?; g.set(p, "current_job", wts_save::bsii::Value::Id(wts_save::bsii::Id::Named(vec![]))).map_err(|e| anyhow::anyhow!("{e}")) }, None, false)?;
+        // Our save: the slot is cleared in place, the job holds the offer.
+        let cb2 = g.block_of(&wts_save::text::parse_id(&format!("company.volatile.{}", r.company_id)).unwrap()).map_err(err)?;
+        let ob2 = g.block_of(&g.ids(cb2, "job_offer").map_err(err)?[r.slot]).map_err(err)?;
+        assert!(g.text(ob2, "target").unwrap_or_default().is_empty(), "slot {} of {} not cleared: the take did not come from the save's slot", r.slot, r.company_id);
+        let player = g.first("player").map_err(err)?;
+        let jb = g.block_of(&g.id(player, "current_job").map_err(err)?.expect("a job")).map_err(err)?;
+        let jt = |f: &'static str| g.text(jb, f).unwrap_or_default();
+        let jn = |f: &'static str| g.int(jb, f).unwrap_or(0);
+        let trailer = g.block_of(&g.id(jb, "company_trailer").map_err(err)?.expect("trailer")).map_err(err)?;
+        let j_tdef = g.text(trailer, "trailer_definition").unwrap_or_default();
+        let truck = g.block_of(&g.id(jb, "company_truck").map_err(err)?.expect("truck")).map_err(err)?;
+        let j_paths: Vec<String> = g.ids(truck, "accessories").map_err(err)?.iter().filter_map(|i| g.block_of(i).ok()).filter_map(|b| g.text(b, "data_path").ok()).filter(|p| !p.is_empty()).collect();
+        let file = format!("def/vehicle/truck_company/{s_truck}.sii");
+        let want: Vec<String> = wts_formats::defs::units(&vfs, &file).iter().filter_map(|u| u.get("data_path").map(|p| p.trim().trim_matches('"').to_string())).collect();
+        assert!(!want.is_empty() && want.iter().all(|p| j_paths.iter().any(|q| q == p)), "company truck {s_truck}: job truck data paths {j_paths:?} lack {want:?}");
+        assert_eq!(jt("cargo"), s_cargo, "job cargo");
+        assert_eq!(jt("target_company"), format!("company.volatile.{s_target}"), "job target");
+        assert_eq!(jt("source_company"), format!("company.volatile.{}", r.company_id), "job source");
+        assert_eq!(j_tdef, s_tdef, "job trailer definition");
+        assert_eq!(jn("planned_distance_km"), s_km, "job km");
+        assert_eq!((jn("units_count"), jn("ferry_time"), jn("ferry_price"), jn("urgency")), (s_units, s_ferry_t, s_ferry_p, s_urg), "job units/ferry/urgency");
+        // Expiry: the take's window is built from the slot's own minute (cargo_model_index seed, save_take.rs 11.2); the slot's expiry is gone from the save, the job holds the window.
+        let (lo, hi) = (jn("time_lower_limit"), jn("time_upper_limit"));
+        assert!(hi > lo && lo >= now as i64, "window {lo}..{hi} at {now}");
+        // Payout: the same inputs from the saved job and from the row.
+        let fc = fdefs.cargoes.get(&row.cargo).expect("cargo def");
+        let pay = |units: u32, km: u32, urg: u32, ferry: i64| {
+            let ji = wts_economy::JobInputs { kind: wts_economy::JobKind::Quick, units, distance_km: km, urgency: urg, ferry_price: ferry, cargo: wts_economy::CargoPay { unit_reward_per_km: fc.unit_reward_per_km, fragility: fc.fragility, valuable: fc.valuable, adr_class: fc.adr_class } };
+            wts_economy::pay(&wts_economy::EconomyDefs::load(&vfs), &ji, 0, &wts_economy::Skills::default()).total()
+        };
+        let (p_row, p_job) = (pay(row.units, row.map_km as u32, u32::from(row.urgency), i64::from(row.ferry_price)), pay(jn("units_count") as u32, jn("planned_distance_km") as u32, jn("urgency") as u32, jn("ferry_price")));
+        assert_eq!(p_row, p_job, "payout row vs job");
+        println!("CMP|{}|slot {}|{s_cargo}|{s_target}|{s_tdef}|{s_truck}|km {s_km}|units {s_units}|ferry {s_ferry_t}/{s_ferry_p}|urg {s_urg}|exp {s_exp}|pay {p_row}|window {lo}..{hi}", r.company_id, r.slot);
+        taken_any += 1;
+    }
+    assert!(taken_any > 0);
+    jobs.shutdown();
+    Ok(())
+}

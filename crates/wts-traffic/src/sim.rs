@@ -206,6 +206,8 @@ pub struct Pose {
     pub speed: f32,
     /// Standing or slowing for a red or yellow signal.
     pub held: bool,
+    /// Standing before a junction slot, waiting for another vehicle (right of way).
+    pub row_hold: bool,
     /// Standing behind the player's vehicle.
     pub queued: bool,
     /// The lane it is on and the distance along it.
@@ -262,9 +264,17 @@ struct Car {
 }
 
 /// What the right-of-way query needs of vehicle `j`.
-fn rider<'a>(kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
+/// Priority class of a vehicle (traffic.md 10, 18.4): 3 once it is 0.5 m past a traffic light (its lane names a signal),
+/// held for the 50 m release range; otherwise 0. No stock Barstow curve carries a major_road or minor_road rule [data: the
+/// `conflicts` command lists every rule token], so classes 1 and 2 are not set here.
+fn class_word(g: &Graph, c: &Car) -> u32 {
+    let lit = |e: u32, s: f32| e != NONE && g.edges.get(e as usize).is_some_and(|ed| ed.kind == kind::PREFAB && ed.semaphore >= 0) && s > 0.5;
+    if lit(c.edge, c.s) || (c.prev_edge != NONE && c.s < 50.0 && lit(c.prev_edge, 1.0e9)) { 3 << 16 } else { 0 }
+}
+
+fn rider<'a>(g: &Graph, kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
     let k = &kinds[j];
-    Rider { edge: c.edge, s: c.s, path: &c.path[..c.path_len as usize], speed: c.speed, front: k.front, back: k.back, prio: 0, kind: 1, motion: motion_of(c.speed, c.limit, k.drive.engine_power, k.drive.mass, c.ch.s, k.drive.deceleration_limit), id: j }
+    Rider { edge: c.edge, s: c.s, prev: c.prev_edge, path: &c.path[..c.path_len as usize], speed: c.speed, front: k.front, back: k.back, prio: class_word(g, c), kind: 1, motion: motion_of(c.speed, c.limit, k.drive.engine_power, k.drive.mass, c.ch.s, k.drive.deceleration_limit), id: j }
 }
 
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
@@ -286,6 +296,12 @@ pub struct Stats {
     /// Vehicles standing at a red or yellow signal right now, and the most at once.
     pub at_red: u32,
     pub peak_at_red: u32,
+    /// Vehicles held before a junction slot by the right-of-way arbitration right now, the most at once, and vehicle-steps held.
+    pub row_holding: u32,
+    pub peak_row_holding: u32,
+    pub row_hold_steps: u64,
+    /// Longest a vehicle stood at a slot hold, seconds (a deadlock shows as a value near the run length).
+    pub max_row_wait: f32,
     /// Vehicle-steps spent held by the player ahead.
     pub behind_player: u64,
     /// Vehicles standing behind the player right now, and the most at once.
@@ -309,6 +325,8 @@ pub struct Stats {
 }
 
 pub struct Sim {
+    /// First overlaps, one line each (the two vehicles, lanes and states).
+    pub overlap_log: Vec<String>,
     /// Stock AI lane changes (`lane_change.rs`, spec A 23 to 25); off until the sim is wired to the lane search (GAME-LCSEARCH).
     pub lane_changes: bool,
     graph: Arc<Graph>,
@@ -620,7 +638,7 @@ impl Sim {
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), lane_changes: false, graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1014,6 +1032,15 @@ impl Sim {
 
     /// The occupants of lane `edge` for the free-space queries (6.6): every live vehicle on it, along-lane position,
     /// extents, speed and standstill margin. A lane run backward is not modelled (ours: none do).
+    /// Spec 6.6 query rule: with nothing ahead on the lane within range, the search goes on through the lane's only next lane (positions
+    /// shifted by this lane's length). Without it a vehicle appears a few meters behind one that just left this lane (seen in the app: a car
+    /// created 4.4 m before the lane end, 1.9 m inside the rear of a vehicle 0.3 m into the next lane). Behind (the only previous lane) stays open.
+    fn occupants_through_next(&self, edge: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
+        if let [next] = self.graph.successors(edge) {
+            crate::spawn_check::add_next_lane(occ, &self.occupants(*next), length, s, front, back);
+        }
+    }
+
     fn occupants(&self, edge: u32) -> Vec<crate::spawn_check::Occupant> {
         self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == edge).map(|(i, c)| crate::spawn_check::Occupant { pos: c.s, front: self.kinds[i].front, back: self.kinds[i].back, speed: c.speed, margin: self.kinds[i].safe_distance }).collect()
     }
@@ -1039,7 +1066,8 @@ impl Sim {
             let kind = self.kinds[slot];
             // 6.5 step 7, free space (6.6): the origin moves along the lane to fit between follower and leader.
             let k_safety = unit(self.random());
-            let occ = self.occupants(edge);
+            let mut occ = self.occupants(edge);
+            self.occupants_through_next(edge, length, s, kind.front, kind.back, &mut occ);
             let Some(s) = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ) else { return Spawn::Retry };
             let (position, forward) = at(&self.graph, edge, s);
             let to_player = (position[0] - player.position[0]).hypot(position[2] - player.position[2]);
@@ -1137,7 +1165,7 @@ impl Sim {
         let conflicts = if self.row { self.conflicts.clone() } else { None };
         let graph = self.graph.clone();
         let g = &*graph;
-        let (mut at_red, mut alive) = (0u32, 0u32);
+        let (mut at_red, mut alive, mut row_holding, mut max_row_wait) = (0u32, 0u32, 0u32, 0.0f32);
         let parts = &player.parts[..player.count as usize];
         self.player_still = if player.speed.abs() < 0.3 { self.player_still + dt } else { 0.0 };
         let parked = self.player_still >= PARKED;
@@ -1188,6 +1216,7 @@ impl Sim {
             chain[0] = car.prev_edge;
             chain[1] = car.edge;
             chain[2..2 + path_len].copy_from_slice(&path[..path_len]);
+            let mut young_hit = false;
             let mut start = -car.s;
             let mut prev_edge = NONE;
             // Where the lanes of the prefab being crossed start, nearest first: stop points to choose from.
@@ -1208,7 +1237,19 @@ impl Sim {
                         let d = start + other.s;
                         if d > 0.0 || (d == 0.0 && j < i) {
                             let gap = d - kj.back - kind_i.front;
-                            self.stats.min_gap = self.stats.min_gap.min(gap);
+                            // traffic-complete 9.3: a vehicle younger than 0.5 s that touches another vehicle is removed (step 2); an older
+                            // one touching a young one ignores the contact (step 3); only two vehicles of 0.5 s or more count as an overlap.
+                            let contact = if gap < 0.0 { crate::life::collision(self.cars[i].age, true, other.age, false) } else { crate::life::Collision::Physics };
+                            if contact == crate::life::Collision::LeaveLaneAndKill {
+                                young_hit = true;
+                            }
+                            if contact == crate::life::Collision::Physics {
+                                self.stats.min_gap = self.stats.min_gap.min(gap);
+                            }
+                            if gap < 0.0 && contact == crate::life::Collision::Physics && self.overlap_log.len() < 12 {
+                                let (a, b) = (&self.cars[i], other);
+                                { let l = format!("t {:.1} gap {:.2} m: follower slot {i} edge {} k {k} s {:.1} v {:.2} a {:.2} age {:.1} held {} queued {} prev_edge {} len {:.1} | leader slot {j} edge {} s {:.1} v {:.2} a {:.2} age {:.1} held {} queued {} prev_edge {} | pos {:.1},{:.1}", self.time, gap, a.edge, a.s, a.speed, a.a, a.age, a.held, a.queued, a.prev_edge, g.edges[a.edge as usize].length, b.edge, b.s, b.speed, b.a, b.age, b.held, b.queued, b.prev_edge, a.position[0], a.position[2]); println!("traffic overlap: {l}"); self.overlap_log.push(l); }
+                            }
                             consider(gap - kj.safe_distance, other.speed, other.a, CAR + j as u8, &mut obstacles);
                         }
                     } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge {
@@ -1274,6 +1315,9 @@ impl Sim {
                 start += ed.length;
                 prev_edge = edge;
             }
+            if young_hit {
+                self.cars[i].kill = true;
+            }
             if car.dead_end && start <= reach {
                 consider(start - kind_i.front, 0.0, 0.0, 4, &mut obstacles);
             }
@@ -1282,8 +1326,8 @@ impl Sim {
             let mut row_mode = None;
             if let Some(map) = conflicts.as_deref() {
                 wts_trace::zone!("traffic right of way");
-                let me = rider(&self.kinds, i, &car);
-                let others = self.cars.iter().enumerate().filter(|(j, c)| c.alive && *j != i).map(|(j, c)| rider(&self.kinds, j, c));
+                let me = rider(g, &self.kinds, i, &car);
+                let others = self.cars.iter().enumerate().filter(|(j, c)| c.alive && *j != i).map(|(j, c)| rider(g, &self.kinds, j, c));
                 if let Some(w) = wait_room(map, g, &me, others, reach) {
                     consider(w.room - STOP_MARGIN, 0.0, 0.0, 6, &mut obstacles);
                     row_mode = Some(w.mode);
@@ -1435,10 +1479,13 @@ impl Sim {
                 c.position[0] += f64::from(-f[2] / h * c.lat);
                 c.position[2] += f64::from(f[0] / h * c.lat);
             }
+            let rw = c.row_wait;
             c.held = holds_red;
             c.queued = by_player;
             alive += 1;
             at_red += u32::from(holds_red);
+            row_holding += u32::from(row_mode.is_some());
+            max_row_wait = max_row_wait.max(rw);
             queued += u32::from(by_player);
             self.stats.behind_player += u64::from(by_player);
             // Contact with the player: this vehicle's rectangle against the tractor's and the trailer's.
@@ -1460,7 +1507,7 @@ impl Sim {
             self.touching = self.touching & !(1u64 << i) | u64::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, queued: c.alive && c.queued, edge: c.edge, s: c.s };
+            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_wait > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s };
         }
         self.stats.queued = queued;
         self.stats.peak_queued = self.stats.peak_queued.max(queued);
@@ -1469,6 +1516,10 @@ impl Sim {
         self.stats.alive = alive;
         self.stats.peak_alive = self.stats.peak_alive.max(alive);
         self.stats.at_red = at_red;
+        self.stats.row_holding = row_holding;
+        self.stats.max_row_wait = self.stats.max_row_wait.max(max_row_wait);
+        self.stats.peak_row_holding = self.stats.peak_row_holding.max(row_holding);
+        self.stats.row_hold_steps += u64::from(row_holding);
         self.stats.peak_at_red = self.stats.peak_at_red.max(at_red);
     }
 
@@ -1853,6 +1904,27 @@ mod tests {
         };
         assert_eq!(run(0.0), (false, 1));
         assert_eq!(run(5.0), (true, 0));
+    }
+
+    #[test]
+    fn a_new_vehicle_overlapping_a_leader_is_removed_not_counted_as_an_overlap_9_3() {
+        // The app overlap (t 44 s, 300 s run): a vehicle created inside the rectangle of the one ahead. Stock 9.3 step 2 removes the young one;
+        // step 3 makes the older one ignore the contact. Two vehicles of 0.5 s or more touching stay counted.
+        let run = |young: f32, old: f32| {
+            let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+            let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+            let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            // 3 m between origins with 2.3 m extents each way: the rectangles overlap by 1.6 m.
+            sim.cars[0] = Car { alive: true, edge: 0, s: 500.0, age: young, position: [1000.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim.cars[1] = Car { alive: true, edge: 0, s: 503.0, age: old, position: [1003.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            let player = Player { position: [900.0, 0.0, 1900.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            sim.step(1.0 / 30.0, &player, &mut out);
+            sim.step(1.0 / 30.0, &player, &mut out);
+            (sim.cars[0].alive, sim.stats.min_gap < 0.0)
+        };
+        assert_eq!(run(0.0, 5.0), (false, false), "the new vehicle is removed, nothing counts as an overlap");
+        assert_eq!(run(5.0, 5.0), (true, true), "two older vehicles overlapping stay counted");
     }
 
     #[test]

@@ -91,7 +91,7 @@ pub struct UsedStock {
 }
 
 /// A text unit as SII text (raw values, arrays as `key: n` then `key[i]: v`).
-fn text_unit(u: &crate::game::TextUnit, name: &str) -> String {
+pub(crate) fn text_unit(u: &crate::game::TextUnit, name: &str) -> String {
     let mut body = String::new();
     for (k, v, arr) in &u.fields {
         if *arr {
@@ -168,12 +168,16 @@ pub fn game_text(s: &CareerStart) -> String {
     let registry = id(18);
     let hq = &s.hq_city;
     let company = |(c, city): &(String, String)| format!("company.volatile.{c}.{city}");
+    let market = crate::market_units::current();
     let mut companies: Vec<String> = Vec::new();
     if let Some(j) = &s.job {
         companies.push(company(&j.source));
         if j.target != j.source {
             companies.push(company(&j.target));
         }
+    }
+    if let Some(m) = &market {
+        companies = m.companies.iter().map(|c| format!("company.volatile.{}", c.id)).collect();
     }
     let zeros = |n: usize| vec!["0".to_string(); n];
     let mut t = String::from("SiiNunit\n{\n");
@@ -264,7 +268,9 @@ pub fn game_text(s: &CareerStart) -> String {
         );
         t.push_str(&unit("player_job", &job, &body));
     }
-    for c in &companies {
+    let (market_text, queue_ids, event_text) = market.as_ref().map(crate::market_units::units_text).unwrap_or_default();
+    t.push_str(&market_text);
+    for c in companies.iter().filter(|_| market.is_none()) {
         let short = c.split('.').nth(2).unwrap_or_default();
         t.push_str(&unit("company", c, &format!(" permanent_data: company.permanent.{short}\n delivered_trailer: null\n delivered_pos: 0\n job_offer: 0\n discovered: true\n")));
     }
@@ -340,7 +346,9 @@ pub fn game_text(s: &CareerStart) -> String {
     let route_kind = i32::from(s.job.is_some());
     t.push_str(&unit("registry", &registry, &format!(" data: 1\n data[0]: {route_kind}\n valid: 1\n valid[0]: true\n keys: 1\n keys[0]: 2\n index: 1\n index[0]: 0\n")));
     t.push_str(&unit("delivery_log", &log, " version: 1\n entries: 0\n cached_jobs_count: 0\n"));
-    for (kind, name) in [("game_progress", &progress), ("economy_event_queue", &events), ("mail_ctrl", &mail), ("police_ctrl", &police)] {
+    t.push_str(&unit("economy_event_queue", &events, &if market.is_some() { array("data", &queue_ids) } else { String::new() }));
+    t.push_str(&event_text);
+    for (kind, name) in [("game_progress", &progress), ("mail_ctrl", &mail), ("police_ctrl", &police)] {
         t.push_str(&unit(kind, name, ""));
     }
     t.push_str(&used_text(&used, s.used.as_ref()));

@@ -66,6 +66,7 @@ spec states it, stop and send the question to the coordinator.
   with ROADWRIGHT_REPO=A:/dev/roadwright and RW_GAME_HOME under `run/` (usage: Roadwright's
   rw-runner README on branch `ots-control`). Stock-game runs start from their run home, never
   through spira, and use the kit `ots-stock` (crates/wts-stock: import, up, teleport, save, export).
+  First write a spot sheet (coordinates and heading per check, from map data); 2-4 checks per session (owner 12-12).
 - Heavy runs at BelowNormal, 10 minutes max (the land gate build step has 20, owner 12-10); kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
 - Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.

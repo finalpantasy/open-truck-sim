@@ -52,6 +52,7 @@ within 4% of the measured ones, and at 11:00 pm the ambient color matches.
 2. **Weather variant.** Each key holds 13 values, one per weather variant. We always take
    entry 5, the closest single fit to the measured 1:00 pm frame. The game blends variants
    over time.
+3a. **Night sky (2026-12-12, render-d2):** the fitted night boost of the sky dome is removed (the stock sky shader has no night term; render-frame.md 9.8 N1); stock lamp falloff is inverse-square with a window (9.8 L1), not yet used by `fx_lamps.glsl` because the lumen-to-colour rule is unread (RQ-RD2-1). **Night exposure (2026-12-12).** The stock exposure rows put the night exposure near 38 (23:00 at Barstow, `run/render-d-night`), so every lamp stand-in fitted at 1.0 (map and vehicle lamp pools, beams, lamp fill) is now divided by the exposure used while it is dark (`daylight::night_unit`; no change by day or at dusk). Still open, no rule read: how a lamp file's lumens, range and cut range become the stock light record (falloff curve), the moon's position and phase (render-frame.md SH-4, sky-weather-complete M1), the 25 degree floor between -7 and 0 degrees (branch dusk-lum made dawn and dusk worse), the shader's per-pixel shadow of lamp light on leaves.
 3. **Exposure.** The game adapts exposure to the picture with a histogram. By day we start
    from the value a scene lit by that hour's sun and sky would settle at and a light meter
    moves it inside the file's bounds with the picture (2026-12-06, `meter.rs`; two fitted

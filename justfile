@@ -108,6 +108,11 @@ spec-lint *args:
 land-status *branches:
     bash -c '. tools/gate/lib.sh; land_status "${OTS_MAIN:-A:/dev/world-truck-sim}/run/gate-log.jsonl" "$@"' land-status "$@"
 
+# New lane (owner 12-12): branch claude/<name>, worktree A:/dev/wts-wt/<name> from local main, target dir seeded from the
+# warm gate-slot1 (land profile) so the first build is not cold; prints the env lines to export. Refuses if any exists.
+lane-new name:
+    bash tools/gate/lane-new.sh {{name}}
+
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
     bash tools/gate/land-self.sh --dry-run
@@ -212,3 +217,11 @@ charts:
 # `just parity-gaps traffic-complete --settled-only --files 'crates/wts-traffic*'`
 parity-gaps spec *args:
     set -f; CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/parity}" cargo run -q --release -p wts-parity -- --gaps {{spec}} {{args}}
+
+# Gameplay check through the real `ots` app (crates/wts-playcheck, docs/play.md "Play check"): a disposable profile under
+# run/playcheck-<scenario>/, a new career's first job and a second job from the desktop, both deliveries through
+# Results and Continue, each save parsed with wts-save (balance, XP, delivery log rows, job state) and reloaded by the app.
+# Scenarios: career-two (both deliveries booked by the explicit --career-deliver-after shortcut), career-two-driven, career-reload-continue (job 1, save, quit; fresh ots through the menu's Continue Career takes and delivers job 2).
+play-check scenario="career-two" *args="":
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-check-build -t 580 -- cargo build --release -p wts-app -p wts-playcheck --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
+    T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" spira-tool heavy --gpu -n play-check-run -t 580 -- "$T/release/play-check.exe" {{scenario}} {{args}}

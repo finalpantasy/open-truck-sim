@@ -279,3 +279,63 @@ MS-4), and `play.rs` calls it twice (map sound hooks 1 and 2). Ambient areas, po
 one-shot layer play; reverb numbers are tracked, not applied (no reverb DSP in the mixer). Open and stubbed: the city
 and no-precipitation tests (MS-RUN-2), the one-shot position (MS-RUN-3, plays from the listener) and the item loading
 range (MS-RUN-1, nine sectors).
+
+## 2026-12-11: recovered ear check, load source, scripted drive through the app (lane sound-e)
+
+- Recovered from `claude/ots-sound-fix-2c2130`: the `ear_check` example (`wts-audio`), the load-from-engine-torque code
+  (`sound_extra::sim_tick`, `torque_scale`) and the 12-08 ear-check table above. Not recovered: the added
+  `default_city` ambience in `truck_events.rs`. Main's map sound players (MS-9) already play the default country
+  ambient on the session, so a second always-on layer would double it. Main's ambient is the map-area version; which
+  areas pick which of the two ambient events is still open (`MS-RUN-2`).
+- `sim_tick` needs one line in `sim_thread.rs` after `rules_hook::sim_tick(truck);` (outside this lane):
+  `crate::sound_extra::sim_tick(truck);`. Until it is there `state` uses the clutch torque as before.
+- Scripted drive, `ots play --city barstow --seconds 50 --hidden --mute --vsync --sound-wav X` with `OTS_KEYS`
+  `2:KeyW:20,26:KeyB:4,32:Semicolon,33:Semicolon,34:Semicolon,40:KeyS:5` (top speed 60 mph, cab view, release):
+  full throttle 10-14 s -12.0 dBFS (1.2 kHz-1.4k rpm, load 0.98-1.0, turbo 0.71-0.73); coast 22-25 s load 0.00-0.09,
+  turbo 0.14-0.25; engine brake (key held 26-30 s, brake 1.0) -12.8 dBFS, 250 Hz band -15.4 against -24.3 under
+  throttle and 62 Hz -20.6 against -12.7; retarder levels 1-3 (32-34 s): four more slot events start (three lever
+  clicks and the retarder loop), RMS -23.3 against -21.1 dBFS in the same drive without the retarder (the truck
+  slows, so the engine is quieter; the loop's own level cannot be separated in the mix); service brake 40-45 s, standing
+  idle 650 rpm -24.7 dBFS. No stock capture of these events exists: engine brake, retarder and service-brake levels
+  are `[unmeasured]` in `sound-rules` (10, S2), so none of them is "verified against stock".
+- Load source before and after (job 9 yard, same keys, standing idle in gear 16-40 s): the clutch-based source read
+  0.19, the engine-torque source reads 0.30; at full throttle 12-14 s 0.55 against 0.89. Stock's value for these
+  states was not measured; only the shift-gap rule (load about 0 at an upshift, 1.3) supports the new source.
+
+## 2026-12-12: stock capture, load source read, mixer fader (lane sound-e2)
+
+- Stock capture done (cab and chase, `docs/sound-levels.md` 12-12): rw-runner with `RW_CAPTURE_AUDIO` built from the
+  `sound3-capture` branch (`A:/dev/rw-targets/sound-e2`); steps that worked: `launch --menu`, `sdk reload` at the menu, click OK on
+  the SDK dialog, `sdk reload` again until telemetry starts, Continue Career, Drive (0.233, 0.92), then `press`/`hold` by control name.
+  Gotchas: the SDK dialog blocks clicks if it is left open; telemetry stays off if `sdk reload` runs before the menu is up; the
+  game's 9.5 minute cap leaves about 4 minutes after loading.
+- Load source (sound-rules 1.3, now `[code]`): the stock `load` feed's x is the powertrain's effective throttle and A is the
+  neutral holding throttle `k_N`, not a torque (the old friction scale was `[inferred]` and is only the fallback now).
+  Ours reads idle `load` 0.0500 and coast 0.0000, exactly the stock `[measured]` values (`run/sound-e2/ours-after.params.csv`).
+  `wts-drive` gained two accessors; the hook is `sound_extra::sim_tick` (sound hook 6, landed with `claude/sound-hook`).
+- Mixer fader (audio-mixer MX-1, registration defaults master 0.75 x category 0.5 = -8.5 dB) was missing from the bank-event
+  mix: ours was 9 to 11 dB louder than stock in the cab. Now on the engine, exhaust, turbo and noise buses
+  (`mixer_bus::registration_fader`); cab idle -41.0 against stock -41.5, full throttle -26.5 against -29.0. One-shot slots
+  (effects, interior) do not carry the factor yet.
+- Still open: chase full throttle 8 dB loud, engine brake in the cab (ours +13 dB, stock none), 4 kHz band 11 dB low in the cab,
+  the window blend law and FMOD EQ shape (reader questions RQ-SND-EQ1 and RQ-SND-EQ2 in sound-rules), the fader reading the
+  player's own `s_*_volume` values instead of the defaults.
+
+## 2026-12-12: lane sound-e3 (cone angle read, faders from the player's settings, engine-brake level)
+
+- `mixer_rules` test: ran (25 passed, `cargo test -p wts-audio --test mixer_rules --release`), plus two new tests (registration fader, faders from config).
+- Faders (MX-1) now come from the player's own `s_master_volume` / `s_*_volume` / `s_*_mute` lines (`mixer_bus::Faders::from_config`; the profile
+  given by `--profile`, `config.cfg` then `config_local.cfg`, a missing line keeps the registration default). They multiply the engine, exhaust,
+  turbo and noise buses (event path) and the one-shot slots (effects, interior, the horns, loops) on the FMOD-event path; the synth path keeps
+  its calibrated levels. Not measured against stock for one-shots (the default profile gives -8.5 dB on them now).
+- The sound reads the drive model's effective engine-brake level (`truck-physics-complete` N3 `[code]`: counts only in gear and without
+  accelerator input) instead of the raw key.
+- Read (bank data, `[data]`): the engine, exhaust and turbo events carry the built-in parameter "Event Cone Angle" (0..180 degrees, the angle
+  between the event's forward vector and the direction to the listener) that automates the event's three-band EQ: engine mid band 0 dB to -5 dB
+  at 40.9..180 degrees and high band 0 to -9 dB at 60..180, exhaust mid and high 0 to -15 dB, low band 0 on both. Ours applies none of it (the
+  reader marks the three-band EQ "decoded as a kind, not applied"). Behind the truck (chase) it is -5/-9 and -15/-15 dB; in the cab (about 133
+  degrees from the 6.2 offsets) about -3/-5.5 and -9/-9 dB. It cannot explain the chase gap in the 62 Hz band (low band 0 dB).
+- Chase gap (+8 dB, `sound-levels.md` 12-12) is geometry: the stock run had the Frac Tank trailer coupled, so the chase camera sat
+  about 23 m back (`cameras-complete` 3.2: trailer term; 7.06 m back, 4.28 up without a trailer), and ours ran `--preview-truck` with no
+  trailer (camera 7 m back). With the inverse rule min/d at the engine's 7.5 m minimum: about -2 dB at ours, about -10 dB at stock: 8 dB apart,
+  the gap seen. Not a defect of the rule; to confirm, run ours with the same trailer.

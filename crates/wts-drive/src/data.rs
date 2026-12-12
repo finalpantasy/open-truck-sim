@@ -371,7 +371,15 @@ fn pick(vfs: &Vfs, base: &str, data: &Unit, slot: &str, want: Option<&str>) -> R
         return Ok(format!("{dir}/{w}.sii"));
     }
     if let Some(f) = data.all("fallback").filter_map(|f| f.split_once('|')).find(|(s, _)| *s == slot) {
-        return Ok(format!("{dir}/{}", f.1));
+        let path = format!("{dir}/{}", f.1);
+        // A fallback naming a file the truck does not ship (westernstar.57x `transmission|10_speed.sii`) gives way to the
+        // slot's own `defaults` entry (spec truck-defs-availability, [data]; stock's handling of the dangling name is unread).
+        if vfs.contains(&path) {
+            return Ok(path);
+        }
+        let own = format!("{dir}/");
+        let default = data.all("defaults").map(|d| d.trim().trim_matches('"').trim_start_matches('/')).find(|d| d.starts_with(&own) && vfs.contains(d));
+        return Ok(default.map_or(path, str::to_string));
     }
     let (mut files, _) = vfs.list(&dir);
     files.retain(|f| f.ends_with(".sii"));

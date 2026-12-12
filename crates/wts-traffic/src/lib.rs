@@ -14,6 +14,7 @@ pub mod areas;
 pub mod calm;
 pub mod character;
 pub mod conflict;
+pub mod conflict_build;
 pub mod density;
 pub mod follow;
 pub mod gate;
@@ -58,6 +59,7 @@ struct Exchange {
     steps_wanted: u32,
     hour: f32,
     new_signals: Option<Arc<SignalSet>>,
+    new_conflicts: Option<Arc<conflict::ConflictMap>>,
     prev: [Pose; MAX_VEHICLES],
     cur: [Pose; MAX_VEHICLES],
     version: u64,
@@ -101,13 +103,16 @@ pub struct Traffic {
 
 fn run(shared: &Shared) {
     wts_trace::zone!("traffic job");
-    let (player, n, hour, new_signals) = {
+    let (player, n, hour, new_signals, new_conflicts) = {
         let mut e = shared.exchange.lock().unwrap();
-        (e.player, e.steps_wanted.clamp(1, MAX_STEPS), e.hour, e.new_signals.take())
+        (e.player, e.steps_wanted.clamp(1, MAX_STEPS), e.hour, e.new_signals.take(), e.new_conflicts.take())
     };
     let mut sim = shared.sim.lock().unwrap();
     if let Some(s) = new_signals {
         sim.set_signals(s);
+    }
+    if let Some(c) = new_conflicts {
+        sim.set_conflicts(Some(c));
     }
     sim.set_hour(hour);
     let t0 = Instant::now();
@@ -135,13 +140,18 @@ fn run(shared: &Shared) {
 
 impl Traffic {
     pub fn new(sim: Sim) -> Traffic {
-        let exchange = Exchange { player: Player::default(), steps_wanted: 0, hour: 12.0, new_signals: None, prev: [Pose::default(); MAX_VEHICLES], cur: [Pose::default(); MAX_VEHICLES], version: 0, time: 0.0, stats: Stats::default(), jobs: 0, job_us_sum: 0, job_us_max: 0 };
+        let exchange = Exchange { player: Player::default(), steps_wanted: 0, hour: 12.0, new_signals: None, new_conflicts: None, prev: [Pose::default(); MAX_VEHICLES], cur: [Pose::default(); MAX_VEHICLES], version: 0, time: 0.0, stats: Stats::default(), jobs: 0, job_us_sum: 0, job_us_max: 0 };
         Traffic { shared: Arc::new(Shared { exchange: Mutex::new(exchange), sim: Mutex::new(sim), busy: AtomicBool::new(false) }), acc: 0.0, seen: 0, blend: 0.0, time: 0.0 }
     }
 
     /// The traffic clock the signals run on: the time of the latest finished step.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// Gives the simulation the junction conflict map of the new area (after the player moved on).
+    pub fn set_conflicts(&self, map: Option<Arc<conflict::ConflictMap>>) {
+        self.shared.exchange.lock().unwrap().new_conflicts = map;
     }
 
     /// Gives the simulation a new set of signals (after the player moved on).

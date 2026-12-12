@@ -195,11 +195,13 @@ fn cargo_parts(vfs: &Vfs, body: &Unit, name: &str, count: u32) -> Result<Vec<Par
         let Some(dim) = m.get("dimensions").and_then(triple) else { continue };
         let mut out = Vec::new();
         let mut left = count.max(1);
-        for (i, &(width, len)) in areas.iter().enumerate() {
-            if dim.x > width + 0.05 || dim.z < 0.1 {
+        for (i, &(_, len)) in areas.iter().enumerate() {
+            // save-job-take.md 7.3 step 5 [code]: the rows along an area are floor(l / dimZ + 1e-5) and the width counts
+            // as max(w, dimX), so a cargo wider than the area (a 3.2 m engine on a 2.4 m flatbed) still gets its column.
+            if dim.z < 0.1 {
                 continue;
             }
-            let n = (((len + 0.01) / dim.z).floor() as u32).min(left);
+            let n = (((len / dim.z) + 1e-5).floor() as u32).min(left);
             let first = (len - n as f32 * dim.z) * 0.5;
             for k in 0..n {
                 out.push(Part { source: path.clone(), pmd: pmd.clone(), variant: word(&acc, "variant", "default"), look: word(&acc, "look", "default"), place: Place::Area(i, first + (k as f32 + 0.5) * dim.z), brace: false });
@@ -919,5 +921,21 @@ mod wheel_tests {
         assert!((s - 1.0).abs() < 1e-6 && (lift - 0.05).abs() < 1e-6, "{s} {lift}");
         assert_eq!(wheel_motion(&mut spin, 8, &state, 0.1, true, 0.5), (0.0, 0.0));
         assert_eq!(wheel_motion(&mut spin, 9, &state, 0.1, false, 0.5), (0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod cargo_fit_tests {
+    use super::*;
+
+    /// 4 jet engines (3.2 m wide, 3.59 m long) on the 2.4 x 14.39 m area of the aluminum-wood flatbed:
+    /// the cargo is wider than the area, and stock still puts them in a row (save-job-take.md 7.3 step 5:
+    /// the width counts as max(w, dimX)). Before: "no cargo_model_match ... fits". Skipped without the install.
+    #[test]
+    fn cargo_wider_than_the_area_is_still_drawn() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new("F:/Steam/steamapps/common/American Truck Simulator")) else { return };
+        let body = unit_of(&vfs, "def/vehicle/trailer_owned/lodeking.bril_flat/body/flat_48_aluwood.sii", "accessory_trailer_body_data").unwrap();
+        let parts = cargo_parts(&vfs, &body, "air_eng2", 4).expect("air_eng2 on the flatbed");
+        assert_eq!(parts.len(), 4);
     }
 }

@@ -55,14 +55,19 @@ pub struct Limits {
     pub stop_rules: HashSet<String>,
 }
 
+/// A country id as a `u8`; 256 or more is skipped, not wrapped onto another country.
+pub(crate) fn country_id(v: &str) -> Option<u8> {
+    v.trim().parse::<u32>().ok().and_then(|v| u8::try_from(v).ok())
+}
+
 impl Limits {
     /// `def/country/<state>/speed_limits.sii`, truck units; values are mph (traffic.md 4).
     pub fn load(vfs: &Vfs) -> Limits {
         let mut out = Limits::default();
         let (files, _) = vfs.list("def/country");
-        for f in files.iter().filter(|f| f.ends_with(".sii")) {
+        for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u8>().ok())) else { continue };
+            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(country_id)) else { continue };
             for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")).iter().filter(|u| u.name.ends_with(".truck")) {
                 let num = |k: &str| u.all(k).map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * 0.447_04).collect::<Vec<f32>>();
                 let (rural, urban) = (num("limit"), num("urban_limit"));
@@ -181,6 +186,14 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn country_id_over_255_is_skipped() {
+        assert_eq!(super::country_id(" 7 "), Some(7));
+        assert_eq!(super::country_id("255"), Some(255));
+        assert_eq!(super::country_id("256"), None);
+        assert_eq!(super::country_id("x"), None);
+    }
+
+    #[test]
     fn worked_example_rural_freeway() {
         // route-advisor.md 2.3 (tc 19 there): 55 mph freeway, no events: cost = 19 L x 30.6 / (24.6 x 0.9) / 3 = 8.77 L.
         let (l, v) = (100.0f32, 55.0 * 0.447_04f32 * 0.9);
@@ -188,4 +201,31 @@ mod tests {
         let cost = l.max(d.max(30.6 * d / v) / 3.0);
         assert!((cost / l - 8.77).abs() < 0.02, "{}", cost / l);
     }
+}
+
+/// How each road edge's speed lookup in [`costs`] ends: class and limit found, class without a limit
+/// for its country, no class (lowest of the country), nothing (the 8.33 m/s fallback); with up to five
+/// examples of each miss (country id, lane type, class). For the install tests.
+pub fn lookup_report(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>) -> String {
+    let (mut n, mut ex) = ([0usize; 4], [const { Vec::<String>::new() }; 4]);
+    let mut seen = HashSet::new();
+    for e in graph.edges.iter().filter(|e| e.kind == kind::ROAD) {
+        let lane = if e.lane_type == u16::MAX { "-" } else { graph.name(u32::from(e.lane_type)) };
+        let class = (e.lane_type != u16::MAX).then(|| classes.get(lane)).flatten();
+        let k = match class {
+            Some(c) if limits.by_class.contains_key(&(e.country, c.clone())) => 0,
+            Some(_) => 1,
+            None if limits.lowest.contains_key(&e.country) => 2,
+            None => 3,
+        };
+        n[k] += 1;
+        if k > 0 && ex[k].len() < 5 && seen.insert((k, e.country, lane.to_string())) {
+            ex[k].push(format!("country {} lane {lane} class {}", e.country, class.map_or("-", |c| c.as_str())));
+        }
+    }
+    let countries: std::collections::BTreeSet<u8> = limits.lowest.keys().copied().collect();
+    format!(
+        "roads: class+limit {}, class without limit {}, no class (country lowest) {}, fallback {}\nlimit countries {:?}; {} classes; {} lane types with a class\nclass without limit: {:?}\nno class: {:?}\nfallback: {:?}",
+        n[0], n[1], n[2], n[3], countries, limits.by_class.len(), classes.len(), ex[1], ex[2], ex[3]
+    )
 }

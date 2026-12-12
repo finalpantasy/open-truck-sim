@@ -23,7 +23,7 @@ pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
 /// Bump the last byte when the search changes.
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x0b";
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x0c";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {

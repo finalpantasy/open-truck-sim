@@ -1159,8 +1159,9 @@ fn main() -> Result<()> {
             }
             let shot = args.iter().any(|a| a == "--shot");
             match ui::front_end::run(&c, args)? {
-                ui::front_end::Outcome::Drive(from, _) if shot => {
+                ui::front_end::Outcome::Drive(from, extra) if shot => {
                     println!("ots menu: would drive {from:?}");
+                    println!("ots menu: drive-args\t{}", from.iter().flat_map(|(d, s)| ["--profile".to_string(), d.display().to_string(), "--save-slot".to_string(), s.clone()]).chain(extra.iter().cloned()).collect::<Vec<_>>().join("\t")); // play-check starts `ots play` with the arguments Continue Career builds
                     Ok(())
                 }
                 ui::front_end::Outcome::Drive(from, extra) => {

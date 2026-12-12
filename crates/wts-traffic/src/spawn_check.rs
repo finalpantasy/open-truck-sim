@@ -53,6 +53,14 @@ pub fn nearest_behind(occ: &[Occupant], p: f32, range: f32) -> Option<Occupant> 
     best.filter(|(d, o)| d - o.front < range).map(|(_, o)| o)
 }
 
+/// 6.6 queries "nothing on this lane": the search goes on into the lane's only next lane, its occupants shifted by this lane's `length`.
+/// Added only when no occupant is ahead on the lane itself.
+pub fn add_next_lane(occ: &mut Vec<Occupant>, next: &[Occupant], length: f32, s: f32, a: f32, b: f32) {
+    if nearest_ahead(occ, (s - b).max(0.0), a + b + QUERY_EXTRA).is_none() {
+        occ.extend(next.iter().map(|o| Occupant { pos: o.pos + length, ..*o }));
+    }
+}
+
 /// 6.6: the free-space origin on a lane of length `ln` for a vehicle with front extent `a`, rear extent `b`, safety
 /// draw `k` and standstill margin `m_new`, requested at `s`. `has_prev`: the lane has previous lanes. `None` is "no
 /// free space" (retry class).
@@ -261,6 +269,20 @@ mod tests {
         assert_eq!(free_space(200.0, 50.0, 2.0, 2.0, 0.5, 0.6, true, &[]), Some(50.0));
     }
 
+
+    #[test]
+    fn a_vehicle_just_over_the_lane_end_is_a_leader_for_a_spawn_on_the_lane_6_6() {
+        // The app overlap: spawn requested 4.4 m before the end of a 45.2 m lane, a vehicle 0.3 m into the next lane at 8.2 m/s.
+        let (ln, s, a, b) = (45.2, 40.8, 3.5, 3.5);
+        let leader_rear = ln + 0.3 - occ(0.0, 0.0).back;
+        let mut here: Vec<Occupant> = Vec::new();
+        let before = free_space(ln, s, a, b, 0.5, 3.0, true, &here).expect("empty lane: any spot");
+        assert!(before + a > leader_rear, "without the next lane the front ({}) reaches into the leader (rear {leader_rear})", before + a);
+        add_next_lane(&mut here, &[occ(0.3, 8.2)], ln, s, a, b);
+        if let Some(o) = free_space(ln, s, a, b, 0.5, 3.0, true, &here) {
+            assert!(o + a < leader_rear, "origin {o}: the front {} is not behind the leader's rear {leader_rear}", o + a);
+        }
+    }
     #[test]
     fn free_space_follower_pushes_origin_forward() {
         // traffic-complete 6.6 step 2: follower at 40 (front 42) at 10 m/s: lower = 42 + 30 = 72; origin clamped up to lower + B = 74
