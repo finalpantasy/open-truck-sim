@@ -135,6 +135,8 @@ pub struct EventInstance {
     seed: u64,
     pub min_distance: f32,
     pub max_distance: f32,
+    /// The spatializer's roll-off type (FMOD numbering: 0 linear-squared, 3 inverse-tapered) read from the event's 3D panner, else 3; the distances stay the event header's (`sound-rules` E6-4, E6-7: FMOD takes only the type from the panner).
+    pub rolloff: u32,
     /// The event's three-band EQ (FMOD effect 28) automation, low, mid, high (properties 1000 to 1002), in dB. Empty when
     /// the event carries no such EQ. The group number its voices play in ([`VoiceParams::group`]) is the caller's.
     eq: [Vec<Auto>; 3],
@@ -281,7 +283,8 @@ impl EventInstance {
                 }
             }
         }
-        Ok(EventInstance { params, players, tracks, master, jumps, eq, cursor: 0.0, finished: false, seed: 0x9e37_79b9_7f4a_7c15, min_distance: event.min_distance, max_distance: event.max_distance })
+        let rolloff = bank.spatializer(event).map_or(3, |s| s.rolloff);
+        Ok(EventInstance { params, players, tracks, master, jumps, eq, cursor: 0.0, finished: false, seed: 0x9e37_79b9_7f4a_7c15, min_distance: event.min_distance, max_distance: event.max_distance, rolloff })
     }
 
     /// Sets a parameter by its name inside the event (`rpm`, `load`, `play`, ...). False when the event has no such parameter.

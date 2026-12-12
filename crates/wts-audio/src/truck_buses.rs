@@ -75,16 +75,35 @@ pub fn distance_range(path: &str) -> Option<(f32, f32)> {
     DISTANCE.iter().find(|d| d.0 == p).map(|d| (d.1, d.2))
 }
 
-/// Gain at `distance` meters from the source. PLACEHOLDER: the bank stores the roll-off curve and the spec did not
-/// decode it; this is FMOD's default inverse shape (the spec's `[inferred]`): full level inside the minimum distance,
-/// `min / distance` between, silent past the maximum. A distance of 0 (the listener at the source) is full level.
-pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
+/// The spatializer roll-off curves of the banks (`sound-rules` E6-4, FMOD's public documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rolloff {
+    /// Type 0: `(1 - (d - min) / (max - min))^2` between the distances.
+    LinearSquared,
+    /// Type 3: the quieter of the inverse curve (`min / d`) and the linear-squared curve; silent at the maximum.
+    InverseTapered,
+}
+
+impl Rolloff {
+    /// From the bank's roll-off number: 0 is linear-squared; every other number the banks use (3) is inverse-tapered.
+    pub fn from_bank(kind: u32) -> Rolloff {
+        if kind == 0 { Rolloff::LinearSquared } else { Rolloff::InverseTapered }
+    }
+}
+
+/// Gain at `distance` meters from the source for the roll-off `kind` between `min` and `max`: full level inside the
+/// minimum distance, silent from the maximum on. A distance of 0 (the listener at the source) is full level.
+pub fn rolloff(min: f32, max: f32, distance: f32, kind: Rolloff) -> f32 {
     if distance <= min {
-        1.0
-    } else if distance >= max {
-        0.0
-    } else {
-        min / distance
+        return 1.0;
+    }
+    if distance >= max {
+        return 0.0;
+    }
+    let linear_squared = (1.0 - (distance - min) / (max - min)).powi(2);
+    match kind {
+        Rolloff::LinearSquared => linear_squared,
+        Rolloff::InverseTapered => (min / distance).min(linear_squared),
     }
 }
 
@@ -93,7 +112,9 @@ pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
 /// `sound-rules` 6.2 `[measured]` on a left-hand-drive Volvo VNL (applied to every truck: `[inferred]`). Engine,
 /// exhaust and turbo share one emitter; tires sit at the trailer axles. An event the spec did not place (interior
 /// clicks, gear and other effects) is at the eye point.
-pub fn source_offset(path: &str) -> [f32; 3] {
+/// A tire event sits at its own wheel: `wheel` is that wheel's offset from the eye (`sound-rules` E6-2, [`crate::truck_sound::WheelSet`]);
+/// without one (the synth fallback) it keeps the old single point.
+pub fn source_offset(path: &str, wheel: Option<[f32; 3]>) -> [f32; 3] {
     let p = path.strip_prefix("event:/").unwrap_or(path);
     let (group, name) = p.split_once('/').unwrap_or((p, ""));
     match (group, name) {
@@ -102,28 +123,33 @@ pub fn source_offset(path: &str) -> [f32; 3] {
         ("horn", _) => [0.56, -2.42, -0.50],
         ("effects", n) if n.starts_with("air_brake") => [0.56, -2.42, 1.43],
         ("noise", "aero_noise") | ("interior", "window_move") => [-0.44, -0.92, -0.50],
-        ("tires", _) => [0.0, -1.89, 13.0],
+        ("tires", _) => wheel.unwrap_or([0.0, -1.89, 13.0]),
         _ => [0.0; 3],
     }
 }
 
 /// Distance from a listener at `listener` (same axes as [`source_offset`]) to `path`'s emitter.
-pub fn source_distance(path: &str, listener: [f32; 3]) -> f32 {
-    let o = source_offset(path);
+pub fn source_distance(path: &str, wheel: Option<[f32; 3]>, listener: [f32; 3]) -> f32 {
+    let o = source_offset(path, wheel);
     let d = [o[0] - listener[0], o[1] - listener[1], o[2] - listener[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
+/// Roll-off type of an event without bank settings: the interior events use type 0 (`sound-rules` E6-4), the rest type 3.
+fn table_kind(path: &str) -> Rolloff {
+    if path.strip_prefix("event:/").unwrap_or(path).starts_with("interior/") { Rolloff::LinearSquared } else { Rolloff::InverseTapered }
+}
+
 /// `rolloff` for a named event; 1 for an event without a distance row.
 pub fn event_rolloff(path: &str, distance: f32) -> f32 {
-    distance_range(path).map_or(1.0, |(min, max)| rolloff(min, max, distance))
+    distance_range(path).map_or(1.0, |(min, max)| rolloff(min, max, distance, table_kind(path)))
 }
 
 /// Roll-off of `path` heard from `listener`, with the event's own distances from its bank (`min`, `max`; 0 or
 /// less: not read, the [`DISTANCE`] row is used).
-pub fn listener_rolloff(path: &str, min: f32, max: f32, listener: [f32; 3]) -> f32 {
-    let d = source_distance(path, listener);
-    if max > 0.0 && max > min { rolloff(min, max, d) } else { event_rolloff(path, d) }
+pub fn listener_rolloff(path: &str, wheel: Option<[f32; 3]>, min: f32, max: f32, kind: Rolloff, listener: [f32; 3]) -> f32 {
+    let d = source_distance(path, wheel, listener);
+    if max > 0.0 && max > min { rolloff(min, max, d, kind) } else { event_rolloff(path, d) }
 }
 
 /// Return-bus level in dB of `window_out` at `cabin_out` (spec section 2, `[data]` end points: -6 dB at 0, +4 dB at 1;
@@ -167,24 +193,66 @@ mod tests {
     use super::*;
 
     // sound-complete SC-32
+    // sound-complete SC-32, `sound-rules` E6-2 (one emitter per wheel) and E6-4 (the banks' roll-off types)
     #[test]
     fn emitters_roll_off_from_the_spec_offsets() {
-        // `sound-rules` 6.1 and 6.2: engine 1.46 ahead, 1.43 below, 0.56 inward of the eye, 7.5..300 m; tires 13.0 behind,
-        // 1.89 below, 4..55 m.
+        // `sound-rules` 6.1: engine 1.46 ahead, 1.43 below, 0.56 inward of the eye, 7.5..300 m.
         let eye = [0.0; 3];
-        assert!((source_distance("engine/engine", eye) - 4.4901f32.sqrt()).abs() < 1e-4);
-        assert_eq!(listener_rolloff("engine/engine", 7.5, 300.0, eye), 1.0);
-        let tires = listener_rolloff("tires/asphalt", 4.0, 55.0, eye);
-        assert!((tires - 4.0 / 172.5721f32.sqrt()).abs() < 1e-4, "{tires}");
-        assert_eq!(listener_rolloff("noise/aero_noise", 4.0, 8.4, eye), 1.0);
-        // A camera 20 m behind the eye.
+        let tapered = Rolloff::InverseTapered;
+        assert!((source_distance("engine/engine", None, eye) - 4.4901f32.sqrt()).abs() < 1e-4);
+        assert_eq!(listener_rolloff("engine/engine", None, 7.5, 300.0, tapered, eye), 1.0);
+        // A tire event sits at its own wheel: the Volvo's right front wheel (E6-2: 1.70 right, 1.91 below, 1.43 ahead of the
+        // cab-eye point; z is back here) is 2.97 m from the eye, inside the 4 m minimum.
+        let front_right = [1.70, -1.91, -1.43];
+        assert_eq!(source_offset("tires/asphalt", Some(front_right)), front_right);
+        assert_eq!(listener_rolloff("tires/asphalt", Some(front_right), 4.0, 55.0, tapered, eye), 1.0);
+        // The rear drive axle's left wheel, 4.86 m behind: 5.2 m from the eye, past the minimum.
+        let drive_left = [-0.39, -1.90, 4.86];
+        let d = source_distance("tires/asphalt", Some(drive_left), eye);
+        assert!((d - (0.39f32 * 0.39 + 1.9 * 1.9 + 4.86 * 4.86).sqrt()).abs() < 1e-4);
+        let g = listener_rolloff("tires/asphalt", Some(drive_left), 4.0, 55.0, tapered, eye);
+        assert!((g - 4.0 / d).abs() < 1e-4, "{g}");
+        // A camera 20 m behind the eye: engine 21.46 m, inverse 7.5 / d.
         let behind = [0.0, 0.0, 20.0];
-        let engine = listener_rolloff("event:/engine/engine", 7.5, 300.0, behind);
+        let engine = listener_rolloff("event:/engine/engine", None, 7.5, 300.0, tapered, behind);
         assert!((engine - 7.5 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4, "{engine}");
         // No bank distances: the table row (engine 7.5..200).
-        assert!((listener_rolloff("engine/engine", 0.0, 0.0, behind) - engine).abs() < 1e-6);
-        // Past the maximum: silent (aero noise 4..8.4 m).
-        assert_eq!(listener_rolloff("noise/aero_noise", 4.0, 8.4, behind), 0.0);
+        assert!((listener_rolloff("engine/engine", None, 0.0, 0.0, tapered, behind) - engine).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rolloff_types_follow_the_spatializer() {
+        // 4..55 m: at 10 m inverse is 0.4 and linear-squared 0.7785, at 40 m inverse 0.1 and linear-squared 0.0865.
+        let lin = |d: f32| (1.0 - (d - 4.0) / 51.0).powi(2);
+        assert!((rolloff(4.0, 55.0, 10.0, Rolloff::LinearSquared) - lin(10.0)).abs() < 1e-5);
+        assert!((rolloff(4.0, 55.0, 10.0, Rolloff::InverseTapered) - 0.4).abs() < 1e-5);
+        assert!((rolloff(4.0, 55.0, 40.0, Rolloff::InverseTapered) - lin(40.0)).abs() < 1e-5);
+        assert!(rolloff(4.0, 55.0, 40.0, Rolloff::InverseTapered) < 0.1);
+        assert_eq!(rolloff(4.0, 55.0, 55.0, Rolloff::InverseTapered), 0.0);
+        assert_eq!(rolloff(4.0, 55.0, 3.0, Rolloff::LinearSquared), 1.0);
+        assert_eq!(Rolloff::from_bank(0), Rolloff::LinearSquared);
+        assert_eq!(Rolloff::from_bank(3), Rolloff::InverseTapered);
+    }
+
+    // E6-7 (measured through FMOD): the range is the event header's, the type the 3D panner's.
+    #[test]
+    fn e6_7_check_rows() {
+        let db = |g: f32| 20.0 * g.log10();
+        assert!((db(rolloff(8.0, 150.0, 24.8, Rolloff::LinearSquared)) + 2.19).abs() < 0.01);
+        assert!((db(rolloff(8.0, 150.0, 149.0, Rolloff::LinearSquared)) + 86.1).abs() < 0.1);
+        assert_eq!(rolloff(8.0, 150.0, 200.0, Rolloff::LinearSquared), 0.0);
+        assert!((db(rolloff(4.0, 75.0, 60.0, Rolloff::InverseTapered)) + 27.01).abs() < 0.01);
+        assert!((db(rolloff(8.0, 300.0, 24.8, Rolloff::InverseTapered)) + 9.83).abs() < 0.01);
+    }
+
+    #[test]
+    fn aero_is_silent_outside_the_cab() {
+        // aero_noise 4..8.4 m, type 3: the listener at the eye hears it in full, a chase camera not at all (E6-4); even 7.5 m
+        // out the tapered curve is far below the inverse level.
+        let aero = |at: f32| listener_rolloff("noise/aero_noise", None, 4.0, 8.4, Rolloff::InverseTapered, [0.0, 0.0, at]);
+        assert_eq!(aero(0.0), 1.0);
+        assert!(aero(7.5) < 0.1, "{}", aero(7.5));
+        assert_eq!(aero(23.8), 0.0);
     }
 
     #[test]
@@ -225,7 +293,7 @@ mod tests {
 /// forward); the angle's definition is FMOD's documented one, 0 with the listener straight ahead of the event
 /// (`[inferred]`, RQ-SND-CONE1: not confirmed against the library).
 pub fn cone_angle_deg(path: &str, listener: [f32; 3]) -> f32 {
-    let o = source_offset(path);
+    let o = source_offset(path, None);
     let d = [listener[0] - o[0], listener[1] - o[1], listener[2] - o[2]];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     if len < 1e-4 {
