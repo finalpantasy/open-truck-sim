@@ -2341,6 +2341,45 @@ mod tests {
         assert!(sim.cars[0].s > sim.cars[1].s, "ahead of the slow vehicle");
     }
 
+    /// Three lanes of road item 7 (edges 0 to 2, edge 2 rightmost) continuing into item 8 (edges 3 to 5); every lane of item 7 enters
+    /// the rightmost lane of item 8 (edge 5), so a vehicle on edge 1 holding the planned path [5] has to move right to take its exit.
+    fn three_lane_exit() -> Graph {
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16| wts_nav::Edge { first_point, succ_start, length: 1000.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 1, 7, 0), mk(2, 1, 1, 7, 1), mk(4, 2, 1, 7, 2), mk(6, 3, 0, 8, 0), mk(8, 3, 0, 8, 1), mk(10, 3, 0, 8, 2)];
+        let mut points = Vec::new();
+        for (n, z) in [2000.0, 2004.0, 2008.0, 2000.0, 2004.0, 2008.0].into_iter().enumerate() {
+            let (a, b) = if n < 3 { (500.0, 1500.0) } else { (1500.0, 2500.0) };
+            points.extend([[a, 0.0, z], [b, 0.0, z]]);
+        }
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 6, point_start: 0, point_count: 12 }].into(), points: points.into(), edges: edges.into(), succ: vec![5u32, 5u32, 5u32].into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn an_overtake_wait_ends_when_the_leader_pulls_away_and_the_vehicle_takes_its_exit_27_5() {
+        // Vehicle 0 on the middle lane (edge 1) is held up by vehicle 1 (left lane, set as its leader), which accelerates away from 6 m/s; its exit is on the right. The
+        // overtake task starts in Wait (the gap never closes) and, while it is set, the route change never starts.
+        // Declared stub (traffic-c11): the stock exit of Wait is unread; Wait ends once the vehicle is no longer held up.
+        let mut sim = Sim::new(Arc::new(three_lane_exit()), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.kinds[1].max_speed = 30.0;
+        let mut path = [NONE; PATH];
+        path[0] = 5;
+        sim.cars[0] = Car { alive: true, edge: 1, s: 600.0, speed: 6.0, age: 20.0, path, path_len: 1, held_mark: true, ot: Some(crate::lane_change::Overtake::Wait), ot_lead: 1, position: [1100.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 0, s: 660.0, speed: 6.0, age: 20.0, position: [1160.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut ended = None;
+        let mut took_exit = false;
+        for k in 0..(30 * 40) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            if ended.is_none() && sim.cars[0].ot.is_none() {
+                ended = Some(k as f32 / 30.0);
+            }
+            took_exit |= sim.cars[0].edge == 2;
+        }
+        assert!(ended.is_some(), "the leader pulled away but the overtake task never ended");
+        assert!(took_exit, "the vehicle took its exit to the right lane");
+    }
+
     #[test]
     fn a_follower_still_on_the_lane_before_the_target_lane_blocks_the_change_24_2() {
         // Vehicle 0 at the start of edge 2 (P 1 of item 8); vehicle 1 3 m before the end of edge 1, which continues into edge 3.
