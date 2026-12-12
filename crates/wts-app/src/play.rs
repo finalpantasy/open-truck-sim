@@ -76,6 +76,8 @@ use crate::{Common, floats, take};
 
 #[path = "start.rs"]
 pub(crate) mod start;
+#[path = "truck_defs.rs"]
+mod truck_defs; // installed-truck check and the missing-truck fallback
 #[path = "truck_model.rs"]
 mod truck_model;
 #[path = "truck_shape.rs"]
@@ -709,6 +711,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => truck_name,
     };
     let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
+    let truck_name = truck_defs::or_default(&truck_vfs, &truck_name, "kenworth.w900").to_string(); // truck_defs.rs: a profile truck absent from the install
     let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
     let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };
     let (spec, chassis) = match TruckSpec::load(&truck_vfs, &wanted) {
@@ -1634,7 +1637,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: hud");
         crate::first_hints::init(&vfs); // hints hook: the install's tutorial hint data (first_hints.rs), read once
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
-        if let (Some(m), Some(o)) = (menu.as_ref().filter(|_| !crate::career_hook::active()), hud.overlay()) { // career screens (results, desktop) cover the world: the job prompt is not drawn under them
+        if let (Some(m), Some(o)) = (menu.as_ref().filter(|_| !crate::career_hook::covers_world()), hud.overlay()) { // career screens (results, desktop) cover the world: the job prompt is not drawn under them
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {

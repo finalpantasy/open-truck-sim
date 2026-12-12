@@ -304,3 +304,8 @@ Note: `spira-tool` terminates any single command at `600 s` wall time (`exceeded
 3. `parked-traffic-queue-side-1280.jpg`, foreground left-center: heavy pixel-aliased dark desert shrub silhouette obscures the lower road edge.
 4. `run570s-chase-1280.jpg`, top-left: lines 2-4 of the help strip have low contrast over bright sky.
 5. `run10m-traffic-red-1280.jpg` / `run570s-traffic-red-1280.jpg`, center-upper: distant red signal lenses lack bloom; near overhead signal housings read black from behind.
+
+## Overlaps and right-of-way deadlocks (traffic-c2, 2026-12-12)
+Reads in `A:/dev/wts-re/specs/traffic-complete.md` 22.12. The 300 s `ots play --traffic` overlap was a new vehicle created inside one that had just crossed into the next lane (stock 6.6 searches the only next lane; stock 9.3 removes a vehicle younger than 0.5 s that touches another); the junction wait query decides each pair once, so a tied pair no longer holds both (118 s hold, stuck removals before); a vehicle already on the next lane while inside a slot stays a participant; empty `color[]` takes `def/car_colors.sii` (TQ-5). A `traffic overlap:` line names both vehicles when two vehicles of 0.5 s or more overlap.
+
+Reads in `A:/dev/wts-re/specs/traffic-complete.md` 22.13 (traffic-c3): a pair is decided with the participant of the earlier lane group as A (not the lower vehicle id; group list order unread, curve order stands in); stock has no clause for a stopped winner beyond 22.5 step 4 (already implemented); car paint index is round((n - 1) r) with the vehicle's own r (`vehicles::paint_index`; still one fixed paint per pool slot).

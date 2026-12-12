@@ -388,3 +388,16 @@ fn mx_15_no_cab_is_not_of_placement_flag() {
 fn registration_fader_is_master_times_category() {
     assert!((registration_fader() - 0.375).abs() < 1e-7);
 }
+
+/// The faders read the player's own `s_*_volume` lines (later lines win), keep the registration defaults for missing ones and
+/// honour the mute flags.
+#[test]
+fn faders_follow_the_profile_config() {
+    use wts_audio::mixer_bus::Faders;
+    assert_eq!(Faders::from_config(""), Faders::default());
+    let f = Faders::from_config("uset s_master_volume \"1\"\nuset s_truck_engine_volume \"0.8\"\nuset s_truck_effects_mute \"1\"\n");
+    assert!((f.engine - 0.8).abs() < 1e-6);
+    assert!((f.exhaust - 0.5).abs() < 1e-6);
+    assert_eq!(f.effects, 0.0);
+    assert_eq!(Faders::from_config("uset s_master_mute \"1\"\n").engine, 0.0);
+}

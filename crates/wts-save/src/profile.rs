@@ -117,6 +117,46 @@ pub struct SaveSlot {
 }
 
 impl Profile {
+    /// The `cached_stats` a first save must copy into `economy.relations` (save-format-complete 14, measured 12-12:
+    /// stock refuses a save whose `relations` differ from the profile's `cached_stats` in any byte or in length). A profile
+    /// that has none (made by hand, `cached_stats: 0`) gets 20 random bytes now, as stock does at profile creation.
+    pub fn ensure_cached_stats(&self) -> Result<[u8; 20], Error> {
+        let path = self.dir.join("profile.sii");
+        let d = read(&path)?;
+        let text = String::from_utf8_lossy(&d.bytes).into_owned();
+        let t = TextDoc::parse(&text);
+        let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
+        let have = t.units[u].array("cached_stats");
+        if have.len() == 20 {
+            let mut b = [0u8; 20];
+            for (i, v) in have.iter().enumerate() {
+                b[i] = v.trim().parse().unwrap_or(0);
+            }
+            return Ok(b);
+        }
+        let b = random_cached_stats(u64::from(std::process::id()));
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let mut out = String::new();
+        let mut inside = false;
+        for (i, l) in t.lines.iter().enumerate() {
+            let tr = l.trim();
+            if i == t.units[u].line {
+                inside = true;
+            } else if inside && tr == "}" {
+                out.push_str(&format!(" cached_stats: 20{eol}"));
+                for (i, v) in b.iter().enumerate() {
+                    out.push_str(&format!(" cached_stats[{i}]: {v}{eol}"));
+                }
+                inside = false;
+            } else if inside && tr.split_once(':').is_some_and(|(k, _)| k.trim().split('[').next() == Some("cached_stats")) {
+                continue;
+            }
+            out.push_str(l);
+        }
+        write_atomic(&path, out.as_bytes())?;
+        Ok(b)
+    }
+
     pub fn open(dir: &Path) -> Result<Self, Error> {
         let p = dir.join("profile.sii");
         let d = read(&p)?;
@@ -884,5 +924,23 @@ mod backup_tests {
         backup_profiles(&home, "9.9").unwrap();
         assert_eq!(backups_listed(&home), ["1.62.2.2s", "9.9"]);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// save-format-complete 14 (measured 12-12): `economy.relations` must equal the profile's `cached_stats` in length too, so a
+    /// hand-made profile without them gets 20 bytes before the first save, and a second call keeps them.
+    #[test]
+    fn s14_legacy_profile_gets_cached_stats_once() {
+        let dir = std::env::temp_dir().join(format!("wts-save-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n face: 0\r\n cached_stats: 0\r\n profile_name: \"T\"\r\n}\r\n\r\n}\r\n").unwrap();
+        let p = Profile::open(&dir).unwrap();
+        let a = p.ensure_cached_stats().unwrap();
+        let text = std::fs::read_to_string(dir.join("profile.sii")).unwrap();
+        assert_eq!(text.matches("cached_stats").count(), 21);
+        assert!(text.contains("profile_name: \"T\"") && text.contains(" cached_stats: 20\r\n"));
+        assert_eq!(p.ensure_cached_stats().unwrap(), a);
+        assert_eq!(Profile::open(&dir).unwrap().cached_stats, a);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

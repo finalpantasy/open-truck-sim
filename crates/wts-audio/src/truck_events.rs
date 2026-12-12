@@ -16,7 +16,7 @@ use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::cab_eq::{CabUnits, cab_paths};
 use crate::mixer::{Filter, Handle, Sound, VoiceParams};
-use crate::truck_buses::listener_rolloff;
+use crate::truck_buses::{cone_angle_deg, listener_rolloff};
 use crate::truck_slots::{SlotEvents, SlotProto};
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
 use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
@@ -62,6 +62,8 @@ impl Default for BusGains {
 pub struct LoadedEvents {
     /// `engine/engine`, `engine/exhaust`, `engine/turbo` of the truck's bank.
     pub engine: [Option<EventInstance>; 3],
+    /// The master x category faders of the player's settings (one-shot buses use them; the engine buses carry them in `buses`).
+    pub faders: crate::mixer_bus::Faders,
     /// `asphalt`, `gravel`, `grass`, `rumble` of `tires.bank`.
     pub tires: [Option<EventInstance>; 4],
     /// `noise/aero_noise` of `noise.bank`.
@@ -90,6 +92,11 @@ fn three<const N: usize>(v: Option<Vec<Option<EventInstance>>>) -> [Option<Event
 
 /// Loads event bank bytes and `master.bank` bus gains off-thread.
 pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str) -> Option<LoadedEvents> {
+    load_event_data_with(read, truck_bank, crate::mixer_bus::Faders::default())
+}
+
+/// [`load_event_data`] with the faders the player set (`mixer_bus::Faders::from_config`).
+pub fn load_event_data_with(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str, faders: crate::mixer_bus::Faders) -> Option<LoadedEvents> {
     let bank_bytes = read(truck_bank)?;
     let bank_guids = String::from_utf8_lossy(&read(&format!("{truck_bank}.guids"))?).into_owned();
     let tire_bytes = read("sound/tires/tires.bank")?;
@@ -106,19 +113,19 @@ pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str)
     {
         master.apply_guids(&String::from_utf8_lossy(&mg));
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_engine") {
-            buses.engine = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.engine = db_to_gain(db) * faders.engine;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_exhaust") {
-            buses.exhaust = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.exhaust = db_to_gain(db) * faders.exhaust;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_turbo") {
-            buses.turbo = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.turbo = db_to_gain(db) * faders.turbo;
         }
         if let Some(db) = master.bus_chain_db("bus:/outside/exterior/truck_noise") {
-            buses.noise = db_to_gain(db) * crate::mixer_bus::registration_fader();
+            buses.noise = db_to_gain(db) * faders.noise;
         }
     }
-    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default() })
+    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default(), faders })
 }
 
 fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Vec<Option<EventInstance>>> {
@@ -167,6 +174,27 @@ pub fn life_step(life: Life, play: f32, finished: bool) -> (Life, bool) {
     (Life { playing, last_play: play }, rising)
 }
 
+/// RQ-SND-CONE1 (`[data]` curves, `[inferred]` angle): the event's own three-band EQ follows its "Event Cone Angle", the
+/// angle between the event's forward vector and the direction to the listener. The filter goes to mixer group `group`
+/// and is sent only when a gain changed.
+fn cone_eq(audio: &mut Handle, ev: &mut EventInstance, path: &str, listener: [f32; 3], group: u8, sent: &mut Option<[f32; 3]>) {
+    // Off by default: the cone angle is [inferred] and moved the cab 4 kHz band away from stock (sound-e4); `OTS_CONE_EQ=1` turns it on.
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("OTS_CONE_EQ").map_or(false, |v| v == "1")) {
+        return;
+    }
+    ev.set_parameter("Event Cone Angle", cone_angle_deg(path, listener));
+    let Some(db) = ev.eq_db() else { return };
+    if sent.is_some_and(|s| s.iter().zip(&db).all(|(a, b)| (a - b).abs() < 0.05)) {
+        return;
+    }
+    // FMOD's three-band EQ has its crossovers at 400 and 4000 Hz by default (`fev::EFFECT_THREE_EQ`).
+    let set = crate::cab_eq::EqSet { low_db: db[0], mid_db: db[1], high_db: db[2], low_hz: 400.0, high_hz: 4000.0, ..crate::cab_eq::EqSet::FLAT };
+    if audio.group_eq(group, crate::cab_eq::filter(&set, 1.0, audio.rate())).is_ok() {
+        *sent = Some(db);
+    }
+}
+
 /// Drives one engine event for a frame: lifecycle, then advance. False while it is idle (nothing to apply).
 fn drive_life(ev: &mut EventInstance, life: &mut Life, play: f32, dt: f32) -> bool {
     let (next, restart) = life_step(*life, play, ev.finished());
@@ -208,6 +236,8 @@ pub struct EventTruck {
     life: [Life; 3],
     /// rpm, load, brake, turbo, play, cab as last sent (`TruckSound::params`).
     sent: [f32; 6],
+    /// The three-band EQ gains last sent for the engine, exhaust and turbo groups (mixer groups 1 to 3).
+    cone_sent: [Option<[f32; 3]>; 3],
     cab_units: CabUnits,
     /// The cab path last sent to the mixer.
     paths: Option<[Filter; 3]>,
@@ -220,6 +250,7 @@ impl EventTruck {
         let mut tires = data.tires.clone();
         let mut wind = [data.wind.clone()];
         let mut oneshots = OneShots::new(synth, real);
+        oneshots.faders = Some(data.faders);
         // The engine event plays its own start and stop parts (E2, E4 in the sound audit): no one-shot copies.
         oneshots.engine_shots = eng[0].is_none();
         // The truck's own slots play the effects their bank events define (audit F1 to F5).
@@ -231,6 +262,7 @@ impl EventTruck {
             cab_units: data.cab,
             paths: None,
             sent: [0.0; 6],
+            cone_sent: [None; 3],
             engine: eng[0].take(),
             exhaust: eng[1].take(),
             turbo: eng[2].take(),
@@ -366,7 +398,8 @@ impl TruckSound for EventTruck {
             ev.set_parameter("thr_change", thr_change);
             if drive_life(ev, &mut self.life[0], play, dt) {
                 let bus = self.buses.engine * cab_gain * far(ev, "engine/engine") * en_gain;
-                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+                cone_eq(audio, ev, "engine/engine", listener, 1, &mut self.cone_sent[0]);
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, group: 1, ..VoiceParams::default() });
             }
         }
         if let Some(ev) = &mut self.exhaust {
@@ -375,7 +408,8 @@ impl TruckSound for EventTruck {
             ev.set_parameter("thr_change", thr_change);
             if drive_life(ev, &mut self.life[1], play, dt) {
                 let bus = self.buses.exhaust * cab_gain * far(ev, "engine/exhaust") * en_gain;
-                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+                cone_eq(audio, ev, "engine/exhaust", listener, 2, &mut self.cone_sent[1]);
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, group: 2, ..VoiceParams::default() });
             }
         }
         if let Some(ev) = &mut self.turbo {
@@ -383,7 +417,8 @@ impl TruckSound for EventTruck {
             ev.set_parameter("load", self.load);
             if drive_life(ev, &mut self.life[2], play, dt) {
                 let bus = self.buses.turbo * cab_gain * far(ev, "engine/turbo") * en_gain;
-                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+                cone_eq(audio, ev, "engine/turbo", listener, 3, &mut self.cone_sent[2]);
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, group: 3, ..VoiceParams::default() });
             }
         }
 

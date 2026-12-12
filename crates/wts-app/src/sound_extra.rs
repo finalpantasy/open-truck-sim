@@ -35,6 +35,9 @@ pub struct Engine {
 /// from the simulation thread; all ones until [`sim_tick`] is first called (then [`state`] falls back to the clutch torque).
 static GROSS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 static HOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+/// The truck's engine-brake level that counted last tick (`truck-physics-complete` N3 `[code]`: the selected level counts only in gear and
+/// without accelerator input), as bits; `u32::MAX` until [`sim_tick`] has run (then the key level is used).
+static EB_EFF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
 /// On the simulation thread, after a tick (sound hook 6): the engine's effective throttle and holding throttle. The
 /// stock `load` feed reads these two powertrain fields, not a torque (`sound-rules` 1.3, `[code]` 12-12): x is the
@@ -43,6 +46,15 @@ static HOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u3
 pub fn sim_tick(truck: &wts_drive::Truck) {
     GROSS.store(truck.effective_throttle().to_bits(), std::sync::atomic::Ordering::Relaxed);
     HOLD.store(truck.holding_throttle_neutral().to_bits(), std::sync::atomic::Ordering::Relaxed);
+    EB_EFF.store(truck.engine_brake_effective().to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The engine-brake key level the sound reads: the drive model's effective level (gear and throttle tests of N3 applied), else the key.
+fn eb_level() -> f32 {
+    match EB_EFF.load(std::sync::atomic::Ordering::Relaxed) {
+        u32::MAX => crate::brakes::engine_brake_level(),
+        bits => f32::from_bits(bits).clamp(0.0, 1.0),
+    }
 }
 
 /// Fallback when [`sim_tick`] has not run: x and A from the clutch torque with the friction formula (`[inferred]`).
@@ -63,7 +75,7 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, shaft_omega: f32, lights: &c
         (f32::from_bits(bits).clamp(0.0, 1.0), f32::from_bits(hold).clamp(0.0, 1.0))
     };
     let (level, levels) = crate::brakes::retarder_level();
-    let (eb_inputs, retarder_inputs) = feeds(engine.eb_enabled, crate::brakes::engine_brake_level(), level, levels, shaft_omega);
+    let (eb_inputs, retarder_inputs) = feeds(engine.eb_enabled, eb_level(), level, levels, shaft_omega);
     TruckSoundState {
         torque_x,
         torque_zero,

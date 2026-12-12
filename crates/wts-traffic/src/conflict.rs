@@ -471,6 +471,8 @@ pub fn motion_of(v: f32, goal: f32, power: f32, mass: f32, s: f32, dl: f32) -> M
 pub struct Rider<'a> {
     pub edge: u32,
     pub s: f32,
+    /// The lane it came from (`u32::MAX` for none): a slot of it can still reach into the vehicle (the slot lies past that lane's end or the vehicle's rear is still in it).
+    pub prev: u32,
     /// The planned lanes after `edge`.
     pub path: &'a [u32],
     pub speed: f32,
@@ -483,12 +485,18 @@ pub struct Rider<'a> {
     pub id: usize,
 }
 
+/// The lanes a vehicle touches in driving order, the lane it came from first, and where the first one starts relative to the vehicle's own position.
+fn lanes_of<'a>(g: &Graph, r: &Rider<'a>) -> (f32, impl Iterator<Item = u32> + 'a) {
+    let prev = (r.prev != u32::MAX && (r.prev as usize) < g.edges.len()).then_some(r.prev);
+    let start = -r.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
+    (start, prev.into_iter().chain(std::iter::once(r.edge)).chain(r.path.iter().copied()))
+}
+
 /// A vehicle's entries into the slots of `object` along its path, nearest first, within `reach` meters ahead of its
 /// front: `(edge, E, slot)`. Returns the first (nearest) only: a vehicle crosses an object once.
 fn entry(map: &ConflictMap, g: &Graph, r: &Rider, object: u32, reach: f32) -> Option<(Participant, Slot)> {
-    let mut start = -r.s;
-    for k in 0..=r.path.len() {
-        let edge = if k == 0 { r.edge } else { r.path[k - 1] };
+    let (mut start, chain) = lanes_of(g, r);
+    for edge in chain {
         if start - r.front > reach {
             break;
         }
@@ -530,9 +538,8 @@ pub fn wait_room<'a, I>(map: &ConflictMap, g: &Graph, me: &Rider, others: I, rea
 where
     I: Iterator<Item = Rider<'a>> + Clone,
 {
-    let mut start = -me.s;
-    for k in 0..=me.path.len() {
-        let edge = if k == 0 { me.edge } else { me.path[k - 1] };
+    let (mut start, chain) = lanes_of(g, me);
+    for edge in chain {
         if start - me.front > reach {
             break;
         }
@@ -552,7 +559,11 @@ where
                 if their_slot.edge == sl.edge {
                     continue;
                 }
-                if arbitrate(mode, &mine, &theirs) == Verdict::BGoes {
+                // One verdict per pair (traffic-complete 22.13 item 1): the object's lane groups are walked in list order and the
+                // participant of the earlier group is A. The group list order is not read; the curve (edge) order stands in for it, so the
+                // outcome follows the geometry and not the pool id.
+                let loses = if sl.edge < their_slot.edge { arbitrate(mode, &mine, &theirs) == Verdict::BGoes } else { arbitrate(mode, &theirs, &mine) == Verdict::AGoes };
+                if loses {
                     return Some(WaitFor { room: e, other: o.id, mode: mode as u8 });
                 }
             }
@@ -657,18 +668,18 @@ mod tests {
         assert!(parse_intersections(&f[..0x30]).is_empty());
     }
 
-    fn edge(first_point: u32, item: u32, lane: i16) -> wts_nav::Edge {
+    pub(super) fn edge(first_point: u32, item: u32, lane: i16) -> wts_nav::Edge {
         wts_nav::Edge { first_point, succ_start: 0, length: 20.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: wts_nav::eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] }
     }
 
-    fn cross() -> Graph {
+    pub(super) fn cross() -> Graph {
         let points = vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0]];
         let edges = vec![edge(0, 1, 0), edge(2, 1, 1)];
         Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }].into(), points: points.into(), edges: edges.into(), ..Graph::default() }
     }
 
     fn rider(edge: u32, id: usize, s: f32) -> Rider<'static> {
-        Rider { edge, s, path: &[], speed: 10.0, front: 2.0, back: 2.0, prio: 0, kind: 1, motion: motion_of(10.0, 13.9, 330.0, 10500.0, 0.5, 7.0), id }
+        Rider { edge, s, prev: u32::MAX, path: &[], speed: 10.0, front: 2.0, back: 2.0, prio: 0, kind: 1, motion: motion_of(10.0, 13.9, 330.0, 10500.0, 0.5, 7.0), id }
     }
 
     #[test]
@@ -733,5 +744,39 @@ mod tests {
         let queue_only = ConflictMap::from_objects(2, &[(2, &[(0, 8.0, 4.0, 2), (1, 8.0, 4.0, 0)])]);
         let (a, b) = (rider(0, 0, 0.0), rider(1, 1, 0.0));
         assert!(wait_room(&queue_only, &g, &b, [a].into_iter(), 100.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::tests::{cross, edge};
+    use super::*;
+
+    fn map4() -> ConflictMap {
+        // Mode 4 crossing, equal classes.
+        ConflictMap::from_objects(2, &[(4, &[(0, 8.0, 4.0, 0), (1, 8.0, 4.0, 0)])])
+    }
+
+    fn at(edge: u32, id: usize) -> Rider<'static> {
+        Rider { edge, s: 0.0, prev: u32::MAX, path: &[], speed: 5.0, front: 2.0, back: 2.0, prio: 0, kind: 1, motion: motion_of(5.0, 13.9, 330.0, 10500.0, 0.5, 7.0), id }
+    }
+
+    #[test]
+    fn a_tied_pair_never_makes_both_wait() {
+        let (g, map) = (cross(), map4());
+        let (a, b) = (at(0, 0), at(1, 1));
+        let wa = wait_room(&map, &g, &a, [b].into_iter(), 100.0).is_some();
+        let wb = wait_room(&map, &g, &b, [a].into_iter(), 100.0).is_some();
+        assert!(wa != wb, "exactly one waits: a {wa}, b {wb}");
+    }
+
+    #[test]
+    fn a_vehicle_that_stepped_onto_the_next_lane_inside_the_slot_stays_a_participant() {
+        // The slot of lane 0 starts 18 m along and is 6 m long on a 20 m lane: it reaches into the next lane.
+        let mut g = cross();
+        g.edges = vec![edge(0, 1, 0), edge(2, 1, 1), edge(0, 2, 0)].into();
+        let map = ConflictMap::from_objects(3, &[(4, &[(0, 18.0, 6.0, 0), (1, 8.0, 4.0, 0)])]);
+        let crossing = Rider { prev: 0, s: 1.0, ..at(2, 0) };
+        assert!(entry(&map, &g, &crossing, 0, 100.0).is_some(), "left the participant list one metre into the next lane");
     }
 }

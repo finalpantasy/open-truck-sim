@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use wts_playcheck::{parse_bank, parse_delivery, parse_logged, read_save, verify, Delivery};
+use wts_playcheck::{parse_fine, parse_bank, parse_delivery, parse_logged, read_save, verify, Delivery};
 
 const START: i64 = 1500;
 
@@ -21,6 +21,8 @@ struct Scenario {
     second_after: &'static str,
     /// Expected label of every delivery, in order.
     labels: &'static [&'static str],
+    /// `--career-fine N` of the first run (0: none): the fine must reach the bank and every save.
+    fine: i64,
 }
 
 fn main() {
@@ -32,9 +34,10 @@ fn main() {
     let out = PathBuf::from(opt("--out").unwrap_or(format!("run/playcheck-{scenario}")));
     let timeout: u64 = opt("--timeout").and_then(|s| s.parse().ok()).unwrap_or(540);
     let sc = match scenario.as_str() {
-        "career-two" => Scenario { after: "8,3", first_run: 2, second_after: "", labels: &["booked", "booked"] },
-        "career-two-driven" => Scenario { after: "-1,3", first_run: 2, second_after: "", labels: &["driven", "booked"] },
-        "career-reload-continue" => Scenario { after: "8", first_run: 1, second_after: "3", labels: &["booked", "booked"] },
+        "career-two" => Scenario { after: "8,3", first_run: 2, second_after: "", labels: &["booked", "booked"], fine: 0 },
+        "career-two-driven" => Scenario { after: "-1,3", first_run: 2, second_after: "", labels: &["driven", "booked"], fine: 0 },
+        "career-reload-continue" => Scenario { after: "8", first_run: 1, second_after: "3", labels: &["booked", "booked"], fine: 0 },
+        "career-two-fine" => Scenario { after: "8,3", first_run: 2, second_after: "", labels: &["booked", "booked"], fine: 750 },
         _ => {
             eprintln!("play-check: unknown scenario {scenario:?} (career-two, career-two-driven, career-reload-continue)");
             std::process::exit(2);
@@ -103,10 +106,30 @@ struct Run<'a> {
     profile: PathBuf,
     out: PathBuf,
     tag: &'static str,
+    fines: Vec<(i64, i64, i64)>,
+    /// The first `econ: bank` line this run printed (balance, xp).
+    first_bank: Option<(i64, i64)>,
+    /// Rows the app logged: `econ: save delivery log: N`.
+    logged: Option<u32>,
+    /// `branding` or `desktop`: what a reloaded career opened first.
+    opened: Option<String>,
 }
 
 impl Run<'_> {
     fn line(&mut self, l: &str) {
+        if self.first_bank.is_none() {
+            self.first_bank = parse_bank(l);
+        }
+        if let Some(f) = parse_fine(l) {
+            self.report.push(format!("[{}] fine paid {}: bank {} -> {}", self.tag, f.0, f.1, f.2));
+            self.fines.push(f);
+        }
+        if let Some(n) = parse_logged(l) {
+            self.logged = Some(n);
+        }
+        if let Some(w) = l.strip_prefix("playcheck: reload opens ") {
+            self.opened = Some(w.trim().to_string());
+        }
         if let Some(d) = parse_delivery(l) {
             self.report.push(format!("[{}] delivered {} ({}): payout {} xp {} cargo {} to {}", self.tag, d.n, d.label.to_uppercase(), d.payout, d.xp, d.cargo, d.city));
             self.done.push(d);
@@ -162,14 +185,25 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
     let s = |v: &str| v.to_string();
     let args: Vec<String> = ["play", "--profile", &dir, "--econ", "--first-job", "--city", "bakersfield", "--seed", "1", "--time", "10:00", "--career", "bakersfield", "--rules", "--career-profile", &dir, "--career-auto", "--playcheck", "--career-deliver-after", sc.after, "--script", "--shots", &shots.display().to_string(), "--hidden", "--mute", "--deadline", &timeout.to_string()]
         .iter().map(|x| s(x)).collect();
+    let mut args = args;
+    if sc.fine > 0 {
+        args.extend(["--career-fine".to_string(), sc.fine.to_string()]);
+    }
     let mut report = vec![format!("play-check: profile {dir}; shortcut offsets after each take: {} s (a negative offset means that job is driven)", sc.after)];
     let mut done: Vec<Delivery> = Vec::new();
-    let mut a = Run { report: &mut report, done: &mut done, snaps: Vec::new(), continued: 0, awaiting_save: false, profile: profile.dir.clone(), out: out.to_path_buf(), tag: "run A" };
+    let mut a = Run { report: &mut report, done: &mut done, snaps: Vec::new(), continued: 0, awaiting_save: false, profile: profile.dir.clone(), out: out.to_path_buf(), tag: "run A", fines: Vec::new(), first_bank: None, logged: None, opened: None };
     let stopped = ots(exe, &args, &out.join("run-a.log"), Duration::from_secs(timeout), |l| {
         a.line(l);
         a.snaps.len() >= sc.first_run
     })?;
     let mut snaps = std::mem::take(&mut a.snaps);
+    let fines: i64 = a.fines.iter().map(|f| f.0).sum();
+    if sc.fine > 0 && (a.fines.len() != 1 || a.fines[0].0 != sc.fine || a.fines[0].2 != a.fines[0].1 - sc.fine) {
+        return Err(format!("--career-fine {} must book exactly one fine of that size, bank A -> A - fine; saw {:?} (see run-a.log)", sc.fine, a.fines));
+    }
+    if sc.fine == 0 && !a.fines.is_empty() {
+        return Err(format!("unexpected fines {:?}", a.fines));
+    }
     if !stopped {
         let got = a.done.len();
         return Err(format!("run A ended before {} delivery(ies) were continued and saved (got {got} deliveries, {} saves); see {}", sc.first_run, snaps.len(), out.join("run-a.log").display()));
@@ -190,7 +224,7 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
         })?;
         let mut args = vec![s("play")];
         args.extend(drive.ok_or_else(|| format!("Continue Career did not start the game; see {}", out.join("menu-b.log").display()))?);
-        for need in ["--career", "--career-profile"] {
+        for need in ["--career", "--career-profile", "--rules"] {
             if !args.iter().any(|x| x == need) {
                 return Err(format!("Continue Career passed no {need}: a reloaded career has no Results screen or career desktop; args {args:?}"));
             }
@@ -200,6 +234,9 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
         let before = a.done.len();
         a.profile = home.join(name);
         a.tag = "run B";
+        a.first_bank = None;
+        a.opened = None;
+        let saved_before = snaps.last().map(|(_, p)| read_save(&p.join("save/autosave/game.sii"))).ok_or("no snapshot")??;
         let stopped = ots(exe, &args, &out.join("run-b.log"), Duration::from_secs(timeout), |l| {
             a.line(l);
             !a.snaps.is_empty()
@@ -207,6 +244,14 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
         if !stopped {
             return Err(format!("run B (after Continue Career) ended before job 2 was delivered, continued and saved; see {}", out.join("run-b.log").display()));
         }
+        match a.opened.as_deref() {
+            Some("branding" | "desktop") => {}
+            other => return Err(format!("run B: the reloaded career opened {other:?}, not Branding or the desktop; see {}", out.join("run-b.log").display())),
+        }
+        if a.first_bank != Some((saved_before.money, i64::from(saved_before.xp))) {
+            return Err(format!("run B: first econ bank line {:?} != the save before job 2 ({}, {})", a.first_bank, saved_before.money, saved_before.xp));
+        }
+        a.report.push(format!("run B: reload opened {:?}; first bank {:?} equals the save before job 2", a.opened, a.first_bank));
         let more = std::mem::take(&mut a.snaps);
         snaps.extend(more.into_iter().map(|(n, p)| (n, p)));
         let _ = before;
@@ -220,7 +265,7 @@ fn run(exe: &Path, out: &Path, sc: &Scenario, timeout: u64) -> Result<Vec<String
     }
     for (n, snap) in &snaps {
         let facts = read_save(&snap.join("save/autosave/game.sii"))?;
-        verify(START, &facts, &done[..*n])?;
+        verify(START - fines, &facts, &done[..*n])?;
         report.push(format!("save after delivery {n}: balance {} xp {} log rows {:?} job left {}", facts.money, facts.xp, facts.rows.iter().map(|r| r.pay).collect::<Vec<_>>(), facts.job));
         reload(exe, out, snap, *n, &mut report)?;
     }

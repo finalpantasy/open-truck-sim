@@ -367,7 +367,7 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         garages: wts_save::first::GARAGE_ORDER.iter().map(|c| c.to_string()).collect(),
         driver_pool: crate::career_saves::current_pool(),
         used: crate::career_saves::current_used(),
-        relations: profile.cached_stats,
+        relations: profile.ensure_cached_stats().unwrap_or(profile.cached_stats),
     };
     std::fs::create_dir_all(slot_dir)?;
     wts_save::atomic::write_atomic(&slot_dir.join("info.sii"), first::info_text().as_bytes(), wts_save::atomic::Backup::Off)?;
@@ -459,6 +459,10 @@ fn write_stock_in(dir: &Path, source_slot: &str, state: &SaveState, kind: StockS
     }
     if let Some(money) = captured.money {
         money.apply(&mut game)?;
+    }
+    // The Quick Job market the player saw (job_menu.rs publishes it): a save without company offers gets them, so a reload lists the same.
+    if let Some(m) = wts_save::market_units::current() {
+        game.set_market(&m).map_err(err)?;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
