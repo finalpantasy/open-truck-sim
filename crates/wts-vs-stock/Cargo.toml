@@ -1,0 +1,8 @@
+[package]
+name = "wts-vs-stock"
+description = "One command per area that runs ours against the stock reference numbers and prints a PASS/FAIL table. Run by `just vs-stock <area>`."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

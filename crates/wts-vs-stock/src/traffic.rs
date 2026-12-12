@@ -1,0 +1,214 @@
+//! `vs-stock traffic`: headless `wts-traffic run` with `OTS_TRAFFIC_LC_TRACE` at each spot of the reference file,
+//! counted per rule and per km, next to stock's rate and accepted range at that spot.
+
+use crate::table::Ref;
+use crate::{Row, heavy};
+use std::path::Path;
+
+/// Counts from the lane change trace lines of one run.
+#[derive(Debug, Default, PartialEq)]
+pub struct Counts {
+    pub keep_right: u32,
+    pub join: u32,
+    pub route: u32,
+    /// overtake, junction pair, oncoming return and every other reason (stock's "other left").
+    pub other: u32,
+    pub lines: u32,
+}
+
+/// What the run's summary lines say.
+#[derive(Debug, Default, PartialEq)]
+pub struct Summary {
+    pub changes: u32,
+    pub km: f64,
+    pub stuck: u32,
+    pub min_gap: Option<f64>,
+}
+
+pub fn count_trace(text: &str) -> Counts {
+    let mut c = Counts::default();
+    for l in text.lines().filter(|l| l.starts_with("lc trace")) {
+        c.lines += 1;
+        let why = l
+            .split(" why ")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .unwrap_or("other");
+        match why {
+            "keep_right" => c.keep_right += 1,
+            "lane_join" => c.join += 1,
+            w if w.starts_with("route_") => c.route += 1,
+            _ => c.other += 1,
+        }
+    }
+    c
+}
+
+fn after<'a>(l: &'a str, key: &str) -> Option<&'a str> {
+    l.split(key).nth(1).and_then(|r| {
+        r.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ';')
+            .next()
+    })
+}
+
+pub fn parse_summary(text: &str) -> Summary {
+    let mut s = Summary::default();
+    for l in text.lines() {
+        if let Some(r) = l.strip_prefix("lane changes ") {
+            s.changes = r
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            s.km = after(l, " over ")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0);
+        }
+        if l.starts_with("spawned ") {
+            s.stuck = after(l, "stuck ").and_then(|v| v.parse().ok()).unwrap_or(0);
+            s.min_gap = after(l, "smallest bumper gap ").and_then(|v| v.parse().ok());
+        }
+    }
+    s
+}
+
+fn per_km(n: u32, km: f64) -> f64 {
+    f64::from(n) / km.max(1e-9)
+}
+
+/// The table rows of one spot: one per reference metric, ours measured from the counts and summary.
+pub fn spot_rows(refs: &[&Ref], c: &Counts, s: &Summary) -> Vec<Row> {
+    refs.iter()
+        .map(|r| {
+            let (ours, detail) = match r.metric.as_str() {
+                "changes_per_km" => (
+                    per_km(s.changes, s.km),
+                    format!("{} in {:.0} km", s.changes, s.km),
+                ),
+                "keep_right_per_km" => (per_km(c.keep_right, s.km), format!("{}", c.keep_right)),
+                "join_per_km" => (per_km(c.join, s.km), format!("{}", c.join)),
+                "route_per_km" => (per_km(c.route, s.km), format!("{}", c.route)),
+                "other_per_km" => (per_km(c.other, s.km), format!("{}", c.other)),
+                "stuck" => (f64::from(s.stuck), String::new()),
+                "min_gap_m" => (s.min_gap.unwrap_or(f64::NAN), String::new()),
+                m => (f64::NAN, format!("unknown metric {m}")),
+            };
+            Row {
+                label: format!("{} {}", r.spot, r.metric),
+                ours,
+                detail,
+                r: (*r).clone(),
+            }
+        })
+        .collect()
+}
+
+/// Runs every spot of the reference file; returns the rows and a note when something could not run.
+pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
+    let mut spots: Vec<&str> = Vec::new();
+    for r in refs {
+        if !spots.contains(&r.spot.as_str()) {
+            spots.push(&r.spot);
+        }
+    }
+    let mut rows = Vec::new();
+    for (n, spot) in spots.iter().enumerate() {
+        let xz: Vec<&str> = spot.split(',').collect();
+        if xz.len() != 2 {
+            return Err(format!("spot '{spot}' is not X,Z"));
+        }
+        let log = dir.join(format!("spot{}.txt", n + 1));
+        let at = format!("{},30,{}", xz[0], xz[1]);
+        heavy(
+            &format!("vs-stock-traffic-{}", n + 1),
+            "--cpu",
+            580,
+            exe,
+            &["run", "--at", &at, "--seconds", "300"],
+            &[("OTS_TRAFFIC_LC_TRACE", "1")],
+            &log,
+        )?;
+        let text = std::fs::read_to_string(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let (c, s) = (count_trace(&text), parse_summary(&text));
+        if s.km <= 0.0 {
+            return Err(format!(
+                "{}: no 'lane changes ... over N km' line (run failed? see the log)",
+                log.display()
+            ));
+        }
+        let mine: Vec<&Ref> = refs.iter().filter(|r| r.spot == *spot).collect();
+        rows.extend(spot_rows(&mine, &c, &s));
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table;
+
+    const TRACE: &str = "lc trace t 3.0: slot 1 at -95700.0,12500.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why keep_right fx 0.10 left 50\n\
+lc trace t 4.0: slot 2 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why lane_join fx 0.10 left 50\n\
+lc trace t 5.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why route_record fx 0.10 left 50\n\
+lc trace t 6.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why overtake_pull fx 0.10 left 50\n\
+lc trace t 7.0: slot 3 at 1.0,2.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why other fx 0.10 left 50\n\
+t 10.0 s: 5 alive\n\
+spawned 378, taken out: far 293, lane end 38, stuck 2; most alive 47; smallest bumper gap 0.66 m; vehicle-steps moving 5\n\
+lane changes 5 over 80.0 km on lanes of roads with 2 or more lanes: 0.06 per km\n";
+
+    #[test]
+    fn counts_trace_by_rule() {
+        assert_eq!(
+            count_trace(TRACE),
+            Counts {
+                keep_right: 1,
+                join: 1,
+                route: 1,
+                other: 2,
+                lines: 5
+            }
+        );
+    }
+
+    #[test]
+    fn reads_summary() {
+        assert_eq!(
+            parse_summary(TRACE),
+            Summary {
+                changes: 5,
+                km: 80.0,
+                stuck: 2,
+                min_gap: Some(0.66)
+            }
+        );
+    }
+
+    fn refs() -> Vec<Ref> {
+        let t = "a\ts\tchanges_per_km\t0.29\t0.07\t0.51\t/km\tx\td\na\ts\troute_per_km\t0.08\t0.01\t0.19\t/km\tx\td\na\ts\tmin_gap_m\t-\t0\t\tm\tx\td\na\ts\tstuck\t-\t\t\tn\tx\td\n";
+        table::parse(t).unwrap()
+    }
+
+    #[test]
+    fn rows_judge_per_km_against_the_range() {
+        let r = refs();
+        let all: Vec<&Ref> = r.iter().collect();
+        let rows = spot_rows(&all, &count_trace(TRACE), &parse_summary(TRACE));
+        let v: Vec<_> = rows.iter().map(|x| x.verdict().name()).collect();
+        // 5/80 = 0.0625 < 0.07 FAIL; route 1/80 = 0.0125 in 0.01..0.19 PASS; gap 0.66 >= 0 PASS; stuck info.
+        assert_eq!(v, ["FAIL", "PASS", "PASS", "info"]);
+    }
+
+    #[test]
+    fn a_missing_gap_fails_instead_of_passing() {
+        let r = refs();
+        let rows = spot_rows(
+            &[&r[2]],
+            &Counts::default(),
+            &Summary {
+                km: 1.0,
+                ..Summary::default()
+            },
+        );
+        assert_eq!(rows[0].verdict().name(), "FAIL");
+    }
+}
