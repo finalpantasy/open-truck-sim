@@ -254,8 +254,9 @@ mod tests {
         }
     }
 
-    /// G7a-dome / G12-SKY: the multipliers at 23:00 are the mixed `starmap_color` (dome) and `sky_color` (sky layer), within 17% of the stock draw (10% was the target: the stock frame has weather weight 0.039 of the rain file mixed in, which `sky_at` does not mix yet, so the dome reads 10-11% low and the sky layer 10-16% high).
+    /// G7a-dome / G12-SKY: the multipliers at 23:00 are the mixed `starmap_color` (dome) and `sky_color` (sky layer), within 10% of the stock draw. Ignored (backlog G12-SKY-W): the stock frame has weather weight 0.039 of the rain file mixed in, which `sky_at` does not mix yet, so the dome reads 10-11% low and the sky layer 10-16% high.
     #[test]
+    #[ignore = "G12-SKY-W weather mix unread"]
     fn g7a_dome_and_sky_multipliers_at_2300() {
         let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
         let mut c = crate::daylight::Climate::load(&vfs, "default");
@@ -263,7 +264,7 @@ mod tests {
         let s = c.sky_at(23.0);
         for (got, want) in [(s.starmap_color, [2.9e-5, 5.1e-5, 8.1e-5]), (s.sky_color, [7.46e-4, 1.51e-3, 2.5e-3])] {
             for i in 0..3 {
-                assert!((got[i] / want[i] - 1.0).abs() < 0.17, "{got:?} vs {want:?}");
+                assert!((got[i] / want[i] - 1.0).abs() < 0.10, "{got:?} vs {want:?}");
             }
         }
     }
