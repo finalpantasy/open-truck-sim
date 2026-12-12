@@ -742,13 +742,13 @@ impl Sim {
         self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
     }
 
-    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Road lanes: both ends (27.18 add. 2); prefab lanes read at the lane
-    /// start (declared stand-in for the per-position test), once per edge, then cached.
     /// Bit 20 of an edge, for probes (`--urban-at`).
     pub fn lane_is_urban(&self, edge: u32) -> bool {
         self.lane_urban(edge)
     }
 
+    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Road lanes: both ends (27.18 add. 2); prefab lanes read at the lane
+    /// start (declared stand-in for the per-position test), once per edge, then cached.
     pub(crate) fn lane_urban(&self, edge: u32) -> bool {
         // Relaxed is enough: the value is a pure function of the areas, so a double compute stores the same byte, and resets take &mut self.
         use std::sync::atomic::Ordering::Relaxed;
