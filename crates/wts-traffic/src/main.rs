@@ -338,6 +338,8 @@ fn main() -> Result<()> {
             }
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
+            println!("lane changes {} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9));
+            println!("lane change tasks {}, out of patience {}, ticks with a planned next road lane of another index {}", s.lc_tasks, s.lc_failed, s.lc_delta_ticks);
             println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
             // Acceptance windows (traffic-complete.md): mean over samples with lo <= t < hi, peak = largest sample.
             for (lo, hi) in [(0.0, 120.0), (0.0, 240.0), (120.0, 240.0)] {
