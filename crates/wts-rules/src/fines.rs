@@ -137,6 +137,11 @@ impl Offences {
         truck_speed >= 1.0 && (c.other_speed_mps <= 1.0 || c.truck_toward_mps >= c.other_toward_mps)
     }
 
+    /// The overspeed a camera fired in this frame is fined with (b.9): |v| - L for L > 0, else the stored one. Call before `step`.
+    pub fn resolved_overspeed(&self, speed_mps: f32, limit_mps: f32) -> f32 {
+        if limit_mps > 0.0 { speed_mps.abs() - limit_mps } else { self.stored_overspeed }
+    }
+
     /// tolls-enforcement-complete.md O2 timers, O3 probability gate, O7 crash (0), O11 no lights (4).
     pub fn step(&mut self, d: &RulesDefs, i: &RulesInput, events: &mut Vec<RulesEvent>) {
         if i.autopilot {
@@ -155,11 +160,8 @@ impl Offences {
             e.1 -= i.dt;
             e.1 > 0.0
         });
-        // FINE-47: a report sent after its enter frame carries the speed and L of the entry; its amount reads those.
-        let over_of = |r: &crate::input::Report| match r.latched {
-            Some((v, l)) if l > 0.0 => v.abs() - l,
-            _ => over,
-        };
+        // FINE-47: a report sent after its enter frame carries the overspeed resolved at the entry; its amount reads that.
+        let over_of = |r: &crate::input::Report| r.latched.unwrap_or(over);
         let mut now = [false; COUNT];
         if let Some(c) = i.car_contact {
             now[OffenceKind::CarCrash.index()] = self.crash(c, speed);
@@ -604,7 +606,7 @@ mod tests {
 
     #[test]
     // A12-FIX FINE-47: a latched report is fined with the speed and L of its entry, not the sending frame's
-    fn latched_report_amount_uses_the_entry_speed_and_limit() {
+    fn latched_report_amount_uses_the_entry_overspeed() {
         let mut d = spec_defs();
         sure(&mut d);
         let l = 24.5872;
@@ -616,7 +618,7 @@ mod tests {
             o.issued
         };
         assert_eq!(fine(None), vec![(OffenceKind::SpeedingCamera, 140)]);
-        assert_eq!(fine(Some((30.58, l))), vec![(OffenceKind::SpeedingCamera, 540)], "as at the entry frame");
+        assert_eq!(fine(Some(30.58 - l)), vec![(OffenceKind::SpeedingCamera, 540)], "as at the entry frame");
     }
 
     #[test]

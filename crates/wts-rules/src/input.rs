@@ -62,9 +62,9 @@ pub struct RulesInput {
 pub struct Report {
     pub offence: u8,
     pub hold_s: f32,
-    /// FINE-47: the signed forward speed (m/s) and the truck limit L (m/s) at the enter event, when the report is sent in a
-    /// later frame. The fine amount reads these instead of the sending frame's. `None`: the sending frame is the entry.
-    pub latched: Option<(f32, f32)>,
+    /// FINE-47: the overspeed (m/s) resolved at the enter event (|v| - L for L > 0, else the stored one), when the report is sent in a
+    /// later frame. The fine amount reads it instead of the sending frame's. `None`: the sending frame is the entry.
+    pub latched: Option<f32>,
 }
 
 /// Most reports one frame carries (no allocation: a fixed buffer; the overflow is latched by the caller and sent on later frames).
