@@ -222,10 +222,88 @@ impl Sim {
         lc::direction(&din, &mut |d| self.lc_gate(i, d))
     }
 
+    /// Held-up timer after following (12.2, 27.5): `nearest` is the nearest obstacle (gap, kind), `held` its held-up result. The
+    /// drain rate f by leader kind (18.14.1): another vehicle 1, or 0 while it is itself held up; the player 1 (its held-up mark and
+    /// turn signals are not in `Player`: stub); a junction slot hold 0.3; lights, stop rules and lane ends are no leader record.
+    /// Runs every step, not on the stock 0.1 s update. When the timer runs out an overtake task opens if the leader is a vehicle on
+    /// the own lane chain.
+    pub(super) fn held_update(&mut self, i: usize, nearest: (f32, u8), held: bool, ts: f32, v_free: f32, dt: f32) {
+        let c = self.cars[i];
+        let lead = (nearest.1 >= CAR).then(|| usize::from(nearest.1 - CAR)).filter(|&j| j < self.cars.len());
+        let f = if !held {
+            None
+        } else if let Some(j) = lead {
+            Some(if self.cars[j].held_mark { 0.0 } else { 1.0 })
+        } else {
+            match nearest.1 {
+                5 => Some(1.0),
+                6 => Some(0.3),
+                _ => None,
+            }
+        };
+        // Starting value unread: full (stub).
+        let t0 = if c.held_t.is_nan() { lc::held_full(c.ch.p) } else { c.held_t };
+        let (t, fire) = lc::held_timer(t0, f, ts, v_free, c.ch.p, dt);
+        let on_chain = |e: u32| e == c.edge || c.path[..c.path_len as usize].contains(&e);
+        let open = fire && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(|j| on_chain(self.cars[j].edge));
+        let car = &mut self.cars[i];
+        car.held_t = t;
+        car.held_mark = held;
+        if open {
+            car.ot = Some(lc::Overtake::Wait);
+            car.ot_lead = lead.map_or(NONE, |j| j as u32);
+            self.stats.overtakes += 1;
+        }
+    }
+
+    /// The overtake task (traffic.md 9) on a same-direction left lane; the return to the right is a forced change.
+    fn overtake_tick(&mut self, i: usize, dt: f32) {
+        let c = self.cars[i];
+        let Some(mut ot) = c.ot else { return };
+        let j = c.ot_lead as usize;
+        let Some(l) = self.cars.get(j).copied().filter(|l| l.alive && j != i) else {
+            self.cars[i].ot = None;
+            return;
+        };
+        let (k, kl) = (self.kinds[i], self.kinds[j]);
+        let v_desired = lane_speed(&c.lanes, None, k.max_speed, c.ch.p);
+        // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
+        let e = self.lc_eval(i, -1, false, 2.0, 2.0);
+        let score = if e.target.is_some() { e.score * lc::overtake_speed_factor(v_desired, l.speed) } else { -1.0 };
+        let d = ((l.position[0] - c.position[0]) as f32) * c.forward[0] + ((l.position[2] - c.position[2]) as f32) * c.forward[2];
+        let gap = d - kl.back - k.front;
+        let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
+        let close = Some(crate::aidrive::collision_time(a_o, v_o, l.a, l.speed, gap)).filter(|t| *t >= 0.0);
+        let on_left = c.edge != l.edge && self.slots[c.edge as usize].0 < self.slots[l.edge as usize].0;
+        let input = lc::OvertakeIn {
+            dt, score, safety: c.ch.s, speed: c.speed, leader_stopped: l.speed < 5.0 / 3.6, close, on_left, child_running: c.lc_child.is_some(),
+            passed: d <= -(k.back + kl.front + 2.0), leader_gain: l.speed - c.speed,
+        };
+        let out = ot.tick(&input);
+        let car = &mut self.cars[i];
+        match out {
+            lc::OvertakeOut::Keep => car.ot = Some(ot),
+            lc::OvertakeOut::PullOut => {
+                car.ot = Some(ot);
+                car.lc_child = Some(ChangeTask::new(-1, false));
+                self.stats.overtake_pulls += 1;
+            }
+            lc::OvertakeOut::Return => {
+                car.ot = Some(ot);
+                car.lc_child = Some(ChangeTask::new(1, true));
+            }
+            lc::OvertakeOut::End => car.ot = None,
+        }
+    }
+
     /// One vehicle tick of 24.3, before the vehicle moves.
     pub(super) fn lane_change_tick(&mut self, i: usize, dt: f32) {
         let c = self.cars[i];
         if c.lc_left > 0.0 || c.kill {
+            return;
+        }
+        if c.ot.is_some() && c.lc_child.is_none() {
+            self.overtake_tick(i, dt);
             return;
         }
         if c.lc_task.is_none() && c.lc_child.is_none() {
