@@ -356,6 +356,7 @@ fn main() -> Result<()> {
             println!("lane changes {} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9));
             println!("lane change tasks {}, out of patience {}, ticks with a planned next road lane of another index {}; forced route records {}, sibling route records {}", s.lc_tasks, s.lc_failed, s.lc_delta_ticks, s.route_no_path, s.route_sibling);
             println!("route record held in {} of {} vehicle-ticks (counted with OTS_TRAFFIC_LC_TRACE set): {:.1} %", s.rec_held, s.rec_samples, 100.0 * s.rec_held as f64 / s.rec_samples.max(1) as f64);
+            println!("route record held inside OTS_TRAFFIC_REC_BOX: {} vehicle-ticks", s.rec_in_box);
             println!("overtakes opened {}, pulled out {}", s.overtakes, s.overtake_pulls);
             println!("near the player on average: {:.1} vehicles within 150 m, {:.1} within 300 m; {:.1} alive", near150 as f64 / steps.max(1) as f64, near300 as f64 / steps.max(1) as f64, live as f64 / steps.max(1) as f64);
             // Acceptance windows (traffic-complete.md): mean over samples with lo <= t < hi, peak = largest sample.

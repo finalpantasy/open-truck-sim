@@ -35,9 +35,92 @@ pub fn drivable(g: &Graph, e: u32) -> bool {
     e.kind <= kind::PREFAB && e.flags & eflag::NOT_ROAD_LANE == 0
 }
 
+/// Road lanes grouped into chains (traffic-complete 27.19 item 2): stock's road lane object is the whole run of road items between two
+/// prefabs, so a lane's end node, its successors, its length and the position along it are those of the chain. A joint inside a chain is a
+/// road lane with exactly one successor, a road lane, that has no other predecessor and the same lane count (stub for "no prefab, same
+/// lane count": RT-CHAIN-BREAK, whether a look change or a sector edge also ends a chain, is unread).
+#[derive(Default)]
+pub struct Chains {
+    last: Vec<u32>,
+    offset: Vec<f32>,
+    total: Vec<f32>,
+}
+
+impl Chains {
+    /// `count` gives the lane count of an edge's road in its direction.
+    pub fn build(g: &Graph, count: &dyn Fn(u32) -> u8) -> Chains {
+        let n = g.edges.len();
+        let mut last: Vec<u32> = (0..n as u32).collect();
+        let mut offset = vec![0.0f32; n];
+        let mut total: Vec<f32> = g.edges.iter().map(|e| e.length).collect();
+        let mut preds = vec![0u8; n];
+        for e in 0..n as u32 {
+            for &v in g.successors(e) {
+                let t = link::edge(v) as usize;
+                if t < n {
+                    preds[t] = preds[t].saturating_add(1);
+                }
+            }
+        }
+        let road = |e: u32| g.edges[e as usize].kind == kind::ROAD && drivable(g, e);
+        let mut next = vec![u32::MAX; n];
+        let mut has_prev = vec![false; n];
+        for e in 0..n as u32 {
+            if g.edges[e as usize].succ_count != 1 || !road(e) {
+                continue;
+            }
+            let v = g.successors(e)[0];
+            let t = link::edge(v);
+            if link::kind(v) == link::CONTINUE && t != e && (t as usize) < n && road(t) && preds[t as usize] == 1 && count(e) == count(t) {
+                next[e as usize] = t;
+                has_prev[t as usize] = true;
+            }
+        }
+        let mut members = Vec::new();
+        for h in 0..n {
+            if has_prev[h] || next[h] == u32::MAX {
+                continue;
+            }
+            let (mut cur, mut sum) = (h as u32, 0.0f32);
+            members.clear();
+            loop {
+                offset[cur as usize] = sum;
+                sum += g.edges[cur as usize].length;
+                members.push(cur);
+                let nx = next[cur as usize];
+                if nx == u32::MAX || members.len() > 4096 {
+                    break;
+                }
+                cur = nx;
+            }
+            for &m in &members {
+                last[m as usize] = cur;
+                total[m as usize] = sum;
+            }
+        }
+        Chains { last, offset, total }
+    }
+
+    /// The last piece of the chain `e` belongs to (the piece whose successors and end node are the chain's).
+    pub fn last(&self, e: u32) -> u32 {
+        self.last.get(e as usize).copied().unwrap_or(e)
+    }
+
+    /// The chain's whole length, meters; 0 when `e` is not in the table.
+    pub fn total(&self, e: u32) -> f32 {
+        self.total.get(e as usize).copied().unwrap_or(0.0)
+    }
+
+    /// Where the piece `e` starts along its chain, meters.
+    pub fn offset(&self, e: u32) -> f32 {
+        self.offset.get(e as usize).copied().unwrap_or(0.0)
+    }
+}
+
 /// What the score needs from the sim: the vehicle's route seed, the class test and the vehicle count on a lane.
 pub struct Ctx<'a> {
     pub g: &'a Graph,
+    pub chains: &'a Chains,
     pub seed: u32,
     pub class_ok: &'a dyn Fn(u32) -> bool,
     pub occupants: &'a dyn Fn(u32) -> u32,
@@ -45,7 +128,7 @@ pub struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn nexts(&self, e: u32) -> impl Iterator<Item = u32> + '_ {
-        self.g.successors(e).iter().filter(|&&v| link::kind(v) == link::CONTINUE).map(|&v| link::edge(v)).filter(|&n| drivable(self.g, n) && (self.class_ok)(n))
+        self.g.successors(self.chains.last(e)).iter().filter(|&&v| link::kind(v) == link::CONTINUE).map(|&v| link::edge(v)).filter(|&n| drivable(self.g, n) && (self.class_ok)(n))
     }
 
     fn low_probability_fails(&self, e: u32) -> bool {
@@ -64,8 +147,14 @@ pub struct Look {
 
 pub fn look(c: &Ctx, start: u32) -> Look {
     let mut out = Look { dead_end: false, low_probability: false };
-    let (mut cur, mut meters, mut first) = (start, 0.0f32, true);
+    // 27.19: the start lane is its whole chain, so its remaining length counts first; a chain that ends in no lane is a dead end only when
+    // fewer than 250 m of lane lie ahead.
+    let remaining = |e: u32| c.chains.total(e).max(c.g.edges[e as usize].length) - c.chains.offset(e);
+    let (mut cur, mut meters, mut first) = (start, remaining(start), true);
     for _ in 0..64 {
+        if meters >= LOOK_METERS {
+            break;
+        }
         let (mut count, mut last) = (0u32, u32::MAX);
         for n in c.nexts(cur) {
             count += 1;
@@ -76,16 +165,13 @@ pub fn look(c: &Ctx, start: u32) -> Look {
             break;
         }
         // More than one allowed lane: go on only through nav 0x800 (no bit in our data): stop.
-        if count > 1 || (first && c.g.edges[last as usize].item == c.g.edges[cur as usize].item) {
+        if count > 1 || (first && c.g.edges[last as usize].item == c.g.edges[c.chains.last(cur) as usize].item) {
             break;
         }
         first = false;
         cur = last;
         out.low_probability |= c.low_probability_fails(cur);
-        meters += c.g.edges[cur as usize].length;
-        if meters >= LOOK_METERS {
-            break;
-        }
+        meters += remaining(cur);
     }
     out
 }
@@ -96,7 +182,7 @@ pub fn score(c: &Ctx, cand: u32, current: u32) -> u32 {
         return 0;
     }
     // Item 3: a lane that reports next lanes of which none is allowed.
-    let reports = c.g.successors(cand).iter().any(|&v| link::kind(v) == link::CONTINUE && drivable(c.g, link::edge(v)));
+    let reports = c.g.successors(c.chains.last(cand)).iter().any(|&v| link::kind(v) == link::CONTINUE && drivable(c.g, link::edge(v)));
     if reports && c.nexts(cand).next().is_none() {
         return 0;
     }
@@ -175,7 +261,7 @@ fn is_leaf(c: &Ctx, n: u32) -> bool {
 fn end_key(c: &Ctx, n: u32) -> u32 {
     let e = &c.g.edges[n as usize];
     if e.kind == kind::ROAD {
-        return e.item;
+        return c.g.edges[c.chains.last(n) as usize].item;
     }
     // Stub (RT-NODE: the exit node of a prefab lane is unread): the lowest item among the lane's drivable successors, so a forking leaf does not
     // depend on successor order; a dead-end prefab lane falls back to its own item.
@@ -261,7 +347,7 @@ mod tests {
     }
 
     fn ctx<'a>(g: &'a Graph, seed: u32, occ: &'a dyn Fn(u32) -> u32) -> Ctx<'a> {
-        Ctx { g, seed, class_ok: &|_| true, occupants: occ }
+        Ctx { g, chains: &NO_CHAINS, seed, class_ok: &|_| true, occupants: occ }
     }
 
     /// Lanes 0 (start) and 1 (its sibling) are on item 1. `own` and `sib` are the lanes they continue into, or None.
@@ -390,10 +476,49 @@ mod tests {
             wins += usize::from(picked == Some(1));
         }
         assert!(wins > 0 && wins < seeds.len() / 2, "{wins}");
-        let no = Ctx { g: &g, seed: 1, class_ok: &|e| e != 2, occupants: &none };
+        let no = Ctx { g: &g, chains: &NO_CHAINS, seed: 1, class_ok: &|e| e != 2, occupants: &none };
         assert_eq!(score(&no, 2, 0), 0, "a lane the class test refuses is never chosen");
     }
 
+
+    static NO_CHAINS: Chains = Chains { last: Vec::new(), offset: Vec::new(), total: Vec::new() };
+
+    /// Two road lanes (items 1 then 2, joined piece to piece) run into prefab lanes 4 and 5 (one prefab, item 10), which exit onto road
+    /// items 20 and 30. Edges 0, 1: item 1 (60 m); 2, 3: item 2 (300 m); 4, 5: prefab; 6, 7: the exits.
+    fn chain_graph() -> Graph {
+        let mut edges = vec![edge(0, 0, 1, 1, 0, 0, 60.0), edge(2, 1, 1, 1, 1, 0, 60.0), edge(4, 2, 1, 2, 0, 0, 300.0), edge(6, 3, 1, 2, 1, 0, 300.0), edge(8, 4, 1, 10, 0, 0, 70.0), edge(10, 5, 1, 10, 1, 0, 70.0), edge(12, 0, 0, 20, 0, 0, 200.0), edge(14, 0, 0, 30, 0, 0, 200.0)];
+        edges[4].kind = kind::PREFAB;
+        edges[5].kind = kind::PREFAB;
+        Graph { sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 8, point_start: 0, point_count: 16 }].into(), points: vec![[0.0; 3]; 16].into(), edges: edges.into(), succ: vec![2u32, 3, 4, 5, 6, 7].into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn a_road_lane_is_its_whole_chain_end_key_and_successors_are_the_last_pieces_27_19() {
+        let g = chain_graph();
+        let chains = Chains::build(&g, &|_| 2);
+        assert_eq!((chains.last(0), chains.last(2), chains.last(1), chains.last(4)), (2, 2, 3, 4), "pieces 0+2 are one chain, 1+3 another, a prefab lane is alone");
+        assert_eq!((chains.total(0), chains.total(2), chains.offset(0), chains.offset(2)), (360.0, 360.0, 0.0, 60.0));
+        let none = |_: u32| 0;
+        let c = Ctx { g: &g, chains: &chains, seed: 77, class_ok: &|_| true, occupants: &none };
+        assert_eq!(end_key(&c, 0), 2, "the chain's last item, not the first piece's");
+        assert_eq!(end_key(&c, 1), 2);
+        // Oracle rows: the two lanes of the chain reach different prefab exits, so the tail chain writes a record (stock: record lane = the tail
+        // lane, target = the sibling).
+        let seeds: Vec<u32> = (1..200u32).map(|k| k.wrapping_mul(2654435761)).collect();
+        let with = |chains: &Chains, s: u32| extend(&Ctx { g: &g, chains, seed: s, class_ok: &|_| true, occupants: &none }, 0, &[1]);
+        let n = seeds.iter().filter(|&&s| with(&chains, s) == Some(Record { target: 1, forced: false })).count();
+        assert!((40..160).contains(&n), "about half the seeds pick the sibling exit on a tie: {n}");
+        // Split into single pieces (the old model) the search ends at once on the same item: never a record.
+        assert!(seeds.iter().all(|&s| with(&NO_CHAINS, s).is_none()));
+    }
+
+    #[test]
+    fn a_merge_or_a_lane_count_change_ends_a_chain() {
+        let g = chain_graph();
+        let one_lane_after = |e: u32| if e >= 2 { 1 } else { 2 };
+        let chains = Chains::build(&g, &one_lane_after);
+        assert_eq!((chains.last(0), chains.total(0)), (0, 60.0), "lane count changes at the joint: two chains");
+    }
     #[test]
     fn ties_follow_the_seeded_generator_and_repeat() {
         assert_eq!(tie_draw(5, 9), tie_draw(5, 9));
