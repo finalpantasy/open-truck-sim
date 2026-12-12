@@ -178,9 +178,9 @@ pub fn life_step(life: Life, play: f32, finished: bool) -> (Life, bool) {
 /// angle between the event's forward vector and the direction to the listener. The filter goes to mixer group `group`
 /// and is sent only when a gain changed.
 fn cone_eq(audio: &mut Handle, ev: &mut EventInstance, path: &str, listener: [f32; 3], group: u8, sent: &mut Option<[f32; 3]>) {
-    // `OTS_CONE_EQ=0` turns the cone EQ off, for before and after runs of the same binary.
+    // Off by default: the cone angle is [inferred] and moved the cab 4 kHz band away from stock (sound-e4); `OTS_CONE_EQ=1` turns it on.
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var("OTS_CONE_EQ").map_or(true, |v| v != "0")) {
+    if !*ON.get_or_init(|| std::env::var("OTS_CONE_EQ").map_or(false, |v| v == "1")) {
         return;
     }
     ev.set_parameter("Event Cone Angle", cone_angle_deg(path, listener));
