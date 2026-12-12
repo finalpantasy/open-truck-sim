@@ -2510,6 +2510,8 @@ impl Renderer {
         let proj_scale = self.opts.height as f32 * ss / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
         let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
         let spots = self.spots;
+        // The lamp stand-ins in the units of the frame's real exposure (daylight::night_unit): exactly 1 by day.
+        let nu = if day.grade.bounds[1] > day.grade.bounds[0] { daylight::night_unit(1.0 - day.grade.weight, self.exposure_used) } else { 1.0 };
         // Map lights burn only while lamps are on, so a day frame carries none.
         let vn = self.vehicle_light_n as usize;
         let lamp_n = (vn + if day.night > 0.0 { self.map_light_n as usize } else { 0 }).min(gpu_types::MAX_LAMPS);
@@ -2582,13 +2584,13 @@ impl Renderer {
             spot_pos: spots.map(|s| [(s.position[0] - cam.position[0]) as f32, (s.position[1] - cam.position[1]) as f32, (s.position[2] - cam.position[2]) as f32, s.range]),
             spot_dir: spots.map(|s| [s.forward.x, s.forward.y, s.forward.z, s.tan_h]),
             spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
-            spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
-            lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
+            spot_col: spots.map(|s| [s.color[0] * nu, s.color[1] * nu, s.color[2] * nu, s.specular]),
+            lamp_fill: [day.lamp_fill[0] * nu, day.lamp_fill[1] * nu, day.lamp_fill[2] * nu, 0.0],
             lamp_n: [lamp_n as u32, 0, 0, 0],
             lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
-            lamp_col: std::array::from_fn(|i| [ml(i).color[0], ml(i).color[1], ml(i).color[2], ml(i).cos_outer]),
+            lamp_col: std::array::from_fn(|i| [ml(i).color[0] * nu, ml(i).color[1] * nu, ml(i).color[2] * nu, ml(i).cos_outer]),
             lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
-            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0], ml(i).ambient[1], ml(i).ambient[2], ml(i).cut]),
+            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0] * nu, ml(i).ambient[1] * nu, ml(i).ambient[2] * nu, ml(i).cut]),
             // Filled by `mirror_frame` (mirrors.rs).
             mirror_n: [0; 4],
             mirror_view: [0.0; 4],
