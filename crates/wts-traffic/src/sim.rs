@@ -378,6 +378,9 @@ pub struct Stats {
     /// Lanes a vehicle came onto whose chain ends within 250 m (6.11), and of them those with a sibling that continues.
     pub route_no_path: u64,
     pub route_sibling: u64,
+    /// Vehicle ticks seen by the lane change tick, and of them those holding a route record (27.17 share).
+    pub rec_samples: u64,
+    pub rec_held: u64,
 }
 
 pub struct Sim {
