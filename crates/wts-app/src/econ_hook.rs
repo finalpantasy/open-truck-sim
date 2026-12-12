@@ -261,6 +261,11 @@ pub(crate) struct SaveMoney {
 }
 
 impl SaveMoney {
+    #[cfg(test)]
+    pub(crate) fn fixture(balance: i64, xp: u64) -> Self {
+        Self { balance, xp }
+    }
+
     fn from_account(a: &Account) -> Self {
         Self { balance: a.money.bank.balance, xp: a.money.xp }
     }
@@ -340,7 +345,7 @@ pub fn price_list(vfs: &Vfs, defs: &wts_freight::defs::Defs, offers: &mut [wts_f
 }
 
 /// Once a frame: the job's time left goes to the HUD; a delivered job's pay and XP go into the account, once.
-pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
+pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) -> Option<(wts_save::game::DeliveryResult, bool)> {
     let mut guard = account();
     if let Some(a) = guard.as_mut() {
         let now = a.game_min(hours);
@@ -350,7 +355,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
         }
         a.now = now;
     }
-    let Some(t) = ticket.filter(|t| !t.booked) else { return };
+    let t = ticket.filter(|t| !t.booked)?;
     if !std::mem::replace(&mut t.started, true) {
         if let Some(a) = guard.as_mut() {
             a.take(t);
@@ -363,22 +368,22 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
         a.drive(was - t.window.left);
     }
     if !delivered {
-        return;
+        return None;
     }
     t.job.minutes_late = (-left).max(0) as _;
-    let Some(a) = guard.as_mut() else { return };
+    let a = guard.as_mut()?;
     let (before, xp_before, minute) = (a.money.bank.balance, a.money.xp, a.game_min(hours));
     let level_before = a.money.level(&a.defs);
-    let Some(r) = a.book(t, minute) else { return };
+    let r = a.book(t, minute)?;
     // Career hook: the results screen. Its XP is credited on Continue, not at the build (firstjob-complete E R16 last line, E R20).
-    if crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute) {
+    let results_own_save = crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute);
+    if results_own_save {
         a.money.xp = xp_before;
         *PENDING_XP.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.xp.gained());
     }
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
     crate::ui::status::set_week_profit(a.week_profit());
-    crate::save::note_delivery(t.saved_delivery(&r));
     println!(
         "econ: delivery paid ${}: bank {before} -> {} ({:+}), xp {xp_before} -> {} ({:+}), level {}",
         r.payout,
@@ -388,6 +393,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
         r.xp.gained(),
         a.money.level(&a.defs)
     );
+    Some((t.saved_delivery(&r), results_own_save))
 }
 
 /// With `--econ`, a stock save takes the account's money and XP at request time.

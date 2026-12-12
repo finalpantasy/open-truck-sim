@@ -434,6 +434,43 @@ impl GameSave {
         self.first("bank")
     }
 
+    /// Adds a company referenced by a generated offer to a text career's company list. New
+    /// careers populate this list as jobs are materialized, using the fields in `first::game_text`.
+    pub fn ensure_runtime_company(&mut self, name: &str) -> Result<(), Error> {
+        let (company, _) = name.strip_prefix("company.volatile.").and_then(|name| name.split_once('.')).ok_or_else(|| Error::Take(format!("invalid company name {name}")))?;
+        let id = crate::text::parse_id(name).ok_or_else(|| Error::Take(format!("invalid company id {name}")))?;
+        if self.by_id.contains_key(&id) {
+            return Ok(());
+        }
+        if !self.text {
+            return Err(Error::Take(format!("company {name} is missing from the binary save")));
+        }
+        let mut companies = self.ids(self.first("economy")?, "companies")?;
+        let text = format!("SiiNunit\n{{\ncompany : {name} {{\n permanent_data: company.permanent.{company}\n delivered_trailer: null\n delivered_pos: 0\n job_offer: 0\n discovered: true\n}}\n}}");
+        let doc = crate::from_text::to_document(&text).map_err(|e| Error::Take(e.to_string()))?;
+        let mut schema = doc.structs().next().ok_or_else(|| Error::Take("no company schema".into()))?.clone();
+        let mut unit = doc.units().next().ok_or_else(|| Error::Take("no company unit".into()))?.clone();
+        let compatible = self.doc.structs().find(|s| s.name == schema.name && s.fields == schema.fields).map(|s| s.id);
+        let sid = match compatible {
+            Some(sid) => sid,
+            None => {
+                schema.id = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
+                let sid = schema.id;
+                let at = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+                self.doc.blocks.insert(at, Block::Struct(schema));
+                sid
+            }
+        };
+        unit.struct_id = sid;
+        self.doc.blocks.push(Block::Unit(unit));
+        self.reindex();
+        if !companies.contains(&id) {
+            companies.push(id);
+        }
+        let economy = self.first("economy")?;
+        self.set(economy, "companies", Value::IdArr(companies))
+    }
+
     pub fn summary(&self) -> Result<Summary, Error> {
         let econ = self.first("economy")?;
         let player = self.first("player")?;
