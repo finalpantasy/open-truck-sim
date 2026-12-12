@@ -438,6 +438,8 @@ impl Sim {
     /// One vehicle tick of 24.3, before the vehicle moves.
     pub(super) fn lane_change_tick(&mut self, i: usize, dt: f32) {
         let c = self.cars[i];
+        self.stats.rec_samples += 1;
+        self.stats.rec_held += u64::from(self.lc_record_any(i));
         if c.lc_left > 0.0 || c.kill {
             return;
         }
