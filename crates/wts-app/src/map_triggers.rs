@@ -1,0 +1,306 @@
+//! Map offence triggers: `Trigger` items whose actions are `check_and "speed > N"` then `offence ID [hold]`
+//! (the 3 stock speed cameras, offence 3; rules-complete.md 6.2 CHK-FINE-02, b.9; enforcement.md 1.1, 9.30.4).
+//! A worker reads the 3x3 sectors around the truck off the main thread and swaps in a site list; `frame` tests
+//! the truck against the polygons without allocating and returns the report for `RulesInput::reported`.
+//! The amount is not decided here: the fine uses the truck limit L at that frame (b.9, reader 2026-12-12); N only
+//! decides firing.
+//! Fires once per entry (FINE-41): entering sets inside; while inside and not fired the condition runs each
+//! frame; the first pass fires; leaving clears both.
+//! Stubs (reader questions, not tuned): triggers with any other condition (`state agri_check`, the else flag
+//! of kind 2, `trailer_count`) are skipped, so agri (9), border (10) and shoulder (11) triggers do nothing here;
+//! the tested point is the chassis origin (stock tests the vehicle point, and more points by hookup flags);
+//! leaving is the polygon edge (the 2.0 m hysteresis of FINE-41 is stated for circles).
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+
+use wts_formats::map::ItemData;
+use wts_formats::map::items::Trigger;
+use wts_formats::vfs::Vfs;
+use wts_rules::input::Report;
+use wts_world::map::SECTOR_SIZE;
+
+/// One `speed` comparison of a `check_and` action (km/h).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Speed {
+    Over(f32),
+    Under(f32),
+}
+
+impl Speed {
+    /// enforcement.md 1.1: `>` passes at value >= N + 0.01, `<` at value <= N - 0.01.
+    pub fn passes(self, kmh: f32) -> bool {
+        match self {
+            Speed::Over(n) => kmh >= n + 0.01,
+            Speed::Under(n) => kmh <= n - 0.01,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Site {
+    pub uid: u64,
+    pub corners: Vec<[f64; 2]>,
+    pub conds: Vec<Speed>,
+    pub offence: u8,
+    pub hold_s: f32,
+}
+
+impl Site {
+    /// Point in polygon, ground plane.
+    pub fn contains(&self, x: f64, z: f64) -> bool {
+        let c = &self.corners;
+        let mut inside = false;
+        let mut j = c.len().wrapping_sub(1);
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[j]);
+            if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    }
+}
+
+fn speed_cond(s: &str) -> Option<Speed> {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    match (w.as_slice(), w.first()) {
+        ([_, op, n], Some(&"speed")) => {
+            let n = n.parse::<f32>().ok()?;
+            match *op {
+                ">" => Some(Speed::Over(n)),
+                "<" => Some(Speed::Under(n)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The offence site of a Trigger item: only speed conditions, then an `offence` action (id < 14, enforcement.md 1.1).
+pub fn site(uid: u64, t: &Trigger, corner: &dyn Fn(u64) -> Option<[f64; 3]>) -> Option<Site> {
+    let mut conds = Vec::new();
+    let mut found = None;
+    for a in &t.actions {
+        let name = a.name.to_string();
+        let params = a.body.params.as_ref();
+        match name.as_str() {
+            "check_and" => {
+                for s in params.map(|p| p.1.strings.as_slice()).unwrap_or_default() {
+                    conds.push(speed_cond(&s.to_string_lossy())?); // any other condition: stub, skip the item
+                }
+            }
+            "offence" => {
+                let n = params.map(|p| p.0.as_slice()).unwrap_or_default();
+                let id = *n.first()?;
+                if !(0.0..14.0).contains(&id) {
+                    return None;
+                }
+                found = Some((id as u8, n.get(1).copied().unwrap_or(0.0)));
+            }
+            _ => return None,
+        }
+    }
+    let (offence, hold_s) = found?;
+    let corners: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| corner(*u)).map(|p| [p[0], p[2]]).collect();
+    (corners.len() == t.node_uids.len() && corners.len() >= 3).then_some(Site { uid, corners, conds, offence, hold_s })
+}
+
+/// Offence sites of the given sector (read on the worker thread).
+fn sector_sites(vfs: &Vfs, map: &str, sector: (i32, i32)) -> anyhow::Result<Vec<Site>> {
+    let index = wts_world::map::MapIndex::open(vfs, map);
+    let sectors: Vec<_> = index.sectors.iter().filter(|s| (s.x, s.z) == sector).collect();
+    let jobs = wts_jobs::Jobs::new(1);
+    let loaded = wts_world::map::load(vfs, &jobs, map, &sectors)?;
+    Ok(loaded
+        .items
+        .iter()
+        .filter_map(|i| match &i.data {
+            ItemData::Trigger(t) => site(i.header.uid, t, &|u| loaded.node_pos(u)),
+            _ => None,
+        })
+        .collect())
+}
+
+const RING: i32 = 1;
+const RETRY_S: u64 = 5;
+
+fn worker(vfs: Arc<Vfs>, map: String, rx: Receiver<(i32, i32)>, tx: SyncSender<Arc<Vec<Site>>>) {
+    let mut read: std::collections::HashMap<(i32, i32), Vec<Site>> = Default::default();
+    let mut centre = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(RETRY_S)) {
+            Ok(c) => centre = Some(c),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return,
+        }
+        let Some(c) = centre else { continue };
+        let before = read.len();
+        read.retain(|k, _| (k.0 - c.0).abs() <= RING + 1 && (k.1 - c.1).abs() <= RING + 1);
+        let mut changed = read.len() != before;
+        for dz in -RING..=RING {
+            for dx in -RING..=RING {
+                let k = (c.0 + dx, c.1 + dz);
+                if read.contains_key(&k) {
+                    continue;
+                }
+                match sector_sites(&vfs, &map, k) {
+                    Ok(s) => {
+                        read.insert(k, s);
+                        changed = true;
+                    }
+                    Err(e) => eprintln!("map triggers: sector {k:?} not read ({e:#}); retried in {RETRY_S} s"),
+                }
+            }
+        }
+        if changed {
+            let mut all: Vec<Site> = read.values().flatten().cloned().collect();
+            all.sort_by_key(|s| s.uid);
+            all.dedup_by_key(|s| s.uid);
+            if tx.send(Arc::new(all)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    fired: bool,
+}
+
+/// The per-frame trigger tester. `frame` does not allocate (the site list and state change only when the worker
+/// delivers a new list).
+#[derive(Default)]
+pub struct MapTriggers {
+    tx: Option<SyncSender<(i32, i32)>>,
+    rx: Option<Receiver<Arc<Vec<Site>>>>,
+    sent: Option<(i32, i32)>,
+    sites: Arc<Vec<Site>>,
+    state: Vec<State>,
+}
+
+impl MapTriggers {
+    pub fn start(vfs: Arc<Vfs>, map: String) -> MapTriggers {
+        let (tx, wrx) = sync_channel::<(i32, i32)>(4);
+        let (wtx, rx) = sync_channel::<Arc<Vec<Site>>>(4);
+        let _ = std::thread::Builder::new().name("map-triggers".into()).spawn(move || worker(vfs, map, wrx, wtx));
+        MapTriggers { tx: Some(tx), rx: Some(rx), ..Default::default() }
+    }
+
+    /// Without a worker: the caller hands the sites in.
+    pub fn with_sites(sites: Vec<Site>) -> MapTriggers {
+        let mut t = MapTriggers::default();
+        t.swap(Arc::new(sites));
+        t
+    }
+
+    fn swap(&mut self, new: Arc<Vec<Site>>) {
+        let old = std::mem::take(&mut self.state);
+        self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { fired: s.fired })).collect();
+        self.sites = new;
+    }
+
+    /// `speed_mps` signed forward speed. Returns the offence report of a trigger that fired this frame.
+    pub fn frame(&mut self, p: [f64; 3], speed_mps: f32) -> Option<Report> {
+        wts_trace::zone!("map triggers");
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(l) => self.swap(l),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+            }
+        }
+        let sector = ((p[0] / SECTOR_SIZE).floor() as i32, (p[2] / SECTOR_SIZE).floor() as i32);
+        if self.sent != Some(sector) {
+            if let Some(tx) = &self.tx {
+                if tx.try_send(sector).is_ok() {
+                    self.sent = Some(sector);
+                }
+            }
+        }
+        // enforcement.md 1.1: the `speed` value is the signed forward speed x 3.6, 0 under 0.06 m/s.
+        let kmh = if speed_mps.abs() < 0.06 { 0.0 } else { speed_mps * 3.6 };
+        let mut out = None;
+        for (s, st) in self.sites.iter().zip(self.state.iter_mut()) {
+            if !s.contains(p[0], p[2]) {
+                *st = State::default();
+                continue;
+            }
+            if !st.fired && s.conds.iter().all(|c| c.passes(kmh)) {
+                st.fired = true;
+                if out.is_none() {
+                    out = Some(Report { offence: s.offence, hold_s: s.hold_s });
+                    println!("map trigger: offence {} fired by item {:#x} at x {:.1} z {:.1} speed {:.2} m/s ({:.1} km/h)", s.offence, s.uid, p[0], p[2], speed_mps, kmh);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wts_rules::fines::{OffenceKind, Offences};
+    use wts_rules::{RulesDefs, RulesInput};
+
+    /// The stock camera at (17441, -19270), N = 96 km/h: a 5 m x 30 m polygon across the lane (enforcement.md 1.1).
+    fn camera() -> Site {
+        let (x, z) = (17441.0, -19270.0);
+        Site { uid: 1, corners: vec![[x - 15.0, z - 2.5], [x + 15.0, z - 2.5], [x + 15.0, z + 2.5], [x - 15.0, z + 2.5]], conds: vec![Speed::Over(96.0)], offence: 3, hold_s: 0.0 }
+    }
+
+    /// Drives +z through the camera at a steady speed, feeds each frame's report to the rules at level 6 with L = 55 mph.
+    fn pass(d: &RulesDefs, sites: &[Site], v: f32) -> Vec<(OffenceKind, i64)> {
+        let mut t = MapTriggers::with_sites(sites.to_vec());
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let mut z = -19290.0; // drives +z through x 17441
+        let dt = 0.016_f32;
+        while z < -19250.0 {
+            let reported = t.frame([17441.0, 10.0, z], v);
+            o.step(d, &RulesInput { dt, player_level: 6, speed_mps: v, speed_limit_mps: 24.5872, reported, ..Default::default() }, &mut ev);
+            z += f64::from(v * dt);
+        }
+        o.issued
+    }
+
+    const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
+    #[test]
+    // rules-complete 6.2 CHK-FINE-02 b.9: the three stock passes through the app-side trigger code, stock defs, level 6, L = 55 mph
+    fn camera_crossing_three_stock_passes() {
+        let game = std::path::Path::new(GAME);
+        if !game.exists() {
+            eprintln!("skipped: no install at {GAME}");
+            return;
+        }
+        let vfs = Vfs::open(game).unwrap();
+        let d = RulesDefs::load(&vfs);
+        // The real item: sector of (17441, -19270) holds a speed trigger with N = 96.
+        let sector = ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32);
+        let real = sector_sites(&vfs, "usa", sector).unwrap();
+        let cam = real.iter().find(|s| s.conds == [Speed::Over(96.0)] && s.contains(17441.0, -19270.0)).unwrap_or_else(|| panic!("no N = 96 camera at the stock site; read {} offence items", real.len()));
+        assert_eq!(cam.offence, 3);
+        assert!(pass(&d, std::slice::from_ref(cam), 25.87).is_empty(), "93.1 km/h < 96: no fire");
+        assert_eq!(pass(&d, std::slice::from_ref(cam), 27.32), vec![(OffenceKind::SpeedingCamera, 140)]);
+        assert_eq!(pass(&d, std::slice::from_ref(cam), 30.58), vec![(OffenceKind::SpeedingCamera, 540)]);
+    }
+
+    #[test]
+    fn fires_once_per_entry_and_not_in_reverse() {
+        let mut t = MapTriggers::with_sites(vec![camera()]);
+        assert!(t.frame([17441.0, 10.0, -19270.0], -30.0).is_none(), "reversing reads a negative speed");
+        assert!(t.frame([17441.0, 10.0, -19270.0], 30.0).is_some());
+        assert!(t.frame([17441.0, 10.0, -19269.0], 30.0).is_none(), "once per entry");
+        assert!(t.frame([17441.0, 10.0, -19200.0], 30.0).is_none());
+        assert!(t.frame([17441.0, 10.0, -19270.0], 30.0).is_some(), "fires again on a new entry");
+    }
+
+    #[test]
+    fn only_speed_conditions_are_built() {
+        assert_eq!(speed_cond("speed > 96"), Some(Speed::Over(96.0)));
+        assert_eq!(speed_cond("state agri_check"), None);
+        assert!(Speed::Over(96.0).passes(96.01) && !Speed::Over(96.0).passes(96.0));
+    }
+}
