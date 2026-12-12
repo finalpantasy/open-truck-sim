@@ -236,6 +236,8 @@ struct Car {
     route_seed: u32,
     route_sib: u32,
     sib_for: u32,
+    /// The route-next record asks for a change at once (27.3 forced byte); otherwise the direction function moves toward it.
+    route_forced: bool,
     rng: u32,
     /// Speed-limit inputs of the last lane that had them, and the lane they were looked up on.
     lanes: LaneLimits,
@@ -312,7 +314,7 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: f32::NAN, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: f32::NAN, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1217,26 +1219,22 @@ impl Sim {
         let occupants = |e: u32| self.cars.iter().filter(|c| c.alive && c.edge == e).count() as u32;
         let ctx = crate::route::Ctx { g, seed: car.route_seed, class_ok: &class_ok, occupants: &occupants };
         let (mut no_path, mut sib_found) = (false, false);
-        let mut sib = car.route_sib;
+        let (mut sib, mut sib_forced) = (car.route_sib, car.route_forced);
         if car.sib_for != car.edge {
-            sib = NONE;
-            if !crate::route::has_path(&ctx, car.edge) {
-                no_path = true;
-                'search: for step in 1..=4 {
-                    'dirs: for dir in [1, -1] {
-                        let mut cur = car.edge;
-                        for _ in 0..step {
-                            match self.roads.neighbor(cur, dir) {
-                                Some((crate::lane_change::Found::Same(_), n)) => cur = n,
-                                _ => continue 'dirs,
-                            }
-                        }
-                        if crate::route::has_path(&ctx, cur) {
-                            sib = cur;
-                            sib_found = true;
-                            break 'search;
-                        }
+            // 27.3: a road lane of a road with two or more lanes searches over its siblings (right, then left) against the shared best.
+            (sib, sib_forced) = (NONE, false);
+            let q = self.slots[car.edge as usize].1;
+            if g.edges[car.edge as usize].kind == kind::ROAD && q >= 2 {
+                let (mut sibs, mut n) = ([0u32; 8], 0);
+                for dir in [1, -1] {
+                    let mut cur = car.edge;
+                    while n < sibs.len() {
+                        let Some((crate::lane_change::Found::Same(_), next)) = self.roads.neighbor(cur, dir) else { break };
+                        (cur, sibs[n], n) = (next, next, n + 1);
                     }
+                }
+                if let Some(r) = crate::route::extend(&ctx, car.edge, &sibs[..n]) {
+                    (sib, sib_forced, sib_found, no_path) = (r.target, r.forced, true, r.forced);
                 }
             }
         }
@@ -1266,6 +1264,7 @@ impl Sim {
         let c = &mut self.cars[i];
         c.sib_for = car.edge;
         c.route_sib = sib;
+        c.route_forced = sib_forced;
         c.path = path;
         c.path_len = len as u8;
         c.dead_end = dead;

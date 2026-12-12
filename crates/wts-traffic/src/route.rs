@@ -139,9 +139,96 @@ pub fn choose(c: &Ctx, cands: &[u32], current: u32, scratch: &mut [u32]) -> Opti
     cands.iter().zip(scratch.iter()).filter(|&(_, &s)| s == best).nth(pick).map(|(&e, _)| e)
 }
 
-/// 6.11 forced change: the own lane has no path (its chain ends within 250 m) and the candidate sibling has one.
-pub fn has_path(c: &Ctx, lane: u32) -> bool {
-    (c.class_ok)(lane) && !look(c, lane).dead_end
+/// A route-next record (27.3 item 4): the sibling lane the route goes through, and whether the vehicle must change at once
+/// (the forced byte) rather than when the direction function reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub target: u32,
+    pub forced: bool,
+}
+
+/// The best path so far of one extend call (27.2): its score, tie value and the road item it ends on (our stand-in for the end node,
+/// reader question RT-NODE). `state` is the call's generator.
+struct Best {
+    score: u32,
+    tie: u32,
+    end_item: u32,
+    found: bool,
+    state: u32,
+    seed: u32,
+    nodes: u32,
+}
+
+const SEARCH_DEPTH: usize = 12;
+const SEARCH_NODES: u32 = 400;
+
+/// A path ends here (27.2): a road lane at once; through a prefab at a curve with no further prefab curve after it (our data has no
+/// exit table).
+fn is_leaf(c: &Ctx, n: u32) -> bool {
+    c.g.edges[n as usize].kind == kind::ROAD || !c.nexts(n).any(|m| c.g.edges[m as usize].kind == kind::PREFAB)
+}
+
+/// Depth-first search from `lane` over its continue successors (27.2). Path score = lowest entry score (the OR-ed top bits of
+/// the stock score have no counterpart in ours); a branch scoring under the best is not followed (RT-PRUNE stub: the item-flag
+/// exception is unidentified); a lane on the path is never added again.
+fn walk(c: &Ctx, from: u32, lane: u32, min: u32, path: &mut [u32; SEARCH_DEPTH], depth: usize, best: &mut Best) {
+    let mut nexts = [0u32; 16];
+    let mut count = 0;
+    for n in c.nexts(lane) {
+        if count < nexts.len() {
+            nexts[count] = n;
+            count += 1;
+        }
+    }
+    for &n in &nexts[..count] {
+        best.nodes += 1;
+        if best.nodes > SEARCH_NODES || path[..depth].contains(&n) {
+            continue;
+        }
+        let sc = score(c, n, from);
+        if sc == 0 || sc < best.score {
+            continue;
+        }
+        let total = min.min(sc);
+        if is_leaf(c, n) || depth + 1 >= SEARCH_DEPTH {
+            // Every leaf scoring >= the best advances the generator; equal score wins on t >= the stored tie.
+            best.state = (best.state >> 16).wrapping_add((best.state & 0xffff).wrapping_mul(30903));
+            let t = (best.state << 16).wrapping_add((best.seed & 0xffff).wrapping_mul(18017)).wrapping_add(best.seed >> 16);
+            if total >= best.score && (total > best.score || t >= best.tie || !best.found) {
+                (best.score, best.tie, best.end_item, best.found) = (total, t, c.g.edges[n as usize].item, true);
+            }
+        } else {
+            path[depth] = n;
+            walk(c, from, n, total, path, depth + 1, best);
+        }
+    }
+}
+
+/// The route extend of traffic-complete 27.2 and 27.3 from `start` over its `siblings` (the other lanes of its road in the same direction,
+/// right then left): the start lane's search sets the best score and tie value, each sibling searches against that same best, and a
+/// sibling that wins writes the record unless both paths end on the same item. Forced when the own path is empty.
+pub fn extend(c: &Ctx, start: u32, siblings: &[u32]) -> Option<Record> {
+    let uid = c.g.edges[start as usize].item;
+    let seed = c.seed;
+    let state = seed.wrapping_mul(0x78b7_0000).wrapping_add(seed & 0xffff_0000).wrapping_add((uid & 0xffff).wrapping_mul(18017)).wrapping_add((uid >> 16) & 0xffff);
+    let mut best = Best { score: 0, tie: 0, end_item: u32::MAX, found: false, state, seed, nodes: 0 };
+    let mut path = [0u32; SEARCH_DEPTH];
+    walk(c, start, start, u32::MAX, &mut path, 0, &mut best);
+    let own = best.found.then_some(best.end_item);
+    let mut record = None;
+    for &sib in siblings {
+        let before = (best.score, best.tie);
+        let was_found = best.found;
+        walk(c, start, sib, u32::MAX, &mut path, 0, &mut best);
+        if (best.score, best.tie) != before || (!was_found && best.found) {
+            record = Some((sib, best.end_item));
+        }
+    }
+    let (target, end) = record?;
+    if own == Some(end) {
+        return None;
+    }
+    Some(Record { target, forced: own.is_none() })
 }
 
 #[cfg(test)]
@@ -161,6 +248,39 @@ mod tests {
 
     fn ctx<'a>(g: &'a Graph, seed: u32, occ: &'a dyn Fn(u32) -> u32) -> Ctx<'a> {
         Ctx { g, seed, class_ok: &|_| true, occupants: occ }
+    }
+
+    /// Lanes 0 (start) and 1 (its sibling) are on item 1. `own` and `sib` are the lanes they continue into, or None.
+    fn sibling_graph(own: Option<u32>, sib: Option<u32>) -> Graph {
+        // Lane 2: item 2, a dead end. Lane 3: item 3, continues into the long lane 4 (item 4), so it is no dead end.
+        let (mut succ, mut starts) = (Vec::new(), [(0u32, 0u8); 2]);
+        for (k, n) in [own, sib].into_iter().enumerate() {
+            starts[k] = (succ.len() as u32, u8::from(n.is_some()));
+            succ.extend(n);
+        }
+        let s3 = succ.len() as u32;
+        succ.push(4);
+        let edges = vec![edge(0, starts[0].0, starts[0].1, 1, 0, 0, 100.0), edge(2, starts[1].0, starts[1].1, 1, 1, 0, 100.0), edge(4, 0, 0, 2, 0, 0, 100.0), edge(6, s3, 1, 3, 0, 0, 100.0), edge(8, 0, 0, 4, 0, 0, 400.0)];
+        Graph { sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 5, point_start: 0, point_count: 12 }].into(), points: vec![[0.0; 3]; 12].into(), edges: edges.into(), succ: succ.into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn a_sibling_path_that_beats_the_shared_best_and_ends_elsewhere_writes_the_record_27_3() {
+        let none = |_: u32| 0;
+        let rec = |own: Option<u32>, sib: Option<u32>| {
+            let g = sibling_graph(own, sib);
+            extend(&ctx(&g, 77, &none), 0, &[1])
+        };
+        // The own lane runs into a dead end (lower score), the sibling's into a long lane on another item: record, not forced.
+        assert_eq!(rec(Some(2), Some(3)), Some(Record { target: 1, forced: false }));
+        // The own lane has no path at all: forced.
+        assert_eq!(rec(None, Some(3)), Some(Record { target: 1, forced: true }));
+        // Both lanes end on the same item: nothing is written, whatever the scores.
+        assert_eq!(rec(Some(3), Some(3)), None);
+        // The sibling's path scores below the own one (a dead end against a long lane): nothing.
+        assert_eq!(rec(Some(3), Some(2)), None);
+        // No sibling path at all: nothing.
+        assert_eq!(rec(Some(3), None), None);
     }
 
     #[test]
