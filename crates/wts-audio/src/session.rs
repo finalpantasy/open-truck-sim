@@ -163,7 +163,7 @@ impl Session {
                 println!("sound: {} ({:.0} ms on the loader thread)", samples.summary, t.elapsed().as_secs_f64() * 1e3);
                 let _ = real.set(samples);
                 if let Some(slot) = events_slot {
-                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank).map(|e| e.with_slots(&read, &truck_name)) {
+                    if let Some(ev) = crate::truck_events::load_event_data_with(&read, &truck_bank, profile_faders()).map(|e| e.with_slots(&read, &truck_name)) {
                         println!("sound: FMOD events loaded ({:.0} ms total)", t.elapsed().as_secs_f64() * 1e3);
                         let _ = slot.set(ev);
                     } else {
@@ -379,4 +379,16 @@ mod keys {
             Pressed::default()
         }
     }
+}
+
+/// The player's own volumes: `s_master_volume` and the per-bus `s_*_volume` of the profile given by `--profile DIR` (the
+/// profile's `config_local.cfg`, then `config.cfg`); the registration defaults when there is no profile or no line.
+fn profile_faders() -> crate::mixer_bus::Faders {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(dir) = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)) else { return crate::mixer_bus::Faders::default() };
+    let dir = std::path::Path::new(dir);
+    let text = [crate::radio::game_radio::GLOBAL_CONFIG_FILE, crate::radio::game_radio::PROFILE_CONFIG_FILE].iter().map(|n| std::fs::read_to_string(dir.join(n)).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    let f = crate::mixer_bus::Faders::from_config(&text);
+    println!("sound: faders from {} (engine {:.3}, effects {:.3}, interior {:.3})", dir.display(), f.engine, f.effects, f.interior);
+    f
 }
