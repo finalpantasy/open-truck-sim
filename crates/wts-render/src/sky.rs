@@ -41,7 +41,7 @@ pub struct SkyState {
     pub moon_halo_scale: f32,
     pub starmap_color: [f32; 3],
     pub stars_color: f32,
-    pub night_boost: f32,
+    pub night_weight: f32,
 }
 
 impl Default for SkyState {
@@ -61,8 +61,23 @@ impl Default for SkyState {
             moon_halo_scale: 0.395,
             starmap_color: [0.0; 3],
             stars_color: 0.0,
-            night_boost: 1.0,
+            night_weight: 0.0,
         }
+    }
+}
+
+impl SkyState {
+    /// The climate sample can outlive many meter updates, even with the game clock paused.
+    /// Evaluate the existing Barstow night fit with the exposure used by this frame's tonemapper.
+    pub(crate) fn night_boost(&self, exposure: f32) -> f32 {
+        if self.night_weight == 0.0 {
+            return 1.0;
+        }
+        const NIGHT_SKY_DOME: f32 = 0.011;
+        let [r, g, b] = self.sky_color;
+        let sky_lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) * 0.022;
+        let target = if sky_lum > 1e-8 { (NIGHT_SKY_DOME / (sky_lum * exposure.max(1e-4))).clamp(1.0, 2000.0) } else { 1.0 };
+        1.0 + (target - 1.0) * self.night_weight
     }
 }
 
@@ -165,7 +180,7 @@ impl SkyCache {
             moon_halo_scale: s.moon_halo_scale,
             starmap_color: s.starmap_color,
             stars_color: s.stars_color,
-            night_boost: s.night_boost,
+            night_weight: s.night_weight,
         }
     }
 }
@@ -175,12 +190,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frozen_sky_tracks_frame_exposure() {
+        let mut sky = SkyState { sky_color: [0.001; 3], night_weight: 1.0, ..Default::default() };
+        let initial = sky.night_boost(1.0);
+        let adapted = 38.43709;
+        assert!(initial > 1.0);
+        assert!((sky.night_boost(adapted) * adapted / initial - 1.0).abs() < 1e-5);
+        assert_eq!(sky.night_boost(1000.0), 1.0);
+        sky.night_weight = 0.5;
+        assert_eq!(sky.night_boost(1.0), 1.0 + (initial - 1.0) * 0.5);
+        sky.night_weight = 0.0;
+        assert_eq!(sky.night_boost(adapted), 1.0);
+    }
+
+    #[test]
     fn default_state_has_no_textures() {
         let s = SkyState::default();
         assert_eq!(s.tex_a, NO_TEXTURE);
         assert_eq!(s.tex_b, NO_TEXTURE);
         assert_eq!(s.stars_tex, NO_TEXTURE);
-        assert_eq!(s.night_boost, 1.0);
+        assert_eq!(s.night_boost(1.0), 1.0);
     }
 
     #[test]

@@ -2532,7 +2532,7 @@ impl Renderer {
             sky_col: [sky.sky_color[0], sky.sky_color[1], sky.sky_color[2], sky.sun_opacity],
             sky_bot: [sky.sky_bottom[0], sky.sky_bottom[1], sky.sky_bottom[2], sky.stars_color],
             sun_halo: [sky.sun_halo[0], sky.sun_halo[1], sky.sun_halo[2], sky.moon_halo_scale],
-            moon_dir: [sky.moon_dir.x, sky.moon_dir.y, sky.moon_dir.z, sky.night_boost],
+            moon_dir: [sky.moon_dir.x, sky.moon_dir.y, sky.moon_dir.z, sky.night_boost(self.exposure_used)],
             moon_col: [sky.moon_color[0], sky.moon_color[1], sky.moon_color[2], 0.0],
             moon_halo: [sky.moon_halo[0], sky.moon_halo[1], sky.moon_halo[2], 0.0],
             starmap_col: [sky.starmap_color[0], sky.starmap_color[1], sky.starmap_color[2], 0.0],

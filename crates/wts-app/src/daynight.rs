@@ -241,7 +241,7 @@ impl DayNight {
                 self.night = d.night > 0.0;
                 r.set_daylight(Some(d));
                 CLEAR_LIGHT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.climate.sky_at(c.hours, d.exposure)
+                self.climate.sky_at(c.hours)
             }
             None => {
                 if self.sky_init {
@@ -250,7 +250,7 @@ impl DayNight {
                 self.sky_init = true;
                 // The fixed frame's exposure bounds and saturation come from the file's 1:00 pm too (meter.rs).
                 r.set_fixed_grade(Some(Daylight::at(&self.climate, 13.0, self.lamps_on).grade));
-                self.climate.sky_at(13.0, 0.165)
+                self.climate.sky_at(13.0)
             }
         };
         crate::part!("sky resolve");

@@ -801,3 +801,5 @@ Lessons that change how everyone works also go into `AGENTS.md` as rules.
 - 2026-12-11: A capture after a sky toggle reused an old frame. Check the source frame timestamp against the toggle and confirm the draw counter before accepting a comparison.
 - 2026-12-11: A keypad camera command accelerated the test truck because its key mapped to Up. Check guest key symbols and verify zero speed in each parked capture.
 - 2026-12-11: A queued save could read the next job when the writer caught up. Capture the take and account at request time and test with a second take before writing.
+- 2026-12-11: A frozen game clock kept the sky brightness fixed while the meter changed. Test a single sky sample with multiple frame exposures.
+- 2026-12-11: A timed delivery command also paid the next job at pickup. Check that the trigger fires once and compare the saved log with each payout.
