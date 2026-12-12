@@ -246,6 +246,14 @@ pub fn fader_gain(master: f32, branch: f32, category: f32) -> f32 {
     floor_volume(master) * branch * floor_volume(category)
 }
 
+/// MX-1 at the registration defaults (`audio-mixer.md` 2: master 0.75, every category 0.5; the profile default the
+/// stock capture of 12-12 ran with): the factor a truck category bus (engine, exhaust, turbo, noise) multiplies onto the
+/// bank's own bus chain. Measured against stock 12-12: ours was 9 to 11 dB louder in the cab (idle, throttle) with
+/// this factor missing; 0.75 x 0.5 is -8.5 dB.
+pub fn registration_fader() -> f32 {
+    fader_gain(SInit::default().master_volume, 1.0, 0.5)
+}
+
 /// MX-8 / MX-9 / radio screen helpers.
 pub fn radio_volume_step(volume: f32, frame_seconds: f32, up: bool, down: bool) -> f32 {
     let d = RADIO_RATE * frame_seconds;

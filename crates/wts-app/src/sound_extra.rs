@@ -31,20 +31,21 @@ pub struct Engine {
     pub eb_enabled: bool,
 }
 
-/// The cylinders' torque before friction of the last physics tick (f32 bits), from the simulation thread; all ones
-/// until [`sim_tick`] is first called (then [`state`] falls back to the clutch torque it is given).
+/// The powertrain's effective throttle `u_eff` and neutral holding throttle `k_N` of the last physics tick (f32 bits),
+/// from the simulation thread; all ones until [`sim_tick`] is first called (then [`state`] falls back to the clutch torque).
 static GROSS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+static HOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
-/// On the simulation thread, after a tick (sound hook 6): the engine's own torque, not the clutch's, so the `load`
-/// feed follows the engine in neutral and through a shift as stock does (`sound-rules` 1.3: coasting and every
-/// upshift read about 0, a free rev reads loaded).
+/// On the simulation thread, after a tick (sound hook 6): the engine's effective throttle and holding throttle. The
+/// stock `load` feed reads these two powertrain fields, not a torque (`sound-rules` 1.3, `[code]` 12-12): x is the
+/// effective throttle after the idle governor, limiter and turbo lag (0 on a coast or an upshift's throttle cut),
+/// A is the neutral holding throttle, the throttle where engine torque is zero at idle speed.
 pub fn sim_tick(truck: &wts_drive::Truck) {
-    GROSS.store(truck.gross_engine_torque().to_bits(), std::sync::atomic::Ordering::Relaxed);
+    GROSS.store(truck.effective_throttle().to_bits(), std::sync::atomic::Ordering::Relaxed);
+    HOLD.store(truck.holding_throttle_neutral().to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Normalized engine torque `x` and the zero-load level `A` from the cylinders' torque `gross` (before friction):
-/// 0 with the throttle closed, `A` where the engine just holds its own friction (steady idle, nothing driven), 1 at
-/// peak torque (`[inferred]` scale, `sound-rules` 1.3).
+/// Fallback when [`sim_tick`] has not run: x and A from the clutch torque with the friction formula (`[inferred]`).
 pub fn torque_scale(engine: Engine, rpm: f32, gross: f32) -> (f32, f32) {
     let w = rpm.max(0.0) / 9.5493;
     let friction = (0.0015 * w + 0.66) * engine.resistance;
@@ -55,9 +56,12 @@ pub fn torque_scale(engine: Engine, rpm: f32, gross: f32) -> (f32, f32) {
 /// The extra fields: the torque scale ([`torque_scale`]) and the stalk and switch positions.
 pub fn state(engine: Engine, rpm: f32, torque: f32, shaft_omega: f32, lights: &crate::truck_lights::Frame, lights_on: bool, wiper_mode: u8, dt: f32) -> TruckSoundState {
     let (wnd_left, wnd_right) = windows::step(dt);
-    let bits = GROSS.load(std::sync::atomic::Ordering::Relaxed);
-    let gross = if bits == u32::MAX { torque + (0.0015 * rpm.max(0.0) / 9.5493 + 0.66) * engine.resistance } else { f32::from_bits(bits) };
-    let (torque_x, torque_zero) = torque_scale(engine, rpm, gross);
+    let (bits, hold) = (GROSS.load(std::sync::atomic::Ordering::Relaxed), HOLD.load(std::sync::atomic::Ordering::Relaxed));
+    let (torque_x, torque_zero) = if bits == u32::MAX || hold == u32::MAX {
+        torque_scale(engine, rpm, torque + (0.0015 * rpm.max(0.0) / 9.5493 + 0.66) * engine.resistance)
+    } else {
+        (f32::from_bits(bits).clamp(0.0, 1.0), f32::from_bits(hold).clamp(0.0, 1.0))
+    };
     let (level, levels) = crate::brakes::retarder_level();
     let (eb_inputs, retarder_inputs) = feeds(engine.eb_enabled, crate::brakes::engine_brake_level(), level, levels, shaft_omega);
     TruckSoundState {
