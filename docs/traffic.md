@@ -1,4 +1,4 @@
-# Traffic lights and AI traffic (`ots play --traffic`)
+# Traffic lights and AI traffic
 
 Status 2026-12-06: second pass (section "Second pass" below: the player as an obstacle, straight
 stops at signals, frame time). Status 2026-12-05: first version. Traffic lights run their cycles and show the lit lamp. A pool of
@@ -21,6 +21,14 @@ wts-traffic signals --at X,Z [--radius M]     signals near a spot: program, head
 wts-traffic vehicles                          the AI vehicle definitions
 wts-traffic run --at X,Y,Z [--seconds S]      the simulation without a picture: counts and time per step
 ```
+
+Visible interactive play enables traffic by default, including career play. Use `--no-traffic` to
+turn it off, or `--traffic` to turn it on explicitly. Scripted and hidden runs leave it off unless
+`--traffic` is given, so tests, benchmarks, captures and diagnostics stay repeatable. The two
+switches cannot be used together. `--traffic-park` requires both `--script` and active traffic.
+
+When traffic is enabled by default, a traffic-only setup error is reported and play continues
+without AI vehicles or lit signals. Explicit `--traffic` returns the setup error instead.
 
 A scripted run with `--traffic` saves four more pictures when it finds vehicles standing in a row at
 a red light: `traffic-red.png`, `traffic-red-head.png`, and the same two views once the row drives

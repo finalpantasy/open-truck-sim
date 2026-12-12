@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! ots play [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-//!          [--script [--route-follow [--to CITY] [--cruise MPH]]] [--seconds N] [--shots DIR] [--hidden]
+//!          [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic | --no-traffic]
+//!          [--seconds N] [--shots DIR] [--hidden]
 //!          [--deadline S] [--cook DIR] [--sector-cache DIR]
 //! ```
 //!
@@ -94,7 +95,7 @@ mod nmap_uv;
 mod paint_job; // paint masks: colormask stripes and airbrush liveries (paint_job.rs)
 mod lift_axle; // trailer lift axles, key U (lift_axle.rs)
 #[path = "traffic.rs"]
-mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals behind --traffic
+mod traffic; // traffic hook 1 of 7 (traffic.rs): AI vehicles and lit signals
 #[path = "trains.rs"]
 mod trains; // trains hook 1 of 5 (trains.rs): moving trains and level crossing gates behind --trains
 #[path = "collide_view.rs"]
@@ -160,7 +161,7 @@ const BINDINGS: &str = crate::controls::BINDINGS;
 
 const HELP: &str = "\
 ots play [--game DIR] [--map NAME] [--city NAME | --spot barstow | --at x,y,z] [--view 0..4] [--truck NAME] [--size WxH] [--vsync]
-         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report] [--texture-mib N]
+         [--script [--route-follow [--to CITY] [--cruise MPH]]] [--traffic | --no-traffic] [--seconds N] [--shots DIR] [--hidden] [--deadline S] [--vram-report] [--texture-mib N]
          [--cook DIR] [--sector-cache DIR] [--boxes] [--no-hud] [--orbit DEG]
 
 Opens a window on the streamed world with a truck to drive.
@@ -193,8 +194,10 @@ Keyboard                         Gamepad
 The truck starts in Drive with an automatic gearbox. The window title shows speed (mph), gear and rpm.
 --trains   Moving trains on the rail lanes, their stop spots, and level crossings whose gates and lights follow the trains (docs/world-content.md, Trains).
            --train-at X,Z: a train at the rail lane nearest that spot at the start (no natural spawns); with --shots, five pictures of it passing the first crossing on its way.
---traffic  AI cars and trucks on the lanes near the truck, and lit traffic lights (docs/traffic.md).
-           --traffic-park S (with --script): the truck stops in its lane at second S and stays; the run fails if no queue forms behind it or a vehicle drives into it.
+--traffic  explicitly enable AI cars and trucks near the truck, and lit traffic lights (docs/traffic.md).
+--no-traffic  disable AI traffic. Visible interactive play enables it by default; scripted and hidden runs leave it off unless --traffic is given.
+             If default-on traffic assets are unavailable, play continues without traffic. Explicit --traffic reports setup errors.
+             --traffic-park S requires --script and active traffic: the truck stops in its lane at second S and stays; the run fails if no queue forms behind it or a vehicle drives into it.
 --script   drives by itself for --seconds (default 60), saves two pictures and prints the checks.
 --route-follow   with --script: plans a route to another city (--to CITY, else the nearest one at least
            12 km of road away) and follows it at --cruise (default 65 mph) for --seconds (default 300).
@@ -522,13 +525,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
     let overlap = !flag(&mut args, "--no-overlap"); // threads hook: off = wait for the GPU before the dashboard and present, as before
     let boxes = flag(&mut args, "--boxes");
-    let traffic_on = flag(&mut args, "--traffic"); // traffic hook 2 of 7
+    let traffic_requested = flag(&mut args, "--traffic"); // traffic hook 2 of 7
+    let traffic_disabled = flag(&mut args, "--no-traffic");
     let trains_on = flag(&mut args, "--trains"); // trains hook 2 of 5: moving trains, stop spots, crossing gates (docs/world-content.md, "Trains")
     let train_at: Option<(f64, f64)> = take(&mut args, "--train-at").map(|s| { let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect(); (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)) }); // a train at the rail lane nearest X,Z at the start, no natural spawns
     let train_shots = args.iter().any(|a| a == "--shots"); // pictures of a train passing a crossing only when asked for
     let train_seed: u64 = take(&mut args, "--train-seed").and_then(|s| s.parse().ok()).unwrap_or(1);
     wts_world::build::set_dynamic_gates(trains_on); // crossing gates are drawn by trains.rs, not by the sectors
     let traffic_park: Option<f64> = take(&mut args, "--traffic-park").map(|s| s.parse()).transpose().context("--traffic-park")?; // traffic hook: the scripted truck parks in its lane from this second on
+    let traffic_on = traffic::resolve_traffic(traffic_requested, traffic_disabled, script, hidden, traffic_park.is_some())?;
     let with_trailer_flag = flag(&mut args, "--trailer");
     crate::hud::hide(flag(&mut args, "--no-hud")); // HUD hook (hud.rs): no overlay at all, for clean pictures
     let egui_ui = egui_menus::take(&mut args, &Bindings::parse(BINDINGS)?); // egui menus hook (egui_menus.rs): --ui, --ui-show
@@ -1079,7 +1084,22 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_only = menu.as_ref().and_then(|_| shape.chunk.as_ref().map(SharedChunk::duplicate)); // job menu hook 6 of 9: the truck's chunk again, for a taken job's trailer
     let truck_chunk = f.renderer.add_dynamic(shape.chunk.take().context("truck chunk")?)?;
     let mut trains = if trains_on { Some(trains::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, train_at, train_shots, train_seed)?) } else { None }; // trains hook 3 of 5
-    let mut traffic = if traffic_on { Some(traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some())?) } else { None }; // traffic hook 3 of 7
+    let mut traffic = if traffic_on {
+        match traffic::start(&vfs, &defs, &f.jobs, graph.clone(), &mut f.renderer, &c.map, lane, &spec, script, traffic_park.is_some()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                // start can fail at mover insertion after setting up part of set 0; discard that partial state.
+                f.renderer.remove_movers();
+                if traffic_requested {
+                    return Err(e);
+                }
+                eprintln!("traffic: could not start; continuing without AI traffic or lit signals ({e:#})");
+                None
+            }
+        }
+    } else {
+        None
+    }; // traffic hook 3 of 7
     crate::reflection::ensure(&mut f.renderer, &vfs); // reflection quality hook: the static cube at quality 1
     let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
