@@ -24,7 +24,7 @@ pub fn node_placement(pos: [f64; 3], heading: [f64; 2]) -> Placement {
 /// Litres when the company truck's parts name no tank (save-job-take.md 6 step 5 fallback); not measured.
 const TANK_FALLBACK_L: f32 = 400.0;
 
-struct Taken {
+pub(crate) struct Taken {
     vfs: Arc<Vfs>,
     /// `company.volatile.<company>.<city>` and the offer's index in its `job_offer[]`.
     company: String,
@@ -38,22 +38,24 @@ struct Taken {
     targets: [Option<Spot>; 3],
 }
 
-static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
+static TAKEN: Mutex<Option<Arc<Taken>>> = Mutex::new(None);
 
 /// The job menu calls this when a desktop take is made: `company` is `<company>.<city>` of the slot.
 /// `ferry_price` is the offer's (QJ-3); `targets` the target company's easy, medium and hard unload spot positions (QJ-4, none = empty).
 pub fn record(vfs: &Arc<Vfs>, company: &str, slot: usize, now: u32, job: &wts_save::first::FirstJob, offer: crate::save::stock_take::OfferIn, ferry_price: u32, targets: [Option<Spot>; 3]) {
     let t = Taken { ferry_price, targets, vfs: vfs.clone(), company: format!("company.volatile.{company}"), slot, now, key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer };
-    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(t));
 }
 
-/// True when the state's job is the recorded take.
-pub fn is_taken(job: &crate::save::JobSave) -> bool {
-    let g = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
-    match (g.as_ref(), job.stock.as_ref()) {
-        (Some(t), Some((j, _))) => t.key == (j.cargo.clone(), j.source.0.clone(), j.target.0.clone()),
-        _ => false,
-    }
+/// Retains the immutable take for the job being saved, even if the next job is taken before the write.
+pub(crate) fn for_job(job: &crate::save::JobSave) -> Option<Arc<Taken>> {
+    retain_for_job(&TAKEN, job)
+}
+
+fn retain_for_job(takes: &Mutex<Option<Arc<Taken>>>, job: &crate::save::JobSave) -> Option<Arc<Taken>> {
+    let (j, _) = job.stock.as_ref()?;
+    let taken = takes.lock().unwrap_or_else(|e| e.into_inner());
+    taken.as_ref().filter(|t| t.key.0 == j.cargo && t.key.1 == j.source.0 && t.key.2 == j.target.0).cloned()
 }
 
 /// The cargo's trailer list, pairs of (variant unit, definition without `trailer_def.`), in file order
@@ -91,9 +93,7 @@ fn draw_variant(vfs: &Vfs, o: &crate::save::stock_take::OfferIn, seed: u32) -> O
 }
 
 /// Takes the recorded offer into `game`. `tear_down` clears the job the save still holds first.
-pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Result<()>, trailer: Option<Placement>, coupled: bool) -> Result<()> {
-    let g = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(t) = g.as_ref() else { return Ok(()) };
+pub(crate) fn apply(t: &Taken, game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Result<()>, trailer: Option<Placement>, coupled: bool) -> Result<()> {
     let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
     let player = game.first("player").map_err(err)?;
     let rules = wts_freight::market::Rules::default();
@@ -145,6 +145,40 @@ pub fn apply(game: &mut GameSave, tear_down: impl FnOnce(&mut GameSave) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_snapshot_keeps_take_after_same_route_is_taken_again() {
+        // A generated HashFS v2 header with two empty tables, following the VFS parser's layout.
+        let archive = std::env::temp_dir().join(format!("ots-take-snapshot-{}.scs", std::process::id()));
+        let mut bytes = [0u8; 0x34];
+        bytes[..4].copy_from_slice(b"SCS#");
+        bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+        bytes[0x10..0x14].copy_from_slice(&8u32.to_le_bytes());
+        bytes[0x18..0x1c].copy_from_slice(&8u32.to_le_bytes());
+        bytes[0x1c..0x24].copy_from_slice(&0x2cu64.to_le_bytes());
+        bytes[0x24..0x2c].copy_from_slice(&0x2cu64.to_le_bytes());
+        bytes[0x2c..].copy_from_slice(&[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]); // Empty zlib stream.
+        std::fs::write(&archive, bytes).unwrap();
+        let vfs = Arc::new(Vfs::open_archive(&archive).unwrap());
+        let job = wts_save::first::FirstJob {
+            cargo: "test_cargo".into(), source: ("source".into(), "test_city".into()), target: ("target".into(), "other_city".into()),
+            cargo_kg: 1_000.0, planned_km: 20, target_at: [0.0; 3],
+        };
+        let saved = crate::save::JobSave { city: job.source.1.clone(), seed: 1, offer: 0, stage: "driving".into(), driven_m: 0.0, stock: Some((job.clone(), "test_trailer".into())), gps: None };
+        let offer = crate::save::stock_take::OfferIn { cargo: "cargo.test_cargo".into(), target: "target.other_city".into(), units: 1, km: 20, ferry: 0, urgency: 0, variant: String::new(), trailer_definition: "test_trailer".into(), company_truck: "test_truck".into(), expiration: 800 };
+        let take = |slot, now| Arc::new(Taken {
+            vfs: vfs.clone(), company: "company.volatile.source.test_city".into(), slot, now,
+            key: (job.cargo.clone(), job.source.0.clone(), job.target.0.clone()), offer: offer.clone(), ferry_price: 0, targets: [None; 3],
+        });
+        let takes = Mutex::new(Some(take(0, 600)));
+        let captured = retain_for_job(&takes, &saved).unwrap();
+        *takes.lock().unwrap() = Some(take(1, 650));
+        let next = retain_for_job(&takes, &saved).unwrap();
+        assert_eq!((captured.slot, captured.now), (0, 600));
+        assert_eq!((next.slot, next.now), (1, 650));
+        drop((takes, next, captured, vfs));
+        std::fs::remove_file(archive).unwrap();
+    }
 
     /// save-job-take.md QJ-4c: GPW spawn node 4, stored rotation (0.382082; -2.5e-9, -0.924128, -6.1e-9), yaw 3.92569 rad.
     #[test]

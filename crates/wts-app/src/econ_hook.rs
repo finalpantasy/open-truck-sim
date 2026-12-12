@@ -251,13 +251,25 @@ impl Account {
         let m = day + (h.rem_euclid(24.0) * 60.0) as u32;
         if m < self.start_min { m + 1440 } else { m }
     }
+}
 
-    /// Writes the balance and the XP into a stock save.
-    fn write(&self, game: &mut GameSave) -> Result<()> {
+/// The live account values captured when a stock save is requested.
+#[derive(Clone, Copy)]
+pub(crate) struct SaveMoney {
+    balance: i64,
+    xp: u64,
+}
+
+impl SaveMoney {
+    fn from_account(a: &Account) -> Self {
+        Self { balance: a.money.bank.balance, xp: a.money.xp }
+    }
+
+    pub(crate) fn apply(self, game: &mut GameSave) -> Result<()> {
         let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
-        game.set_money(self.money.bank.balance).map_err(err)?;
+        game.set_money(self.balance).map_err(err)?;
         let unit = game.first("economy").map_err(err)?;
-        let xp = self.money.xp;
+        let xp = self.xp;
         let v = match game.get(unit, "experience_points").map_err(err)? {
             Value::U32(_) => Value::U32(xp as u32),
             Value::I32(_) => Value::I32(xp as i32),
@@ -378,9 +390,9 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     );
 }
 
-/// Save hook (save.rs): with `--econ`, a stock save being written takes the account's money and XP.
-pub fn apply(game: &mut GameSave) -> Result<()> {
-    account().as_ref().map_or(Ok(()), |a| a.write(game))
+/// With `--econ`, a stock save takes the account's money and XP at request time.
+pub(crate) fn save_money() -> Option<SaveMoney> {
+    account().as_ref().map(SaveMoney::from_account)
 }
 
 #[cfg(test)]
@@ -409,6 +421,24 @@ mod tests {
     /// The stock numbers the worked examples of economy-complete.md B 3.5 and E08 use.
     fn stock() -> EconomyDefs {
         EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, reward_bonus_level: 0.01, cargo_damage_cost: 5.0, cargo_damage_cost_factor: 0.04, exp_cargo_delivery: 1.0, exp_damaged_cargo: 5.0, exp_damaged_cargo_factor: 0.04, exp_park_bonus: [15.0, 40.0, 90.0], level_xp: vec![200], ..Default::default() }
+    }
+
+    #[test]
+    fn save_snapshot_keeps_account_balance_and_xp() {
+        let mut account = Account::new(stock(), Some(&save()));
+        let captured = SaveMoney::from_account(&account);
+        account.money.bank.balance += 800;
+        account.money.xp += 60;
+        let next = SaveMoney::from_account(&account);
+        let src = "SiiNunit\n{\neconomy : test.economy {\nexperience_points: 0\n}\nbank : test.bank {\nmoney_account: 0\n}\n}";
+        let mut game = GameSave::from_text(wts_save::from_text::to_document(src).unwrap());
+        let read = |game: &GameSave| {
+            (game.int(game.bank().unwrap(), "money_account").unwrap(), game.int(game.first("economy").unwrap(), "experience_points").unwrap())
+        };
+        captured.apply(&mut game).unwrap();
+        assert_eq!(read(&game), (1000, 450));
+        next.apply(&mut game).unwrap();
+        assert_eq!(read(&game), (1800, 510));
     }
 
     #[test]
