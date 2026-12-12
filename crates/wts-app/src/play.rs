@@ -1568,6 +1568,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         day.headlights = app.lights;
         if let Some(rate) = crate::career_hook::clock_rate(pause_menu.is_some() || crate::controls::paused()) { day.set_running_rate(rate); } // career hook: the game clock (firstjob-complete C 2.9)
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
+        crate::meter_hook::frame(f.renderer.sun_elevation(), view_mode == View::Interior, |c| f.renderer.set_meter_centre_c(c)); // G12 hook
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
         day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
         crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
