@@ -61,6 +61,8 @@ pub struct Ticket {
     ferry_time: u32,
     /// Map kilometres driven on the job.
     driven_km: f32,
+    /// The game minute of the take (the job's `start_time`, firstjob-complete E R7); `None` for a job from the save.
+    taken_min: Option<u32>,
 }
 
 /// The delivery window of a job: minutes left at the take, counted down by the world clock.
@@ -193,7 +195,7 @@ impl Account {
         let total = self.price(&inputs);
         let fixed = pay(&self.defs, &inputs, self.money.level(&self.defs), &self.money.skills).fixed;
         let job = Delivered { job: inputs, distance_xp_km: 0.0, minutes_late: 0.0, cargo_damage_pct: 0.0, parked: None, double_trailer: false, parked_at_load: false };
-        Ticket { pay: total, fixed, job, booked: false, window: Countdown { left: window, hours: None }, started: false, loaded: false, ferry_time: o.ferry_time, driven_km: 0.0 }
+        Ticket { pay: total, fixed, job, booked: false, window: Countdown { left: window, hours: None }, started: false, loaded: false, ferry_time: o.ferry_time, driven_km: 0.0, taken_min: None }
     }
 
     /// The take, once: the limits read the driving minutes, then a company truck starts them again.
@@ -208,6 +210,7 @@ impl Account {
             return;
         }
         t.window.left = window_minutes(t.job.job.distance_km, t.ferry_time, t.job.job.urgency, self.driving) as f32;
+        t.taken_min = Some(self.now);
         if t.job.job.kind == JobKind::Quick {
             (self.driving, self.driving_part) = (0, 0.0);
         }
@@ -299,6 +302,7 @@ pub fn start(vfs: &Vfs, stock: Option<&(std::path::PathBuf, String)>) -> Result<
         .map(|(dir, slot)| {
             let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
             let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("econ: save delivery log: {} deliveries", game.profile_mirror().map_or(0, |m| m.deliveries)); // play-check: what the app read back
             super::stock_jobs::remember_save(&game); // the Quick Job list loads this save's job_offer slots
             EconomyState::read(&game).with_context(|| format!("econ: {}/save/{slot}", dir.display()))
         })
@@ -378,7 +382,7 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) -
     let level_before = a.money.level(&a.defs);
     let r = a.book(t, minute)?;
     // Career hook: the results screen. Its XP is credited on Continue, not at the build (firstjob-complete E R16 last line, E R20).
-    let results_own_save = crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute);
+    let results_own_save = crate::career_hook::delivered(&a.defs, &t.job, &r, (level_before, a.money.level(&a.defs)), xp_before, a.money.skills, minute, t.taken_min);
     if results_own_save {
         a.money.xp = xp_before;
         *PENDING_XP.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.xp.gained());
