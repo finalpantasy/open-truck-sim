@@ -1329,9 +1329,7 @@ impl Sim {
             if young_hit {
                 self.cars[i].kill = true;
             }
-            if car.dead_end && start <= reach {
-                consider(start - kind_i.front, 0.0, 0.0, 4, &mut obstacles);
-            }
+            // traffic-complete 9.5a items 3 and 4 [code]: a lane with no next lane is no obstacle; the vehicle drives on and is removed at the end.
             // Right of way at junction slots (traffic-complete 22): hold before the slot of a conflict object this
             // vehicle loses to another vehicle crossing it.
             let mut row_mode = None;
@@ -1456,7 +1454,7 @@ impl Sim {
             // Stock removal (spec A 7): outside every zone's keep region, 30 s predicted. Not
             // yet: the 4 s unseen timer (no draw signal) and the trailer-end test.
             let far = !self.zones.keeps([c.position[0], c.position[2]], [c.forward[0] * speed, c.forward[2] * speed]);
-            let ended = gone || (c.dead_end && c.path_len == 0 && g.edges[c.edge as usize].length - c.s - kind_i.front < 3.0 && speed < 0.5);
+            let ended = gone;
             if c.kill || far || ended || c.still > STUCK {
                 c.alive = false;
                 self.touching &= !(1u64 << i);
@@ -1925,6 +1923,27 @@ mod tests {
         };
         assert_eq!(run(0.0), (false, 1));
         assert_eq!(run(5.0), (true, 0));
+    }
+
+    #[test]
+    fn a_vehicle_on_a_lane_with_no_next_lane_does_not_brake_and_is_removed_at_the_end_9_5a() {
+        // traffic-complete 9.5a items 3 and 4 [code]: no braking for the lane end, removed within one cycle of reaching it; no standing there.
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.cars[0] = Car { alive: true, edge: 0, s: 940.0, speed: 15.0, age: 20.0, dead_end: true, position: [1440.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1440.0, 0.0, 1900.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut last_speed = 0.0;
+        for _ in 0..(30 * 12) {
+            if !sim.cars[0].alive {
+                break;
+            }
+            last_speed = sim.cars[0].speed;
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert_eq!(sim.stats.despawned_end, 1, "removed at the lane end");
+        assert!(last_speed > 10.0, "braked for the lane end: {last_speed}");
     }
 
     #[test]
