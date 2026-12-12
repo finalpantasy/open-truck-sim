@@ -783,6 +783,17 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
   needs prefab flag bit 19 (6193 prefabs have it, as the spec's census; only 6170 of the 19920 prefabs with
   semaphore curves keep the wait): -183 exact. Now 3986 exact, 276 off by one, 1944 shorter, 42 longer. The lights
   we counted before were hiding part of the town-street gap; the question stays open.
+  Closed later the same day: `mode0::Limits::load` read only `.sii` country files, and the country defs are `.sui`,
+  so no limit loaded and every road cost used the 8.33 m/s fallback (town 16.3 and rural 27.2 per map metre, against
+  section 13.3's ~11 and 7.4). `mode0::lookup_report` (printed by `stock_save_slots_env`) shows the lookup per road.
+  With the limits: 5643 exact, 333 off by one, 80 shorter, 192 longer; the Gillette pairs are exact. Most +50 km
+  outliers start in Kennewick (13), then Salt Lake City (7): a link question, not item cost.
+- A stock save loads as a market: `StockMarket::from_save` keeps each company's `job_offer[]` slots in save
+  order (slot index = the save's, for `GameSave::take_job`), refill minutes from the `economy_event`s, seeds, state
+  and road-works flips. S1: Barstow lists 19 of 19 live slots, each the save's own offer. 70 offers use frac_tank
+  trailers that `Defs::trailers` does not load. Our cargo trailer lists keep single trailers only (market_input), so
+  the generator never draws the doubles stock offers (3.3 step 9 draws from the cargo's full list); `from_save`
+  adds a saved double to its cargo's list.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since

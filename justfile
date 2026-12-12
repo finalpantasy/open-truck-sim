@@ -216,7 +216,7 @@ parity-gaps spec *args:
 # Gameplay check through the real `ots` app (crates/wts-playcheck, docs/play.md "Play check"): a disposable profile under
 # run/playcheck-<scenario>/, a new career's first job and a second job from the desktop, both deliveries through
 # Results and Continue, each save parsed with wts-save (balance, XP, delivery log rows, job state) and reloaded by the app.
-# Scenarios: career-two (both deliveries booked by the explicit --career-deliver-after shortcut), career-two-driven.
+# Scenarios: career-two (both deliveries booked by the explicit --career-deliver-after shortcut), career-two-driven, career-reload-continue (job 1, save, quit; fresh ots through the menu's Continue Career takes and delivers job 2).
 play-check scenario="career-two" *args="":
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-check-build -t 580 -- cargo build --release -p wts-app -p wts-playcheck --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" spira-tool heavy --gpu -n play-check-run -t 580 -- "$T/release/play-check.exe" {{scenario}} {{args}}

@@ -382,3 +382,9 @@ fn mx_15_no_cab_is_not_of_placement_flag() {
     assert_eq!(aero_wnd(1, true, no_cab_from_placement(true), 0.7), 0.7);
     assert_eq!(aero_wnd(1, true, no_cab_from_placement(false), 0.7), 2.0);
 }
+
+/// MX-1 at the registration defaults: master 0.75 x category 0.5 (the factor the truck category buses carry).
+#[test]
+fn registration_fader_is_master_times_category() {
+    assert!((registration_fader() - 0.375).abs() < 1e-7);
+}
