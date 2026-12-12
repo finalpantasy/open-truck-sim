@@ -68,7 +68,7 @@ struct LightDef {
 #[derive(Debug, Clone, Copy)]
 struct Placed {
     light: MapLight,
-    att: [f32; 4],
+    flags: u32,
     fade: Option<[f32; 2]>,
 }
 
@@ -150,13 +150,10 @@ fn unit_triple(p: [f64; 3]) -> [f32; 3] {
 }
 
 /// The falloff row of a light (spec L2d): flags, scale, bias, 1 / range.
-fn falloff_row(def: &LightDef) -> [f32; 4] {
-    let flags = if def.setup == Setup::Lux { 0.0 } else { 1.0 } + if def.forward { 2.0 } else { 0.0 };
-    if def.setup != Setup::Lux {
-        return [flags, 0.0, 0.0, 1.0 / def.range];
-    }
-    // Lux units are linear with the attenuation start at 0: an omni light ramps (range - D) / range; a spot has no distance term.
-    if def.spot { [flags, 0.0, 1.0, 0.0] } else { [flags, -1.0 / def.range, 1.0, 1.0 / def.range] }
+fn falloff_flags(def: &LightDef) -> u32 {
+    // Lumen and candela units are inverse-square (bit 0). Lux units are linear with the attenuation start at 0: an omni light ramps
+    // (range - D) / range; a spot has no distance term inside the volume (bit 2). Bit 1: distance along the cone axis.
+    (if def.setup == Setup::Lux { if def.spot { 4 } else { 0 } } else { 1 }) | if def.forward { 2 } else { 0 }
 }
 
 pub(crate) fn floats3(s: &str) -> Option<[f32; 3]> {
@@ -317,7 +314,7 @@ impl Shared {
                         cos_inner: d.cos_inner,
                         cos_outer: d.cos_outer,
                     },
-                    att: falloff_row(d),
+                    flags: falloff_flags(d),
                     fade: d.fade,
                 });
             }
@@ -401,19 +398,21 @@ impl MapLights {
             return;
         }
         self.near.clear();
-        for l in self.sectors.values().flat_map(|s| &s.0) {
+        // Spec render-frame.md G3: every light in range, in list order (ours: sector by sector, in sector order), no sort; the
+        // view-distance term is ours (FAR), the frustum test is left to the shader's range test. The list holds at most MAX_LAMPS
+        // lights, vehicle lamps included: the stock list stops at 480 and drops the rest in list order.
+        let mut ids: Vec<SectorId> = self.sectors.keys().copied().collect();
+        ids.sort_unstable_by_key(|id| (id.x, id.z));
+        for l in ids.iter().flat_map(|id| &self.sectors[id].0) {
             let d = DVec3::from(l.light.position).distance(at) as f32;
-            if d < FAR && self.near.len() < self.near.capacity() {
+            if d < FAR + l.light.range && self.near.len() < self.near.capacity() {
                 self.near.push((d, *l));
             }
         }
-        self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        // Lights fade out over the last fifth of the distance to the first one left out, so
-        // none pops as the pick changes.
-        let edge = self.near.get(MAX_LAMPS).map_or(FAR, |l| l.0).max(1.0);
+        let edge = FAR;
         self.out.clear();
-        for (d, l) in self.near.iter().take(MAX_LAMPS) {
-            let mut w = ((edge - d) / (0.2 * edge)).clamp(0.0, 1.0);
+        for (d, l) in self.near.iter() {
+            let mut w = 1.0;
             // Spec render-frame.md L2c: the record's colours are multiplied by 1 - fade, fade = clamp((d^2 - fade_distance^2) / fade_span^2, 0, 1)
             // (both cvar factors 1). The unit is lit (on = 1); the switch-on ramp is not played.
             if let Some([fd, fs]) = l.fade {
@@ -422,7 +421,10 @@ impl MapLights {
             if w <= 0.0 {
                 continue;
             }
-            self.out.push(StockLamp { light: MapLight { color: l.light.color.map(|v| v * w), ambient: l.light.ambient.map(|v| v * w), ..l.light }, att: l.att });
+            if self.out.len() >= MAX_LAMPS - 16 {
+                break;
+            }
+            self.out.push(StockLamp { light: MapLight { color: l.light.color.map(|v| v * w), ambient: l.light.ambient.map(|v| v * w), ..l.light }, flags: l.flags });
         }
         if shared.log && changed {
             for (d, l) in self.near.iter().take(8) {
@@ -477,10 +479,10 @@ mod tests {
     #[test]
     fn lux_spots_have_no_distance_term_and_lumen_lights_are_inverse_square() {
         let mut d = LightDef { setup: Setup::Lux, diffuse: [0.0; 3], ambient: [0.0; 3], omega: 1.0, range: 20.0, cut: 5.0, cos_inner: 1.0, cos_outer: 0.5, spot: true, forward: false, fade: None };
-        assert_eq!(falloff_row(&d), [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(falloff_flags(&d), 4);
         d.spot = false;
-        assert_eq!(falloff_row(&d), [0.0, -0.05, 1.0, 0.05]);
+        assert_eq!(falloff_flags(&d), 0);
         d.setup = Setup::Lumen;
-        assert_eq!(falloff_row(&d), [1.0, 0.0, 0.0, 0.05]);
+        assert_eq!(falloff_flags(&d), 1);
     }
 }

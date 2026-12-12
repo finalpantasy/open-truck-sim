@@ -96,11 +96,10 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 spot_col[2];   // rgb diffuse colour; w specular over diffuse
     vec4 lamp_fill;     // rgb added to the ambient light on surfaces at night (stands in for street lamp pools)
     uvec4 lamp_n;       // x: map lights in use (0 by day)
-    vec4 lamp_pos[64];  // map lights (street lamps): xyz relative to the camera; w range (m)
-    vec4 lamp_col[64];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
-    vec4 lamp_dir[64];  // xyz direction of the cone; w cosine of the half inner angle
-    vec4 lamp_amb[64];  // rgb colour sent all round; w cut range: full strength out to it (m)
-    vec4 lamp_att[64];  // map light falloff: x flags (1 inverse-square, 2 distance along the axis), y scale, z bias, w 1/range
+    vec4 lamp_pos[480];  // map lights (street lamps): xyz relative to the camera; w range (m)
+    vec4 lamp_col[480];  // rgb colour of the cone; w cosine of the half outer angle (-2 = all round)
+    vec4 lamp_dir[480];  // xyz direction of the cone; w cosine of the half inner angle
+    vec4 lamp_amb[480];  // rgb colour sent all round; w cut range: full strength out to it (m)
     // Mirror views (src/mirrors.rs): up to four, each with three command buckets after the cascades.
     uvec4 mirror_n;         // x: views, y: texture slot of the mirror picture sheet, z: commands per mirror bucket,
                             // w: bit v set = view v is drawn this frame

@@ -84,7 +84,10 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
         if (d2 >= r2) continue;
         vec3 Ll = to * inversesqrt(max(d2, 1e-6));
         float co = F.lamp_col[i].w;
+        // w of the ambient row: a vehicle lamp's negative cut range, or a map light's cut range plus 1024 x its falloff flags.
         float cut = F.lamp_amb[i].w;
+        uint fl = cut < 0.0 ? 0u : uint(cut * (1.0 / 1024.0));
+        cut -= 1024.0 * float(fl);
         float cone, fall;
         if (cut < 0.0) {
             // A vehicle lamp (negative cut range, ours): the colour is the light one metre away, and it
@@ -96,12 +99,12 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
             // ramp, times the window (1 - min(1, (D / range)^4))^2, where D is the distance along the cone axis for a
             // light flagged so and the plain distance otherwise; the cone is a linear ramp from the outer cosine over
             // `cone_scale`. The cone scale 1 / (inner - outer cosine) is inferred (the upload step is unread).
-            vec4 at = F.lamp_att[i];
-            uint fl = uint(at.x + 0.5);
+            // Flag 4 (a lux spot): no distance term inside the light volume. A linear omni light ramps (range - D) / range (start 0).
+            float rng = F.lamp_pos[i].w;
             float Dd = (fl & 2u) != 0u ? max(dot(-to, F.lamp_dir[i].xyz), 0.0) : sqrt(d2);
-            float u2 = Dd * at.w; u2 *= u2;
+            float u2 = (fl & 4u) != 0u ? 0.0 : Dd / rng; u2 *= u2;
             float win = 1.0 - min(1.0, u2 * u2);
-            fall = ((fl & 1u) != 0u ? 1.0 / (d2 + 1.0) : clamp(Dd * at.y + at.z, 0.0, 1.0)) * win * win;
+            fall = ((fl & 4u) != 0u ? 1.0 : (fl & 1u) != 0u ? 1.0 / (d2 + 1.0) : clamp(1.0 - Dd / rng, 0.0, 1.0)) * win * win;
             cone = co < -1.5 ? 1.0 : clamp((dot(-Ll, F.lamp_dir[i].xyz) - co) / max(F.lamp_dir[i].w - co, 1e-3), 0.0, 1.0);
         }
         float nl = max(dot(n, Ll), 0.0);

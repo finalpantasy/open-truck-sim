@@ -407,8 +407,8 @@ pub struct Renderer {
     spots: [daylight::SpotLight; 2],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
     map_lights: Box<[daylight::MapLight; gpu_types::MAX_LAMPS]>,
-    /// Falloff row of each map light (`daylight::StockLamp::att`).
-    map_att: Box<[[f32; 4]; gpu_types::MAX_LAMPS]>,
+    /// Falloff flags of each map light (`daylight::StockLamp::flags`).
+    map_flags: Box<[u32; gpu_types::MAX_LAMPS]>,
     map_light_n: u32,
     /// Lights of the moving vehicles' lamps; see `set_vehicle_lights`. They take the first lamp slots.
     vehicle_lights: [daylight::MapLight; gpu_types::MAX_VEHICLE_LIGHTS],
@@ -793,7 +793,7 @@ impl Renderer {
             rain_streaks: rain_streaks::RainStreaks::default(),
             spots: Default::default(),
             map_lights: Box::new([daylight::MapLight::default(); gpu_types::MAX_LAMPS]),
-            map_att: Box::new([[0.0; 4]; gpu_types::MAX_LAMPS]),
+            map_flags: Box::new([0; gpu_types::MAX_LAMPS]),
             map_light_n: 0,
             vehicle_lights: [daylight::MapLight::default(); gpu_types::MAX_VEHICLE_LIGHTS],
             vehicle_light_n: 0,
@@ -2595,8 +2595,7 @@ impl Renderer {
             lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
             lamp_col: std::array::from_fn(|i| [ml(i).color[0] * nu_of(i), ml(i).color[1] * nu_of(i), ml(i).color[2] * nu_of(i), ml(i).cos_outer]),
             lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
-            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0] * nu_of(i), ml(i).ambient[1] * nu_of(i), ml(i).ambient[2] * nu_of(i), ml(i).cut]),
-            lamp_att: std::array::from_fn(|i| if i < vn { [0.0; 4] } else { self.map_att[i - vn] }),
+            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0] * nu_of(i), ml(i).ambient[1] * nu_of(i), ml(i).ambient[2] * nu_of(i), ml(i).cut + if i < vn { 0.0 } else { 1024.0 * self.map_flags[i - vn] as f32 }]),
             // Filled by `mirror_frame` (mirrors.rs).
             mirror_n: [0; 4],
             mirror_view: [0.0; 4],
@@ -2797,7 +2796,7 @@ impl Renderer {
         let n = lights.len().min(gpu_types::MAX_LAMPS);
         for (i, l) in lights[..n].iter().enumerate() {
             self.map_lights[i] = l.light;
-            self.map_att[i] = l.att;
+            self.map_flags[i] = l.flags;
         }
         self.map_light_n = n as u32;
     }
