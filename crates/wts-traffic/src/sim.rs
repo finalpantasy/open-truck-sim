@@ -206,6 +206,8 @@ pub struct Pose {
     pub speed: f32,
     /// Standing or slowing for a red or yellow signal.
     pub held: bool,
+    /// Standing before a junction slot, waiting for another vehicle (right of way).
+    pub row_hold: bool,
     /// Standing behind the player's vehicle.
     pub queued: bool,
     /// The lane it is on and the distance along it.
@@ -262,9 +264,17 @@ struct Car {
 }
 
 /// What the right-of-way query needs of vehicle `j`.
-fn rider<'a>(kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
+/// Priority class of a vehicle (traffic.md 10, 18.4): 3 once it is 0.5 m past a traffic light (its lane names a signal),
+/// held for the 50 m release range; otherwise 0. No stock Barstow curve carries a major_road or minor_road rule [data: the
+/// `conflicts` command lists every rule token], so classes 1 and 2 are not set here.
+fn class_word(g: &Graph, c: &Car) -> u32 {
+    let lit = |e: u32, s: f32| e != NONE && g.edges.get(e as usize).is_some_and(|ed| ed.kind == kind::PREFAB && ed.semaphore >= 0) && s > 0.5;
+    if lit(c.edge, c.s) || (c.prev_edge != NONE && c.s < 50.0 && lit(c.prev_edge, 1.0e9)) { 3 << 16 } else { 0 }
+}
+
+fn rider<'a>(g: &Graph, kinds: &[Kind], j: usize, c: &'a Car) -> Rider<'a> {
     let k = &kinds[j];
-    Rider { edge: c.edge, s: c.s, path: &c.path[..c.path_len as usize], speed: c.speed, front: k.front, back: k.back, prio: 0, kind: 1, motion: motion_of(c.speed, c.limit, k.drive.engine_power, k.drive.mass, c.ch.s, k.drive.deceleration_limit), id: j }
+    Rider { edge: c.edge, s: c.s, path: &c.path[..c.path_len as usize], speed: c.speed, front: k.front, back: k.back, prio: class_word(g, c), kind: 1, motion: motion_of(c.speed, c.limit, k.drive.engine_power, k.drive.mass, c.ch.s, k.drive.deceleration_limit), id: j }
 }
 
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
@@ -286,6 +296,12 @@ pub struct Stats {
     /// Vehicles standing at a red or yellow signal right now, and the most at once.
     pub at_red: u32,
     pub peak_at_red: u32,
+    /// Vehicles held before a junction slot by the right-of-way arbitration right now, the most at once, and vehicle-steps held.
+    pub row_holding: u32,
+    pub peak_row_holding: u32,
+    pub row_hold_steps: u64,
+    /// Longest a vehicle stood at a slot hold, seconds (a deadlock shows as a value near the run length).
+    pub max_row_wait: f32,
     /// Vehicle-steps spent held by the player ahead.
     pub behind_player: u64,
     /// Vehicles standing behind the player right now, and the most at once.
@@ -1137,7 +1153,7 @@ impl Sim {
         let conflicts = if self.row { self.conflicts.clone() } else { None };
         let graph = self.graph.clone();
         let g = &*graph;
-        let (mut at_red, mut alive) = (0u32, 0u32);
+        let (mut at_red, mut alive, mut row_holding, mut max_row_wait) = (0u32, 0u32, 0u32, 0.0f32);
         let parts = &player.parts[..player.count as usize];
         self.player_still = if player.speed.abs() < 0.3 { self.player_still + dt } else { 0.0 };
         let parked = self.player_still >= PARKED;
@@ -1282,8 +1298,8 @@ impl Sim {
             let mut row_mode = None;
             if let Some(map) = conflicts.as_deref() {
                 wts_trace::zone!("traffic right of way");
-                let me = rider(&self.kinds, i, &car);
-                let others = self.cars.iter().enumerate().filter(|(j, c)| c.alive && *j != i).map(|(j, c)| rider(&self.kinds, j, c));
+                let me = rider(g, &self.kinds, i, &car);
+                let others = self.cars.iter().enumerate().filter(|(j, c)| c.alive && *j != i).map(|(j, c)| rider(g, &self.kinds, j, c));
                 if let Some(w) = wait_room(map, g, &me, others, reach) {
                     consider(w.room - STOP_MARGIN, 0.0, 0.0, 6, &mut obstacles);
                     row_mode = Some(w.mode);
@@ -1435,10 +1451,13 @@ impl Sim {
                 c.position[0] += f64::from(-f[2] / h * c.lat);
                 c.position[2] += f64::from(f[0] / h * c.lat);
             }
+            let rw = c.row_wait;
             c.held = holds_red;
             c.queued = by_player;
             alive += 1;
             at_red += u32::from(holds_red);
+            row_holding += u32::from(row_mode.is_some());
+            max_row_wait = max_row_wait.max(rw);
             queued += u32::from(by_player);
             self.stats.behind_player += u64::from(by_player);
             // Contact with the player: this vehicle's rectangle against the tractor's and the trailer's.
@@ -1460,7 +1479,7 @@ impl Sim {
             self.touching = self.touching & !(1u64 << i) | u64::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, queued: c.alive && c.queued, edge: c.edge, s: c.s };
+            *o = Pose { alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_wait > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s };
         }
         self.stats.queued = queued;
         self.stats.peak_queued = self.stats.peak_queued.max(queued);
@@ -1469,6 +1488,10 @@ impl Sim {
         self.stats.alive = alive;
         self.stats.peak_alive = self.stats.peak_alive.max(alive);
         self.stats.at_red = at_red;
+        self.stats.row_holding = row_holding;
+        self.stats.max_row_wait = self.stats.max_row_wait.max(max_row_wait);
+        self.stats.peak_row_holding = self.stats.peak_row_holding.max(row_holding);
+        self.stats.row_hold_steps += u64::from(row_holding);
         self.stats.peak_at_red = self.stats.peak_at_red.max(at_red);
     }
 
