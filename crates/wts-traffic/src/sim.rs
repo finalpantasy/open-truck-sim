@@ -283,7 +283,10 @@ struct Car {
     lc_left: f32,
     /// Held-up timer (12.2, 27.5; NaN until the first update), this step's held-up mark (bit 30, the f = 0 case of 18.14.1),
     /// the overtake task (type 3) and the slot of the vehicle it passes.
+    /// Held-up timer (27.11): T0 = 1 + 3p seconds at spawn.
     held_t: f32,
+    /// Time since the last 0.1 s manager cycle of the held-up timer.
+    held_clock: f32,
     held_mark: bool,
     ot: Option<crate::lane_change::Overtake>,
     ot_lead: u32,
@@ -314,7 +317,7 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: f32::NAN, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1190,7 +1193,7 @@ impl Sim {
             // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, held_t: crate::lane_change::held_full(ch.p), vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
             if let Some((r, _)) = rule {
                 self.type_spawns[usize::from(self.rule_types[r])].1 += 1;
                 if let Some(v) = self.vehicle_spawns.get_mut(pick as usize) {
@@ -2378,6 +2381,53 @@ mod tests {
         }
         assert!(ended.is_some(), "the leader pulled away but the overtake task never ended");
         assert!(took_exit, "the vehicle took its exit to the right lane");
+    }
+
+    #[test]
+    fn a_spawned_vehicle_starts_its_held_up_timer_at_1_plus_3p_27_11() {
+        // Same single lane as the world-rule test; W1 is never tested, so spawns go through.
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 8], 8, None);
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        for _ in 0..600 {
+            if sim.cars.iter().any(|c| c.alive) {
+                break;
+            }
+            let truck = ([player.position[0], player.position[2]], player.parts[0].forward);
+            sim.zones.update(truck, truck, 0.1);
+            sim.calm.tick(0.1);
+            sim.prepared.frame_resident(0.1);
+            sim.refresh_candidates(&player);
+            sim.spawn(&player, 0.1);
+        }
+        let spawned: Vec<Car> = sim.cars.iter().copied().filter(|c| c.alive).collect();
+        assert!(!spawned.is_empty(), "no vehicle spawned");
+        for c in spawned {
+            assert!((c.held_t - (1.0 + 3.0 * c.ch.p)).abs() < 1e-6, "T0 = 1 + 3p: {} for p {}", c.held_t, c.ch.p);
+        }
+    }
+
+    #[test]
+    fn the_held_up_timer_moves_once_per_tenth_of_a_second_and_recovers_to_its_start_27_11() {
+        // p 0.5: T0 = 2.5 s. Vehicle 1 is the leader (not itself held up, so f = 1). Frames of 0.03 s: cycles end on frames 4, 7, 10 ...
+        let mut sim = split_sim();
+        sim.cars[0] = Car { alive: true, edge: 1, s: 100.0, age: 20.0, held_t: 2.5, ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 1, s: 120.0, age: 20.0, ..NO_CAR };
+        let lead = (20.0, CAR + 1);
+        let frames = |sim: &mut Sim, n: usize, held: bool| {
+            for _ in 0..n {
+                let (ts, v_free) = if held { (2.0, 10.0) } else { (10.0, 10.0) };
+                sim.held_update(0, lead, held, ts, v_free, 0.03);
+            }
+            sim.cars[0].held_t
+        };
+        assert!((frames(&mut sim, 3, true) - 2.5).abs() < 1e-6, "0.09 s: no cycle yet");
+        assert!((frames(&mut sim, 1, true) - 2.4).abs() < 1e-5, "0.12 s: one cycle drains 0.1");
+        assert!((frames(&mut sim, 3, true) - 2.3).abs() < 1e-5, "0.21 s: two cycles");
+        // Not held up: +0.1 per cycle up to T0.
+        assert!((frames(&mut sim, 4, false) - 2.4).abs() < 1e-5, "one cycle back");
+        assert!((frames(&mut sim, 30, false) - 2.5).abs() < 1e-6, "capped at T0");
     }
 
     #[test]
