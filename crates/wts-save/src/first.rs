@@ -159,6 +159,12 @@ fn record(name: &str, vehicle: &str, trailer: &str, at: &Placement, trailer_at: 
 
 /// The text of the first `game.sii`.
 pub fn game_text(s: &CareerStart) -> String {
+    game_text_with_truck(s, &[])
+}
+
+/// The text of the first `game.sii` with the driven truck's own units (the `vehicle` first, then every accessory in
+/// order, as the take builds them from the Truck Preference file). Empty: a lone `data.sii` accessory of `s.truck`.
+pub fn game_text_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) -> String {
     // Nameless ids: any value unique in the file loads (save-format.md 8.1).
     let id = |n: u32| format!("_nameless.100.{n:04x}");
     let (econ, bank, player, progress, events) = (id(1), id(2), id(3), id(4), id(5));
@@ -233,7 +239,21 @@ pub fn game_text(s: &CareerStart) -> String {
     }
 
     t.push_str(&record(&own, "null", "null", &s.truck_at, None, false));
-    if has_truck {
+    if has_truck && !parts.is_empty() {
+        // The take's units: the vehicle takes the driven id, every other unit a fresh one, and each value that names a unit follows.
+        let names: Vec<(String, String)> = parts.iter().enumerate().map(|(i, u)| (u.name.clone(), if i == 0 { truck.clone() } else { format!("_nameless.101.{i:04x}") })).collect();
+        for (u, (_, new)) in parts.iter().zip(&names) {
+            let mut u = u.clone();
+            for f in &mut u.fields {
+                for v in &mut f.1 {
+                    if let Some((_, n)) = names.iter().skip(1).find(|(old, _)| old == v.trim()) {
+                        *v = n.clone();
+                    }
+                }
+            }
+            t.push_str(&text_unit(&u, new));
+        }
+    } else if has_truck {
         t.push_str(&unit(
             "vehicle",
             &truck,
@@ -390,7 +410,12 @@ fn used_text(id: &str, stock: Option<&UsedStock>) -> String {
 }
 /// The first save, ready for the writes `ots` makes.
 pub fn game(s: &CareerStart) -> Result<GameSave, Error> {
-    let doc = crate::from_text::to_document(&game_text(s)).map_err(|e| Error::Take(format!("first save: {e}")))?;
+    game_with_truck(s, &[])
+}
+
+/// [`game`] with the driven truck's own units ([`game_text_with_truck`]).
+pub fn game_with_truck(s: &CareerStart, parts: &[crate::game::TextUnit]) -> Result<GameSave, Error> {
+    let doc = crate::from_text::to_document(&game_text_with_truck(s, parts)).map_err(|e| Error::Take(format!("first save: {e}")))?;
     Ok(GameSave::from_text(doc))
 }
 
@@ -412,6 +437,32 @@ pub fn initial_values(game_sii: &str, locked_screens_sui: &str) -> (Option<i64>,
 mod tests {
     use super::*;
     use crate::game::Placement;
+
+    /// save-format-complete (first-job truck): stock reads the truck's engine, transmission, chassis and cabin from the vehicle's
+    /// accessory units; a save with only the `data.sii` accessory logs "Engine/Transmission/Chasis/Cabin accessory is missing".
+    #[test]
+    fn first_save_holds_every_accessory_unit_of_the_truck() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: None, job: None, face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let preset = "vehicle : .truck {\n fuel_relative: 1\n accessories[]: .data\n accessories[]: .engine\n accessories[]: .paint\n accessories[]: .wheel\n}\n\
+vehicle_accessory : .data {\n data_path: \"/def/vehicle/truck/kenworth.w900/data.sii\"\n}\n\
+vehicle_accessory : .engine {\n data_path: \"/def/vehicle/truck/kenworth.w900/engine/x.sii\"\n}\n\
+vehicle_paint_job_accessory : .paint {\n base_color: (1, 0, 0)\n data_path: \"/def/vehicle/truck/kenworth.w900/paint_job/a.sii\"\n}\n\
+vehicle_wheel_accessory : .wheel {\n offset: 0\n data_path: \"/def/vehicle/f_tire/1.sii\"\n}\n";
+        let parts = crate::game::read_units(preset).unwrap();
+        let lone = game(&start).unwrap();
+        assert_eq!(lone.driven_truck_fuel().unwrap().unwrap().1.len(), 1, "before: the lone data.sii accessory");
+        let full = game_with_truck(&start, &parts).unwrap();
+        let (fuel, paths) = full.driven_truck_fuel().unwrap().unwrap();
+        assert_eq!(fuel, 1.0);
+        assert_eq!(paths, ["/def/vehicle/truck/kenworth.w900/data.sii", "/def/vehicle/truck/kenworth.w900/engine/x.sii", "/def/vehicle/truck/kenworth.w900/paint_job/a.sii", "/def/vehicle/f_tire/1.sii"]);
+        let text = game_text_with_truck(&start, &parts);
+        assert!(text.contains("vehicle_paint_job_accessory : ") && text.contains("vehicle_wheel_accessory : "));
+        // The player's record still points at the vehicle unit, and the text reads back as the same truck.
+        let back = crate::game::GameSave::from_text(crate::from_text::to_document(&text).unwrap());
+        assert_eq!(back.driven_truck_fuel().unwrap().unwrap().1, paths);
+        assert_eq!(back.summary().unwrap().truck_def.as_deref(), Some("/def/vehicle/truck/kenworth.w900/data.sii"));
+    }
 
     /// firstjob-complete C 2.4: the first save holds flags 0; the career flow ORs its bits in (12 at Continue).
     #[test]
