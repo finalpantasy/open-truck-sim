@@ -392,7 +392,7 @@ fn used_text(id: &str, stock: Option<&UsedStock>) -> String {
             let mut u = u.clone();
             for f in &mut u.fields {
                 for v in &mut f.1 {
-                    if let Some((_, n)) = names.iter().skip(1).find(|(old, _)| old == v.trim()) {
+                    if let Some((_, n)) = names.iter().find(|(old, _)| old == v.trim()) {
                         *v = n.clone();
                     }
                 }
@@ -410,7 +410,7 @@ fn push_renamed(t: &mut String, parts: &[crate::game::TextUnit], first_id: &str,
         let mut u = u.clone();
         for f in &mut u.fields {
             for v in &mut f.1 {
-                if let Some((_, n)) = names.iter().skip(1).find(|(old, _)| old == v.trim()) {
+                if let Some((_, n)) = names.iter().find(|(old, _)| old == v.trim()) {
                     *v = n.clone();
                 }
             }
@@ -641,5 +641,44 @@ vehicle_wheel_accessory : .wheel {\n offset: 0\n data_path: \"/def/vehicle/f_tir
         let jb = back.block_of(&jid).unwrap();
         assert_eq!(back.text(jb, "cargo").unwrap(), "cargo.jet_inlet_cowl");
         assert_eq!(back.text(jb, "target_company").unwrap(), "company.volatile.re_train.bakersfield");
+    }
+
+    /// A two-member trailer chain as the take builds it: the first unit takes the `trailer` id, the chain's other units get
+    /// unique `_nameless.102.*` ids, and every value that names a unit (`slave_trailer`, `accessories[]`, a reference back to the
+    /// first unit's old id) follows its rename.
+    #[test]
+    fn trailer_chain_units_are_renamed_and_their_references_follow() {
+        let at = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
+        let job = FirstJob { cargo: "big_tyres".into(), source: ("bit_rd_wrk".into(), "bakersfield".into()), target: ("ai_car_whs".into(), "bakersfield".into()), cargo_kg: 1000.0, planned_km: 1, target_at: [5.0, 0.0, 5.0] };
+        let start = CareerStart { hq_city: "bakersfield".into(), money: 1500, locked_screens: vec![], game_time: 600, truck: "kenworth.w900".into(), truck_at: at, trailer: Some(("scs.box.double".into(), at, true)), job: Some(job), face: 10, garages: vec![], driver_pool: vec![], used: None, relations: [0; 20] };
+        let chain = "trailer : .head {\n slave_trailer: .tail\n accessories[]: .head_data\n accessories[]: .head_load\n}\n\
+vehicle_accessory : .head_data {\n data_path: \"/def/vehicle/trailer/scs.box/data.sii\"\n}\n\
+vehicle_cargo_accessory : .head_load {\n master: .head\n}\n\
+trailer : .tail {\n master_trailer: .head\n accessories[]: .tail_data\n}\n\
+vehicle_accessory : .tail_data {\n data_path: \"/def/vehicle/trailer/scs.box/data.sii\"\n}\n";
+        let parts = crate::game::read_units(chain).unwrap();
+        let text = game_text_with_units(&start, &[], &parts);
+        let trailer_id = "_nameless.100.000e";
+        // The head is the unit the player record names, under the `trailer` id.
+        let head = unit_text(&text, "trailer", trailer_id);
+        let tail_id = value(head, "slave_trailer");
+        assert!(tail_id.starts_with("_nameless.102."), "{head}");
+        let data_id = head.lines().find_map(|l| l.trim().strip_prefix("accessories[0]:")).unwrap().trim();
+        let load_id = head.lines().find_map(|l| l.trim().strip_prefix("accessories[1]:")).unwrap().trim();
+        // Every id the chain takes is unique and none keeps a source name.
+        let ids: Vec<&str> = text.lines().filter_map(|l| l.strip_suffix(" {")).filter_map(|l| l.split_once(" : ")).map(|(_, n)| n).filter(|n| n.starts_with("_nameless.102.")).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(ids.len(), 4, "head's accessories and the tail's make four more units: {ids:?}");
+        assert_eq!(sorted.len(), ids.len(), "duplicate ids: {ids:?}");
+        assert!(!text.contains(" .head") && !text.contains(" .tail"), "a source name is left:\n{text}");
+        // A reference to the first unit's old id points at the `trailer` id (it was not renamed before).
+        assert_eq!(value(unit_text(&text, "vehicle_cargo_accessory", load_id), "master"), trailer_id);
+        let tail = unit_text(&text, "trailer", tail_id);
+        assert_eq!(value(tail, "master_trailer"), trailer_id);
+        let tail_data = tail.lines().find_map(|l| l.trim().strip_prefix("accessories[0]:")).unwrap().trim();
+        assert!(text.contains(&format!("vehicle_accessory : {tail_data} {{")) && tail_data != data_id);
+        assert!(text.contains(&format!("vehicle_accessory : {data_id} {{")));
     }
 }

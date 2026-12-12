@@ -210,6 +210,17 @@ pub(crate) fn first_job_truck_units(vfs: &Vfs, brand: &str, hq_city: &str) -> Re
     build_truck(vfs, format!("def/vehicle/truck_desktop/{brand}.sii"), false, 0, &state)
 }
 
+/// The first-job truck's tank in litres; the job's `last_reported_fuel` is this x `fuel_relative` (firstjob-complete D 2.9 step 6, [code]).
+pub(crate) fn first_job_tank_liters(vfs: &Vfs, units: &[TextUnit]) -> Option<f32> {
+    let paths: Vec<&str> = units.iter().filter_map(|u| field(u, "data_path")).collect();
+    // The chassis `tank_size`, replaced by the sum of `fuel_tank_size` over the tank accessories when that is above 0 (the truck screen's rule).
+    let sum: f32 = paths.iter().filter_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "fuel_tank_size"))).sum();
+    if sum > 0.0 {
+        return Some(sum);
+    }
+    paths.iter().filter(|p| p.contains("/chassis/")).find_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "tank_size")))
+}
+
 fn build_truck(vfs: &Vfs, path: String, quick: bool, h: u32, state: &str) -> Result<(Vec<TextUnit>, f32)> {
     let mut truck = read_units(&read_text(vfs, &path)?).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
     // 7.5: an engine def of `type: electric` makes the truck electric.
@@ -1270,4 +1281,3 @@ mod tests {
         }
     }
 }
-
