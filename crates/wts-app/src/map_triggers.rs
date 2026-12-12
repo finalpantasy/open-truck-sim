@@ -186,6 +186,9 @@ fn worker(vfs: Arc<Vfs>, map: String, rx: Receiver<(i32, i32)>, tx: SyncSender<A
 struct State {
     inside: bool,
     fired: bool,
+    /// FINE-47: the offence latched at entry whose report did not fit the frame buffer; sent on a later frame whatever the
+    /// truck does then (speed, position).
+    pending: bool,
 }
 
 /// What fired this frame, for the caller to log (no printing in `frame`).
@@ -228,7 +231,7 @@ impl MapTriggers {
 
     fn swap(&mut self, new: Arc<Vec<Site>>) {
         let old = std::mem::take(&mut self.state);
-        self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { inside: s.inside, fired: s.fired })).collect();
+        self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { inside: s.inside, fired: s.fired, pending: s.pending })).collect();
         self.sites = new;
     }
 
@@ -254,6 +257,10 @@ impl MapTriggers {
         let mut out = Reports::default();
         self.fired = None;
         for (s, st) in self.sites.iter().zip(self.state.iter_mut()) {
+            if st.pending && out.push(Report { offence: s.offence, hold_s: s.hold_s }) {
+                st.pending = false;
+                self.fired = Some(Fired { offence: s.offence, uid: s.uid });
+            }
             // FINE-41: enter on the bare shape, leave only past the shape grown by 2.0 m.
             let bare = s.contains(p[0], p[2]);
             if !st.inside {
@@ -262,13 +269,18 @@ impl MapTriggers {
                 }
                 st.inside = true;
             } else if !bare && s.edge_distance(p[0], p[2]) > EXIT_MARGIN_M {
-                *st = State::default();
+                *st = State { pending: st.pending, ..State::default() };
                 continue;
             }
             // FINE-47: no per-frame limit; every passing site fires in the frame it is entered (fixed buffer, no allocation).
-            if !st.fired && s.conds.iter().all(|c| c.passes(kmh)) {
+            if !st.fired && !st.pending && s.conds.iter().all(|c| c.passes(kmh)) {
                 st.fired = true;
-                out.push(Report { offence: s.offence, hold_s: s.hold_s });
+                // A full buffer must not drop a site: the offence is latched now and sent on a later frame.
+                let pushed = out.push(Report { offence: s.offence, hold_s: s.hold_s });
+                if !pushed {
+                    st.pending = true;
+                    continue;
+                }
                 self.fired = Some(Fired { offence: s.offence, uid: s.uid });
             }
         }
@@ -301,6 +313,43 @@ mod tests {
             z += f64::from(v * dt);
         }
         o.issued
+    }
+
+    #[test]
+    // A10-NITS: a fifth site entered in one frame is not lost; it fires the next frame the truck is still inside.
+    fn fifth_site_in_one_frame_is_deferred_not_dropped() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        assert_eq!(t.frame(p, 30.0).as_slice().len(), 1);
+        assert!(t.frame(p, 30.0).is_empty());
+    }
+
+    #[test]
+    // A11-FIX FINE-47: 5 sites in one frame, the truck slows under the limit (and later leaves), the 5th is fined exactly once
+    fn deferred_fifth_site_keeps_its_offence_when_the_truck_slows_or_leaves() {
+        for leave in [false, true] {
+            let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+            let mut t = MapTriggers::with_sites(sites);
+            let p = [17441.0, 10.0, -19270.0];
+            let mut total = t.frame(p, 30.0).as_slice().len();
+            assert_eq!(total, wts_rules::input::MAX_REPORTS);
+            // slower than N = 96 km/h, and (second case) far outside the grown shape
+            let q = if leave { [17441.0, 10.0, -19200.0] } else { p };
+            for _ in 0..6 {
+                total += t.frame(q, 10.0).as_slice().len();
+            }
+            assert_eq!(total, 5, "leave={leave}");
+            // a new visit fires every site again, once each
+            // leave the grown shape, then come back
+            assert!(t.frame([17441.0, 10.0, -19200.0], 30.0).is_empty());
+            let mut again = 0;
+            for _ in 0..4 {
+                again += t.frame(p, 30.0).as_slice().len();
+            }
+            assert_eq!(again, 5, "leave={leave} second visit");
+        }
     }
 
     const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";

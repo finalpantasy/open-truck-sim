@@ -180,6 +180,31 @@ impl SkyCache {
     }
 }
 
+/// Rows of the below-horizon skybox parts (`asset/skybox/skybox.pmd` parts `bottom` and `bottom_ring`, read
+/// with `ots probe model`): sine of the elevation, vertex alpha, and the vertex colour byte of each part.
+/// Between rows the mesh interpolates linearly. The material (`eut2.sky.bottom`) has diffuse (1, 1, 1).
+pub const BOTTOM_ALPHA_ROWS: [(f32, f32); 4] = [(0.0, 0.0), (-0.032, 133.0 / 255.0), (-0.093, 1.0), (-1.0, 1.0)];
+pub const RING_COLOUR_ROWS: [(f32, f32); 4] = [(0.0, 128.0 / 255.0), (-0.230, 128.0 / 255.0), (-0.293, 0.0), (-1.0, 0.0)];
+
+fn rows_at(rows: &[(f32, f32)], s: f32) -> f32 {
+    for w in rows.windows(2) {
+        let ((a, va), (b, vb)) = (w[0], w[1]);
+        if s <= a && s >= b {
+            return va + (vb - va) * ((s - a) / (b - a));
+        }
+    }
+    rows[rows.len() - 1].1
+}
+
+/// One below-horizon sky layer at `sin_el` (CPU reference of the `sky_bottom_layer` pass in
+/// `common.glsl`): colour `sky_bottom_color x diffuse x 2 x vertex colour`, alpha = vertex alpha.
+/// `ring` selects `bottom_ring` (black deep below) over `bottom` (grey everywhere). Fog is applied by the caller.
+pub fn bottom_layer(sky_bottom: [f32; 3], sin_el: f32, ring: bool) -> [f32; 4] {
+    let vertex = if ring { rows_at(&RING_COLOUR_ROWS, sin_el) } else { 128.0 / 255.0 };
+    let k = 2.0 * vertex;
+    [sky_bottom[0] * k, sky_bottom[1] * k, sky_bottom[2] * k, rows_at(&BOTTOM_ALPHA_ROWS, sin_el)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +223,29 @@ mod tests {
         assert_eq!(s.tex_b, NO_TEXTURE);
         assert_eq!(s.stars_tex, NO_TEXTURE);
         assert_eq!(s.night_boost(1.0), 1.0);
+    }
+
+    #[test]
+    fn g10_bottom_colour_is_sky_bottom_times_1_004() {
+        // 13:00 sky_bottom_color 65 deg: far below the horizon, `bottom` part: x diffuse (1) x 2 x 128/255.
+        let c = bottom_layer([0.599, 1.163, 2.181], -0.15, false);
+        assert!((c[0] / 0.599 - 1.0039).abs() < 1e-3 && (c[2] / 2.181 - 1.0039).abs() < 1e-3, "{c:?}");
+        assert_eq!(c[3], 1.0);
+        // the horizon row is transparent, the -0.032 row is 133/255
+        assert_eq!(bottom_layer([1.0; 3], 0.0, false)[3], 0.0);
+        assert!((bottom_layer([1.0; 3], -0.032, false)[3] - 133.0 / 255.0).abs() < 1e-6);
+        // the ring is black below -0.293 and grey above -0.230
+        assert_eq!(bottom_layer([1.0; 3], -0.5, true)[0], 0.0);
+        assert!((bottom_layer([1.0; 3], -0.1, true)[0] - 1.0039).abs() < 1e-3);
+    }
+
+    #[test]
+    fn g10_shader_uses_the_same_rows() {
+        let g = include_str!("../shaders/common.glsl");
+        assert!(g.contains("sky_bottom_layer"), "common.glsl lacks sky_bottom_layer");
+        for n in ["0.032", "0.093", "0.230", "0.293", "133.0 / 255.0", "128.0 / 255.0"] {
+            assert!(g.contains(n), "common.glsl lacks row {n}");
+        }
     }
 
     #[test]

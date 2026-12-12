@@ -686,6 +686,8 @@ pub struct DirIn {
     pub route_lane_applies: bool,
     /// Route next lane on the same road: (lane length - x, target lane index - own lane index).
     pub route_next: Option<(f32, i32)>,
+    /// A route record lane is held on any road item (27.12 rule 2): keep right needs the record empty.
+    pub record_any: bool,
     pub speed: f32,
     pub age: f32,
     pub pref_nibbles_differ: bool,
@@ -732,9 +734,10 @@ pub fn direction_why(d: &DirIn, gate: &mut dyn FnMut(i32) -> bool) -> (i32, u8) 
                 let step = delta.signum();
                 return (if gate(step) { step } else { 0 }, WHY_ROUTE);
             }
-        }
-        if d.route_next.is_none() && d.speed >= 5.5556 && d.age >= 2.5 && d.pref_nibbles_differ && d.route_no_obstruction && gate(1) {
-            return (1, WHY_KEEP_RIGHT);
+            // 27.12 rules 1-2: keep right sits inside the applicability test and needs the record empty.
+            if !d.record_any && d.route_next.is_none() && d.speed >= 5.5556 && d.age >= 2.5 && d.pref_nibbles_differ && d.route_no_obstruction && gate(1) {
+                return (1, WHY_KEEP_RIGHT);
+            }
         }
         (0, WHY_OTHER)
     } else if d.state_free {
@@ -1128,7 +1131,7 @@ mod tests {
         assert!(!join_bits(3, 3, false, Some((3, 2))).bit(41));
         // Item 3: 40 with 41 returns -1 when the gate passes for -1; 40 alone does not.
         let d = |rs: Restrict| DirIn {
-            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true, route_next: None, speed: 20.0, age: 20.0,
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true, route_next: None, record_any: false, speed: 20.0, age: 20.0,
             pref_nibbles_differ: false, route_no_obstruction: true, state_free: false,
         };
         assert_eq!(direction(&d(join_bits(3, 3, true, Some((4, 2)))), &mut |_| true), -1);
@@ -1463,7 +1466,7 @@ mod tests {
     }
 
     fn dirin() -> DirIn {
-        DirIn { state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs(), route_lane_applies: true, route_next: None, speed: 10.0, age: 3.0, pref_nibbles_differ: true, route_no_obstruction: true, state_free: true }
+        DirIn { state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs(), route_lane_applies: true, route_next: None, record_any: false, speed: 10.0, age: 3.0, pref_nibbles_differ: true, route_no_obstruction: true, state_free: true }
     }
 
     #[test]
@@ -1675,7 +1678,7 @@ mod plan_bit_tests {
             let has = |n: u32| list.contains(&n);
             for (gm, gp) in [(false, false), (false, true), (true, false), (true, true)] {
                 // (gate for -1, gate for +1); route rules disabled so the fall-through answer is 0
-                let d = DirIn { state_low5: false, state_bit8: false, lane_flags: 0, restrict: w, route_lane_applies: false, route_next: None, speed: 0.0, age: 0.0, pref_nibbles_differ: false, route_no_obstruction: false, state_free: true };
+                let d = DirIn { state_low5: false, state_bit8: false, lane_flags: 0, restrict: w, route_lane_applies: false, route_next: None, record_any: false, speed: 0.0, age: 0.0, pref_nibbles_differ: false, route_no_obstruction: false, state_free: true };
                 let got = direction(&d, &mut |dir| if dir < 0 { gm } else { gp });
                 let want = if has(40) && (has(38) || has(41)) {
                     if gm { -1 } else { 0 }
@@ -1818,5 +1821,34 @@ mod plan_bit_tests {
         assert!(class_ok(1 << 3 | 1 << 5, 3, Some(5), false));
         assert!(class_ok(0, 3, None, true));
         assert!(!class_ok(1 << 62, 3, None, true));
+    }
+}
+
+#[cfg(test)]
+mod start_decision_rows {
+    use super::*;
+
+    fn din(applies: bool, record_any: bool, route_next: Option<(f32, i32)>) -> DirIn {
+        DirIn {
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: Restrict::default(), route_lane_applies: applies, route_next, record_any,
+            speed: 10.0, age: 3.0, pref_nibbles_differ: true, route_no_obstruction: true, state_free: false,
+        }
+    }
+
+    /// Behavior rows of the 27.12 oracle diff (inputs and stock outputs only): the gate answers yes, speed 10, age 3.
+    #[test]
+    fn stock_rows_of_the_start_decision() {
+        let mut yes = |_d: i32| true;
+        // not rightmost, record on another road item: stock 0 (ours was +1)
+        assert_eq!(direction(&din(true, true, None), &mut yes), 0);
+        // not rightmost, bit 20 set, short lane or < 100 m left (rule does not apply), record empty: stock 0 (ours was +1)
+        assert_eq!(direction(&din(false, false, None), &mut yes), 0);
+        // bit 20 set, lane < 500 m, record on own road item, route asks +1 / -1 with < 400 m left: stock 0 (ours was +-1)
+        assert_eq!(direction(&din(false, true, Some((70.0, 1))), &mut yes), 0);
+        assert_eq!(direction(&din(false, true, Some((70.0, -1))), &mut yes), 0);
+        // control rows: bit 20 clear, record empty: keep right +1; record on own item: route rule
+        assert_eq!(direction(&din(true, false, None), &mut yes), 1);
+        assert_eq!(direction(&din(true, true, Some((70.0, 1))), &mut yes), 1);
+        assert_eq!(direction(&din(true, true, Some((70.0, -1))), &mut yes), -1);
     }
 }
