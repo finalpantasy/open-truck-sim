@@ -508,7 +508,14 @@ impl FrontEnd {
                 self.controls.begin();
                 self.go(Page::Input);
             }
-            Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
+            Some(s) => {
+                let mut args = self.career_args();
+                // A career with an HQ continues through the career flow (results, desktop, next job), as the new career does (firstjob-complete E R31).
+                if let Some(f) = crate::save::profile_facts(&p.dir, &s.slot).filter(|f| !f.hq_city.is_empty()) {
+                    args.extend(["--career".to_string(), f.hq_city, "--rules".to_string(), "--career-profile".to_string(), p.dir.display().to_string()]);
+                }
+                self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), args));
+            }
             None if false => {
                 // The first career start: the Input Wizard comes before the loading steps.
                 self.controls.begin();
