@@ -2201,6 +2201,47 @@ mod tests {
         assert_eq!((sim.stats.lane_changes, sim.cars[0].edge), (0, 1));
     }
 
+    /// `two_lane_split` with a `lane_join` rule on edge 3 (the right lane after the joint) and a mode-4 merge object whose slots
+    /// are 5 m into edges 2 and 3 (traffic-complete 27.8). Vehicle 0 on the right lane (P 2 = Q 2) 100 m before the joint.
+    fn merge_sim(other: bool) -> Sim {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        edges[3].traffic_rule = 0;
+        g.edges = edges.into();
+        g.names = vec!["lane_join".to_string()].into();
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let map = crate::conflict::ConflictMap::from_objects(4, &[(4, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.set_conflicts(Some(Arc::new(map)));
+        let path = |e: u32| {
+            let mut p = [NONE; PATH];
+            p[0] = e;
+            p
+        };
+        sim.cars[0] = Car { alive: true, edge: 1, s: 900.0, speed: 13.9, age: 20.0, path: path(3), path_len: 1, position: [1400.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        if other {
+            // On the middle (here: left) lane toward the other merge slot, 40 m ahead; new (age 0), so it does not keep right first.
+            sim.cars[1] = Car { alive: true, edge: 0, s: 940.0, speed: 13.9, age: 0.0, path: path(2), path_len: 1, position: [1440.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        }
+        sim
+    }
+
+    fn run_merge(mut sim: Sim) -> (u64, bool) {
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut moved_left = false;
+        for _ in 0..(30 * 6) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            moved_left |= sim.cars[0].alive && matches!(sim.cars[0].edge, 0 | 2);
+        }
+        (sim.stats.lane_changes, moved_left)
+    }
+
+    #[test]
+    fn a_lane_join_ahead_with_two_occupied_merge_slots_moves_the_rightmost_vehicle_left_27_8() {
+        assert!(run_merge(merge_sim(true)).1, "bits 40 and 41: vehicle 0 moves left");
+        assert_eq!(run_merge(merge_sim(false)), (0, false), "one occupied slot: stays and drives the merge curve");
+    }
+
     #[test]
     fn held_up_behind_a_slower_vehicle_the_timer_runs_out_and_an_overtake_pulls_left_27_5() {
         // Vehicle 0 on the right lane (edge 1, P 2 of 2) behind vehicle 1, whose max speed is 6 m/s; the lane speed is 13.9 m/s.
