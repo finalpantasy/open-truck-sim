@@ -62,6 +62,9 @@ pub struct RulesInput {
 pub struct Report {
     pub offence: u8,
     pub hold_s: f32,
+    /// FINE-47: the signed forward speed (m/s) and the truck limit L (m/s) at the enter event, when the report is sent in a
+    /// later frame. The fine amount reads these instead of the sending frame's. `None`: the sending frame is the entry.
+    pub latched: Option<(f32, f32)>,
 }
 
 /// Most reports one frame carries (no allocation: a fixed buffer; the overflow is latched by the caller and sent on later frames).
@@ -166,15 +169,16 @@ pub const NONE_REGION: i32 = -1;
 
 /// FINE-45 (b) and FINE-49: police near at an attempt. `item_region` is the region of the nearest road or prefab found
 /// within 60 m, else 250 m: `Some(NONE_REGION)` is the none-region (every listed car counts), `Some(r)` needs a listed car
-/// whose region byte equals `r` and whose restrictions accept the position, and `None` (an item without a region
-/// record) is read as region 0. An empty list is never near.
+/// whose region byte equals `r` and whose restrictions accept the position, and `None` (no item within range, or an item
+/// without a country record) counts like the none-region: near = list non-empty (FINE-45, FINE-49). An empty list is
+/// never near.
 pub fn police_near(listed: &[ListedPolice], item_region: Option<i32>) -> bool {
     if listed.is_empty() {
         return false;
     }
-    match item_region.unwrap_or(0) {
-        NONE_REGION => true,
-        r => listed.iter().any(|c| i32::from(c.region_byte) == r && c.restriction_ok),
+    match item_region {
+        None | Some(NONE_REGION) => true,
+        Some(r) => listed.iter().any(|c| i32::from(c.region_byte) == r && c.restriction_ok),
     }
 }
 
@@ -199,7 +203,8 @@ mod police_near_tests {
         assert!(police_near(&l, Some(NONE_REGION)));
         assert!(!police_near(&l, Some(5)));
         assert!(police_near(&l, Some(3)));
-        assert!(!police_near(&l, None), "no record reads as region 0");
+        assert!(police_near(&l, None), "car listed at region 3, no item: near = list non-empty");
+        assert!(police_near(&[car(3, false)], None), "no item: no restriction check");
         assert!(police_near(&[car(0, true)], None));
         assert!(!police_near(&[car(3, false)], Some(3)), "restriction rejects the position");
         for r in [None, Some(NONE_REGION), Some(0), Some(3)] {
@@ -209,6 +214,8 @@ mod police_near_tests {
         i.set_police(&[car(3, true)], Some(5));
         assert!(i.police_listed && !i.police_near_attempt);
         i.set_police(&[car(3, true)], Some(3));
+        assert!(i.police_listed && i.police_near_attempt);
+        i.set_police(&[car(3, true)], None);
         assert!(i.police_listed && i.police_near_attempt);
     }
 }
