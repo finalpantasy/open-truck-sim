@@ -749,6 +749,11 @@ impl Sim {
         self.hour = hour.rem_euclid(24.0);
     }
 
+    #[cfg(test)]
+    pub(crate) fn hour_for_test(&self) -> f32 {
+        self.hour
+    }
+
     /// The speed-limit inputs of a road lane; `None` for lanes without them
     /// (prefab curves), where the vehicle keeps the last lane's.
     fn lane_limits(&self, edge: u32, truck: bool) -> Option<LaneLimits> {

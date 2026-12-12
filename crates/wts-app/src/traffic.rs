@@ -424,7 +424,7 @@ impl TrafficDraw {
     /// behind the truck's origin when they stand in line; it stays an obstacle
     /// when it is left standing uncoupled.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn frame(&mut self, jobs: &Jobs, renderer: &mut Renderer, dt: f64, pos: DVec3, rot: Quat, speed: f32, trailer: Option<([f64; 3], [f32; 4], f32)>) {
+    pub(super) fn frame(&mut self, jobs: &Jobs, renderer: &mut Renderer, dt: f64, pos: DVec3, rot: Quat, speed: f32, hour: Option<f32>, trailer: Option<([f64; 3], [f32; 4], f32)>) {
         wts_trace::zone!("traffic frame");
         let flat = |q: Quat| {
             let f = q * Vec3::NEG_Z;
@@ -455,7 +455,7 @@ impl TrafficDraw {
             player.parts[1] = Part { position: at.to_array(), forward: [th.x, th.y], front, back, half_width: PLAYER_HALF_WIDTH };
             player.count = 2;
         }
-        self.traffic.frame(jobs, dt, player, &mut self.poses);
+        self.traffic.frame_at_hour(jobs, dt, player, hour, &mut self.poses);
 
         let origin = (pos / ORIGIN_GRID).round() * ORIGIN_GRID;
         renderer.set_movers_origin(origin.to_array());
