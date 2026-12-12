@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
-use crate::fev::{Bank, Curve, Event, Guid, InstrumentKind, Mapping, autopitch_factor, db_to_gain, eval_curve};
+use crate::fev::{EFFECT_THREE_EQ, Bank, Curve, Event, Guid, InstrumentKind, Mapping, autopitch_factor, db_to_gain, eval_curve};
 use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
 
 /// Timeline positions are in samples at this rate.
@@ -135,6 +135,9 @@ pub struct EventInstance {
     seed: u64,
     pub min_distance: f32,
     pub max_distance: f32,
+    /// The event's three-band EQ (FMOD effect 28) automation, low, mid, high (properties 1000 to 1002), in dB. Empty when
+    /// the event carries no such EQ. The group number its voices play in ([`VoiceParams::group`]) is the caller's.
+    eq: [Vec<Auto>; 3],
 }
 
 fn eval_mapping(m: &Mapping, x: f32) -> f32 {
@@ -266,7 +269,19 @@ impl EventInstance {
             jumps.push(Jump { at: t.destination[0], to: region.start, tests: tests_of(&t.conditions, &mut param) });
         }
         jumps.sort_by_key(|j| j.at);
-        Ok(EventInstance { params, players, tracks, master, jumps, cursor: 0.0, finished: false, seed: 0x9e37_79b9_7f4a_7c15, min_distance: event.min_distance, max_distance: event.max_distance })
+        let mut eq: [Vec<Auto>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for g in event.tracks.iter().chain([&event.master_bus]) {
+            if let Some(bu) = bank.buses.get(g) {
+                for fx in bu.pre_effects.iter().chain(&bu.effect_chain) {
+                    if bank.effects.get(fx) == Some(&EFFECT_THREE_EQ) {
+                        for (i, band) in eq.iter_mut().enumerate() {
+                            band.extend(autos(fx, 1000 + i as u32, None));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(EventInstance { params, players, tracks, master, jumps, eq, cursor: 0.0, finished: false, seed: 0x9e37_79b9_7f4a_7c15, min_distance: event.min_distance, max_distance: event.max_distance })
     }
 
     /// Sets a parameter by its name inside the event (`rpm`, `load`, `play`, ...). False when the event has no such parameter.
@@ -277,6 +292,19 @@ impl EventInstance {
             any = true;
         }
         any
+    }
+
+    /// The event's three-band EQ gains (low, mid, high dB) for the current parameters, or None when the event has no
+    /// automated EQ. The curves are the bank's; the angle parameter ("Event Cone Angle") is the caller's to set.
+    pub fn eq_db(&self) -> Option<[f32; 3]> {
+        if self.eq.iter().all(|b| b.is_empty()) {
+            return None;
+        }
+        let mut out = [0.0f32; 3];
+        for (o, band) in out.iter_mut().zip(&self.eq) {
+            *o = band.iter().map(|a| Self::auto(&self.params, self.cursor, a)).sum();
+        }
+        Some(out)
     }
 
     /// The parameters the event reads: name, min, max, current value.
