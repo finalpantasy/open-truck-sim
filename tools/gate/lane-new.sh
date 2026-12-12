@@ -15,6 +15,9 @@ git -C "$M" show-ref --verify --quiet "refs/heads/claude/$name" && { echo "branc
 [ -e "$wt" ] && { echo "worktree $wt exists: nothing done"; exit 1; }
 [ -e "$tgt" ] && { echo "target dir $tgt exists: nothing done"; exit 1; }
 [ -d "$seed" ] || { echo "seed target $seed missing"; exit 1; }
+export MSYS2_ARG_CONV_EXCL="*"
+undo() { git -C "$M" worktree remove --force "$wt" 2>/dev/null; git -C "$M" branch -D "claude/$name" >/dev/null 2>&1; rm -rf "$tgt"; echo "lane-new failed: undone"; }
+trap 'rc=$?; [ $rc -eq 0 ] || undo' EXIT
 git -C "$M" worktree add -q -b "claude/$name" "$wt" main
 t0=$SECONDS; mkdir -p "$tgt"; cp "$seed/CACHEDIR.TAG" "$tgt/" 2>/dev/null || true
 for p in land release; do
