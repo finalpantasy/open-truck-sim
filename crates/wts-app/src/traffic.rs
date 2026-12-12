@@ -131,11 +131,12 @@ struct PartInst {
 pub(super) struct TrafficDraw {
     traffic: Traffic,
     signals: Arc<SignalSet>,
-    incoming: Arc<Mutex<Option<SignalSet>>>,
+    incoming: Arc<Mutex<Option<(SignalSet, wts_traffic::conflict::ConflictMap)>>>,
     reading: Arc<AtomicBool>,
     reads: u32,
     vfs: Arc<Vfs>,
     defs: Arc<WorldDefs>,
+    graph: Arc<Graph>,
     map: String,
     slots: Vec<Vec<PartInst>>,
     lens_first: [usize; 3],
@@ -161,6 +162,9 @@ pub(super) struct TrafficDraw {
     /// Scripted run with the truck parked in its lane: a queue behind it is wanted and pictured.
     park: bool,
     queue_stage: u8,
+    /// Pictures of a vehicle held before a junction slot: 0 looking, 1 waiting for it to go, 2 done.
+    yield_stage: u8,
+    yield_who: usize,
     queue_since: f64,
     /// Frames longer than `SLOW_MS`: (traffic time, ms, a picture of ours was being taken).
     slow: [(f32, f32, bool); SLOW_KEPT],
@@ -431,7 +435,13 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     // The player's truck as traffic sees it: bumper to the end of the frame (no trailer yet).
     let (first, last) = spec.axles.iter().fold((0.0f32, 0.0f32), |(a, b), x| (a.min(x.z), b.max(x.z)));
     let boxes = kinds.iter().map(|k| [k.front, k.back, k.half_width]).collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
-    let mut sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
+    let t_c = Instant::now();
+    let conflicts = wts_traffic::conflict_build::build_near(vfs, defs, &graph, [at[0], at[2]], SIGNAL_RADIUS);
+    println!("traffic: junction right of way: {} conflict objects, {} slots within {SIGNAL_RADIUS:.0} m (read in {:.2} s)", conflicts.objects(), conflicts.slots(), t_c.elapsed().as_secs_f64());
+    let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
+    sim.set_conflicts(Some(Arc::new(conflicts)));
+    // Diagnostic: the same run without the arbitration, for before and after numbers.
+    sim.set_right_of_way(std::env::var_os("OTS_TRAFFIC_NO_ROW").is_none());
     sim.set_limits(wts_traffic::limits::Limits::load(vfs, true)); // ATS: mph tables
     sim.set_density(wts_traffic::density::Density::load(vfs));
     Ok(TrafficDraw {
@@ -443,6 +453,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         reads: 0,
         vfs: vfs.clone(),
         defs: defs.clone(),
+        graph,
         map: map.to_string(),
         slots,
         lens_first,
@@ -463,6 +474,8 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         seen_most: 0,
         park,
         queue_stage: 0,
+        yield_stage: 0,
+        yield_who: 0,
         queue_since: 0.0,
         slow: [(0.0, 0.0, false); SLOW_KEPT],
         slow_count: 0,
@@ -534,7 +547,8 @@ impl TrafficDraw {
         self.seen_most = self.seen_most.max(alive);
 
         // ---- a new set of signals, read by a job once the player nears the edge of this one
-        if let Some(set) = self.incoming.lock().unwrap().take() {
+        if let Some((set, conflicts)) = self.incoming.lock().unwrap().take() {
+            self.traffic.set_conflicts(Some(Arc::new(conflicts)));
             self.signals = Arc::new(set);
             self.traffic.set_signals(self.signals.clone());
             self.reads += 1;
@@ -542,10 +556,13 @@ impl TrafficDraw {
         let from_center = DVec2::new(pos.x - self.signals.center[0], pos.z - self.signals.center[1]).length();
         if from_center > SIGNAL_RADIUS - SIGNAL_MARGIN && !self.reading.swap(true, Ordering::AcqRel) {
             let (vfs, defs, map, out, reading, inner) = (self.vfs.clone(), self.defs.clone(), self.map.clone(), self.incoming.clone(), self.reading.clone(), jobs.clone());
-            let (center, prev, now) = ([pos.x, pos.z], self.signals.clone(), self.traffic.time());
+            let (center, prev, now, graph) = ([pos.x, pos.z], self.signals.clone(), self.traffic.time(), self.graph.clone());
             jobs.spawn_at(Priority::Background, "traffic signals", move || {
                 match SignalSet::build(&vfs, &defs, &inner, &map, center, SIGNAL_RADIUS) {
-                    Ok(set) => *out.lock().unwrap() = Some(set.continued(&prev, now)),
+                    Ok(set) => {
+                        let map = wts_traffic::conflict_build::build_near(&vfs, &defs, &graph, center, SIGNAL_RADIUS);
+                        *out.lock().unwrap() = Some((set.continued(&prev, now), map));
+                    }
                     Err(e) => eprintln!("traffic: signals not read ({e:#})"),
                 }
                 reading.store(false, Ordering::Release);
@@ -582,6 +599,7 @@ impl TrafficDraw {
 
         if self.script {
             self.plan_pictures();
+            self.plan_yield_pictures();
             if self.park {
                 self.plan_queue_pictures(h);
             }
@@ -620,6 +638,43 @@ impl TrafficDraw {
         self.pending.push_back((view(mid + DVec3::Y * (far * 1.1 + 30.0) + f * 0.01, mid, 50.0), "traffic-queue-top.png"));
         println!("traffic: {queued} vehicles stand behind the parked truck, the last {far:.1} m behind its origin (t {:.1} s)", self.traffic.time());
         self.queue_stage = 2;
+    }
+
+    /// Scripted runs: a vehicle held before a junction slot by the right-of-way arbitration, a picture of it and of the
+    /// junction from above, and again when it drives on.
+    fn plan_yield_pictures(&mut self) {
+        let view = |eye: DVec3, at: DVec3, fov_y: f32| {
+            let look = at - eye;
+            Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y, near: 0.1, roll: 0.0 }
+        };
+        match self.yield_stage {
+            0 if self.pending.is_empty() => {
+                // The vehicle that has stood at a hold with the most other vehicles within 40 m.
+                let near = |p: &Pose, q: &Pose| (DVec3::from_array(p.position) - DVec3::from_array(q.position)).length() < 40.0;
+                let best = self.poses.iter().enumerate().filter(|(_, p)| p.alive && p.row_hold && p.speed < 0.3).map(|(i, p)| (i, self.poses.iter().filter(|q| q.alive && near(p, q)).count())).max_by_key(|b| b.1);
+                let Some((i, n)) = best.filter(|b| b.1 >= 3) else { return };
+                let p = self.poses[i];
+                let (at, f) = (DVec3::from_array(p.position), Vec3::from_array(p.forward).as_dvec3());
+                let right = f.cross(DVec3::Y).normalize_or_zero();
+                self.pending.push_back((view(at - f * 18.0 + right * 6.0 + DVec3::Y * 5.0, at + f * 8.0 + DVec3::Y * 1.0, 50.0), "traffic-yield.png"));
+                self.pending.push_back((view(at + DVec3::Y * 60.0 + f * 0.01, at + f * 8.0, 50.0), "traffic-yield-top.png"));
+                println!("traffic: vehicle held before a junction slot at {:.1}, {:.1}, {:.1} with {n} vehicles within 40 m (t {:.1} s)", p.position[0], p.position[1], p.position[2], self.traffic.time());
+                (self.yield_stage, self.yield_who) = (1, i);
+            }
+            1 if self.pending.is_empty() => {
+                let p = self.poses[self.yield_who];
+                if !p.alive {
+                    self.yield_stage = 0;
+                } else if !p.row_hold && p.speed > 2.5 {
+                    let (at, f) = (DVec3::from_array(p.position), Vec3::from_array(p.forward).as_dvec3());
+                    let right = f.cross(DVec3::Y).normalize_or_zero();
+                    self.pending.push_back((view(at - f * 18.0 + right * 6.0 + DVec3::Y * 5.0, at + f * 8.0 + DVec3::Y * 1.0, 50.0), "traffic-yield-go.png"));
+                    println!("traffic: the held vehicle drives on (t {:.1} s)", self.traffic.time());
+                    self.yield_stage = 2;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Scripted runs: finds vehicles standing in a row at a red light and
@@ -722,6 +777,7 @@ impl TrafficDraw {
             "traffic: {} vehicles at the end, most {} at once (pool {MAX_VEHICLES}, wanted {TARGET}); spawned {}, taken out: far {}, lane end {}, stuck {}; most standing at a signal {}; smallest bumper gap {:.2} m; {} steps in {} jobs, {:.1} us per step, slowest job {} us; signals {} with {} lenses, read again {} times; lit lenses now red {} yellow {} green {}; pictures {}",
             s.alive, s.peak_alive, s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_at_red, s.min_gap, s.steps, r.jobs, r.step_us_mean, r.job_us_max, self.signals.signals.len(), self.signals.lenses.len(), self.reads, self.lens_used[0], self.lens_used[1], self.lens_used[2], self.pictures
         );
+        println!("traffic: junction right of way: most held at a slot at once {}, {} vehicle-steps held, longest wait at a hold {:.1} s, smallest bumper gap {:.2} m", s.peak_row_holding, s.row_hold_steps, s.max_row_wait, s.min_gap);
         println!("traffic: models {}", self.models);
         println!(
             "traffic and the player: most standing behind it {}, smallest room to it while parked {:.2} m, rectangles came to overlap {} times, of them a vehicle drove into the parked player {} times (last at {:.1}, {:.1})",
