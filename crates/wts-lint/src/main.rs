@@ -6,12 +6,19 @@ use std::collections::HashSet;
 use std::process::{Command, ExitCode};
 
 use wts_lint::rustfmt_check::{run_rustfmt, rust_files};
-use wts_lint::{ROOT_FILES, Violation, check_file, check_path, check_root_budget, is_binary};
+use wts_lint::{check_file, check_path, check_root_budget, is_binary, Violation, ROOT_FILES};
 
 fn git(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git").args(args).output().map_err(|e| format!("running git: {e}"))?;
+    let out = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|e| format!("running git: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
     Ok(out.stdout)
 }
@@ -49,8 +56,16 @@ fn main() -> ExitCode {
         for b in &bad {
             println!("{b}");
         }
-        println!("wts-lint: rustfmt syntax check over {} .rs files: {} errors", rs.len(), bad.len());
-        return if bad.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        println!(
+            "wts-lint: rustfmt syntax check over {} .rs files: {} errors",
+            rs.len(),
+            bad.len()
+        );
+        return if bad.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     let listed = match git(&["-C", &root, "ls-files", "-z"]) {
         Ok(l) => l,
@@ -59,8 +74,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let files: Vec<String> =
-        listed.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+    let files: Vec<String> = listed
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
     let mut known: HashSet<String> = HashSet::new();
     for f in &files {
         let mut p = f.as_str();
@@ -74,14 +92,19 @@ fn main() -> ExitCode {
     let mut root_sizes = Vec::new();
     for f in &files {
         bad.extend(check_path(f));
-        let Ok(bytes) = std::fs::read(format!("{root}/{f}")) else { continue };
+        let Ok(bytes) = std::fs::read(format!("{root}/{f}")) else {
+            continue;
+        };
         if ROOT_FILES.contains(&f.as_str()) {
-            root_sizes.push((f.as_str(), bytes.len()));
+            root_sizes.push((f.as_str(), bytes.iter().filter(|&&b| b != b'\r').count()));
+            // LF bytes: a CRLF checkout must not change the budget
         }
         if is_binary(f) {
             continue;
         }
-        let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
         bad.extend(check_file(f, text, &exists));
     }
     bad.extend(check_root_budget(&root_sizes));
@@ -92,7 +115,10 @@ fn main() -> ExitCode {
         println!("wts-lint: {} tracked files, all rules pass", files.len());
         ExitCode::SUCCESS
     } else {
-        println!("wts-lint: {} violations (rules: crates/wts-lint/src/lib.rs)", bad.len());
+        println!(
+            "wts-lint: {} violations (rules: crates/wts-lint/src/lib.rs)",
+            bad.len()
+        );
         ExitCode::FAILURE
     }
 }

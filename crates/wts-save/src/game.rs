@@ -1278,6 +1278,35 @@ impl GameSave {
                 }
             self.remove_units(&gone);
         }
+        // A job trailer nothing points at any more (quick job or cancel with the trailer still coupled, so the record
+        // dropped it and no company took it over) leaves the save with its slave trailers and accessories: a unit
+        // without an owner makes stock refuse the file ("multiple unit trees", measured 12-12 on the play-check career-two save).
+        let job = self.block_of(&job_id)?;
+        if let Some(lead) = self.id(job, "company_trailer").ok().flatten() {
+            let mut chain = vec![lead.clone()];
+            let mut at = lead;
+            for _ in 0..16 {
+                let Ok(b) = self.block_of(&at) else { break };
+                let next = if self.has(b, "slave_trailer") { self.id(b, "slave_trailer")? } else { None };
+                match next {
+                    Some(n) if !chain.contains(&n) => {
+                        chain.push(n.clone());
+                        at = n;
+                    }
+                    _ => break,
+                }
+            }
+            if !self.points_at(&chain[0], &job_id) {
+                let mut gone = chain.clone();
+                for t in &chain {
+                    if let Ok(b) = self.block_of(t)
+                        && self.has(b, "accessories") {
+                            gone.extend(self.ids(b, "accessories")?);
+                        }
+                }
+                self.remove_units(&gone);
+            }
+        }
         let player = self.first("player")?;
         self.set(player, "current_job", null())?;
         self.remove_units(&[job_id]);
@@ -1830,6 +1859,18 @@ impl GameSave {
     }
 
     /// Removes units by id and rebuilds the id index. Ids not in the save are ignored.
+    /// Whether any unit other than `except` holds `id` in an id field or id array.
+    fn points_at(&self, id: &Id, except: &Id) -> bool {
+        self.doc.blocks.iter().any(|b| match b {
+            Block::Unit(u) if &u.id != except => u.values.iter().any(|v| match v {
+                Value::Id(x) => x == id,
+                Value::IdArr(a) => a.contains(id),
+                _ => false,
+            }),
+            _ => false,
+        })
+    }
+
     fn remove_units(&mut self, ids: &[Id]) {
         self.doc.blocks.retain(|b| !matches!(b, Block::Unit(u) if ids.contains(&u.id)));
         self.by_id = self.doc.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Unit(u) = b { Some((u.id.clone(), i)) } else { None }).collect();

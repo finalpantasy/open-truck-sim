@@ -209,7 +209,7 @@ pub struct Frame {
     pub lamp_col: [[f32; 4]; MAX_LAMPS],
     /// xyz unit direction of the cone; w cosine of the half inner angle
     pub lamp_dir: [[f32; 4]; MAX_LAMPS],
-    /// rgb colour sent all round, at any surface angle; w cut range: full strength out to it (m)
+    /// rgb colour sent all round, at any surface angle; w cut range (m) plus 1024 x the falloff flags of a map light (bit 0 inverse-square, 1 distance along the cone axis, 2 no distance term); negative for a vehicle lamp
     pub lamp_amb: [[f32; 4]; MAX_LAMPS],
     /// Mirror views (`mirrors.rs`). x: views, y: texture slot of the picture sheet, z: commands per mirror bucket, w: bit v = view v is drawn this frame
     pub mirror_n: [u32; 4],
@@ -283,7 +283,9 @@ pub const MAX_MIRRORS: usize = 5;
 pub const MAT_MIRROR: u32 = 256;
 
 /// Map lights the shader takes per frame (the nearest ones).
-pub const MAX_LAMPS: usize = 64;
+// OPEN (spec render-frame.md 9.8c G3): the stock per-view cap is 480; the stock shader loop bound
+// is not read, so it is not invented here. The GLSL pass shades the first 96 of these.
+pub const MAX_LAMPS: usize = 480;
 /// Flare quads the frame takes (the nearest ones).
 pub const MAX_FLARES: usize = 256;
 /// Lamp slots the vehicles' own lamp lights may take.

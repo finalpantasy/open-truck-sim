@@ -138,6 +138,7 @@ gate_job() {
     local name=$1 sims=$2 rc=0 i=0 js job seed bad=0 log="$L/$1.log" sh="$L/$1.sh" cap=$((GATE_BUILD_S + 60)) src
     [ "$sims" = 1 ] && cap=$((GATE_BUILD_S + GATE_SIM_S + 60))
     {
+        echo "export RUSTC_WRAPPER=  # sccache hangs builds under machine load (12-12); the slot target dirs stay warm without it"
         echo "date +%s > $L/t0; cd $S"
         echo "B=\$(( \$(cat $L/t0) + $GATE_BUILD_S ))"
         echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
@@ -252,6 +253,7 @@ GATE_QUICK_S=${OTS_GATE_QUICK_S:-540}
 gate_quick() {
     local name=$1 tests=$2 rc=0 log="$L/$1.log" sh="$L/$1.sh" line t=$(date +%s)
     {
+        echo "export RUSTC_WRAPPER=  # sccache hangs builds under machine load (12-12); the slot target dirs stay warm without it"
         echo "date +%s > $L/t0; cd $S"
         echo "B=\$(( \$(cat $L/t0) + $GATE_QUICK_S ))"
         echo "lim() { local left=\$(( B - \$(date +%s) )); [ \$left -gt 0 ] || return 124; timeout \$left \"\$@\"; }"
@@ -394,6 +396,21 @@ if [ "$mode" = full ]; then
     gate_log_start "$M/run/gate-log.jsonl" full "$b" $$
     if [ "$(cat "$ok" 2>/dev/null)" = "$h" ]; then echo "${okname^^} already passed on $h"; exit 0; fi
     last=""; drawn=1; SCOPE_FILES=""; scope=--workspace
+    if [ $bcheck -eq 0 ]; then
+        # Carry forward (docs-only since the last pass): the stamp names an ancestor of this hash and every file changed
+        # since is one the build never reads (no_build_path, the land gate's docs class): lint only, then stamp.
+        prev=$(cat "$ok" 2>/dev/null || true)
+        if [ -n "$prev" ] && git -C "$M" merge-base --is-ancestor "$prev" "$h" 2>/dev/null; then
+            cf=$(git -C "$M" diff --name-only "$prev" "$h"); nb=0; for f in $cf; do no_build_path "$f" || { nb=1; break; }; done
+            if [ $nb -eq 0 ]; then
+                n=$(echo "$cf" | grep -c . || true)
+                step=slot-wait; open_slot; step=slot-checkout; slot_checkout "$h" || exit 1
+                step=lint; gate_lint || { echo "GATE FAILED: lint or bvcheck"; exit 1; }
+                echo "$h" > "$ok"; release_slot
+                echo "FULL-CHECK PASS (carried from $(git -C "$M" rev-parse --short "$prev"), docs-only: $n files)"; exit 0
+            fi
+        fi
+    fi
     if [ $bcheck -eq 1 ]; then
         # The hourly batch (owner 12-11): one release build of main and the full tests of the crates changed (and
         # their dependents) since the last good batch; both job simulations; the window drive check only when a
