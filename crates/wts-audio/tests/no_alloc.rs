@@ -64,7 +64,7 @@ fn nothing_touches_the_heap_after_setup() {
         let t = frame as f32 * 0.01;
         h.listener(Listener { position: [f64::from(t), 0.0, 0.0], velocity: [1.0, 0.0, 0.0], right: [1.0, 0.0, 0.0] }).unwrap();
         let spatial = Spatial { position: [30.0 * f64::from(t.cos()), 1.0, 30.0 * f64::from(t.sin())], velocity: [-30.0 * t.sin(), 0.0, 30.0 * t.cos()], ..Spatial::default() };
-        let params = VoiceParams { gain: 2.0 + t.sin(), pitch: 1.0 + 0.5 * t.cos(), pan: t.sin(), spatial: (frame % 2 == 0).then_some(spatial), cab: frame % 3 == 0, priority: VoiceParams::default().priority };
+        let params = VoiceParams { gain: 2.0 + t.sin(), pitch: 1.0 + 0.5 * t.cos(), pan: t.sin(), spatial: (frame % 2 == 0).then_some(spatial), cab: frame % 3 == 0, priority: VoiceParams::default().priority, group: 0 };
         let sound = if frame % 3 == 0 { &stereo } else { &mono };
         // One-shots that end by themselves, and loops that get stopped.
         if let Some(v) = h.play(sound, params, frame % 5 == 0) {

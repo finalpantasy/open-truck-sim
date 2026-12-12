@@ -118,16 +118,21 @@ pub struct VoiceParams {
     /// Channel priority, 0..=256, lower is more important ([`PRIORITY_DEFAULT`]). Decides which voices are real
     /// when more than [`REAL_VOICES`] play (VL-4).
     pub priority: u16,
+    /// Event group, 0 for none, 1..=EVENT_GROUPS: voices of one group are summed and run through the group's EQ
+    /// ([`Handle::group_eq`]) before they reach the cab path or the output (an event's own three-band EQ, RQ-SND-CONE1).
+    pub group: u8,
 }
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None, cab: false, priority: PRIORITY_DEFAULT }
+        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None, cab: false, priority: PRIORITY_DEFAULT, group: 0 }
     }
 }
 
 /// Second-order sections a [`Filter`] holds at most.
 pub const FILTER_SECTIONS: usize = 8;
+/// Event groups with their own EQ ([`VoiceParams::group`]).
+pub const EVENT_GROUPS: usize = 3;
 
 /// A cascade of second-order sections, each `[b0, b1, b2, a1, a2]` (a0 = 1), then a gain.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,6 +200,8 @@ pub enum Command {
     MasterGain(f32),
     /// The cab path's three parallel filters (central return, left window, right window).
     CabPaths([Filter; 3]),
+    /// One event group's EQ filter (group 1..=EVENT_GROUPS).
+    GroupEq(u8, Filter),
 }
 
 /// What the mixer sends back.
@@ -340,6 +347,11 @@ impl Handle {
         self.send(Command::CabPaths(paths))
     }
 
+    /// Sets the EQ of event group `group` (1..=[`EVENT_GROUPS`]); voices with [`VoiceParams::group`] set to it run through it.
+    pub fn group_eq(&mut self, group: u8, filter: Filter) -> Result<(), QueueFull> {
+        self.send(Command::GroupEq(group, filter))
+    }
+
     fn send(&mut self, c: Command) -> Result<(), QueueFull> {
         self.commands.push(c).map_err(|_| QueueFull)
     }
@@ -427,6 +439,10 @@ pub struct Mixer {
     cab_paths: [Filter; 3],
     cab_state: [FilterState; 3],
     cab_block: Box<[f32]>,
+    /// Per event group: the EQ, its memory for the cab and the direct sum, and the two blocks the voices are summed into.
+    group_eq: [Filter; EVENT_GROUPS],
+    group_state: [[FilterState; 2]; EVENT_GROUPS],
+    group_block: [[Box<[f32]>; 2]; EVENT_GROUPS],
 }
 
 /// The Tracy zone of [`Mixer::render`]. Its record is made on first use, which
@@ -466,6 +482,9 @@ pub fn new(config: Config) -> (Handle, Mixer) {
         cab_paths: [Filter::PASS, Filter::OFF, Filter::OFF],
         cab_state: [[[0.0; 4]; FILTER_SECTIONS]; 3],
         cab_block: vec![0.0; BLOCK * 2].into_boxed_slice(),
+        group_eq: [Filter::PASS; EVENT_GROUPS],
+        group_state: [[[[0.0; 4]; FILTER_SECTIONS]; 2]; EVENT_GROUPS],
+        group_block: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; BLOCK * 2].into_boxed_slice())),
     };
     (handle, mixer)
 }
@@ -553,6 +572,11 @@ impl Mixer {
             Command::Listener(l) => self.listener = l,
             Command::MasterGain(g) => self.master = if g.is_finite() { g.max(0.0) } else { 0.0 },
             Command::CabPaths(p) => self.cab_paths = p,
+            Command::GroupEq(g, f) => {
+                if let Some(slot) = usize::from(g).checked_sub(1).and_then(|i| self.group_eq.get_mut(i)) {
+                    *slot = f;
+                }
+            }
         }
     }
 
@@ -604,13 +628,34 @@ impl Mixer {
             active = 0;
             let cab = &mut self.cab_block[..n * 2];
             cab.fill(0.0);
+            for gb in self.group_block.iter_mut() {
+                gb[0][..n * 2].fill(0.0);
+                gb[1][..n * 2].fill(0.0);
+            }
             for v in self.voices.iter_mut() {
                 if v.sound.is_some() && !v.done {
                     active += u32::from(!v.virt);
-                    if v.params.cab {
+                    let group = usize::from(v.params.group).checked_sub(1).filter(|g| *g < EVENT_GROUPS);
+                    if let Some(g) = group {
+                        let dst = &mut self.group_block[g][usize::from(!v.params.cab)][..n * 2];
+                        mix_voice(v, &self.listener, self.rate, dst);
+                    } else if v.params.cab {
                         mix_voice(v, &self.listener, self.rate, cab);
                     } else {
                         mix_voice(v, &self.listener, self.rate, block);
+                    }
+                }
+            }
+            // Event groups: each group's EQ runs on its summed voices (also on silence, so the memory decays), and the
+            // result joins the cab sum or the direct sum.
+            for g in 0..EVENT_GROUPS {
+                for (k, dst) in [(0usize, &mut *cab), (1usize, &mut *block)] {
+                    let f = &self.group_eq[g];
+                    let z = &mut self.group_state[g][k];
+                    for (o, i) in dst.chunks_exact_mut(2).zip(self.group_block[g][k][..n * 2].chunks_exact(2)) {
+                        let (l, r) = run_filter(f, z, i[0], i[1]);
+                        o[0] += l;
+                        o[1] += r;
                     }
                 }
             }

@@ -218,3 +218,31 @@ mod tests {
         assert!((event_rolloff("horn/default", 11.2) - 0.5).abs() < 1e-6);
     }
 }
+
+/// "Event Cone Angle" of `path` heard from `listener` (same axes as [`source_offset`]), degrees 0..=180: the angle
+/// between the event's forward vector and the direction from the emitter to the listener. The event's forward vector is
+/// the truck's forward, -z in these axes (`sound-rules` 6.2 `[measured]`: every source's forward is the truck's
+/// forward); the angle's definition is FMOD's documented one, 0 with the listener straight ahead of the event
+/// (`[inferred]`, RQ-SND-CONE1: not confirmed against the library).
+pub fn cone_angle_deg(path: &str, listener: [f32; 3]) -> f32 {
+    let o = source_offset(path);
+    let d = [listener[0] - o[0], listener[1] - o[1], listener[2] - o[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len < 1e-4 {
+        return 0.0;
+    }
+    (-d[2] / len).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+#[cfg(test)]
+mod cone_tests {
+    use super::cone_angle_deg;
+
+    #[test]
+    fn cone_angle_is_zero_ahead_and_180_behind_and_133_in_the_cab() {
+        assert!(cone_angle_deg("event:/engine/engine", [0.56, -1.43, -11.46]) < 0.1);
+        assert!((cone_angle_deg("event:/engine/engine", [0.56, -1.43, 8.54]) - 180.0).abs() < 0.1);
+        let cab = cone_angle_deg("event:/engine/engine", [0.0; 3]);
+        assert!((cab - 133.5).abs() < 0.5, "{cab}");
+    }
+}
