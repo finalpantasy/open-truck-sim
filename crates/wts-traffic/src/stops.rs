@@ -19,6 +19,7 @@ pub struct Stand {
 #[derive(Clone, Copy)]
 struct Run {
     stand: Stand,
+    traced: bool,
 }
 
 pub struct StopLog {
@@ -57,6 +58,10 @@ impl StopLog {
                     r.stand.red |= p.held;
                     r.stand.row |= p.row_hold;
                     r.stand.queued |= p.queued;
+                    if !r.traced && r.stand.t1 - r.stand.t0 > 10.0 {
+                        r.traced = true;
+                        println!("stand trace {}: {}", label_of(self.center), waits_for(poses, i, now));
+                    }
                 }
                 (Some(r), false) => {
                     if r.stand.t1 - r.stand.t0 >= 1.0 {
@@ -64,7 +69,7 @@ impl StopLog {
                     }
                     self.runs[i] = None;
                 }
-                (None, true) => self.runs[i] = Some(Run { stand: Stand { t0: now, t1: now, at: [p.position[0], p.position[2]], edge: p.edge, red: p.held, row: p.row_hold, queued: p.queued } }),
+                (None, true) => self.runs[i] = Some(Run { traced: false, stand: Stand { t0: now, t1: now, at: [p.position[0], p.position[2]], edge: p.edge, red: p.held, row: p.row_hold, queued: p.queued } }),
                 (None, false) => {}
             }
         }
@@ -108,4 +113,36 @@ impl StopLog {
         }
         out
     }
+}
+
+fn label_of(c: [f64; 2]) -> String {
+    format!("{:.0},{:.0}", c[0], c[1])
+}
+
+/// The waits-for chain of vehicle `i` when it has stood over 10 s: itself, then the vehicle (or player, or rule) it waited for at its
+/// last step, then that one's obstacle, up to six links, so a loop or a stalled leader shows.
+pub fn waits_for(poses: &[Pose], i: usize, now: f64) -> String {
+    let mut out = format!("t {now:.1}");
+    let mut cur = i;
+    for hop in 0..6 {
+        let p = &poses[cur];
+        out += &format!(" | slot {cur} at {:.1},{:.1} edge {} v {:.2} gap {:.1} m waits for ", p.position[0], p.position[2], p.edge, p.speed, p.lead_gap);
+        match p.lead_kind {
+            k if k >= 100 && usize::from(k - 100) < poses.len() => {
+                cur = usize::from(k - 100);
+                if hop == 5 {
+                    out += &format!("slot {cur}...");
+                }
+            }
+            5 => {
+                out += "the player";
+                break;
+            }
+            k => {
+                out += &format!("rule or signal (kind {k})");
+                break;
+            }
+        }
+    }
+    out
 }

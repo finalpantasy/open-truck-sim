@@ -1,0 +1,481 @@
+//! The sim side of AI lane changes (traffic-complete 24.3): every vehicle tick asks the direction function, runs the route task
+//! and the child task of `lane_change.rs`, and moves the vehicle to the neighbor lane edge with a lateral blend.
+//!
+//! Wired triggers: the route record within 400 m (24.4 c: a lane of the own road item with another index) and keep right (27.4:
+//! P != Q, no route record, 20 km/h, age 2.5 s, gate +1). Not wired,
+//! because the data is not in our lane graph: the plan-word bits of lane join, junction pairs, overtake, blocked, road block and
+//! yield (25.4 events), the 24.8/24.9 rule checks (always true), the oncoming
+//! view lane (found by [`neighbor`], never entered: no overtake task), trains. A lane that ends with no next lane is not a trigger.
+//! Class test: our lanes carry no access mask (reader question in docs/traffic.md, traffic-c7); the proxy is "a density rule of the vehicle's type names the lane's type". The forced change toward a sibling lane (6.11) is `route_sib`, set by `Sim::plan`.
+//! Curve shape: a cosine blend over `max(v x 2.5 s, 10 m)` (24.6); the edge switches at the start of the blend (stock: when the
+//! reference point crosses), the blend only carries the lateral offset.
+
+use super::*;
+
+/// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
+static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo, Neighbor, Own, Request, Restrict, RouteIn, RouteOut, RouteTask, State, Target};
+
+/// The lanes of every road item, in graph order, with their side bit (24.11 step 1).
+#[derive(Default)]
+pub struct Roads {
+    lists: Vec<Vec<(u32, LaneNo)>>,
+    /// Per edge: the list and the position in it; `u32::MAX` for anything that is not a road lane.
+    at: Vec<(u32, u32)>,
+}
+
+impl Roads {
+    pub fn build(g: &Graph) -> Roads {
+        let mut at = vec![(u32::MAX, 0u32); g.edges.len()];
+        let road = |i: usize| {
+            let e = &g.edges[i];
+            e.kind == kind::ROAD && e.flags & eflag::NOT_ROAD_LANE == 0 && e.point_count >= 2
+        };
+        let dir = |e: u32| {
+            let p = g.local_points(e);
+            let (a, b) = (p[0], p[p.len() - 1]);
+            let d = [b[0] - a[0], b[2] - a[2]];
+            let l = d[0].hypot(d[1]).max(1e-6);
+            [d[0] / l, d[1] / l]
+        };
+        let mut order: Vec<u32> = (0..g.edges.len() as u32).filter(|&i| road(i as usize)).collect();
+        order.sort_by_key(|&i| g.edges[i as usize].item);
+        let mut lists = Vec::new();
+        for group in order.chunk_by(|a, b| g.edges[*a as usize].item == g.edges[*b as usize].item) {
+            let r = dir(group[0]);
+            let mut list = Vec::with_capacity(group.len());
+            for &e in group {
+                let d = dir(e);
+                let side = d[0] * r[0] + d[1] * r[1] >= 0.0;
+                at[e as usize] = (lists.len() as u32, list.len() as u32);
+                list.push((e, LaneNo { index: g.edges[e as usize].lane.max(0) as u32, side }));
+            }
+            lists.push(list);
+        }
+        Roads { lists, at }
+    }
+
+    /// The neighbor lane of `edge` by dir (24.11): the lookup result and the edge, or None.
+    pub fn neighbor(&self, edge: u32, dir: i32) -> Option<(Found, u32)> {
+        let (l, p) = *self.at.get(edge as usize)?;
+        if l == u32::MAX {
+            return None;
+        }
+        let list = &self.lists[l as usize];
+        let nos: Vec<LaneNo> = list.iter().map(|x| x.1).collect();
+        let f = lc::neighbor(&nos, p as usize, dir, false)?;
+        let i = match f {
+            Found::Same(i) | Found::Oncoming(i) => i,
+        };
+        Some((f, list[i].0))
+    }
+}
+
+/// What one evaluation of a lane change found.
+pub struct Eval {
+    /// The lookup found a lane on that side (any direction).
+    pub found: bool,
+    /// The same-direction lane edge, when it is one.
+    pub target: Option<u32>,
+    pub score: f32,
+    /// Gap and speeds of the leader on the target lane (for the time-to-close wait): (gap, a, v).
+    pub leader: Option<(f32, f32, f32)>,
+}
+
+impl Sim {
+    fn lc_own(&self, i: usize, edge: u32) -> Own {
+        let c = &self.cars[i];
+        let k = &self.kinds[i];
+        Own {
+            v: c.speed, a: c.a, x: c.s, rear: k.back, front: k.front, length: k.front + k.back, w48: 0.0, safe_distance: k.safe_distance,
+            deceleration_limit: k.drive.deceleration_limit, vmax: k.max_speed, safety: c.ch.s, engine_power: k.drive.engine_power, mass: k.drive.mass,
+            state_word: 0, lane_flags: 0, piece_len: self.graph.edges[edge as usize].length,
+        }
+    }
+
+    /// Nearest vehicle on lane `e` ahead of the point `from` (method A) or behind it (method B), as (origin position, slot).
+    fn lc_pick(&self, i: usize, e: u32, from: f32, ahead: bool) -> Option<(f32, usize)> {
+        let mut best: Option<(f32, usize)> = None;
+        for (j, o) in self.cars.iter().enumerate() {
+            if !o.alive || j == i || o.edge != e {
+                continue;
+            }
+            let ok = if ahead { o.s > from } else { o.s < from };
+            if ok && best.is_none_or(|b| if ahead { o.s < b.0 } else { o.s > b.0 }) {
+                best = Some((o.s, j));
+            }
+        }
+        best
+    }
+
+    /// The target-lane leader (24.2 method A, window `leader_window`, continued into the lane after it when none is on the lane)
+    /// and follower (method B, continued into the lane before it): neighbors with the gap the score expects, which is the bumper
+    /// gap plus the own length, and the speeds. Returns (follower, leader).
+    fn lc_neighbors(&self, i: usize, t: u32, o: &Own) -> (Option<Neighbor>, Option<Neighbor>) {
+        let g = &*self.graph;
+        let (sa, wa) = lc::leader_window(o, g.edges[t as usize].length);
+        let (sb, _wb) = lc::follower_window(o);
+        // Leader: rear of the candidate to the own front.
+        let mk = |j: usize, gap: f32| Neighbor { v: self.cars[j].speed, a: self.cars[j].a, gap: gap + o.front + o.rear, lane_flags: u32::from(self.slots[t as usize].0) << 4, mp_owned: false };
+        let leader = if let Some((p, j)) = self.lc_pick(i, t, sa, true) {
+            Some(mk(j, p - self.kinds[j].back - (o.x + o.front)))
+        } else {
+            let rem = wa - (g.edges[t as usize].length - sa);
+            let next = g.successors(t).iter().find(|&&v| link::kind(v) == link::CONTINUE && drivable(g, link::edge(v))).map(|&v| link::edge(v));
+            next.and_then(|n| self.lc_pick(i, n, -1.0, true).filter(|&(p, j)| p - self.kinds[j].back < rem).map(|(p, j)| mk(j, g.edges[t as usize].length - (o.x + o.front) + p - self.kinds[j].back)))
+        };
+        let follower = if let Some((p, j)) = self.lc_pick(i, t, sb, false) {
+            Some(mk(j, (o.x - o.rear) - (p + self.kinds[j].front)))
+        } else {
+            let prev = &self.prev[self.prev_at[t as usize] as usize..self.prev_at[t as usize + 1] as usize];
+            // Every vehicle on a lane before is behind its end (the bound was -1.0, which found none). Stock steps to "the" previous
+            // lane; where our graph has several (lanes merging), the nearest follower over all of them.
+            prev.iter().copied().filter(|&e| drivable(g, e)).filter_map(|pe| {
+                let len = g.edges[pe as usize].length;
+                self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + (len - p - self.kinds[j].front) < 100.0 + o.x).map(|(p, j)| mk(j, (o.x - o.rear) + (len - p) - self.kinds[j].front))
+            }).min_by(|a, b| a.gap.total_cmp(&b.gap))
+        };
+        (follower, leader)
+    }
+
+    /// The lane-change score toward `dir` (23.2) with its inputs from the sim, plus what the gate needs.
+    pub(super) fn lc_eval(&self, i: usize, dir: i32, forced: bool, p5: f32, p6: f32) -> Eval {
+        let c = &self.cars[i];
+        let nb = self.roads.neighbor(c.edge, dir);
+        let Some((found, t)) = nb else { return Eval { found: false, target: None, score: -1.0, leader: None } };
+        let own = self.lc_own(i, c.edge);
+        // 24.13: the class test of the target lane; our proxy for the access mask (see the module note).
+        let allowed = self.edge_rules.is_empty() || c.vtype == u16::MAX || self.edge_rules.get(t as usize).is_some_and(|r| self.type_masks.get(usize::from(c.vtype)).is_some_and(|m| r & m != 0));
+        let same = matches!(found, Found::Same(_));
+        let checks = Checks { lane_exists: lc::class_ok(u64::from(allowed), 0, None, false), own_rules_ok: same, ..Checks::default() };
+        if !same {
+            return Eval { found: true, target: None, score: lc::score(&own, &Target { flags: 1 << 21, speed: 0.0 }, &Request { dir, forced, p5, p6 }, None, None, &checks), leader: None };
+        }
+        let lanes = self.lane_limits(t, self.kinds[i].truck).unwrap_or(c.lanes);
+        let target = Target { flags: 0, speed: lane_speed(&lanes, None, self.kinds[i].max_speed, c.ch.p) };
+        let (f, l) = self.lc_neighbors(i, t, &own);
+        let score = lc::score(&own, &target, &Request { dir, forced, p5, p6 }, f.as_ref(), l.as_ref(), &checks);
+        Eval { found: true, target: Some(t), score, leader: l.map(|n| (n.gap - (own.front + own.rear), n.a, n.v)) }
+    }
+
+    /// Start gate (24.5) for dir -1 or +1.
+    pub(super) fn lc_gate(&self, i: usize, dir: i32, rs: Restrict) -> bool {
+        let c = &self.cars[i];
+        let g = &*self.graph;
+        let e = self.lc_eval(i, dir, false, 2.0, 2.0);
+        let Some(t) = e.target else {
+            // not a same-direction lane: the gate still sees the lookup result and the score (-1 or worse)
+            return lc::gate(&rs, &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false });
+        };
+        let k = &self.kinds[i];
+        let (pt, qt) = self.slots[t as usize];
+        let (po, qo) = self.slots[c.edge as usize];
+        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), false, rs, c.ch.p, k.trailer, k.max_speed);
+        let remaining = g.edges[c.edge as usize].length - c.s;
+        let route_item = (c.path_len > 0).then(|| g.edges[c.path[0] as usize].item);
+        // A forced change (6.11): the route continues through the sibling, not the own lane.
+        let forced = c.route_sib != NONE && c.route_forced;
+        let reaches = |e: u32| if forced { e != c.edge } else { route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it)) };
+        lc::gate(&rs, &lc::GateIn {
+            dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
+            near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
+        })
+    }
+
+    /// Index step the planned next road lane asks for (target index minus own index), when there is a route-next lane on the same road.
+    fn lc_route_delta(&self, i: usize) -> Option<i32> {
+        let c = &self.cars[i];
+        self.lc_route_next(i).map(|n| i32::from(self.slots[n as usize].0) - i32::from(self.slots[c.edge as usize].0))
+    }
+
+    /// The route-next lane on the same road (24.4 c): the sibling a forced change aims for (6.11), else the planned next lane when it is a
+    /// road lane.
+    pub(super) fn lc_route_next(&self, i: usize) -> Option<u32> {
+        let c = &self.cars[i];
+        if self.roads.at.get(c.edge as usize).is_none_or(|a| a.0 == u32::MAX) {
+            return None;
+        }
+        if c.route_sib != NONE {
+            return Some(c.route_sib);
+        }
+        if c.path_len == 0 {
+            return None;
+        }
+        // 24.4 c, 27.3 item 6: the record lane lies on the own road item; the next lane of the following piece is not a record.
+        let ne = &self.graph.edges[c.path[0] as usize];
+        (ne.kind == kind::ROAD && ne.flags & eflag::NOT_ROAD_LANE == 0 && ne.item == self.graph.edges[c.edge as usize].item).then_some(c.path[0])
+    }
+
+    /// Direction function (24.4): the route rule and keep right (27.4); the plan-word rules have no data here.
+    fn lc_direction(&self, i: usize) -> i32 {
+        let c = &self.cars[i];
+        let g = &*self.graph;
+        let remaining = g.edges[c.edge as usize].length - c.s;
+        // 27.4: the lane's flag word copied this tick; P != Q = not the rightmost lane. The route object's context test is false
+        // (base class), so "no obstruction" always holds.
+        let (p, q) = self.slots[c.edge as usize];
+        let rs = self.lc_restrict(i);
+        let din = lc::DirIn {
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true,
+            route_next: self.lc_route_delta(i).map(|d| (remaining, d)), speed: c.speed, age: c.age, pref_nibbles_differ: p != q,
+            route_no_obstruction: true, state_free: false,
+        };
+        lc::direction(&din, &mut |d| self.lc_gate(i, d, rs))
+    }
+
+    /// Plan-word bits 39 to 41 of this tick (25.4 id 17, J2; 27.8): a `lane_join` rule on the own lane or the planned lanes, and the
+    /// first conflict-object slot ahead (d > 0) with how many of its object's slots have a participant. The event window
+    /// (RT-JOIN-WIN, open) is the step's look-ahead, max(8 v, 60) m past the front; "a slot has a participant" (RT-JOIN-ACT, open)
+    /// = a vehicle whose lane chain reaches the slot within that window and has not cleared it.
+    pub(super) fn lc_restrict(&self, i: usize) -> Restrict {
+        let c = &self.cars[i];
+        let g = &*self.graph;
+        let k = &self.kinds[i];
+        let reach = (c.speed * 8.0).max(60.0);
+        let map = if self.row { self.conflicts.as_deref() } else { None };
+        let (mut join, mut merge) = (false, None);
+        let mut start = -c.s;
+        for n in 0..=c.path_len as usize {
+            let e = if n == 0 { c.edge } else { c.path[n - 1] };
+            if start - k.front > reach {
+                break;
+            }
+            let r = g.edges[e as usize].traffic_rule;
+            join |= r != u16::MAX && g.name(u32::from(r)) == "lane_join";
+            if let Some(map) = map.filter(|_| merge.is_none())
+                && let Some(sl) = map.slots_on(e).iter().find(|sl| start + sl.start - k.front > 0.0)
+            {
+                merge = Some((map.mode(sl.object), self.slot_participants(map, sl.object)));
+            }
+            start += g.edges[e as usize].length;
+        }
+        let (p, q) = self.slots[c.edge as usize];
+        lc::join_bits(p, q, join, merge)
+    }
+
+    /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
+    fn slot_participants(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
+        let g = &*self.graph;
+        let mut first = NONE;
+        for (j, o) in self.cars.iter().enumerate() {
+            if !o.alive {
+                continue;
+            }
+            let kj = &self.kinds[j];
+            let reach = (o.speed * 8.0).max(60.0);
+            let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
+            let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
+            let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
+            'chain: for e in chain {
+                if start - kj.front > reach {
+                    break;
+                }
+                for sl in map.slots_on(e).iter().filter(|sl| sl.object == object) {
+                    let d = start + sl.start - kj.front;
+                    if d + sl.len + kj.front + kj.back < 0.0 {
+                        continue;
+                    }
+                    if first == NONE {
+                        first = sl.edge;
+                    } else if sl.edge != first {
+                        return 2;
+                    }
+                    break 'chain;
+                }
+                start += g.edges[e as usize].length;
+            }
+        }
+        u32::from(first != NONE)
+    }
+
+    /// Held-up timer after following (12.2, 27.5): `nearest` is the nearest obstacle (gap, kind), `held` its held-up result. The
+    /// drain rate f by leader kind (18.14.1): another vehicle 1, or 0 while it is itself held up; the player 1 (its held-up mark and
+    /// turn signals are not in `Player`: stub); a junction slot hold 0.3; lights, stop rules and lane ends are no leader record.
+    /// Runs every step, not on the stock 0.1 s update. When the timer runs out an overtake task opens if the leader is a vehicle on
+    /// the own lane chain.
+    pub(super) fn held_update(&mut self, i: usize, nearest: (f32, u8), held: bool, ts: f32, v_free: f32, dt: f32) {
+        let c = self.cars[i];
+        let lead = (nearest.1 >= CAR).then(|| usize::from(nearest.1 - CAR)).filter(|&j| j < self.cars.len());
+        let f = if !held {
+            None
+        } else if let Some(j) = lead {
+            Some(if self.cars[j].held_mark { 0.0 } else { 1.0 })
+        } else {
+            match nearest.1 {
+                5 => Some(1.0),
+                6 => Some(0.3),
+                _ => None,
+            }
+        };
+        // Starting value unread: full (stub).
+        let t0 = if c.held_t.is_nan() { lc::held_full(c.ch.p) } else { c.held_t };
+        let (t, fire) = lc::held_timer(t0, f, ts, v_free, c.ch.p, dt);
+        let on_chain = |e: u32| e == c.edge || c.path[..c.path_len as usize].contains(&e);
+        let open = fire && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(|j| on_chain(self.cars[j].edge));
+        let car = &mut self.cars[i];
+        car.held_t = t;
+        car.held_mark = held;
+        if open {
+            car.ot = Some(lc::Overtake::Wait);
+            car.ot_lead = lead.map_or(NONE, |j| j as u32);
+            self.stats.overtakes += 1;
+        }
+    }
+
+    /// The overtake task (traffic.md 9) on a same-direction left lane; the return to the right is a forced change.
+    fn overtake_tick(&mut self, i: usize, dt: f32) {
+        let c = self.cars[i];
+        let Some(mut ot) = c.ot else { return };
+        let j = c.ot_lead as usize;
+        let Some(l) = self.cars.get(j).copied().filter(|l| l.alive && j != i) else {
+            self.cars[i].ot = None;
+            return;
+        };
+        let (k, kl) = (self.kinds[i], self.kinds[j]);
+        let v_desired = lane_speed(&c.lanes, None, k.max_speed, c.ch.p);
+        // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
+        let e = self.lc_eval(i, -1, false, 2.0, 2.0);
+        let score = if e.target.is_some() { e.score * lc::overtake_speed_factor(v_desired, l.speed) } else { -1.0 };
+        let d = ((l.position[0] - c.position[0]) as f32) * c.forward[0] + ((l.position[2] - c.position[2]) as f32) * c.forward[2];
+        let gap = d - kl.back - k.front;
+        let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
+        let close = Some(crate::aidrive::collision_time(a_o, v_o, l.a, l.speed, gap)).filter(|t| *t >= 0.0);
+        let on_left = c.edge != l.edge && self.slots[c.edge as usize].0 < self.slots[l.edge as usize].0;
+        let input = lc::OvertakeIn {
+            dt, score, safety: c.ch.s, speed: c.speed, leader_stopped: l.speed < 5.0 / 3.6, close, on_left, child_running: c.lc_child.is_some(),
+            passed: d <= -(k.back + kl.front + 2.0), leader_gain: l.speed - c.speed,
+        };
+        let out = ot.tick(&input);
+        let car = &mut self.cars[i];
+        match out {
+            lc::OvertakeOut::Keep => car.ot = Some(ot),
+            lc::OvertakeOut::PullOut => {
+                car.ot = Some(ot);
+                car.lc_child = Some(ChangeTask::new(-1, false));
+                self.stats.overtake_pulls += 1;
+            }
+            lc::OvertakeOut::Return => {
+                car.ot = Some(ot);
+                car.lc_child = Some(ChangeTask::new(1, true));
+            }
+            lc::OvertakeOut::End => car.ot = None,
+        }
+    }
+
+    /// One vehicle tick of 24.3, before the vehicle moves.
+    pub(super) fn lane_change_tick(&mut self, i: usize, dt: f32) {
+        let c = self.cars[i];
+        if c.lc_left > 0.0 || c.kill {
+            return;
+        }
+        if c.ot.is_some() && c.lc_child.is_none() {
+            self.overtake_tick(i, dt);
+            return;
+        }
+        if c.lc_task.is_none() && c.lc_child.is_none() {
+            let dir = self.lc_direction(i);
+            if self.lc_route_delta(i).is_some_and(|d| d != 0) {
+                self.stats.lc_delta_ticks += 1;
+            }
+            if dir != 0 {
+                self.cars[i].lc_task = Some(RouteTask::new(dir));
+                self.stats.lc_tasks += 1;
+            }
+            return;
+        }
+        if let Some(mut child) = c.lc_child {
+            let e = self.lc_eval(i, child.dir, child.forced, 2.0, 2.0);
+            child.tick(&ChildIn { dt, score: e.score, safety: c.ch.s, curve_built: e.target.is_some(), age: c.age, ..ChildIn::default() });
+            match child.state {
+                State::Start | State::Moving => {
+                    // curve_built was checked by the tick: switch lanes now.
+                    if let Some(t) = e.target {
+                        self.lc_switch(i, t);
+                    }
+                    self.cars[i].lc_child = None;
+                    self.cars[i].lc_task = None;
+                }
+                s if s.terminal() => {
+                    self.cars[i].lc_child = None;
+                    self.cars[i].lc_task = None;
+                }
+                State::Return => {
+                    // Aborted before any movement: nothing to drive back (24.7 return check with the vehicle still on its lane).
+                    self.cars[i].lc_child = None;
+                    self.cars[i].lc_task = None;
+                }
+                _ => self.cars[i].lc_child = Some(child),
+            }
+            return;
+        }
+        let Some(mut task) = c.lc_task else { return };
+        let dir_now = self.lc_direction(i);
+        let e = self.lc_eval(i, task.dir, false, 0.0, 0.0);
+        let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
+        let leader_close = e.leader.map(|(gap, a, v)| crate::aidrive::collision_time(a_o, v_o, a, v, gap));
+        let leader_close = leader_close.filter(|t| *t >= 0.0);
+        let out = task.tick(&RouteIn { dt, dir_now, score: e.score, safety: c.ch.s, leader_close, own_oncoming: false, towing: self.kinds[i].trailer });
+        match out {
+            RouteOut::Wait => self.cars[i].lc_task = Some(task),
+            RouteOut::StartChild => {
+                self.cars[i].lc_task = Some(task);
+                self.cars[i].lc_child = Some(ChangeTask::new(task.dir, false));
+            }
+            RouteOut::Ended => self.cars[i].lc_task = None,
+            RouteOut::Failed => {
+                self.cars[i].lc_task = None;
+                self.stats.lc_failed += 1;
+            }
+        }
+    }
+
+    /// Moves vehicle `i` onto lane edge `t` and starts the lateral blend (24.6).
+    fn lc_switch(&mut self, i: usize, t: u32) {
+        let g = self.graph.clone();
+        let g = &*g;
+        let c = self.cars[i];
+        let (old_at, _) = at(g, c.edge, c.s);
+        let s_new = (c.s * g.edges[t as usize].length / g.edges[c.edge as usize].length.max(1e-3)).min(g.edges[t as usize].length - 0.01);
+        let (new_at, f) = at(g, t, s_new);
+        let h = f[0].hypot(f[2]).max(1e-6);
+        let off = ((old_at[0] - new_at[0]) as f32) * (-f[2] / h) + ((old_at[2] - new_at[2]) as f32) * (f[0] / h);
+        let ex = lc::execution(c.s, c.speed, None);
+        let succ_has = c.path_len > 0 && g.successors(t).iter().any(|&v| link::kind(v) == link::CONTINUE && link::edge(v) == c.path[0]);
+        let car = &mut self.cars[i];
+        car.edge = t;
+        car.s = s_new;
+        if !succ_has {
+            car.path = [NONE; PATH];
+            car.path_len = 0;
+            car.dead_end = false;
+            car.sib_for = NONE;
+            car.route_sib = NONE;
+            car.route_forced = false;
+        }
+        car.lc_off0 = off;
+        car.lc_off = off;
+        car.lc_len = ex.length;
+        car.lc_left = ex.length;
+        self.stats.lane_changes += 1;
+        if *LC_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_LC_TRACE").is_some()) {
+            let ((po, qo), (pt, qt)) = (self.slots[c.edge as usize], self.slots[t as usize]);
+            println!("lc trace t {:.1}: slot {i} at {:.1},{:.1} v {:.1} age {:.1} P{po}/Q{qo} -> P{pt}/Q{qt} edge {} -> {} item {}", self.time, old_at[0], old_at[2], c.speed, c.age, c.edge, t, g.edges[t as usize].item);
+        }
+        self.plan(i);
+    }
+
+    /// Advances the blend by the distance travelled this step.
+    pub(super) fn lc_blend(c: &mut Car, step: f32) {
+        if c.lc_left <= 0.0 {
+            return;
+        }
+        c.lc_left -= step;
+        if c.lc_left <= 0.0 {
+            c.lc_left = 0.0;
+            c.lc_off = 0.0;
+        } else {
+            let progress = 1.0 - c.lc_left / c.lc_len;
+            c.lc_off = c.lc_off0 * 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
+        }
+    }
+}

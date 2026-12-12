@@ -106,11 +106,13 @@ pub struct Offences {
     prev: [bool; COUNT],
     /// Set by the caller each frame from the fatigue state: the break check holds.
     pub break_overdue: bool,
+    /// The overspeed the last speeding report stored (rules-complete.md b.8); read by an attempt of 3 or 6 only when L <= 0.
+    stored_overspeed: f32,
 }
 
 impl Default for Offences {
     fn default() -> Self {
-        Offences { timer_s: [0.0; COUNT], hold_s: [0.0; COUNT], police_cooldown_s: 0.0, seed: 0x9E37_79B9_7F4A_7C15, crashed: Vec::new(), issued: Vec::new(), prev: [false; COUNT], break_overdue: false }
+        Offences { timer_s: [0.0; COUNT], hold_s: [0.0; COUNT], police_cooldown_s: 0.0, seed: 0x9E37_79B9_7F4A_7C15, crashed: Vec::new(), issued: Vec::new(), prev: [false; COUNT], break_overdue: false, stored_overspeed: 0.0 }
     }
 }
 
@@ -142,7 +144,13 @@ impl Offences {
         }
         let speed = i.speed_mps.abs();
         let limit = i.speed_limit_mps;
-        let over = if limit > 0.0 { speed - limit } else { 0.0 };
+        // rules-complete.md 6.2 CHK-FINE-02 reader 2026-12-12 and b.9 [code]: before an attempt of 3 or 6 the overspeed is
+        // recomputed as |v| - L at this frame whenever the truck limit L > 0; the stored one is used only when L <= 0.
+        // A camera's own N (km/h) decides only whether it fires (enforcement::trigger_speed_check), never the amount.
+        if limit > 0.0 && speed >= speeding_threshold(limit) {
+            self.stored_overspeed = speed - limit;
+        }
+        let over = if limit > 0.0 { speed - limit } else { self.stored_overspeed };
         self.crashed.retain_mut(|e| {
             e.1 -= i.dt;
             e.1 > 0.0
@@ -477,5 +485,44 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 19584);
+    }
+
+    /// rules-complete.md 6.2 CHK-FINE-02 reader 2026-12-12 [code], 13c stock passes [measured]: level 6, truck limit 55 mph,
+    /// camera N = 96 km/h. The camera's N only decides firing; the amount is `v - L` at that frame.
+    fn camera_pass(v: f32, limit: f32) -> Vec<(OffenceKind, i64)> {
+        let mut d = spec_defs();
+        sure(&mut d);
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let fires = crate::enforcement::speed_over(96.0, v);
+        let report = fires.then_some(Report { offence: 3, hold_s: 0.0 });
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: v, speed_limit_mps: limit, reported: report, ..Default::default() }, &mut ev);
+        o.issued
+    }
+
+    #[test]
+    // rules-complete 6.2 CHK-FINE-02 b.9
+    fn camera_amount_uses_the_current_truck_limit_three_stock_passes() {
+        let l = 24.5872;
+        assert!(camera_pass(25.87, l).is_empty(), "93.1 km/h is under N = 96: no fire");
+        assert_eq!(camera_pass(27.32, l), vec![(OffenceKind::SpeedingCamera, 140)]);
+        assert_eq!(camera_pass(30.58, l), vec![(OffenceKind::SpeedingCamera, 540)]);
+    }
+
+    #[test]
+    // rules-complete 6.2 CHK-FINE-02 b.8 b.9: stored overspeed only when L <= 0
+    fn stored_overspeed_is_used_only_without_a_truck_limit() {
+        let mut d = spec_defs();
+        sure(&mut d);
+        d.police.offence_probability[6] = 0.0;
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        // The speeding detection stores 30.58 - 24.5872 (no fine: offence 6 never fires without police here).
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.58, speed_limit_mps: 24.5872, ..Default::default() }, &mut ev);
+        let rep = Some(Report { offence: 3, hold_s: 0.0 });
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 0.0, reported: rep, ..Default::default() }, &mut ev);
+        assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 540)], "L <= 0: stale stored overspeed");
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 0.0, speed_limit_mps: 24.5872, reported: rep, ..Default::default() }, &mut ev);
+        assert_eq!(o.issued[1], (OffenceKind::SpeedingCamera, 140), "L > 0: recomputed, stored ignored");
     }
 }
