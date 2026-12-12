@@ -120,7 +120,12 @@ impl DayNight {
         if let Some(m) = std::env::var("OTS_GAME_MINUTES").ok().and_then(|v| v.trim().parse::<f64>().ok()) {
             wts_render::daylight::set_day_start_minutes(m);
         }
-        let climate = Climate::load(vfs, "default");
+        let mut climate = Climate::load(vfs, "default");
+        // Stock draws the clear sky entry at random (spec render-frame.md 9.10 E1): a session does too, unless a shot or test pinned it.
+        if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
+            let raw = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ (d.as_nanos() >> 32) as u32);
+            climate.draw_clear(raw);
+        }
         if hours.is_some() && climate.is_empty() {
             eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");
         }
