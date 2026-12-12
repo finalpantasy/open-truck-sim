@@ -112,7 +112,7 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     match hours {
         Some(h) => {
             let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
-            let s = climate.sky_at(h, dl.exposure);
+            let s = climate.sky_at(h);
             let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
             r.set_daylight(Some(dl));
             r.set_sky(sky);
@@ -120,7 +120,7 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
         // As `ots play` without a clock (daynight.rs): the fixed 1:00 pm light under the game's
         // sky, with the exposure bounds and saturation the climate file gives for that hour.
         None if !climate.is_empty() => {
-            let s = climate.sky_at(13.0, 0.165);
+            let s = climate.sky_at(13.0);
             let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
             r.set_sky(sky);
             r.set_fixed_grade(Some(wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade));
