@@ -362,6 +362,13 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                // service repair hook (service_repair.rs): Enter, R and Escape at a service point and on its screens
+                if let PhysicalKey::Code(k) = event.physical_key && event.state == ElementState::Pressed && !event.repeat && !crate::career_hook::active() {
+                    let mapped = match k { KeyCode::Enter | KeyCode::NumpadEnter => Some(crate::service_repair::Key::Enter), KeyCode::KeyR => Some(crate::service_repair::Key::RepairAll), KeyCode::Escape => Some(crate::service_repair::Key::Escape), _ => None };
+                    if mapped.is_some_and(crate::service_repair::key) {
+                        return;
+                    }
+                }
                 if crate::career_hook::active() {
                     crate::career_hook::key(&event); // career hook: its screens take the keys and the typed text
                     return;
@@ -493,6 +500,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut phases = start::Phases::new();
     crate::intro_hook::want(flag(&mut args, "--intro")); // intro boxes hook (intro_hook.rs): the game intro boxes after the load
     crate::career_hook::take(&mut args); // career hook (career_hook.rs): --career HQ [--career-profile DIR] [--career-auto]
+    let service_repair_args = crate::service_repair::take(&mut args); // service repair hook (service_repair.rs): --service-repair, --service-repair-script D
+    let service_preset = args.iter().position(|a| a == "--truck-preset").and_then(|i| args.get(i + 1)).cloned(); // service repair hook: the company truck's accessory list
     let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
     crate::intro_hook::script(script); // intro boxes hook: a scripted run presses Enter through the pages
     let menu_args = job_menu::Args::take(&mut args)?;
@@ -986,6 +995,19 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut damage_hook = crate::damage_hook::Hook::default(); // damage hook
     let mut rules_hook = rules_hook::Hook::new(&vfs, &spec, rules_on); // rules hook
     if let Some((dir, slot)) = save_hook.stock.as_ref() { rules_hook.load_save(dir, slot, save_hook.loaded.is_some() && !truck_arg_given, &mut damage_hook, job.is_some()); } // rules hook
+    if let Some(script) = service_repair_args { // service repair hook (service_repair.rs): owned = the truck came from the profile's save, else a company truck
+        let owned = save_hook.loaded.is_some() && !truck_arg_given && save_hook.stock.is_some();
+        let prices = match (owned, save_hook.stock.as_ref(), service_preset.as_ref()) {
+            (true, Some((dir, slot)), _) => crate::service_repair::prices_of_save(&vfs, dir, slot).filter(|p| *p != crate::service_repair::Prices::default()).or_else(|| { // the save names no driven truck yet (the career save writes none): the profile brand's truck_desktop accessory list stands in
+                let brand = wts_save::profile::Profile::open(dir).ok()?.brand.clone();
+                println!("service-repair: the save lists no truck accessories; prices from def/vehicle/truck_desktop/{brand}.sii");
+                vfs.read(&format!("def/vehicle/truck_desktop/{brand}.sii")).ok().map(|b| crate::service_repair::prices_of_text(&vfs, &String::from_utf8_lossy(&b)))
+            }),
+            (_, _, Some(preset)) => vfs.read(preset.trim_start_matches('/')).ok().map(|b| crate::service_repair::prices_of_text(&vfs, &String::from_utf8_lossy(&b))),
+            _ => None,
+        };
+        crate::service_repair::init(prices.unwrap_or_default(), owned, script);
+    }
     if let Some(s) = &save_hook.loaded {
         if !time_cli {
             day.set_clock(s.clock.hours, s.clock.rate);
@@ -1471,6 +1493,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 ticket.set_cargo_damage(damage_hook.cargo_damage());
             }
         } // damage hook (damage_hook.rs)
+        crate::service_repair::frame(cur.position, dt as f32, &mut damage_hook, crate::service_repair::World { vfs: &vfs, map: &c.map }); // service repair hook (service_repair.rs)
         if let Some(h) = toll_gates.as_mut() { for l in h.frame(cur.position, cur.speed) { println!("{l}"); } } // toll hook (toll_hook.rs)
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
@@ -1653,6 +1676,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 crate::controls::stock_pause(pause_menu.is_some());
             }
             crate::controls::draw(o, presenter.extent()); // controls hook: the cruise text; the old pause list unless the stock one is up
+            if crate::service_repair::on() { let e = presenter.extent(); crate::service_repair::draw(o, (e.0 as f32, e.1 as f32), cur.position, damage_hook.truck()); } // service repair hook (service_repair.rs)
             if let (true, Some(p)) = (crate::controls::paused(), pause_menu.as_ref()) {
                 let window = presenter.extent();
                 crate::controls::pause_mouse(|pt| p.row_at(window, pt)).into_iter().for_each(|a| app.act(a));
