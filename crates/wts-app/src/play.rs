@@ -1634,7 +1634,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         crate::spikes::section("play: hud");
         crate::first_hints::init(&vfs); // hints hook: the install's tutorial hint data (first_hints.rs), read once
         hud.frame(&mut f.renderer, presenter.extent(), &cur, &graph, dt, early.as_ref().map_or(gpu_ms_shown, |t| t.total_ms))?; // HUD hook (hud.rs)
-        if let (Some(m), Some(o)) = (menu.as_ref(), hud.overlay()) {
+        if let (Some(m), Some(o)) = (menu.as_ref().filter(|_| !crate::career_hook::active()), hud.overlay()) { // career screens (results, desktop) cover the world: the job prompt is not drawn under them
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if crate::first_gate::locked_menu_shown() && let Some(o) = hud.overlay() {
