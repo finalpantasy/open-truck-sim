@@ -559,9 +559,10 @@ where
                 if their_slot.edge == sl.edge {
                     continue;
                 }
-                // One verdict per pair, the lower id listed first (22.4 worked example: with equal inputs exactly one of the two waits; the
-                // stock list order is not read yet, open question), so both vehicles never wait for each other.
-                let loses = if me.id < o.id { arbitrate(mode, &mine, &theirs) == Verdict::BGoes } else { arbitrate(mode, &theirs, &mine) == Verdict::AGoes };
+                // One verdict per pair (traffic-complete 22.13 item 1): the object's lane groups are walked in list order and the
+                // participant of the earlier group is A. The group list order is not read; the curve (edge) order stands in for it, so the
+                // outcome follows the geometry and not the pool id.
+                let loses = if sl.edge < their_slot.edge { arbitrate(mode, &mine, &theirs) == Verdict::BGoes } else { arbitrate(mode, &theirs, &mine) == Verdict::AGoes };
                 if loses {
                     return Some(WaitFor { room: e, other: o.id, mode: mode as u8 });
                 }
