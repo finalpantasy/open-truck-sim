@@ -11,8 +11,6 @@ const float GLOW_CAB = 1.0;
 const float GLOW_CAB_LUM = 0.35;
 // How much brighter than the ground under it a lamp head shines (fitted; the flare is drawn over it).
 const float LAMP_HEAD = 8.0;
-// Share of a street lamp's light that fills the cab from the seat (fitted, see the map lights loop).
-const float CAB_FILL = 0.3;
 
 // `light.tex` and `lightmap.night` (docs/materials.md 4.8 and 4.9, from SCS Blender
 // Tools eut2/light_tex/__init__.py): unlit, blended by the luminance of the texture.
@@ -110,10 +108,8 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
         float nl = max(dot(n, Ll), 0.0);
         if (cut > 0.0) lamp_ground += (F.lamp_col[i].rgb * max(Ll.y, 0.0) * cone + F.lamp_amb[i].rgb) * fall;
         body += c.rgb * F.lamp_amb[i].rgb * fall;
-        // Within arm's reach of the camera (the cab from the seat) a street lamp's light comes in
-        // through the windows and off the cab's own surfaces: CAB_FILL of it from no direction,
-        // fitted to the stock 10:00 pm cab picture at Barstow (dashboard top against the road).
-        if (cut > 0.0) body += c.rgb * F.lamp_col[i].rgb * (cone * fall * (1.0 - lamp_reach) * CAB_FILL);
+        // Within arm's reach of the camera (the cab from the seat) the directional light fades out (no shadows here);
+        // no extra fill is added: a fill fitted to a stock picture is not a rule (RD3-S1b; stock lamps in the cab: RD3-S1c).
         fall *= lamp_reach;
         vec3 lit = F.lamp_col[i].rgb * (cone * fall) * ao_light(Ll);
         body += c.rgb * lit * nl;
