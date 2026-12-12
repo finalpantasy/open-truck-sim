@@ -2444,6 +2444,20 @@ mod tests {
     }
 
     #[test]
+    fn a_single_lane_or_lone_turning_car_at_a_merge_slot_gets_no_bit_40_27_8_j4() {
+        // J4 preconditions of J6: own lane Q >= 2 and another participant. The full case (turn, Q 2, other car) still sets bit 40.
+        let bit40 = |sim: &Sim| sim.lc_restrict(0).bit(40);
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        assert!(bit40(&sim), "turning, Q 2, another participant: bit 40");
+        sim.slots[1] = (1, 1);
+        assert!(!bit40(&sim), "Q 1: no bit 40");
+        let mut alone = merge_sim_with(false, false, true);
+        alone.cars[0].path_len = 1;
+        assert!(!bit40(&alone), "no other participant: no bit 40");
+    }
+
+    #[test]
     fn keep_right_needs_an_empty_route_record_even_for_a_lane_on_another_road_item_27_12_rule_2() {
         // P 1 of 2 on edge 0, old and fast: keep right asks for +1. A record lane on another road item (edge 3, item 8) is no route-rule step
         // (route_next None) but the record is held, so keep right returns 0 (oracle rows: stock 0, ours +1).
