@@ -171,6 +171,11 @@ fn main() -> Result<()> {
             }
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
+            let no_row = flag(&mut args, "--no-row");
+            let cmap = wts_traffic::conflict_build::build_near(&vfs, &defs, &graph, [at[0], at[2]], 1500.0);
+            println!("junction objects: {} with {} slots; right of way {}", cmap.objects(), cmap.slots(), if no_row { "off" } else { "on" });
+            sim.set_conflicts(Some(Arc::new(cmap)));
+            sim.set_right_of_way(!no_row);
             let mix = (!flag(&mut args, "--no-mix")).then(|| std::sync::Arc::new(wts_traffic::mix::Mix::load(&vfs)));
             if let Some(m) = &mix {
                 sim.set_mix(m.clone());
@@ -355,7 +360,40 @@ fn main() -> Result<()> {
                 seen.sort_by(|a, b| b.0.cmp(&a.0));
                 println!("vehicles ({} different): {}", seen.len(), seen.iter().take(12).map(|v| format!("{} {}", v.1, v.0)).collect::<Vec<_>>().join(", "));
             }
+            println!("junctions: most held at a slot at once {}, {} vehicle-steps held, longest hold wait {:.1} s; stuck removals {}, smallest bumper gap {:.2} m, spawned {}", s.peak_row_holding, s.row_hold_steps, s.max_row_wait, s.despawned_stuck, s.min_gap, s.spawned);
             println!("player: most standing behind it {}, smallest room {:.2} m, drove into it {} times (last at {:.1} {:.1}), touches {}", s.peak_queued, s.min_player_gap, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2], s.touches);
+        }
+        "conflicts" => {
+            // The prefab intersection records and curve flags near a spot, and the objects the builder makes of them.
+            let at = floats(&take(&mut args, "--at").context("--at X,Z")?, 2)?;
+            let radius: f64 = take(&mut args, "--radius").map_or(Ok(60.0), |r| r.parse())?;
+            let defs = WorldDefs::load(&vfs);
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
+            let t0 = Instant::now();
+            let edges = wts_traffic::conflict_build::prefab_edges_near(&graph, [at[0], at[1]], radius);
+            let recs = wts_traffic::conflict_build::read_records(&vfs, &defs, &graph, &edges);
+            let mut items: Vec<u32> = edges.iter().map(|&e| graph.edges[e as usize].item).collect();
+            items.sort();
+            items.dedup();
+            for it in items {
+                let es: Vec<u32> = edges.iter().copied().filter(|&e| graph.edges[e as usize].item == it).collect();
+                let def = graph.edges[es[0] as usize].def;
+                println!("item {:016x} prefab {} ({} lanes near)", graph.items[it as usize].uid, graph.name(u32::from(def)), es.len());
+                for r in recs.get(&def).map(Vec::as_slice).unwrap_or(&[]) {
+                    println!("  record curve {:3} pos {:7.2} radius {:6.2} flags {:#x}", r.curve, r.pos, r.radius, r.flags);
+                }
+                for &e in &es {
+                    let ed = &graph.edges[e as usize];
+                    println!("  edge {e} curve {:3} len {:6.1} flags {:#010x} class {} rule {} signal {}", ed.lane, ed.length, ed.curve_flags, ed.priority(), if ed.traffic_rule == u16::MAX { "-" } else { graph.name(u32::from(ed.traffic_rule)) }, ed.semaphore);
+                }
+            }
+            let map = wts_traffic::conflict_build::build_near(&vfs, &defs, &graph, [at[0], at[1]], radius);
+            println!("map: {} objects, {} slots, built in {:.2} s", map.objects(), map.slots(), t0.elapsed().as_secs_f64());
+            for &e in &edges {
+                for s in map.slots_on(e) {
+                    println!("  slot edge {e} object {} mode {} start {:.2} len {:.2} class {}", s.object, map.mode(s.object), s.start, s.len, s.class);
+                }
+            }
         }
         "lane" => {
             // The centre line of one lane of the graph, and the lanes that continue it.
