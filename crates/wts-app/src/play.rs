@@ -1503,7 +1503,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
         crate::spikes::section("play: traffic");
         if let Some(t) = traffic.as_mut() {
-            t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7
+            t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, day.hours(), trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7
         }
         if let Some(t) = trains.as_mut() {
             t.frame(&mut f.renderer, dt, pos, rot); // trains hook 4 of 5
