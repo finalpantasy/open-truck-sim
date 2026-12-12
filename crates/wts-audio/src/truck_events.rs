@@ -310,7 +310,6 @@ impl EventTruck {
     }
 
     /// The surface each tractor tire emitter plays, front axle first; `None` for an emitter not placed.
-    #[cfg(test)]
     pub fn tractor_surfaces(&self) -> Vec<Option<Surface>> {
         self.tractor_tires.iter().map(|t| t.slot.current()).collect()
     }
