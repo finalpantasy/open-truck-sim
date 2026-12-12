@@ -211,7 +211,7 @@ impl Sim {
 
     /// A route record is held (27.12 rule 2): a lane on any road item. 27.3 writes the record only for a sibling (`route_sib`, read even when the
     /// edge has no road slot), and a planned next lane on the own item counts; the planned lane of a following piece is not a record.
-    fn lc_record_any(&self, i: usize) -> bool {
+    pub(super) fn lc_record_any(&self, i: usize) -> bool {
         self.cars[i].route_sib != NONE || self.lc_route_next(i).is_some()
     }
 

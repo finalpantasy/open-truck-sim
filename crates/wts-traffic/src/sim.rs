@@ -39,6 +39,8 @@ use crate::zones::Zones;
 pub const MAX_VEHICLES: usize = 64;
 /// Planned edges kept ahead of each vehicle.
 const PATH: usize = 8;
+/// The route-list look-ahead where the record search starts, metres (27.15 item 1: about 100 m + 3 v0 at 20 m/s).
+const RECORD_LOOKAHEAD: f32 = 160.0;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
 const CANDIDATES: usize = 8192;
@@ -1247,25 +1249,6 @@ impl Sim {
         let occupants = |e: u32| self.cars.iter().filter(|c| c.alive && c.edge == e).count() as u32;
         let ctx = crate::route::Ctx { g, seed: car.route_seed, class_ok: &class_ok, occupants: &occupants };
         let (mut no_path, mut sib_found) = (false, false);
-        let (mut sib, mut sib_forced) = (car.route_sib, car.route_forced);
-        if car.sib_for != car.edge {
-            // 27.3: a road lane of a road with two or more lanes searches over its siblings (right, then left) against the shared best.
-            (sib, sib_forced) = (NONE, false);
-            let q = self.slots[car.edge as usize].1;
-            if g.edges[car.edge as usize].kind == kind::ROAD && q >= 2 {
-                let (mut sibs, mut n) = ([0u32; 8], 0);
-                for dir in [1, -1] {
-                    let mut cur = car.edge;
-                    while n < sibs.len() {
-                        let Some((crate::lane_change::Found::Same(_), next)) = self.roads.neighbor(cur, dir) else { break };
-                        (cur, sibs[n], n) = (next, next, n + 1);
-                    }
-                }
-                if let Some(r) = crate::route::extend(&ctx, car.edge, &sibs[..n]) {
-                    (sib, sib_forced, sib_found, no_path) = (r.target, r.forced, true, r.forced);
-                }
-            }
-        }
         let mut path = car.path;
         let (mut len, mut dead) = (car.path_len as usize, car.dead_end);
         let mut cands = [0u32; 16];
@@ -1287,10 +1270,51 @@ impl Sim {
                 None => dead = true,
             }
         }
+        // 27.15: the record is written by the route-list upkeep from the TAIL lane of the planned list (the lane where the look-ahead
+        // runs out), kept while that lane is still ahead of or under the vehicle, and searched again only when the record is empty and the
+        // tail is a different lane. `src` is the record's tail while one is held, else the last tail searched.
+        let (mut sib, mut sib_forced, mut src) = (car.route_sib, car.route_forced, car.sib_for);
+        let in_list = |e: u32| e == car.edge || path[..len].contains(&e);
+        if sib != NONE && (!in_list(src) || sib == car.edge) {
+            // its lane was dropped from the list (passed), or the vehicle is in the record lane now
+            (sib, sib_forced) = (NONE, false);
+            if !in_list(src) {
+                src = NONE;
+            }
+        }
+        let mut tail = car.edge;
+        let mut ahead = g.edges[car.edge as usize].length - car.s;
+        for &e in &path[..len] {
+            if ahead >= RECORD_LOOKAHEAD {
+                break;
+            }
+            tail = e;
+            ahead += g.edges[e as usize].length;
+        }
+        if sib == NONE && src != tail {
+            src = tail;
+            // 27.3: a road lane of a road with two or more lanes searches over its siblings (right, then left) against the shared best.
+            let q = self.slots[tail as usize].1;
+            if g.edges[tail as usize].kind == kind::ROAD && q >= 2 {
+                let (mut sibs, mut n) = ([0u32; 8], 0);
+                for dir in [1, -1] {
+                    let mut cur = tail;
+                    while n < sibs.len() {
+                        let Some((crate::lane_change::Found::Same(_), next)) = self.roads.neighbor(cur, dir) else { break };
+                        (cur, sibs[n], n) = (next, next, n + 1);
+                    }
+                }
+                if let Some(r) = crate::route::extend(&ctx, tail, &sibs[..n]) {
+                    // forced (the own path is empty) only means a sibling-only step on the vehicle's own lane
+                    let forced = r.forced && tail == car.edge;
+                    (sib, sib_forced, sib_found, no_path) = (r.target, forced, true, forced);
+                }
+            }
+        }
         self.stats.route_no_path += u64::from(no_path);
         self.stats.route_sibling += u64::from(sib_found);
         let c = &mut self.cars[i];
-        c.sib_for = car.edge;
+        c.sib_for = src;
         c.route_sib = sib;
         c.route_forced = sib_forced;
         c.path = path;
@@ -2429,6 +2453,35 @@ mod tests {
         sim.cars[0].route_sib = 3;
         assert!(sim.lc_route_next(0).is_none(), "another item: no route step");
         assert_eq!(sim.lc_direction(0), 0, "record held: no keep right");
+    }
+
+    /// Item 1 (2 lanes, 300 m: edges 0 and 1) then item 2 (2 lanes, 100 m: edges 2 and 3), the prefab approach. Lane 2 ends in a dead end
+    /// (edge 4), lane 3 continues (edges 5, 6), so the sibling of lane 2 wins the route search.
+    fn prefab_approach() -> Graph {
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 1, 1, 0, 300.0), mk(2, 1, 1, 1, 1, 300.0), mk(4, 2, 1, 2, 0, 100.0), mk(6, 3, 1, 2, 1, 100.0), mk(8, 4, 0, 3, 0, 100.0), mk(10, 4, 1, 4, 0, 100.0), mk(12, 5, 0, 5, 0, 400.0)];
+        let pts = [([0.0, 300.0], 0.0), ([0.0, 300.0], 4.0), ([300.0, 400.0], 0.0), ([300.0, 400.0], 4.0), ([400.0, 500.0], 0.0), ([400.0, 500.0], 4.0), ([500.0, 900.0], 4.0)];
+        let points: Vec<[f32; 3]> = pts.iter().flat_map(|&(x, z)| [[x[0], 0.0, 2000.0 + z], [x[1], 0.0, 2000.0 + z]]).collect();
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 7, point_start: 0, point_count: 14 }].into(), points: points.into(), edges: edges.into(), succ: vec![2u32, 3, 4, 5, 6].into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn a_record_from_the_tail_lane_120_m_before_a_prefab_holds_keep_right_27_15() {
+        // Car on lane 0 of item 1 with 120 m left, planned onto lane 2 (item 2). The look-ahead (160 m) ends on item 2, where lane 3 beats
+        // lane 2: the record is written there (another item), is held and blocks keep right. A plain road writes no record.
+        let mut sim = Sim::new(Arc::new(prefab_approach()), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        sim.cars[0] = Car { alive: true, edge: 0, s: 180.0, speed: 13.9, age: 20.0, path, path_len: 1, position: [180.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.plan(0);
+        assert_eq!(sim.cars[0].route_sib, 3, "record = sibling of the tail lane");
+        assert!(sim.lc_record_any(0) && sim.lc_route_next(0).is_none(), "held, on another item: no route step");
+        assert_eq!(sim.lc_direction(0), 0, "record held: no keep right");
+        sim.cars[0].s = 0.0;
+        sim.cars[0].route_sib = NONE;
+        sim.cars[0].sib_for = NONE;
+        sim.plan(0);
+        assert_eq!(sim.cars[0].route_sib, NONE, "300 m left: the tail is still the own lane, and its sibling's path ends the same way");
     }
     #[test]
     fn held_up_behind_a_slower_vehicle_the_timer_runs_out_and_an_overtake_pulls_left_27_5() {
