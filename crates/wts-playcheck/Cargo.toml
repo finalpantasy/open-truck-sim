@@ -1,0 +1,13 @@
+[package]
+name = "wts-playcheck"
+description = "`just play-check <scenario>`: drives the real `ots` app through a scripted career (two deliveries), then parses the saves with wts-save and asserts balance, XP, delivery log rows and job state, and reloads each save."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "play-check"
+path = "src/main.rs"
+
+[dependencies]
+wts-save = { path = "../wts-save" }
