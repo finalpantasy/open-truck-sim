@@ -1,4 +1,4 @@
-//! Buying the first truck at a dealer (save-dealer.md 1, 2, 4, 6, "For the implementer" 1-5), checked
+//! Buying the first truck at a dealer (save-dealer.(!self.has(player, "assigned_vehicles_mode") || self.ordinal_is(player, "assigned_vehicles_mode", "truck"))d 1, 2, 4, 6, "For the implementer" 1-5), checked
 //! against a stock purchase (profile 5257: Volvo VNL 2018 bought at Grand Junction, HQ Steamboat Springs).
 
 use std::collections::HashMap;
@@ -43,15 +43,45 @@ pub struct TrailerPurchase {
     pub garage: String,
 }
 
+/// The dealer message of a first-truck purchase (first-job.md 10.1, truck-dealer-complete 4.3): the locale key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstTruckMessage {
+    /// `td_msg_first_bought`: the truck is the player's vehicle now.
+    FirstBought,
+    /// `td_msg_first_and_busy`: a job is running in the assigned vehicle; the new truck waits in the HQ garage.
+    FirstAndBusy,
+}
+
+impl FirstTruckMessage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::FirstBought => "td_msg_first_bought",
+            Self::FirstAndBusy => "td_msg_first_and_busy",
+        }
+    }
+}
+
 impl GameSave {
-    /// Gives a career with no truck its first one (section 2). Returns the truck's id.
+    /// Truck mode with a job record: the purchase step puts the truck in the HQ garage and leaves the job's vehicle assigned.
+    pub fn busy_on_job(&self) -> bool {
+        let Ok(player) = self.first("player") else { return false };
+        self.id(player, "current_job").ok().flatten().is_some() && self.text(player, "assigned_vehicles_mode").map_or(true, |m| m == "truck")
+    }
+
+    /// [`Self::buy_first_truck`] and the message the dealer shows.
+    pub fn buy_first_truck_msg(&mut self, p: &Purchase) -> Result<(Id, FirstTruckMessage), Error> {
+        let busy = self.busy_on_job();
+        let id = self.buy_first_truck(p)?;
+        Ok((id, if busy { FirstTruckMessage::FirstAndBusy } else { FirstTruckMessage::FirstBought }))
+    }
+
+    /// Gives a career with no truck its first one (section 2). Returns the truck's id. On a job the truck goes to the HQ
+    /// garage and becomes `my_vehicles[0]`; the assigned vehicle stays the job's (first-job.md 10.1).
     pub fn buy_first_truck(&mut self, p: &Purchase) -> Result<Id, Error> {
+        let busy = self.busy_on_job();
         let player = self.first("player")?;
         if !self.ids(player, "trucks")?.is_empty() {
             return Err(Error::Take("the player already owns a truck (later trucks: section 3, not done)".into()));
-        }
-        if self.id(player, "current_job")?.is_some() {
-            return Err(Error::Take("the player is on a job".into()));
         }
         let garage = crate::text::parse_id(&p.garage).ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
         let gb = self.block_of(&garage)?;
@@ -130,8 +160,11 @@ impl GameSave {
             self.set_if(b, "stored_vehicle_city", Value::Id(city))?;
         }
         let player = self.first("player")?;
-        self.set_ordinal(player, "assigned_vehicles_mode", "truck")?;
-        match self.poses()? {
+        // On a job the assigned vehicle stays the job's (first-job.md 10.1).
+        if !busy {
+            self.set_ordinal(player, "assigned_vehicles_mode", "truck")?;
+        }
+        match self.poses()?.filter(|_| !busy) {
             Some(Poses::Stored(b)) => {
                 self.set(b, "vehicle", Value::Id(truck_id.clone()))?;
                 self.set(b, "stored_vehicle_placement", place)?;

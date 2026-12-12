@@ -124,7 +124,7 @@ pub struct CompanyIn {
     pub country: String,
     /// Where the company item stands, map metres (the first job's straight-line distance).
     pub position: [f64; 3],
-    /// The flag words of the spawn nodes of its map item: one offer slot each. Empty without an item.
+    /// The flag words of the spawn nodes of its map item. Only the load points (bit 2) are offer slots, see [`CompanyIn::load_nodes`]. Empty without an item.
     pub nodes: Vec<u32>,
     /// Indices into [`World::cargoes`], in definition order.
     pub cargo_out: Vec<usize>,
@@ -145,6 +145,15 @@ pub struct CompanyIn {
     pub state: u8,
     /// Game minute of the first flip of a timed company.
     pub first_flip: u32,
+}
+
+impl CompanyIn {
+    /// The load-point spawn nodes (flag bit 2), in item order: one offer slot each. Measured 12-12 on the stock save S1:
+    /// per company the slot count equals the count of load-flagged spawn nodes, 2186 of 2186 companies, 6837 slots in all
+    /// (every spawn node would give 14920).
+    pub fn load_nodes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.nodes.iter().copied().filter(|&n| n & crate::sites::spot::LOAD != 0)
+    }
 }
 
 /// The units calculator (A 4.11).
@@ -386,7 +395,7 @@ impl Market {
         Market {
             mt: Mt::new(seed),
             now,
-            slots: companies.iter().map(|c| vec![Slot::default(); c.nodes.len()]).collect(),
+            slots: companies.iter().map(|c| vec![Slot::default(); c.load_nodes().count()]).collect(),
             seeds: vec![Vec::new(); companies.len()],
             visited_cities: 0,
             driving: 0,
@@ -571,7 +580,7 @@ impl Market {
 
     fn make(&mut self, world: &World, c: usize, s: usize, skip: bool, exp: &mut u32) -> Option<Offer> {
         let co = &world.companies[c];
-        let node = co.nodes[s];
+        let node = co.load_nodes().nth(s).unwrap_or(0);
 
         // Step 3: a kept-trailer slot redraws only the destination.
         if let Some(k) = self.slots[c][s].kept.clone() {
@@ -1177,16 +1186,33 @@ mod tests {
         let cargoes: Vec<CargoIn> = (0..6).map(|i| cargo(&format!("k{i}"))).collect();
         let mut cos = world(&cargoes);
         for c in &mut cos {
-            c.nodes = vec![0xF5, 0xF1];
+            c.nodes = vec![0xF5, 0xF5, 0xF1];
         }
         let w = small(&cos, &cargoes);
         let mut m = Market::new(&w, 5, 600);
         m.visited_cities = 1;
         m.start(&w);
+        // A slot may stay empty (the nine attempts of step 9 can all fail); two filled slots never repeat a cargo.
+        let mut pairs = 0;
         for c in &m.slots {
-            let (a, b) = (c[0].offer.as_ref().unwrap(), c[1].offer.as_ref().unwrap());
-            assert_ne!(a.cargo, b.cargo);
+            if let (Some(a), Some(b)) = (c[0].offer.as_ref(), c[1].offer.as_ref()) {
+                assert_ne!(a.cargo, b.cargo);
+                pairs += 1;
+            }
         }
+        assert!(pairs >= 20, "only {pairs} companies filled both slots");
+    }
+
+    /// Measured 12-12 on the stock save S1: a company's offer slots are its load-point spawn nodes, not every spawn node.
+    #[test]
+    fn slots_are_the_load_point_spawn_nodes() {
+        let cargoes = vec![cargo("k0")];
+        let mut cos = world(&cargoes);
+        cos[0].nodes = vec![0xF5, 0xF1, 0xF2, 0xF5, 0xF3];
+        cos[1].nodes = vec![0xF1, 0xF2];
+        let w = small(&cos, &cargoes);
+        let m = Market::new(&w, 5, 600);
+        assert_eq!((m.slots[0].len(), m.slots[1].len()), (2, 0));
     }
 
     #[test]
@@ -1226,7 +1252,7 @@ mod tests {
         m.start(&w);
         m.advance(&w, 600 + 10 * 1440);
         assert_eq!(m.now, 15000);
-        assert!(m.events().count() == 160 && m.events().all(|e| e.0 > 15000));
+        assert!(m.events().count() == 80 && m.events().all(|e| e.0 > 15000));
     }
 
     #[test]
@@ -1300,7 +1326,7 @@ mod tests {
         let mut probe = m.mt.clone();
         m.regenerate(&w);
         assert_eq!(flip_at(&m, 0), Some(600 + mt::pick(probe.next(), 2 * roadworks::ON)));
-        assert_eq!(m.events().count(), 160);
+        assert_eq!(m.events().count(), 80);
     }
 }
 
