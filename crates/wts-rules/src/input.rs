@@ -32,8 +32,11 @@ pub struct RulesInput {
     /// A map trigger or console reported an offence this frame (camera 3, weighing 7, inspection 9,
     /// border 10, shoulder 11): the id and how long it stays active.
     pub reported: Reports,
-    /// A police car is near the player.
-    pub police_near: bool,
+    /// The police list is non-empty (FINE-45 a): gates the timer early check.
+    pub police_listed: bool,
+    /// Police near at an attempt (FINE-45 b): probability and fine factor. The region lookup is the declared stub
+    /// FINE-POLICE-REGION; until it exists use `set_police_listed`, which makes it equal `police_listed`.
+    pub police_near_attempt: bool,
     /// The player drives a car: no break rule (R5F-4).
     pub car_mode: bool,
     /// A cutscene is playing (R5F-4).
@@ -59,9 +62,12 @@ pub struct RulesInput {
 pub struct Report {
     pub offence: u8,
     pub hold_s: f32,
+    /// FINE-47: the signed forward speed (m/s) and the truck limit L (m/s) at the enter event, when the report is sent in a
+    /// later frame. The fine amount reads these instead of the sending frame's. `None`: the sending frame is the entry.
+    pub latched: Option<(f32, f32)>,
 }
 
-/// Most reports one frame carries (no allocation: a fixed buffer; more overlapping sites than this drop the rest).
+/// Most reports one frame carries (no allocation: a fixed buffer; the overflow is latched by the caller and sent on later frames).
 pub const MAX_REPORTS: usize = 4;
 
 /// The offence reports of one frame, in site order (rules-complete FINE-47: no per-frame limit, each runs its own attempt).
@@ -69,6 +75,14 @@ pub const MAX_REPORTS: usize = 4;
 pub struct Reports {
     items: [Report; MAX_REPORTS],
     len: u8,
+}
+
+impl RulesInput {
+    /// Declared stub for FINE-POLICE-REGION: with no region data the attempt value equals the list value (FINE-45).
+    pub fn set_police_listed(&mut self, listed: bool) {
+        self.police_listed = listed;
+        self.police_near_attempt = listed;
+    }
 }
 
 impl Reports {
@@ -139,4 +153,69 @@ pub struct CarContact {
     /// The truck's velocity toward the other vehicle, and the other's toward the truck.
     pub truck_toward_mps: f32,
     pub other_toward_mps: f32,
+}
+
+/// One police car of the list (rules-complete FINE-45, FINE-49).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ListedPolice {
+    /// The car's region byte.
+    pub region_byte: u8,
+    /// The car's own `region` restriction entries accept the player's position.
+    pub restriction_ok: bool,
+}
+
+/// Region value of an item whose country record is the none-region.
+pub const NONE_REGION: i32 = -1;
+
+/// FINE-45 (b) and FINE-49: police near at an attempt. `item_region` is the region of the nearest road or prefab found
+/// within 60 m, else 250 m: `Some(NONE_REGION)` is the none-region (every listed car counts), `Some(r)` needs a listed car
+/// whose region byte equals `r` and whose restrictions accept the position, and `None` (no item within range, or an item
+/// without a country record) counts like the none-region: near = list non-empty (FINE-45, FINE-49). An empty list is
+/// never near.
+pub fn police_near(listed: &[ListedPolice], item_region: Option<i32>) -> bool {
+    if listed.is_empty() {
+        return false;
+    }
+    match item_region {
+        None | Some(NONE_REGION) => true,
+        Some(r) => listed.iter().any(|c| i32::from(c.region_byte) == r && c.restriction_ok),
+    }
+}
+
+impl RulesInput {
+    /// Sets both police values from the list and the nearest item's region (FINE-45): the timer follows the list, the
+    /// attempt follows `police_near`.
+    pub fn set_police(&mut self, listed: &[ListedPolice], item_region: Option<i32>) {
+        self.police_listed = !listed.is_empty();
+        self.police_near_attempt = police_near(listed, item_region);
+    }
+}
+
+#[cfg(test)]
+mod police_near_tests {
+    use super::*;
+
+    #[test]
+    // FINE-POLICE-REGION: FINE-45 (b) / FINE-49 region match
+    fn near_follows_the_items_region() {
+        let car = |b, ok| ListedPolice { region_byte: b, restriction_ok: ok };
+        let l = [car(3, true)];
+        assert!(police_near(&l, Some(NONE_REGION)));
+        assert!(!police_near(&l, Some(5)));
+        assert!(police_near(&l, Some(3)));
+        assert!(police_near(&l, None), "car listed at region 3, no item: near = list non-empty");
+        assert!(police_near(&[car(3, false)], None), "no item: no restriction check");
+        assert!(police_near(&[car(0, true)], None));
+        assert!(!police_near(&[car(3, false)], Some(3)), "restriction rejects the position");
+        for r in [None, Some(NONE_REGION), Some(0), Some(3)] {
+            assert!(!police_near(&[], r), "empty list is never near");
+        }
+        let mut i = RulesInput::default();
+        i.set_police(&[car(3, true)], Some(5));
+        assert!(i.police_listed && !i.police_near_attempt);
+        i.set_police(&[car(3, true)], Some(3));
+        assert!(i.police_listed && i.police_near_attempt);
+        i.set_police(&[car(3, true)], None);
+        assert!(i.police_listed && i.police_near_attempt);
+    }
 }

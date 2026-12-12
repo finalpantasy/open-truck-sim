@@ -186,6 +186,16 @@ fn worker(vfs: Arc<Vfs>, map: String, rx: Receiver<(i32, i32)>, tx: SyncSender<A
 struct State {
     inside: bool,
     fired: bool,
+    /// FINE-47: the offence latched at entry whose report did not fit the frame buffer; sent on a later frame whatever the
+    /// truck does then (speed, position).
+    pending: Option<(f32, f32)>,
+}
+
+/// A latched offence whose site left the list before its report was sent (FINE-47): still sent once.
+#[derive(Clone, Copy)]
+struct Orphan {
+    uid: u64,
+    report: Report,
 }
 
 /// What fired this frame, for the caller to log (no printing in `frame`).
@@ -207,6 +217,7 @@ pub struct MapTriggers {
     sent: Option<(i32, i32)>,
     sites: Arc<Vec<Site>>,
     state: Vec<State>,
+    orphans: Vec<Orphan>,
     /// The site that fired in the last `frame` call.
     pub fired: Option<Fired>,
 }
@@ -228,12 +239,19 @@ impl MapTriggers {
 
     fn swap(&mut self, new: Arc<Vec<Site>>) {
         let old = std::mem::take(&mut self.state);
-        self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { inside: s.inside, fired: s.fired })).collect();
+        for (o, st) in self.sites.iter().zip(old.iter()) {
+            if let Some(lat) = st.pending {
+                if !new.iter().any(|n| n.uid == o.uid) {
+                    self.orphans.push(Orphan { uid: o.uid, report: Report { offence: o.offence, hold_s: o.hold_s, latched: Some(lat) } });
+                }
+            }
+        }
+        self.state = new.iter().map(|n| self.sites.iter().position(|o| o.uid == n.uid).and_then(|i| old.get(i)).map_or_else(State::default, |s| State { inside: s.inside, fired: s.fired, pending: s.pending })).collect();
         self.sites = new;
     }
 
     /// `speed_mps` signed forward speed. Returns the offence report of a trigger that fired this frame.
-    pub fn frame(&mut self, p: [f64; 3], speed_mps: f32) -> Reports {
+    pub fn frame(&mut self, p: [f64; 3], speed_mps: f32, limit_mps: f32) -> Reports {
         wts_trace::zone!("map triggers");
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -253,7 +271,21 @@ impl MapTriggers {
         let kmh = if speed_mps.abs() < 0.06 { 0.0 } else { speed_mps * 3.6 };
         let mut out = Reports::default();
         self.fired = None;
+        let mut k = 0;
+        while k < self.orphans.len() {
+            let o = self.orphans[k];
+            if out.push(o.report) {
+                self.fired = Some(Fired { offence: o.report.offence, uid: o.uid });
+                self.orphans.swap_remove(k);
+            } else {
+                k += 1;
+            }
+        }
         for (s, st) in self.sites.iter().zip(self.state.iter_mut()) {
+            if st.pending.is_some_and(|lat| out.push(Report { offence: s.offence, hold_s: s.hold_s, latched: Some(lat) })) {
+                st.pending = None;
+                self.fired = Some(Fired { offence: s.offence, uid: s.uid });
+            }
             // FINE-41: enter on the bare shape, leave only past the shape grown by 2.0 m.
             let bare = s.contains(p[0], p[2]);
             if !st.inside {
@@ -262,13 +294,18 @@ impl MapTriggers {
                 }
                 st.inside = true;
             } else if !bare && s.edge_distance(p[0], p[2]) > EXIT_MARGIN_M {
-                *st = State::default();
+                *st = State { pending: st.pending, ..State::default() };
                 continue;
             }
             // FINE-47: no per-frame limit; every passing site fires in the frame it is entered (fixed buffer, no allocation).
-            if !st.fired && s.conds.iter().all(|c| c.passes(kmh)) {
+            if !st.fired && st.pending.is_none() && s.conds.iter().all(|c| c.passes(kmh)) {
                 st.fired = true;
-                out.push(Report { offence: s.offence, hold_s: s.hold_s });
+                // A full buffer must not drop a site: the offence is latched now and sent on a later frame.
+                let pushed = out.push(Report { offence: s.offence, hold_s: s.hold_s, latched: None });
+                if !pushed {
+                    st.pending = Some((speed_mps, limit_mps));
+                    continue;
+                }
                 self.fired = Some(Fired { offence: s.offence, uid: s.uid });
             }
         }
@@ -296,11 +333,48 @@ mod tests {
         let mut z = -19290.0; // drives +z through x 17441
         let dt = 0.016_f32;
         while z < -19250.0 {
-            let reported = t.frame([17441.0, 10.0, z], v);
+            let reported = t.frame([17441.0, 10.0, z], v, 24.5872);
             o.step(d, &RulesInput { dt, player_level: 6, speed_mps: v, speed_limit_mps: 24.5872, reported, ..Default::default() }, &mut ev);
             z += f64::from(v * dt);
         }
         o.issued
+    }
+
+    #[test]
+    // A10-NITS: a fifth site entered in one frame is not lost; it fires the next frame the truck is still inside.
+    fn fifth_site_in_one_frame_is_deferred_not_dropped() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0, 0.0).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        assert_eq!(t.frame(p, 30.0, 0.0).as_slice().len(), 1);
+        assert!(t.frame(p, 30.0, 0.0).is_empty());
+    }
+
+    #[test]
+    // A11-FIX FINE-47: 5 sites in one frame, the truck slows under the limit (and later leaves), the 5th is fined exactly once
+    fn deferred_fifth_site_keeps_its_offence_when_the_truck_slows_or_leaves() {
+        for leave in [false, true] {
+            let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+            let mut t = MapTriggers::with_sites(sites);
+            let p = [17441.0, 10.0, -19270.0];
+            let mut total = t.frame(p, 30.0, 0.0).as_slice().len();
+            assert_eq!(total, wts_rules::input::MAX_REPORTS);
+            // slower than N = 96 km/h, and (second case) far outside the grown shape
+            let q = if leave { [17441.0, 10.0, -19200.0] } else { p };
+            for _ in 0..6 {
+                total += t.frame(q, 10.0, 0.0).as_slice().len();
+            }
+            assert_eq!(total, 5, "leave={leave}");
+            // a new visit fires every site again, once each
+            // leave the grown shape, then come back
+            assert!(t.frame([17441.0, 10.0, -19200.0], 30.0, 0.0).is_empty());
+            let mut again = 0;
+            for _ in 0..4 {
+                again += t.frame(p, 30.0, 0.0).as_slice().len();
+            }
+            assert_eq!(again, 5, "leave={leave} second visit");
+        }
     }
 
     const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
@@ -328,11 +402,11 @@ mod tests {
     #[test]
     fn fires_once_per_entry_and_not_in_reverse() {
         let mut t = MapTriggers::with_sites(vec![camera()]);
-        assert!(t.frame([17441.0, 10.0, -19270.0], -30.0).is_empty(), "reversing reads a negative speed");
-        assert!(!t.frame([17441.0, 10.0, -19270.0], 30.0).is_empty());
-        assert!(t.frame([17441.0, 10.0, -19269.0], 30.0).is_empty(), "once per entry");
-        assert!(t.frame([17441.0, 10.0, -19200.0], 30.0).is_empty());
-        assert!(!t.frame([17441.0, 10.0, -19270.0], 30.0).is_empty(), "fires again on a new entry");
+        assert!(t.frame([17441.0, 10.0, -19270.0], -30.0, 0.0).is_empty(), "reversing reads a negative speed");
+        assert!(!t.frame([17441.0, 10.0, -19270.0], 30.0, 0.0).is_empty());
+        assert!(t.frame([17441.0, 10.0, -19269.0], 30.0, 0.0).is_empty(), "once per entry");
+        assert!(t.frame([17441.0, 10.0, -19200.0], 30.0, 0.0).is_empty());
+        assert!(!t.frame([17441.0, 10.0, -19270.0], 30.0, 0.0).is_empty(), "fires again on a new entry");
     }
 
     #[test]
@@ -341,11 +415,11 @@ mod tests {
         let mut t = MapTriggers::with_sites(vec![camera()]);
         let x = 17441.0;
         let edge = -19270.0 + 2.5; // +z edge of the 5 m wide polygon
-        assert!(!t.frame([x, 10.0, edge - 0.5], 30.0).is_empty(), "in");
-        assert!(t.frame([x, 10.0, edge + 1.0], 30.0).is_empty(), "1 m out, inside the 2 m margin");
-        assert!(t.frame([x, 10.0, edge - 0.5], 30.0).is_empty(), "in again: still the same entry");
-        assert!(t.frame([x, 10.0, edge + 2.5], 30.0).is_empty(), "past the margin: leaves");
-        assert!(!t.frame([x, 10.0, edge - 0.5], 30.0).is_empty(), "new entry fires");
+        assert!(!t.frame([x, 10.0, edge - 0.5], 30.0, 0.0).is_empty(), "in");
+        assert!(t.frame([x, 10.0, edge + 1.0], 30.0, 0.0).is_empty(), "1 m out, inside the 2 m margin");
+        assert!(t.frame([x, 10.0, edge - 0.5], 30.0, 0.0).is_empty(), "in again: still the same entry");
+        assert!(t.frame([x, 10.0, edge + 2.5], 30.0, 0.0).is_empty(), "past the margin: leaves");
+        assert!(!t.frame([x, 10.0, edge - 0.5], 30.0, 0.0).is_empty(), "new entry fires");
     }
 
     #[test]
@@ -353,8 +427,8 @@ mod tests {
         let mut b = camera();
         b.uid = 2;
         let mut t = MapTriggers::with_sites(vec![camera(), b]);
-        assert_eq!(t.frame([17441.0, 10.0, -19270.0], 30.0).as_slice().len(), 2, "both sites report in the frame they are entered");
-        assert!(t.frame([17441.0, 10.0, -19270.0], 30.0).is_empty(), "each fires once per entry");
+        assert_eq!(t.frame([17441.0, 10.0, -19270.0], 30.0, 0.0).as_slice().len(), 2, "both sites report in the frame they are entered");
+        assert!(t.frame([17441.0, 10.0, -19270.0], 30.0, 0.0).is_empty(), "each fires once per entry");
     }
 
     // FINE-47: two overlapping sites entered in one frame give two fines in that frame, no per-frame limit.
@@ -368,9 +442,35 @@ mod tests {
         d.police.fine_amounts = vec![100.0; 14];
         let mut o = Offences::default();
         let mut ev = Vec::new();
-        let reported = t.frame([17441.0, 10.0, -19270.0], 30.0);
+        let reported = t.frame([17441.0, 10.0, -19270.0], 30.0, 0.0);
         o.step(&d, &RulesInput { dt: 0.016, player_level: 6, speed_mps: 30.0, speed_limit_mps: 24.5872, reported, ..Default::default() }, &mut ev);
         assert_eq!(o.issued.iter().filter(|(k, _)| *k == OffenceKind::SpeedingCamera).count(), 2, "two sites, two camera fines in one frame");
+    }
+
+    #[test]
+    // A12-FIX FINE-47: the deferred 5th site is fined as at entry (120 km/h), not as at the later frame (100 km/h)
+    fn deferred_site_latches_speed_and_limit_at_entry() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites);
+        let p = [17441.0, 10.0, -19270.0];
+        let l = 24.5872;
+        let first = t.frame(p, 120.0 / 3.6, l);
+        assert!(first.as_slice().iter().all(|r| r.latched.is_none()), "sent in the entry frame: nothing to latch");
+        let late = t.frame(p, 100.0 / 3.6, l - 1.0);
+        assert_eq!(late.as_slice().len(), 1);
+        assert_eq!(late.as_slice()[0].latched, Some((120.0 / 3.6, l)), "speed and L of the entry frame");
+    }
+
+    #[test]
+    // A12-FIX FINE-47: a pending site whose uid leaves the sector list in the swap frame is still sent once
+    fn pending_site_survives_a_list_swap_without_its_uid() {
+        let sites: Vec<Site> = (0..5).map(|k| Site { uid: k + 1, ..camera() }).collect();
+        let mut t = MapTriggers::with_sites(sites.clone());
+        let p = [17441.0, 10.0, -19270.0];
+        assert_eq!(t.frame(p, 30.0, 24.5872).as_slice().len(), wts_rules::input::MAX_REPORTS);
+        t.swap(Arc::new(sites[..4].to_vec())); // uid 5 is gone
+        assert_eq!(t.frame(p, 30.0, 24.5872).as_slice().len(), 1, "the latched offence is not lost");
+        assert!(t.frame(p, 30.0, 24.5872).is_empty(), "and sent once");
     }
 
     #[test]

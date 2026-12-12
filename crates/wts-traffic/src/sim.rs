@@ -39,6 +39,8 @@ use crate::zones::Zones;
 pub const MAX_VEHICLES: usize = 64;
 /// Planned edges kept ahead of each vehicle.
 const PATH: usize = 8;
+/// The route-list look-ahead where the record search starts, metres (27.15 item 1: about 100 m + 3 v0 at 20 m/s).
+const RECORD_LOOKAHEAD: f32 = 160.0;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
 const CANDIDATES: usize = 8192;
@@ -283,7 +285,7 @@ struct Car {
     lc_off0: f32,
     lc_len: f32,
     lc_left: f32,
-    /// Held-up timer (12.2, 27.5; NaN until the first update), this step's held-up mark (bit 30, the f = 0 case of 18.14.1),
+    /// Held-up timer (12.2, 27.5), this step's held-up mark (bit 30, the f = 0 case of 18.14.1),
     /// the overtake task (type 3) and the slot of the vehicle it passes.
     /// Held-up timer (27.11): T0 = 1 + 3p seconds at spawn.
     held_t: f32,
@@ -381,6 +383,7 @@ pub struct Sim {
     /// First overlaps, one line each (the two vehicles, lanes and states).
     pub overlap_log: Vec<String>,
     /// Merge-object participant scans made for the lane-join word (an O(vehicles) scan each); counted for the test of C9-FIX 2.
+    #[cfg(test)]
     pub merge_scans: std::sync::atomic::AtomicU64,
     /// Stock AI lane changes (`lane_wire.rs` over `lane_change.rs`, spec 23 to 25, per-tick 24.3); `OTS_TRAFFIC_LANE_CHANGES=0` turns them off.
     pub lane_changes: bool,
@@ -461,6 +464,8 @@ pub struct Sim {
     road_asked: u32,
     /// Per Traffic Area of the signal set: its density rules and urban flag.
     area_masks: Vec<(u32, bool)>,
+    /// Lane flag bit 20 (traffic-complete 27.13) per edge: 0 not read yet, 1 rural, 2 urban. Read once per edge, at its start.
+    urban_lane: Vec<std::sync::atomic::AtomicU8>,
     /// Game hour (0..24) for the rule tables; ours: 12:00 until the game clock is handed in.
     hour: f32,
     pub stats: Stats,
@@ -696,9 +701,10 @@ impl Sim {
         let stop_rule = graph.names.iter().position(|n| n == "stop").map_or(u16::MAX, |i| i as u16);
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
+        let edge_count = graph.edges.len();
         let slots = crate::lanes::lane_slots(&graph);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -716,6 +722,7 @@ impl Sim {
             self.area_masks.push(m);
         }
         self.candidates_at = [f64::NAN; 2];
+        self.urban_lane.iter().for_each(|c| c.store(0, std::sync::atomic::Ordering::Relaxed));
     }
 
     /// The rules a lane spot keeps (traffic-complete 3.3 to 3.6.1): the areas found by the octagon query become records in
@@ -729,6 +736,23 @@ impl Sim {
 
     fn ranged_mask(&self) -> u32 {
         self.rule_flags.iter().enumerate().filter(|(_, f)| f.ranged).fold(0, |m, (r, _)| m | 1 << r)
+    }
+
+    /// Lane flag bit 20 (traffic-complete 27.13): a Traffic Area whose rule expands to `urban_area` covers the lane. Read at the lane
+    /// start (declared stand-in for the per-position test), once per edge, then cached.
+    pub(crate) fn lane_urban(&self, edge: u32) -> bool {
+        // Relaxed is enough: the value is a pure function of the areas, so a double compute stores the same byte, and resets take &mut self.
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(cell) = self.urban_lane.get(edge as usize) else { return false };
+        match cell.load(Relaxed) {
+            0 => {
+                let first = at(&self.graph, edge, 0.0).0;
+                let urban = self.area_cover([first[0], first[2]]).1;
+                cell.store(1 + u8::from(urban), Relaxed);
+                urban
+            }
+            v => v == 2,
+        }
     }
 
     /// The area density rules and the urban flag at a ground point.
@@ -858,8 +882,7 @@ impl Sim {
             }
         };
         // Urban: a covering Traffic Area whose rules include `urban_area` (spec 3.4).
-        let first = at(g, edge, 0.0).0;
-        let urban = self.area_cover([first[0], first[2]]).1;
+        let urban = self.lane_urban(edge);
         Some(LaneLimits { posted_default: car.posted(urban), cap_default: car.max, posted_own: own.posted(urban), cap_own: own.max, urban, k, n, no_speed_class: false })
     }
 
@@ -1226,25 +1249,6 @@ impl Sim {
         let occupants = |e: u32| self.cars.iter().filter(|c| c.alive && c.edge == e).count() as u32;
         let ctx = crate::route::Ctx { g, seed: car.route_seed, class_ok: &class_ok, occupants: &occupants };
         let (mut no_path, mut sib_found) = (false, false);
-        let (mut sib, mut sib_forced) = (car.route_sib, car.route_forced);
-        if car.sib_for != car.edge {
-            // 27.3: a road lane of a road with two or more lanes searches over its siblings (right, then left) against the shared best.
-            (sib, sib_forced) = (NONE, false);
-            let q = self.slots[car.edge as usize].1;
-            if g.edges[car.edge as usize].kind == kind::ROAD && q >= 2 {
-                let (mut sibs, mut n) = ([0u32; 8], 0);
-                for dir in [1, -1] {
-                    let mut cur = car.edge;
-                    while n < sibs.len() {
-                        let Some((crate::lane_change::Found::Same(_), next)) = self.roads.neighbor(cur, dir) else { break };
-                        (cur, sibs[n], n) = (next, next, n + 1);
-                    }
-                }
-                if let Some(r) = crate::route::extend(&ctx, car.edge, &sibs[..n]) {
-                    (sib, sib_forced, sib_found, no_path) = (r.target, r.forced, true, r.forced);
-                }
-            }
-        }
         let mut path = car.path;
         let (mut len, mut dead) = (car.path_len as usize, car.dead_end);
         let mut cands = [0u32; 16];
@@ -1266,10 +1270,51 @@ impl Sim {
                 None => dead = true,
             }
         }
+        // 27.15: the record is written by the route-list upkeep from the TAIL lane of the planned list (the lane where the look-ahead
+        // runs out), kept while that lane is still ahead of or under the vehicle, and searched again only when the record is empty and the
+        // tail is a different lane. `src` is the record's tail while one is held, else the last tail searched.
+        let (mut sib, mut sib_forced, mut src) = (car.route_sib, car.route_forced, car.sib_for);
+        let in_list = |e: u32| e == car.edge || path[..len].contains(&e);
+        if sib != NONE && (!in_list(src) || sib == car.edge) {
+            // its lane was dropped from the list (passed), or the vehicle is in the record lane now
+            (sib, sib_forced) = (NONE, false);
+            if !in_list(src) {
+                src = NONE;
+            }
+        }
+        let mut tail = car.edge;
+        let mut ahead = g.edges[car.edge as usize].length - car.s;
+        for &e in &path[..len] {
+            if ahead >= RECORD_LOOKAHEAD {
+                break;
+            }
+            tail = e;
+            ahead += g.edges[e as usize].length;
+        }
+        if sib == NONE && src != tail {
+            src = tail;
+            // 27.3: a road lane of a road with two or more lanes searches over its siblings (right, then left) against the shared best.
+            let q = self.slots[tail as usize].1;
+            if g.edges[tail as usize].kind == kind::ROAD && q >= 2 {
+                let (mut sibs, mut n) = ([0u32; 8], 0);
+                for dir in [1, -1] {
+                    let mut cur = tail;
+                    while n < sibs.len() {
+                        let Some((crate::lane_change::Found::Same(_), next)) = self.roads.neighbor(cur, dir) else { break };
+                        (cur, sibs[n], n) = (next, next, n + 1);
+                    }
+                }
+                if let Some(r) = crate::route::extend(&ctx, tail, &sibs[..n]) {
+                    // forced (the own path is empty) only means a sibling-only step on the vehicle's own lane
+                    let forced = r.forced && tail == car.edge;
+                    (sib, sib_forced, sib_found, no_path) = (r.target, forced, true, forced);
+                }
+            }
+        }
         self.stats.route_no_path += u64::from(no_path);
         self.stats.route_sibling += u64::from(sib_found);
         let c = &mut self.cars[i];
-        c.sib_for = car.edge;
+        c.sib_for = src;
         c.route_sib = sib;
         c.route_forced = sib_forced;
         c.path = path;
@@ -2219,6 +2264,66 @@ mod tests {
         sim.cars[0] = Car { alive: true, edge: 0, s: 700.0, speed: 20.0, age: 20.0, path, path_len: 1, position: [1200.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         sim
     }
+    /// The two-lane split with edge 0 `length` long and one Traffic Area `rule` (urban when `urban`) over `poly`.
+    fn area_split_sim(length: f32, poly: Vec<[f64; 2]>, urban: bool) -> Sim {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        edges[0].length = length;
+        g.edges = edges.into();
+        let mut signals = SignalSet::default();
+        signals.areas.push(crate::areas::Area::new("city_area".into(), poly, 0.0));
+        let mut sim = Sim::new(Arc::new(g), Arc::new(signals), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut density = Density::default();
+        density.rules.push(crate::density::Rule { name: "s_lane".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false });
+        density.by_area.insert("city_area".into(), (vec![], urban));
+        sim.set_density(density);
+        sim.cars[0] = Car { alive: true, edge: 0, s: 100.0, speed: 13.9, age: 20.0, position: [600.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim
+    }
+
+    #[test]
+    fn lane_bit_20_is_set_inside_an_urban_area_and_clear_outside_every_one_27_13() {
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let away = vec![[3000.0, 1900.0], [3200.0, 1900.0], [3200.0, 2100.0], [3000.0, 2100.0]];
+        assert!(area_split_sim(1000.0, around.clone(), true).lane_urban(0), "inside a city_area polygon");
+        assert!(!area_split_sim(1000.0, away, true).lane_urban(0), "outside every urban_area polygon");
+        assert!(!area_split_sim(1000.0, around, false).lane_urban(0), "covered by an area whose rule is not urban");
+    }
+
+    #[test]
+    fn the_start_gate_lets_a_car_move_to_an_otherwise_unusable_urban_lane_27_13_24_12() {
+        // Car on the right lane (edge 1, P = Q), target the left lane (edge 0, P 1 of 2, not the rightmost): usable only with bit 20
+        // (24.12 rule 5) for a car of patience 0.5 at 13.9 m/s. Urban area: the gate passes; rural: it refuses.
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let gate = |urban: bool| {
+            let mut sim = area_split_sim(1000.0, around.clone(), urban);
+            sim.cars[0] = Car { alive: true, edge: 1, s: 100.0, speed: 13.9, age: 20.0, position: [600.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            let rs = sim.lc_restrict(0);
+            [-1, 1].map(|d| sim.lc_gate(0, d, rs))
+        };
+        assert!(gate(true).iter().any(|&g| g), "urban target lane: usable, a gate passes");
+        assert!(!gate(false).iter().any(|&g| g), "same lanes outside an urban area: no gate passes");
+    }
+
+    #[test]
+    fn the_urban_cache_is_reset_when_the_density_makes_an_area_urban_27_13() {
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        let mut sim = area_split_sim(1000.0, around, false);
+        assert!(!sim.lane_urban(0), "rural, now cached");
+        let mut density = Density::default();
+        density.rules.push(crate::density::Rule { name: "s_lane".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false });
+        density.by_area.insert("city_area".into(), (vec![], true));
+        sim.set_density(density);
+        assert!(sim.lane_urban(0), "the same edge reads urban after the reset");
+    }
+
+    #[test]
+    fn an_urban_lane_under_500_m_gives_no_keep_right_but_a_rural_one_does_27_12_rule_1() {
+        let around = vec![[400.0, 1900.0], [600.0, 1900.0], [600.0, 2100.0], [400.0, 2100.0]];
+        assert_eq!(area_split_sim(400.0, around.clone(), true).lc_direction(0), 0, "urban, 400 m: no keep right");
+        assert_eq!(area_split_sim(400.0, around.clone(), false).lc_direction(0), 1, "rural, 400 m: keep right");
+        assert_eq!(area_split_sim(1000.0, around, true).lc_direction(0), 1, "urban, 1000 m with 900 m left: applies");
+    }
 
     #[test]
     fn a_lane_change_moves_across_with_a_blend_and_no_jump_24_6() {
@@ -2282,15 +2387,26 @@ mod tests {
     /// `two_lane_split` with a `lane_join` rule on edge 3 (the right lane after the joint) and a mode-4 merge object whose slots
     /// are 5 m into edges 2 and 3 (traffic-complete 27.8). Vehicle 0 on the right lane (P 2 = Q 2) 100 m before the joint.
     fn merge_sim(other: bool) -> Sim {
-        merge_sim_with(other, true)
+        merge_sim_with(other, true, false)
     }
 
-    fn merge_sim_with(other: bool, join: bool) -> Sim {
+    fn merge_sim_with(other: bool, join: bool, turn: bool) -> Sim {
         let mut g = two_lane_split();
         let mut edges = g.edges.to_vec();
         edges[3].traffic_rule = if join { 0 } else { u16::MAX };
         g.edges = edges.into();
         g.names = vec!["lane_join".to_string()].into();
+        if turn {
+            // Bend the right merge lane piece (edge 3; the other vehicle on edge 2 goes straight) about 3.4 degrees at its middle: a turning vehicle at the slot.
+            let mut pts = g.points.to_vec();
+            let n = pts.len() as u32;
+            pts.extend([[1500.0, 0.0, 2004.0], [2000.0, 0.0, 2004.0], [2500.0, 0.0, 2034.0]]);
+            g.points = pts.into();
+            let mut edges = g.edges.to_vec();
+            edges[3].first_point = n;
+            edges[3].point_count = 3;
+            g.edges = edges.into();
+        }
         let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
         let map = crate::conflict::ConflictMap::from_objects(4, &[(4, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
         sim.set_conflicts(Some(Arc::new(map)));
@@ -2323,7 +2439,7 @@ mod tests {
         // C9-FIX 2: bit 41 only acts together with bit 39 or 40, which need a lane_join rule on the route ahead, so the
         // O(vehicles) participant scan is not made without one. The same merge objects with the rule: the scan runs.
         let scans = |join: bool| {
-            let mut sim = merge_sim_with(true, join);
+            let mut sim = merge_sim_with(true, join, false);
             let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
             let mut out = [Pose::default(); MAX_VEHICLES];
             for _ in 0..(30 * 3) {
@@ -2341,6 +2457,72 @@ mod tests {
         assert_eq!(run_merge(merge_sim(false)), (0, false), "one occupied slot: stays and drives the merge curve");
     }
 
+
+    #[test]
+    fn a_turning_vehicle_without_a_lane_join_at_two_occupied_merge_slots_moves_left_27_8_j6() {
+        // J6 sets bit 40 for a turning vehicle with no lane_join; J2 sets bit 41; bit 40 with bit 41 returns -1 (25.5 rule 2a).
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        let (_, moved_left) = run_merge(sim);
+        assert!(moved_left, "turning, no lane_join: vehicle 0 moves left");
+        let (_, moved_left) = run_merge(merge_sim_with(true, false, false));
+        assert!(!moved_left, "straight, no lane_join: vehicle 0 stays");
+    }
+
+    #[test]
+    fn a_single_lane_or_lone_turning_car_at_a_merge_slot_gets_no_bit_40_27_8_j4() {
+        // J4 preconditions of J6: own lane Q >= 2 and another participant. The full case (turn, Q 2, other car) still sets bit 40.
+        let bit40 = |sim: &Sim| sim.lc_restrict(0).bit(40);
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        assert!(bit40(&sim), "turning, Q 2, another participant: bit 40");
+        sim.slots[1] = (1, 1);
+        assert!(!bit40(&sim), "Q 1: no bit 40");
+        let mut alone = merge_sim_with(false, false, true);
+        alone.cars[0].path_len = 1;
+        assert!(!bit40(&alone), "no other participant: no bit 40");
+    }
+
+    #[test]
+    fn keep_right_needs_an_empty_route_record_even_for_a_lane_on_another_road_item_27_12_rule_2() {
+        // P 1 of 2 on edge 0, old and fast: keep right asks for +1. A record lane on another road item (edge 3, item 8) is no route-rule step
+        // (route_next None) but the record is held, so keep right returns 0 (oracle rows: stock 0, ours +1).
+        let mut sim = split_sim();
+        sim.cars[0] = Car { alive: true, edge: 0, s: 100.0, speed: 13.9, age: 20.0, position: [600.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert_eq!(sim.lc_direction(0), 1, "empty record: keep right");
+        sim.cars[0].route_sib = 3;
+        assert!(sim.lc_route_next(0).is_none(), "another item: no route step");
+        assert_eq!(sim.lc_direction(0), 0, "record held: no keep right");
+    }
+
+    /// Item 1 (2 lanes, 300 m: edges 0 and 1) then item 2 (2 lanes, 100 m: edges 2 and 3), the prefab approach. Lane 2 ends in a dead end
+    /// (edge 4), lane 3 continues (edges 5, 6), so the sibling of lane 2 wins the route search.
+    fn prefab_approach() -> Graph {
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 1, 1, 0, 300.0), mk(2, 1, 1, 1, 1, 300.0), mk(4, 2, 1, 2, 0, 100.0), mk(6, 3, 1, 2, 1, 100.0), mk(8, 4, 0, 3, 0, 100.0), mk(10, 4, 1, 4, 0, 100.0), mk(12, 5, 0, 5, 0, 400.0)];
+        let pts = [([0.0, 300.0], 0.0), ([0.0, 300.0], 4.0), ([300.0, 400.0], 0.0), ([300.0, 400.0], 4.0), ([400.0, 500.0], 0.0), ([400.0, 500.0], 4.0), ([500.0, 900.0], 4.0)];
+        let points: Vec<[f32; 3]> = pts.iter().flat_map(|&(x, z)| [[x[0], 0.0, 2000.0 + z], [x[1], 0.0, 2000.0 + z]]).collect();
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 7, point_start: 0, point_count: 14 }].into(), points: points.into(), edges: edges.into(), succ: vec![2u32, 3, 4, 5, 6].into(), ..Graph::default() }
+    }
+
+    #[test]
+    fn a_record_from_the_tail_lane_120_m_before_a_prefab_holds_keep_right_27_15() {
+        // Car on lane 0 of item 1 with 120 m left, planned onto lane 2 (item 2). The look-ahead (160 m) ends on item 2, where lane 3 beats
+        // lane 2: the record is written there (another item), is held and blocks keep right. A plain road writes no record.
+        let mut sim = Sim::new(Arc::new(prefab_approach()), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        sim.cars[0] = Car { alive: true, edge: 0, s: 180.0, speed: 13.9, age: 20.0, path, path_len: 1, position: [180.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.plan(0);
+        assert_eq!(sim.cars[0].route_sib, 3, "record = sibling of the tail lane");
+        assert!(sim.lc_record_any(0) && sim.lc_route_next(0).is_none(), "held, on another item: no route step");
+        assert_eq!(sim.lc_direction(0), 0, "record held: no keep right");
+        sim.cars[0].s = 0.0;
+        sim.cars[0].route_sib = NONE;
+        sim.cars[0].sib_for = NONE;
+        sim.plan(0);
+        assert_eq!(sim.cars[0].route_sib, NONE, "300 m left: the tail is still the own lane, and its sibling's path ends the same way");
+    }
     #[test]
     fn held_up_behind_a_slower_vehicle_the_timer_runs_out_and_an_overtake_pulls_left_27_5() {
         // Vehicle 0 on the right lane (edge 1, P 2 of 2) behind vehicle 1, whose max speed is 6 m/s; the lane speed is 13.9 m/s.

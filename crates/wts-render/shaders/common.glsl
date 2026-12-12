@@ -347,6 +347,20 @@ float sky_fbm(vec2 p) {
     return s;
 }
 
+// The skybox parts below the horizon (`bottom`, then `bottom_ring`, both of material eut2.sky.bottom
+// with diffuse 1): colour = sky_bottom_color x diffuse x 2 x vertex colour, alpha = vertex alpha,
+// blended over what is behind. Rows are the vertex rows of the stock mesh by sine of the elevation
+// (`s` = dir.y); the same numbers are `BOTTOM_ALPHA_ROWS` and `RING_COLOUR_ROWS` in sky.rs.
+// Fog of these layers is not applied yet: the dome's world scale is not read (OPEN, spec G7a).
+vec3 sky_bottom_layer(vec3 behind, float s) {
+    if (s >= 0.0) return behind;
+    float a = s > -0.032 ? mix(0.0, 133.0 / 255.0, s / -0.032) : mix(133.0 / 255.0, 1.0, clamp((s + 0.032) / (-0.093 + 0.032), 0.0, 1.0));
+    float ring = (128.0 / 255.0) * clamp((s + 0.293) / (0.293 - 0.230), 0.0, 1.0);
+    vec3 base = F.sky_bot.rgb * 2.0;
+    vec3 c = mix(behind, base * (128.0 / 255.0), a);
+    return mix(c, base * ring, a);
+}
+
 // The sky towards `dir`, scene-linear. When `F.sky_tex.x != 0xFFFFFFFFu`, samples the game's
 // panoramic skybox texture (`skybox.pmd` `part=sky` UV) and star map (`stars.tobj` when night),
 // shaded by `sky_color`, `sun_halo_color`, sun disc, and moon. Otherwise falls back to `fog_color`
@@ -393,7 +407,7 @@ vec3 sky_radiance(vec3 dir, float disc) {
         if (rain > 0.001) {
             sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
         }
-        return sky;
+        return sky_bottom_layer(sky, dir.y);
     }
 
     vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
