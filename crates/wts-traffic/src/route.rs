@@ -168,9 +168,6 @@ fn is_leaf(c: &Ctx, n: u32) -> bool {
     c.g.edges[n as usize].kind == kind::ROAD || !c.nexts(n).any(|m| c.g.edges[m as usize].kind == kind::PREFAB)
 }
 
-/// Depth-first search from `lane` over its continue successors (27.2). Path score = lowest entry score (the OR-ed top bits of
-/// the stock score have no counterpart in ours); a branch scoring under the best is not followed (RT-PRUNE stub: the item-flag
-/// exception is unidentified); a lane on the path is never added again.
 /// Where a finished path ends (27.3 item 4: "both paths end at the same node"): a road lane ends at its item (the road's end node, shared by its
 /// lanes); a prefab lane is a leaf at one of the prefab's exits, and the exits are told apart by the road item the lane continues into, because
 /// every lane of one prefab carries the prefab's item (RT-RECORD-CHECK: with the prefab's own item every exit looked the same and no sibling
@@ -180,9 +177,14 @@ fn end_key(c: &Ctx, n: u32) -> u32 {
     if e.kind == kind::ROAD {
         return e.item;
     }
-    c.nexts(n).next().map_or(e.item, |m| c.g.edges[m as usize].item)
+    // Stub (RT-NODE: the exit node of a prefab lane is unread): the lowest item among the lane's drivable successors, so a forking leaf does not
+    // depend on successor order; a dead-end prefab lane falls back to its own item.
+    c.nexts(n).map(|m| c.g.edges[m as usize].item).min().unwrap_or(e.item)
 }
 
+/// Depth-first search from `lane` over its continue successors (27.2). Path score = lowest entry score (the OR-ed top bits of
+/// the stock score have no counterpart in ours); a branch scoring under the best is not followed (RT-PRUNE stub: the item-flag
+/// exception is unidentified); a lane on the path is never added again.
 fn walk(c: &Ctx, from: u32, lane: u32, min: u32, path: &mut [u32; SEARCH_DEPTH], depth: usize, best: &mut Best) {
     let mut nexts = [0u32; 16];
     let mut count = 0;
@@ -317,6 +319,26 @@ mod tests {
         let diff = seeds.iter().filter(|&&s| rec(&g_diff, s) == Some(Record { target: 1, forced: false })).count();
         assert!((40..160).contains(&diff), "about half the seeds pick the sibling's exit on a tie: {diff} of {}", seeds.len());
         assert!(seeds.iter().all(|&s| rec(&g_same, s).is_none()), "same exit: no record");
+    }
+
+    /// A prefab leaf with no successor (dead end) ends at its own item; a forking one at the lowest item beyond it, whatever the successor order.
+    #[test]
+    fn a_prefab_leaf_ends_at_the_lowest_exit_item_or_its_own_when_it_dead_ends() {
+        let none = |_: u32| 0;
+        let g = prefab_graph(5);
+        let c = ctx(&g, 1, &none);
+        assert_eq!(end_key(&c, 2), 20);
+        assert_eq!(end_key(&c, 3), 21);
+        assert_eq!(end_key(&c, 4), 20, "a road lane ends at its item");
+        // Lane 2 forks to lanes 5 and 4 (items 21, 20): the lowest item, not the first listed.
+        let mut fork = prefab_graph(5);
+        fork.edges = { let mut e = fork.edges.to_vec(); e[2].succ_count = 2; e[2].succ_start = 1; e.into() };
+        fork.succ = vec![2u32, 5, 4, 5].into();
+        assert_eq!(end_key(&ctx(&fork, 1, &none), 2), 20);
+        // No successor at all: its own prefab item.
+        let mut dead = prefab_graph(5);
+        dead.edges = { let mut e = dead.edges.to_vec(); e[2].succ_count = 0; e.into() };
+        assert_eq!(end_key(&ctx(&dead, 1, &none), 2), 10);
     }
 
     #[test]
