@@ -946,6 +946,24 @@ impl RouteTask {
     }
 }
 
+/// Plan-word bits of a `lane_join` event and a merge object (25.4 id 17, J2; traffic-complete 27.8): `join` = a `lane_join`
+/// event is in the active list, `merge` = (mode, slots of the object that have a participant) of a slot ahead (d > 0).
+/// traffic-complete 27.8
+pub fn join_bits(p: u8, q: u8, join: bool, merge: Option<(u32, u32)>) -> Restrict {
+    let mut w = 0u64;
+    if join {
+        if p == q {
+            w |= 1 << 40;
+        } else if p == 1 {
+            w |= 1 << 39;
+        }
+    }
+    if merge.is_some_and(|(mode, occupied)| matches!(mode, 4 | 5) && occupied >= 2) {
+        w |= 1 << 41;
+    }
+    Restrict(w)
+}
+
 // ---- overtake start and the same-direction overtake task (traffic-complete 27.5, traffic.md 9, 12.2, 18.14.1) ----
 
 /// Full held-up timer, lerp(1, 4, patience) seconds (12.2).
@@ -1078,6 +1096,31 @@ impl Overtake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lane_join_and_merge_bits_and_the_move_left_27_8() {
+        // Item 1: lane_join sets 40 on the rightmost lane, 39 on the leftmost of several, nothing in the middle.
+        for (p, q, want) in [(1, 1, 40), (2, 2, 40), (3, 3, 40), (1, 2, 39), (1, 3, 39)] {
+            assert!(join_bits(p, q, true, None).bit(want), "P {p} Q {q}");
+        }
+        assert_eq!(join_bits(2, 3, true, None).0, 0);
+        assert_eq!(join_bits(3, 3, false, None).0, 0);
+        // Item 2: bit 41 needs mode 4 or 5 and two occupied slots.
+        assert!(join_bits(3, 3, false, Some((4, 2))).bit(41));
+        assert!(join_bits(3, 3, false, Some((5, 3))).bit(41));
+        assert!(!join_bits(3, 3, false, Some((4, 1))).bit(41), "one occupied merge curve is not enough");
+        assert!(!join_bits(3, 3, false, Some((3, 2))).bit(41));
+        // Item 3: 40 with 41 returns -1 when the gate passes for -1; 40 alone does not.
+        let d = |rs: Restrict| DirIn {
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true, route_next: None, speed: 20.0, age: 20.0,
+            pref_nibbles_differ: false, route_no_obstruction: true, state_free: false,
+        };
+        assert_eq!(direction(&d(join_bits(3, 3, true, Some((4, 2)))), &mut |_| true), -1);
+        assert_eq!(direction(&d(join_bits(3, 3, true, Some((4, 2)))), &mut |dir| dir > 0), 0, "gate fails for -1");
+        assert_eq!(direction(&d(join_bits(3, 3, true, Some((4, 1)))), &mut |_| true), 0);
+        // Not forced: no bit 38 (25.5 rule 4).
+        assert!(!join_bits(3, 3, true, Some((4, 2))).forced_route_task());
+    }
 
     #[test]
     fn held_timer_drains_by_the_leader_rate_and_refills_to_lerp_1_4_27_5() {

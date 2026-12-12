@@ -159,24 +159,24 @@ impl Sim {
     }
 
     /// Start gate (24.5) for dir -1 or +1.
-    fn lc_gate(&self, i: usize, dir: i32) -> bool {
+    pub(super) fn lc_gate(&self, i: usize, dir: i32, rs: Restrict) -> bool {
         let c = &self.cars[i];
         let g = &*self.graph;
         let e = self.lc_eval(i, dir, false, 2.0, 2.0);
         let Some(t) = e.target else {
             // not a same-direction lane: the gate still sees the lookup result and the score (-1 or worse)
-            return lc::gate(&Restrict(0), &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false });
+            return lc::gate(&rs, &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false });
         };
         let k = &self.kinds[i];
         let (pt, qt) = self.slots[t as usize];
         let (po, qo) = self.slots[c.edge as usize];
-        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), false, Restrict(0), c.ch.p, k.trailer, k.max_speed);
+        let usable = |p: u8, q: u8| lc::lane_usable(u32::from(p), u32::from(q), false, rs, c.ch.p, k.trailer, k.max_speed);
         let remaining = g.edges[c.edge as usize].length - c.s;
         let route_item = (c.path_len > 0).then(|| g.edges[c.path[0] as usize].item);
         // A forced change (6.11): the route continues through the sibling, not the own lane.
         let forced = c.route_sib != NONE;
         let reaches = |e: u32| if forced { e != c.edge } else { route_item.is_none_or(|it| g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE && g.edges[link::edge(v) as usize].item == it)) };
-        lc::gate(&Restrict(0), &lc::GateIn {
+        lc::gate(&rs, &lc::GateIn {
             dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt), own_usable: usable(po, qo),
             near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
         })
@@ -214,12 +214,78 @@ impl Sim {
         // 27.4: the lane's flag word copied this tick; P != Q = not the rightmost lane. The route object's context test is false
         // (base class), so "no obstruction" always holds.
         let (p, q) = self.slots[c.edge as usize];
+        let rs = self.lc_restrict(i);
         let din = lc::DirIn {
-            state_low5: false, state_bit8: false, lane_flags: 0, restrict: Restrict(0), route_lane_applies: true,
+            state_low5: false, state_bit8: false, lane_flags: 0, restrict: rs, route_lane_applies: true,
             route_next: self.lc_route_delta(i).map(|d| (remaining, d)), speed: c.speed, age: c.age, pref_nibbles_differ: p != q,
             route_no_obstruction: true, state_free: false,
         };
-        lc::direction(&din, &mut |d| self.lc_gate(i, d))
+        lc::direction(&din, &mut |d| self.lc_gate(i, d, rs))
+    }
+
+    /// Plan-word bits 39 to 41 of this tick (25.4 id 17, J2; 27.8): a `lane_join` rule on the own lane or the planned lanes, and the
+    /// first conflict-object slot ahead (d > 0) with how many of its object's slots have a participant. The event window
+    /// (RT-JOIN-WIN, open) is the step's look-ahead, max(8 v, 60) m past the front; "a slot has a participant" (RT-JOIN-ACT, open)
+    /// = a vehicle whose lane chain reaches the slot within that window and has not cleared it.
+    pub(super) fn lc_restrict(&self, i: usize) -> Restrict {
+        let c = &self.cars[i];
+        let g = &*self.graph;
+        let k = &self.kinds[i];
+        let reach = (c.speed * 8.0).max(60.0);
+        let map = if self.row { self.conflicts.as_deref() } else { None };
+        let (mut join, mut merge) = (false, None);
+        let mut start = -c.s;
+        for n in 0..=c.path_len as usize {
+            let e = if n == 0 { c.edge } else { c.path[n - 1] };
+            if start - k.front > reach {
+                break;
+            }
+            let r = g.edges[e as usize].traffic_rule;
+            join |= r != u16::MAX && g.name(u32::from(r)) == "lane_join";
+            if let Some(map) = map.filter(|_| merge.is_none())
+                && let Some(sl) = map.slots_on(e).iter().find(|sl| start + sl.start - k.front > 0.0)
+            {
+                merge = Some((map.mode(sl.object), self.slot_participants(map, sl.object)));
+            }
+            start += g.edges[e as usize].length;
+        }
+        let (p, q) = self.slots[c.edge as usize];
+        lc::join_bits(p, q, join, merge)
+    }
+
+    /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
+    fn slot_participants(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
+        let g = &*self.graph;
+        let mut first = NONE;
+        for (j, o) in self.cars.iter().enumerate() {
+            if !o.alive {
+                continue;
+            }
+            let kj = &self.kinds[j];
+            let reach = (o.speed * 8.0).max(60.0);
+            let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
+            let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
+            let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
+            'chain: for e in chain {
+                if start - kj.front > reach {
+                    break;
+                }
+                for sl in map.slots_on(e).iter().filter(|sl| sl.object == object) {
+                    let d = start + sl.start - kj.front;
+                    if d + sl.len + kj.front + kj.back < 0.0 {
+                        continue;
+                    }
+                    if first == NONE {
+                        first = sl.edge;
+                    } else if sl.edge != first {
+                        return 2;
+                    }
+                    break 'chain;
+                }
+                start += g.edges[e as usize].length;
+            }
+        }
+        u32::from(first != NONE)
     }
 
     /// Held-up timer after following (12.2, 27.5): `nearest` is the nearest obstacle (gap, kind), `held` its held-up result. The
