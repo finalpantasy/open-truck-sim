@@ -1,13 +1,13 @@
 //! Stock AI lane changes (spec A:/dev/wts-re/specs/traffic-complete.md sections 23 and 24).
 //!
-//! Pure functions and small state machines; nothing here touches the sim's cars. `Sim::lane_changes`
-//! (default off) is the switch for the later wiring.
+//! Pure functions and small state machines; nothing here touches the sim's cars. `lane_wire.rs` feeds them from the sim
+//! (per tick, 24.3) and `Sim::lane_changes` is the switch.
 //!
 //! Direction convention (24 correction to 23.1): `dir > 0` is the lane on the RIGHT, `dir < 0` the left.
-//! Open items, kept as stubs or parameters: which side each target-lane search looks at (GAME-LCSEARCH,
-//! [`SearchSides`]); the meaning of the vehicle restriction bits A to F ([`Restrict`] carries them as given);
-//! the multiplayer test on follower/leader (LC-MP, [`Neighbor::mp_owned`] defaults to false); callers of the
-//! abort entry other than the two in 24.7.
+//! Settled 12-12 (24.2): the leader is the nearest vehicle AHEAD (method A), the follower the nearest BEHIND (method B); the
+//! restriction bits are the plan-word bits of 25.3. Open items, kept as stubs or parameters: flag-word bit 24 (the lookup treats
+//! it as clear, [`neighbor`]); the oncoming view lane (found, never entered: no overtake task); the multiplayer test on
+//! follower/leader (LC-MP, [`Neighbor::mp_owned`] defaults to false); callers of the abort entry other than the two in 24.7.
 
 use crate::params::lerp;
 
@@ -515,8 +515,9 @@ pub fn junction_event(mut w: Restrict, straight: bool, bit0: bool, other_flag: b
         if m == 5 {
             w.0 |= 1 << 30;
             if w.bit(46) {
-                // clears bits 20 and 40 and drops the event (the returned None is "stop")
-                return None;
+                // 25.4 J6: bit 46 already set: clear bits 20 and 40 and stop (bit 40 is not set again).
+                w.0 &= !((1 << 20) | (1 << 40));
+                return Some(w);
             }
         }
         w.0 |= 1 << 40;
@@ -524,6 +525,104 @@ pub fn junction_event(mut w: Restrict, straight: bool, bit0: bool, other_flag: b
         w.0 |= 1 << 39;
     }
     Some(w)
+}
+
+/// A lane of a road item for the neighbor lookup (24.11 step 1): `index` 0 based, `side` the road's side bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaneNo {
+    pub index: u32,
+    pub side: bool,
+}
+
+impl LaneNo {
+    /// n = index + 1 on side 1, -(index + 1) on side 0.
+    pub fn number(&self) -> i32 {
+        let n = self.index as i32 + 1;
+        if self.side { n } else { -n }
+    }
+}
+
+/// What the neighbor lookup found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A lane of the same travel direction: its position in the list.
+    Same(usize),
+    /// A lane of the other direction: stock hands out the road's "oncoming view" of it (flag bit 21 added).
+    Oncoming(usize),
+}
+
+/// Neighbor-lane lookup by dir (24.11 steps 2 to 4). `lanes` is the road item's lane list in order, `own` the vehicle's lane in it,
+/// `bit24` the lane flag word's bit 24 (reverses the outward step; its writer is unread, clear on every Barstow lane).
+/// dir +1 moves one lane away from the center line, dir -1 one toward it; from the innermost lane dir -1 reaches the innermost lane
+/// of the other direction. None when no lane carries the target number (a one-way road, a step past the outermost lane).
+/// traffic-complete 24.11
+pub fn neighbor(lanes: &[LaneNo], own: usize, dir: i32, bit24: bool) -> Option<Found> {
+    let n = lanes.get(own)?.number();
+    let mut u = n.signum();
+    if bit24 {
+        u = -u;
+    }
+    let mut t = n + u * dir;
+    if t == 0 {
+        t = u * dir;
+    }
+    let i = lanes.iter().position(|l| l.number() == t)?;
+    Some(if lanes[i].side == lanes[own].side { Found::Same(i) } else { Found::Oncoming(i) })
+}
+
+/// Lane-usable test of the start gate (24.12). `p` and `q` are the lane's index and count nibbles, `bit20` its flag bit 20,
+/// `plan` the vehicle's plan word, `patience` in [0, 1], `max_speed` in m/s. All comparisons strict.
+/// traffic-complete 24.12
+pub fn lane_usable(p: u32, q: u32, bit20: bool, plan: Restrict, patience: f32, trailer: bool, max_speed: f32) -> bool {
+    if p == q {
+        return true;
+    }
+    if p == 1 && (plan.bit(39) || plan.bit(44)) {
+        return true;
+    }
+    let mut f = 1.0 - patience;
+    if plan.bit(40) {
+        f += 0.7;
+    } else if plan.bit(45) {
+        f += 0.7;
+        if plan.bit(43) {
+            f += 0.3;
+        }
+    }
+    if bit20 {
+        return !(trailer && p == 1) || f > 0.7;
+    }
+    if trailer {
+        f > 1.0
+    } else if p == 1 {
+        if max_speed > 34.7222 {
+            if q <= 2 { f > 0.75 } else { f > 0.95 }
+        } else {
+            f > 1.0
+        }
+    } else if max_speed > 34.7222 {
+        true
+    } else if p + 1 == q {
+        f > 0.85
+    } else {
+        f > 1.0
+    }
+}
+
+/// Class test of the target lane (24.13, same function as the next-lane test of 6.11a, no position): the lane's access mask must hold
+/// the vehicle's class bit, and an attached trailer's class bit first; a player-kind object passes unless access bit 62 is set.
+/// The result feeds `Checks::lane_exists` (false scores -1).
+/// traffic-complete 24.13
+pub fn class_ok(access: u64, class: u32, trailer_class: Option<u32>, player_kind: bool) -> bool {
+    if player_kind {
+        return access >> 62 & 1 == 0;
+    }
+    if let Some(t) = trailer_class
+        && access >> t & 1 == 0
+    {
+        return false;
+    }
+    access >> class & 1 != 0
 }
 
 /// What the start gate needs after the score (24.5, order tabled 12-10 ocv-lc2 r5g, r5gl).
@@ -552,7 +651,8 @@ pub fn gate(rs: &Restrict, g: &GateIn) -> bool {
     if (rs.no_right() && g.dir > 0) || (rs.no_left() && g.dir < 0) {
         return false;
     }
-    if g.dir < 0 && !g.lane_found {
+    // 24.5: the neighbor lane on that side must exist, for both directions.
+    if !g.lane_found {
         return false;
     }
     if g.score < 0.0 {
@@ -1394,8 +1494,85 @@ mod plan_bit_tests {
             }
         }
         // m = 5 with bit 46 already set: clears 20 and 40 and stops
-        assert_eq!(junction_event(Restrict(1 << 46 | 1 << 20), false, true, false, 1, 1, 2, 2, 5, 0.0), None);
+        let w = junction_event(Restrict(1 << 46 | 1 << 20 | 1 << 40), false, true, false, 1, 1, 2, 2, 5, 0.0).unwrap();
+        assert!(!w.bit(20) && !w.bit(40) && w.bit(46) && w.bit(30), "{:#x}", w.0);
         let w = junction_event(Restrict(0), false, true, false, 1, 1, 2, 2, 5, 0.0).unwrap();
         assert!(w.bit(30) && w.bit(40));
+    }
+
+    #[test]
+    fn a_missing_lane_fails_the_gate_in_both_directions_24_5() {
+        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: false, target_usable: true, own_usable: true, near_end: false, route_target: true, route_own: true };
+        assert!(!gate(&Restrict(0), &g));
+        assert!(!gate(&Restrict(0), &GateIn { dir: -1, ..g }));
+        assert!(gate(&Restrict(0), &GateIn { lane_found: true, ..g }));
+    }
+
+    fn road(n_side1: u32, n_side0: u32) -> Vec<LaneNo> {
+        let mut v: Vec<LaneNo> = (0..n_side1).map(|index| LaneNo { index, side: true }).collect();
+        v.extend((0..n_side0).map(|index| LaneNo { index, side: false }));
+        v
+    }
+
+    #[test]
+    fn neighbor_lookup_steps_away_from_the_center_line_with_dir_plus_one_24_11() {
+        // 3 lanes one way (side 1), 2 the other (side 0): list order side 1 index 0..3, side 0 index 0..2.
+        let r = road(3, 2);
+        assert_eq!(neighbor(&r, 0, 1, false), Some(Found::Same(1)));
+        assert_eq!(neighbor(&r, 1, 1, false), Some(Found::Same(2)));
+        assert_eq!(neighbor(&r, 2, 1, false), None, "past the outermost lane");
+        assert_eq!(neighbor(&r, 2, -1, false), Some(Found::Same(1)));
+        assert_eq!(neighbor(&r, 1, -1, false), Some(Found::Same(0)));
+        // the other direction is numbered with the negative sign and steps the same way in its own travel direction
+        assert_eq!(neighbor(&r, 3, 1, false), Some(Found::Same(4)));
+        assert_eq!(neighbor(&r, 4, -1, false), Some(Found::Same(3)));
+        assert_eq!(neighbor(&r, 4, 1, false), None);
+        // from the innermost lane dir -1 reaches the innermost lane of the other direction, as an oncoming view
+        assert_eq!(neighbor(&r, 0, -1, false), Some(Found::Oncoming(3)));
+        assert_eq!(neighbor(&r, 3, -1, false), Some(Found::Oncoming(0)));
+        // a one-way road has nothing there; bit 24 reverses the step
+        assert_eq!(neighbor(&road(2, 0), 0, -1, false), None);
+        assert_eq!(neighbor(&r, 1, 1, true), Some(Found::Same(0)));
+        assert_eq!(neighbor(&road(1, 0), 0, 1, false), None);
+    }
+
+    #[test]
+    fn lane_usable_follows_24_12() {
+        let none = Restrict(0);
+        // rightmost lane, including a one-lane road
+        assert!(lane_usable(3, 3, false, none, 0.9, true, 10.0));
+        assert!(lane_usable(1, 1, false, none, 0.9, true, 10.0));
+        // leftmost of several with plan bit 39 or 44
+        assert!(lane_usable(1, 3, false, bits(&[39]), 0.9, true, 10.0));
+        assert!(lane_usable(1, 3, false, bits(&[44]), 0.9, false, 10.0));
+        // a slow car with no plan bit counts only the rightmost lane; with p < 0.15 also the one left of it on 3 lanes
+        assert!(!lane_usable(2, 3, false, none, 0.5, false, 30.0));
+        assert!(!lane_usable(2, 3, false, none, 0.16, false, 30.0));
+        assert!(lane_usable(2, 3, false, none, 0.1, false, 30.0));
+        assert!(!lane_usable(1, 3, false, none, 0.0, false, 30.0), "f = 1.0 is not above 1.0");
+        // a fast car counts every middle lane, and the leftmost when p < 0.25 (two lanes) or p < 0.05 (three or more)
+        assert!(lane_usable(2, 4, false, none, 0.9, false, 35.0));
+        assert!(lane_usable(1, 2, false, none, 0.2, false, 35.0));
+        assert!(!lane_usable(1, 2, false, none, 0.3, false, 35.0));
+        assert!(lane_usable(1, 3, false, none, 0.04, false, 35.0));
+        assert!(!lane_usable(1, 3, false, none, 0.06, false, 35.0));
+        // a trailer never counts a non-rightmost lane without a plan bit; plan bit 40 adds 0.7
+        assert!(!lane_usable(2, 3, false, none, 0.0, true, 35.0));
+        assert!(lane_usable(2, 3, false, bits(&[40]), 0.2, true, 35.0));
+        assert!(lane_usable(2, 3, false, bits(&[45, 43]), 0.5, true, 35.0));
+        // lane flag bit 20 set: usable except a trailer on the leftmost lane below f 0.7
+        assert!(lane_usable(2, 3, true, none, 0.9, true, 10.0));
+        assert!(!lane_usable(1, 3, true, none, 0.5, true, 10.0));
+        assert!(lane_usable(1, 3, true, none, 0.2, true, 10.0));
+    }
+
+    #[test]
+    fn class_test_needs_the_class_bit_trailer_first_player_by_bit_62_24_13() {
+        assert!(class_ok(1 << 3, 3, None, false));
+        assert!(!class_ok(1 << 4, 3, None, false));
+        assert!(!class_ok(1 << 3, 3, Some(5), false), "the trailer must pass first");
+        assert!(class_ok(1 << 3 | 1 << 5, 3, Some(5), false));
+        assert!(class_ok(0, 3, None, true));
+        assert!(!class_ok(1 << 62, 3, None, true));
     }
 }
