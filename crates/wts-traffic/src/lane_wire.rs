@@ -247,7 +247,7 @@ impl Sim {
             return Eval { found: true, target: None, score: lc::score(&own, &Target { flags: 1 << 21, speed: 0.0 }, &Request { dir, forced, p5, p6 }, None, None, &checks), leader: None };
         }
         let lanes = self.lane_limits(t, self.kinds[i].truck).unwrap_or(c.lanes);
-        let target = Target { flags: 0, speed: lane_speed(&lanes, None, self.kinds[i].max_speed, c.ch.p) };
+        let target = Target { flags: 0, speed: lane_speed(&lanes, c.posted, self.kinds[i].max_speed, c.ch.p) };
         let (f, l) = self.lc_neighbors(i, t, &own);
         let score = lc::score(&own, &target, &Request { dir, forced, p5, p6 }, f.as_ref(), l.as_ref(), &checks);
         Eval { found: true, target: Some(t), score, leader: l.map(|n| (n.gap - (own.front + own.rear), n.a, n.v)) }
@@ -583,8 +583,14 @@ impl Sim {
         };
         let t0 = c.held_t;
         let (t, fire) = lc::held_timer(t0, f, ts, v_free, c.ch.p, dt);
-        let on_chain = |e: u32| e == c.edge || c.path[..c.path_len as usize].contains(&e);
-        let open = fire && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(|j| on_chain(self.cars[j].edge));
+        // 27.84 item 3a: the gate (bit 20) is the own lane's index P > 1 from the lane data (overtake_alw zones, no_chng_in and stop rules: stub,
+        // not in our lane data). Item 3b: the leader is the first vehicle ahead on the rest of the own stock lane, the chain (27.76).
+        let may_pass_left = self.slots[c.edge as usize].0 > 1;
+        let on_lane_ahead = |j: usize| {
+            let l = &self.cars[j];
+            self.chains.last(l.edge) == self.chains.last(c.edge) && self.chains.offset(l.edge) + l.s >= self.chains.offset(c.edge) + c.s
+        };
+        let open = fire && may_pass_left && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(on_lane_ahead);
         let car = &mut self.cars[i];
         car.held_t = t;
         if open {
@@ -592,6 +598,16 @@ impl Sim {
             car.ot_lead = lead.map_or(NONE, |j| j as u32);
             self.stats.overtakes += 1;
         }
+    }
+
+    /// 27.82 item 1: the overtake score's speed factor reads the vehicle's own Vmax (`max_speed`), never a lane speed or the latch R.
+    /// The score the overtake task reads: the lane-change score times the Vmax speed factor (27.82 item 1), -1 with no same-direction lane.
+    pub(super) fn overtake_score(&self, i: usize, e: &Eval, v_lead: f32) -> f32 {
+        if e.target.is_some() { e.score * self.overtake_factor(i, v_lead) } else { -1.0 }
+    }
+
+    pub(super) fn overtake_factor(&self, i: usize, v_lead: f32) -> f32 {
+        lc::overtake_speed_factor(self.kinds[i].max_speed, v_lead)
     }
 
     /// The overtake task (traffic.md 9) on a same-direction left lane; the return to the right is a forced change.
@@ -604,10 +620,9 @@ impl Sim {
             return;
         };
         let (k, kl) = (self.kinds[i], self.kinds[j]);
-        let v_desired = lane_speed(&c.lanes, None, k.max_speed, c.ch.p);
         // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
         let e = self.lc_eval(i, -1, false, 2.0, 2.0);
-        let score = if e.target.is_some() { e.score * lc::overtake_speed_factor(v_desired, l.speed) } else { -1.0 };
+        let score = self.overtake_score(i, &e, l.speed);
         let d = ((l.position[0] - c.position[0]) as f32) * c.forward[0] + ((l.position[2] - c.position[2]) as f32) * c.forward[2];
         let gap = d - kl.back - k.front;
         let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
@@ -721,7 +736,7 @@ impl Sim {
     }
 
     /// Moves vehicle `i` onto lane edge `t` and starts the lateral blend (24.6).
-    fn lc_switch(&mut self, i: usize, t: u32) {
+    pub(super) fn lc_switch(&mut self, i: usize, t: u32) {
         let g = self.graph.clone();
         let g = &*g;
         let c = self.cars[i];
