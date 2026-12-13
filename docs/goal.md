@@ -18,9 +18,9 @@ work in separate checkouts. Work inline when that shortens the path to a verifie
 
 A new truck-driving engine written in Rust that plays the content from the player's own
 American Truck Simulator and Euro Truck Simulator 2 installs: maps, trucks, trailers, models,
-textures, sound. It is a reimplementation, the way OpenMW is for Morrowind. It is not a recomp
-or a decomp: no SCS code is translated or copied. SCS's files are only the input, and every
-system that runs them is ours.
+textures, sound. It is a reimplementation, the way OpenMW is for Morrowind. The repo holds no SCS code. SCS's files are the input. Where a stock rule must match
+exactly, the public translator (`wts-translate`, owner decision 2026-12-13) rebuilds that function
+from the player's own executable at build time; everything else is ours.
 
 The bar: peak performance and better graphics than any driving game, on every CPU core and
 fully GPU-driven.
@@ -32,8 +32,8 @@ improvement are traffic behavior, rendering, dynamic skies and weather, and
 performance. Preserve the player's existing content and saves where possible.
 
 A separate local experiment runs a translated copy of the player's executable
-to test which systems OTS can replace independently. Keep the translator and
-its generated output outside this repository. Reaching the cab establishes
+to test which systems OTS can replace independently. The translator is in this repository; its generated
+output is built from the player's copy and never committed. Reaching the cab establishes
 compatibility. To demonstrate an engine replacement, identify a subsystem,
 run our implementation in its place, and verify both the intended change and
 the behavior of surrounding systems. Keep the original path available for comparison.
