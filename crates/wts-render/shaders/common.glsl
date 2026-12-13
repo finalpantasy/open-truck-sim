@@ -117,6 +117,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 flare_uv[256];   // texture coordinates at the left bottom (xy) and right top (zw)
     vec4 flare_col[256];  // rgb colour added at full texture; w pull towards the camera (m)
     uvec4 sky_tex;        // x: sky_a slot (~0 = none), y: sky_b slot, z: stars slot, w: floatBitsToUint(blend)
+    uvec4 sky_tex2;       // x: nice mask A slot, y: nice mask B, z: bad colour A, w: bad colour B
+    uvec4 sky_tex3;       // x: bad mask A, y: bad mask B, z: floatBitsToUint(nice-to-bad weight), w: floatBitsToUint(night_weight)
     vec4 sky_col;         // rgb: sky_color; w: sun_opacity
     vec4 sky_bot;         // rgb: sky_bottom_color; w: stars_color
     vec4 sun_halo;        // rgb: sun_halo_color; w: moon_halo_scale
@@ -394,14 +396,39 @@ vec3 sky_radiance(vec3 dir, float disc) {
             vec3 tex_b = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.y)], samp), vec2(u, v), 0.0).rgb;
             tex_col = mix(tex_col, tex_b, uintBitsToFloat(F.sky_tex.w));
         }
+        // Spec 9.10 W1, M1: the bad file's pictures mix in by w; the layer's alpha is the nice mask pair mixed with the bad mask pair by w (red channel, same UV).
+        float sky_w = uintBitsToFloat(F.sky_tex3.z);
+        float p_blend = uintBitsToFloat(F.sky_tex.w);
+        if (sky_w > 0.0 && F.sky_tex2.z != 0xFFFFFFFFu) {
+            vec3 bad = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex2.z)], samp), vec2(u, v), 0.0).rgb;
+            if (F.sky_tex2.w != 0xFFFFFFFFu && F.sky_tex2.w != F.sky_tex2.z) {
+                bad = mix(bad, textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex2.w)], samp), vec2(u, v), 0.0).rgb, p_blend);
+            }
+            tex_col = mix(tex_col, bad, sky_w);
+        }
+        float layer_alpha = 1.0;
+        if (F.sky_tex2.x != 0xFFFFFFFFu) {
+            layer_alpha = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex2.x)], samp), vec2(u, v), 0.0).r;
+            if (F.sky_tex2.y != 0xFFFFFFFFu && F.sky_tex2.y != F.sky_tex2.x) {
+                layer_alpha = mix(layer_alpha, textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex2.y)], samp), vec2(u, v), 0.0).r, p_blend);
+            }
+            if (sky_w > 0.0 && F.sky_tex3.x != 0xFFFFFFFFu) {
+                float bad_alpha = textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex3.x)], samp), vec2(u, v), 0.0).r;
+                if (F.sky_tex3.y != 0xFFFFFFFFu && F.sky_tex3.y != F.sky_tex3.x) {
+                    bad_alpha = mix(bad_alpha, textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex3.y)], samp), vec2(u, v), 0.0).r, p_blend);
+                }
+                layer_alpha = mix(layer_alpha, bad_alpha, sky_w);
+            }
+        }
         // Spec 9.9 S1-S3: the starmap dome (picture x starmap_color, opaque) under the sky layer (picture x sky_color x mask alpha), each
-        // fogged by its own radius; nothing else (no night term, no boost). The mask picture is not read yet, so alpha is 1 (reader question
-        // G12-SKY-MASK in the render backlog), which leaves the dome hidden behind the layer until the mask arrives.
+        // fogged by its own radius; nothing else (no night term, no boost). Alpha is the mask picture (spec 9.10 M1; 1 when the climate names none).
         vec3 fogc = fog_color(dir);
         vec3 dome = sky_fogged(tex_col * F.starmap_col.rgb, 35.7, dir.y, fogc);
         vec3 layer = sky_fogged(tex_col * F.sky_col.rgb, 34.0, dir.y, fogc);
-        const float SKY_LAYER_ALPHA = 1.0;
-        vec3 sky = mix(dome, layer, SKY_LAYER_ALPHA);
+        // STUB (G12-SKY-MASK-DAY): the mask was measured at 23:00 only; by day the dome is black in the data and stock shows a blue zenith, so the mask
+        // fades in with night_weight (0 until the sun is 4 degrees down, 1 at 10) instead of darkening the day sky.
+        layer_alpha = mix(1.0, layer_alpha, uintBitsToFloat(F.sky_tex3.w));
+        vec3 sky = mix(dome, layer, layer_alpha);
         // Blend smoothly to fog below the sky dome bottom (-1 deg) for reflections/seams.
         if (dir.y < 0.015) {
             sky = mix(fog_color(dir), sky, smoothstep(-0.02, 0.015, dir.y));

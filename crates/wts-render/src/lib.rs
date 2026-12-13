@@ -3874,6 +3874,8 @@ impl Renderer {
                 ready(sky.stars_tex),
                 sky.blend.to_bits(),
             ],
+            sky_tex2: [ready(sky.mask_a), ready(sky.mask_b), ready(sky.bad_a), ready(sky.bad_b)],
+            sky_tex3: [ready(sky.bad_mask_a), ready(sky.bad_mask_b), sky.sky_w.to_bits(), sky.night_weight.to_bits()],
             sky_col: [
                 sky.sky_color[0],
                 sky.sky_color[1],
