@@ -49,8 +49,8 @@ pub struct Roads {
     lists: Vec<Vec<(u32, LaneNo)>>,
     /// Per edge: the list and the position in it; `u32::MAX` for anything that is not a road lane.
     at: Vec<(u32, u32)>,
-    /// Per edge: the first road lane piece after a prefab lane carrying the `lane_join` rule (the entry piece of stock's lane; its later
-    /// pieces are not armed: 27.22 item 2 measured entry only).
+    /// Per edge: the road lane pieces after a prefab lane carrying the `lane_join` rule, along CONTINUE links up to the next prefab lane
+    /// (27.22 item 2 entry, 27.23 item 3 births anywhere on the stretch).
     join_lane: Vec<bool>,
 }
 
@@ -82,26 +82,31 @@ impl Roads {
             }
             lists.push(list);
         }
-        // The first road piece after each `lane_join` prefab lane (CONTINUE link; a lateral link does not count). Measured (27.22 item 2): stock
-        // vehicles entering the lane from that prefab have bit 40 from s 0.1 to 0.9 m. Whether vehicles that spawn or enter further along the
-        // chain are armed is not measured, so only the entry piece is (RT-SPAWN-LANE holds the question).
+        // The road pieces after each `lane_join` prefab lane, along CONTINUE links (a lateral link does not count), up to the next prefab lane
+        // (any non-road edge ends the chain; the visited flag bounds a loop). Measured (27.22 item 2, 27.23 item 3): stock entrants have bit 40 from
+        // s 0.1 to 0.9 m of the lane, and vehicles born anywhere on the stretch (5 of 5 at s 4 to 85 m) are armed on their first tick.
         let mut join_lane = vec![false; g.edges.len()];
+        let mut todo: Vec<usize> = Vec::new();
         for e in 0..g.edges.len() as u32 {
             let r = g.edges[e as usize].traffic_rule;
             if r == u16::MAX || g.name(u32::from(r)) != "lane_join" {
                 continue;
             }
-            for &v in g.successors(e) {
-                let t = wts_nav::link::edge(v) as usize;
-                if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && t < join_lane.len() && road(t) {
-                    join_lane[t] = true;
+            todo.push(e as usize);
+            while let Some(f) = todo.pop() {
+                for &v in g.successors(f as u32) {
+                    let t = wts_nav::link::edge(v) as usize;
+                    if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && t < join_lane.len() && road(t) && !join_lane[t] {
+                        join_lane[t] = true;
+                        todo.push(t);
+                    }
                 }
             }
         }
         Roads { lists, at, join_lane }
     }
 
-    /// See [`Roads::join_lane`]: the lane is armed for the `lane_join` rule from its first metre.
+    /// See [`Roads::join_lane`]: the lane is on the stretch after a `lane_join` prefab (up to the next prefab) and armed for the rule from its first metre.
     pub fn on_join_lane(&self, edge: u32) -> bool {
         self.join_lane.get(edge as usize).copied().unwrap_or(false)
     }
