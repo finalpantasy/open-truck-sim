@@ -86,6 +86,17 @@ pub fn find(pe: &Pe, want: Fingerprint, relocs: &[u32]) -> Result<Vec<u32>, Stri
     Ok(hits)
 }
 
+/// Every leaf candidate (see [`Pe::leaf_starts`]) whose first `want.len` bytes, within its gap, match `want`.
+pub fn find_leaf(pe: &Pe, want: Fingerprint, relocs: &[u32]) -> Result<Vec<u32>, String> {
+    let mut hits = Vec::new();
+    for (a, gap_end) in pe.leaf_starts()? {
+        if a + want.len <= gap_end && fingerprint(pe, a, want.len, relocs)? == want {
+            hits.push(a);
+        }
+    }
+    Ok(hits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

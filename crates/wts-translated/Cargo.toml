@@ -13,4 +13,5 @@ wts-translate = { path = "../wts-translate", features = ["translator"] }
 
 [dev-dependencies]
 wts-drive = { path = "../wts-drive" }
+wts-formats = { path = "../wts-formats" }
 wts-oracle = { path = "../wts-oracle" }

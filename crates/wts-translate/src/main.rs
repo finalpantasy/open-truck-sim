@@ -26,6 +26,21 @@ fn run() -> Result<(), String> {
                 None => print!("{}", out.code),
             }
         }
+        Some("forms") => {
+            let exe = std::fs::read(a.get(2).ok_or("exe path")?).map_err(|e| e.to_string())?;
+            let rva = u32::from_str_radix(a.get(3).ok_or("rva")?.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+            let pe = Pe::parse(&exe)?;
+            let len = match a.get(4) {
+                Some(l) => l.parse().map_err(|_| "len")?,
+                None => {
+                    let (b, e) = pe.function_at(rva)?.ok_or("no exception-table entry starts there; give a length")?;
+                    e - b
+                }
+            };
+            for (form, (n, ok)) in wts_translate::lift::forms(&pe, rva, len)? {
+                println!("{}{form}: {n}", if ok { "  " } else { "! " });
+            }
+        }
         Some("fingerprint") => {
             let exe = std::fs::read(a.get(2).ok_or("exe path")?).map_err(|e| e.to_string())?;
             let rva = u32::from_str_radix(a.get(3).ok_or("rva")?.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
@@ -39,8 +54,8 @@ fn run() -> Result<(), String> {
             };
             let relocs = pe.relocations()?;
             let fp = fingerprint::fingerprint(&pe, rva, len, &relocs)?;
-            let hits = if pe.function_at(rva)?.is_some() { fingerprint::find(&pe, fp, &relocs)?.len() } else { 0 };
-            println!("len={} hash={}   (exception-table matches: {hits})", fp.len, fp.hex());
+            let (hits, kind) = if pe.function_at(rva)?.is_some() { (fingerprint::find(&pe, fp, &relocs)?.len(), "exception-table") } else { (fingerprint::find_leaf(&pe, fp, &relocs)?.len(), "leaf") };
+            println!("len={} hash={}   ({kind} matches: {hits})", fp.len, fp.hex());
         }
         _ => return Err("usage: wts-translate translate <exe> [--manifest F] [--out F] | fingerprint <exe> <rva> [len]".into()),
     }

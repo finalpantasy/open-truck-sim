@@ -164,6 +164,31 @@ impl<'a> Pe<'a> {
         Ok(out)
     }
 
+    /// Possible starts of leaf functions (no exception-table entry): in `.text` gaps between table entries,
+    /// 16-byte aligned addresses right after the previous entry's end or after `int3` padding, with the gap end.
+    pub fn leaf_starts(&self) -> Result<Vec<(u32, u32)>, String> {
+        let text = self.text()?.clone();
+        let funcs = self.functions()?;
+        let mut out = Vec::new();
+        let mut prev_end = text.va;
+        for &(b, e) in funcs.iter().chain([(text.va + text.vsize, text.va + text.vsize)].iter()) {
+            if b > prev_end {
+                let gap = self.slice(prev_end, (b - prev_end) as usize).unwrap_or(&[]);
+                let mut a = (prev_end + 15) & !15;
+                while a < b && (a - prev_end) as usize <= gap.len() {
+                    let o = (a - prev_end) as usize;
+                    let after_pad = a == prev_end || (o > 0 && gap.get(o - 1) == Some(&0xcc));
+                    if after_pad && gap.get(o).is_some_and(|&c| c != 0xcc) {
+                        out.push((a, b));
+                    }
+                    a += 16;
+                }
+            }
+            prev_end = prev_end.max(e);
+        }
+        Ok(out)
+    }
+
     /// The exception-table extent that starts at `rva`, if any.
     pub fn function_at(&self, rva: u32) -> Result<Option<(u32, u32)>, String> {
         Ok(self.functions()?.into_iter().find(|f| f.0 == rva))
