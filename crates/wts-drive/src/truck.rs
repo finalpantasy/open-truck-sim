@@ -339,9 +339,8 @@ struct Consts {
 }
 
 /// Engine (oil) temperature and the cold-idle boost it drives (A 3.4, N4, N6.3): seeded from the air temperature only when this is on.
-/// open: RUN ENGINE-TEMP-READY. The rows are tagged code and TP-03 is closed, but none is a [READY] row of the GA passes, so the air
-/// temperature feeds the brakes alone and the engine temperature stays unset (idle stays at its plain value).
-pub const ENGINE_TEMP_FROM_AIR: bool = false;
+/// Sourced: truck-physics-complete N4, N6.3 and A 3.4 (origin code), TP-03 closed 2026-12-09.
+pub const ENGINE_TEMP_FROM_AIR: bool = true;
 
 /// One truck in the simulation.
 pub struct Truck {
