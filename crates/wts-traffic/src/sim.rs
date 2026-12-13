@@ -1680,13 +1680,6 @@ impl Sim {
             for g in 0..3 {
                 self.rule_points[r][g] = self.rule_lists[r].keys(g + 1);
             }
-            if std::env::var_os("OTS_TRAFFIC_GROUP_TRACE").is_some() && self.time % 20.0 < 1.0 && self.time > 1.0 {
-                // One line per rule and group: the persistent list in order, each entry as its place (27.73 item 5, 27.75 item 8).
-                for (g, list) in self.rule_lists[r].groups.iter().enumerate() {
-                    let at: Vec<String> = list.iter().map(|e| format!("({:.0},{:.0})", e.pos[0], e.pos[1])).collect();
-                    println!("group t={:.0} rule {r} g{} n={} {}", self.time, g + 1, list.len(), at.join(" "));
-                }
-            }
         }
     }
 
