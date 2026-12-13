@@ -232,6 +232,20 @@ pub fn check_native_cpu(path: &str, text: &str) -> Vec<Violation> {
         .collect()
 }
 
+/// `spira-cargo`: a justfile line that runs cargo under `spira-tool` must neutralize sccache for any caller env, only where it opts out
+/// (the `vs-stock` build): spira injects RUSTC_WRAPPER=sccache and passes CARGO_INCREMENTAL through, which sccache refuses.
+pub fn check_spira_cargo(path: &str, text: &str) -> Vec<Violation> {
+    if path != "justfile" {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains("-n vs-stock-build") && l.contains("cargo"))
+        .filter(|(_, l)| !(l.contains("env -u RUSTC_WRAPPER") && l.contains("CARGO_INCREMENTAL=0") && l.contains("--config tools/gate/no-sccache.toml")))
+        .map(|(i, _)| v("spira-cargo", path, i + 1, "the vs-stock build needs `env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER CARGO_INCREMENTAL=0 cargo --config tools/gate/no-sccache.toml` (see docs/process.md 12-12)."))
+        .collect()
+}
+
 /// `no-guess`: a Rust source line under `crates/` must not say a value was guessed, assumed or chosen
 /// because a test passes. The one escape is an `open:` stub comment that names a RUN id or reader
 /// question and carries no number.

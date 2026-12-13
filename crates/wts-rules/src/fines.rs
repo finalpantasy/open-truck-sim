@@ -618,6 +618,61 @@ mod tests {
     }
 
     #[test]
+    // CAM-N96-STOCK [measured] stock-refs C-N96-L0: level 0, L = 55 mph, 27.02 m/s at the N = 96 camera: fine 40 (bank 379,954 -> 379,914)
+    fn cam_n96_level0_fine_40() {
+        let mut d = spec_defs();
+        sure(&mut d);
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        let l = 24.5872;
+        assert!(crate::enforcement::speed_over(96.0, 27.02));
+        let report = Some(Report { offence: 3, hold_s: 0.0, latched: None });
+        o.step(&d, &RulesInput { dt: 0.016, player_level: 0, speed_mps: 27.02, speed_limit_mps: l, reported: report.into(), ..Default::default() }, &mut ev);
+        assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 40)]);
+        // The two level 6 rows of the same capture set.
+        assert_eq!(camera_pass(27.32, l), vec![(OffenceKind::SpeedingCamera, 140)]);
+        assert_eq!(camera_pass(30.58, l), vec![(OffenceKind::SpeedingCamera, 540)]);
+    }
+
+    #[test]
+    // FINE-POLICE-ROWS, FINE-50 / FINE-54 [measured]: a parked police car is listed (region byte 0) but not near for the attempt
+    fn parked_car_rows_wrong_way_180_no_speeding_fine_camera_140() {
+        use crate::input::ListedPolice;
+        let mut parked = RulesInput::default();
+        parked.set_police(&[ListedPolice::parked()], Some(1));
+        assert!(parked.police_listed && !parked.police_near_attempt);
+        let held = |offence: u8, hold_s: f32| RulesInput { dt: 1.0, player_level: 6, reported: Some(Report { offence, hold_s, latched: None }).into(), police_listed: true, police_near_attempt: parked.police_near_attempt, ..Default::default() };
+        // F-WRONGWAY-5S: wrong way at level 6 is 180 on every fine, never 360
+        let mut d = spec_defs();
+        sure(&mut d);
+        let mut o = Offences::default();
+        let mut ev = Vec::new();
+        for _ in 0..60 {
+            o.step(&d, &held(2, 12.0), &mut ev);
+        }
+        assert!(!o.issued.is_empty());
+        assert!(o.issued.iter().all(|f| *f == (OffenceKind::WrongWay, 180)), "{:?}", o.issued);
+        // F-SPEED6-PARKED: speeding held beside a parked car: no fine (normal chance 0; the police chance needs "near")
+        let mut d = spec_defs();
+        d.police.offence_probability = vec![0.0; COUNT];
+        d.police.offence_police_probability = vec![0.9; COUNT];
+        let mut o = Offences::default();
+        for _ in 0..60 {
+            o.step(&d, &held(6, 12.0), &mut ev);
+        }
+        assert!(o.issued.is_empty(), "{:?}", o.issued);
+        // F-POLICE-NEAR-NEG: camera 3 at level 6 beside a parked car: 140, never 280
+        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 6, parked.police_near_attempt, 0.0), 140);
+        let mut sure_d = spec_defs();
+        sure(&mut sure_d);
+        let mut o = Offences::default();
+        for _ in 0..32 {
+            o.step(&sure_d, &held(3, 0.0), &mut ev);
+        }
+        assert!(!o.issued.is_empty() && o.issued.iter().all(|f| *f == (OffenceKind::SpeedingCamera, 140)), "{:?}", o.issued);
+    }
+
+    #[test]
     // A12-FIX FINE-47: a latched report is fined with the speed and L of its entry, not the sending frame's
     fn latched_report_amount_uses_the_entry_overspeed() {
         let mut d = spec_defs();
