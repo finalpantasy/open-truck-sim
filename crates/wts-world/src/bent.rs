@@ -59,6 +59,10 @@ pub struct CurveRec {
     /// when the right side is up. Blended `r0 + (r1 - r0) * (3t^2 - 2t^3)` (spec road-node-roll 3.2).
     pub r0: f64,
     pub r1: f64,
+    /// Heading at exactly t = 0 and t = 1 when it is not the tangent: the straight path's node forwards (item-collision-and-curves
+    /// 14.1 item 3). A zero vector means the tangent. Used by the CPU frame only.
+    pub f0: [f64; 3],
+    pub f1: [f64; 3],
 }
 
 impl CurveRec {
@@ -66,7 +70,7 @@ impl CurveRec {
         let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
         let chord = p0.distance(p1);
         let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
-        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0, f0: [0.0; 3], f1: [0.0; 3] }
     }
 
     /// roads-complete R2.2: the curve of two nodes for an item of length `length` and tangent factor `factor`
@@ -76,13 +80,27 @@ impl CurveRec {
         let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
         let k = f64::from(length) * f64::from(factor) * 3.0;
         let (m0, m1) = (DVec3::from(node_forward(a)) * k, DVec3::from(node_forward(b)) * k);
-        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0, f0: [0.0; 3], f1: [0.0; 3] }
     }
 
     /// Curve item with item flag bit 21: the straight lerp between the nodes, heading the chord (14.1 [code]). The
     /// node forwards at exactly t = 0 and 1 and the start/end offsets are not applied here (open, see 14.6).
     pub fn from_nodes_straight(a: &Node, b: &Node, _length: f32) -> Self {
-        Self::line(node_position(a), node_position(b))
+        CurveRec { f0: node_forward(a).map(f64::from), f1: node_forward(b).map(f64::from), ..Self::line(node_position(a), node_position(b)) }
+    }
+
+    /// Whether this is the straight path of item flag bit 21 (it has node forwards for its two ends).
+    pub fn is_straight(&self) -> bool {
+        self.f0 != [0.0; 3] || self.f1 != [0.0; 3]
+    }
+
+    /// The straight path with the sub-curve's start and end offsets (sideways, up) put into its end points before the lerp
+    /// (item-collision-and-curves 14.1 item 2); each offset is along the frame at its end.
+    pub fn with_end_offsets(&self, start: [f64; 2], end: [f64; 2]) -> Self {
+        let (p0, r0, u0, _) = self.frame(0.0);
+        let (p1, r1, u1, _) = self.frame(1.0);
+        let (a, b) = (p0 + r0 * start[0] + u0 * start[1], p1 + r1 * end[0] + u1 * end[1]);
+        CurveRec { f0: self.f0, f1: self.f1, ..Self::line(a.to_array(), b.to_array()) }
     }
 
     /// This curve with the roll stored in nodes `a` and `b` (see [`node_roll`]; spec road-node-roll).
@@ -94,13 +112,13 @@ impl CurveRec {
 
     /// The same curve travelled the other way: right and left swap, so the roll changes sign.
     pub fn reversed(&self) -> Self {
-        CurveRec { p0: self.p1, p1: self.p0, m0: self.m1.map(|v| -v), m1: self.m0.map(|v| -v), r0: -self.r1, r1: -self.r0 }
+        CurveRec { p0: self.p1, p1: self.p0, m0: self.m1.map(|v| -v), m1: self.m0.map(|v| -v), r0: -self.r1, r1: -self.r0, f0: self.f1.map(|v| -v), f1: self.f0.map(|v| -v) }
     }
 
     /// The straight line from `p0` to `p1`.
     pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
         let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
-        CurveRec { p0, m0: m, p1, m1: m, r0: 0.0, r1: 0.0 }
+        CurveRec { p0, m0: m, p1, m1: m, r0: 0.0, r1: 0.0, f0: [0.0; 3], f1: [0.0; 3] }
     }
 
     /// Point and tangent at `t`.
@@ -135,7 +153,13 @@ impl CurveRec {
     }
 
     fn frame_parts(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3, DVec3) {
-        let (p, d) = self.at(t);
+        let (p, mut d) = self.at(t);
+        // The straight path heads along the node forwards at exactly t = 0 and t = 1 (14.1 item 3).
+        if t == 0.0 && self.f0 != [0.0; 3] {
+            d = DVec3::from(self.f0);
+        } else if t == 1.0 && self.f1 != [0.0; 3] {
+            d = DVec3::from(self.f1);
+        }
         let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
         let right = DVec3::new(-flat.z, 0.0, flat.x);
         let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
@@ -834,6 +858,39 @@ mod tests {
         assert!(p.distance(pa + (pb - pa) * 0.75) > 5.0);
     }
 
+    /// 14.1 item 3: exactly t = 0 and t = 1 take the node forwards, every other t the chord.
+    #[test]
+    fn s14_1_straight_ends_take_the_node_forwards() {
+        use wts_formats::map::{Node, primitives::Coord};
+        let c = |v: f64| Coord::from_f64(v).unwrap();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let a = Node { position: [c(0.0), c(0.0), c(0.0)], rotation: [1.0, 0.0, 0.0, 0.0], ..Default::default() };
+        let b = Node { position: [c(30.0), c(0.0), c(-40.0)], rotation: [h, 0.0, h, 0.0], ..Default::default() };
+        let line = super::CurveRec::from_nodes_straight(&a, &b, 50.0);
+        assert!(line.is_straight());
+        let chord = (DVec3::from(node_position(&b)) - DVec3::from(node_position(&a))).normalize();
+        let fa = DVec3::from(node_forward(&a));
+        let fb = DVec3::from(node_forward(&b));
+        assert!((line.frame(0.0).3 - fa).length() < 1e-6);
+        assert!((line.frame(1.0).3 - fb).length() < 1e-6);
+        assert!((line.frame(0.5).3 - chord).length() < 1e-9);
+        assert!((line.frame(1e-9).3 - chord).length() < 1e-6);
+    }
+
+    /// 14.1 item 2: the start and end offsets go into the end points before the lerp.
+    #[test]
+    fn s14_1_offsets_move_the_end_points() {
+        let mut line = super::CurveRec::line([0.0, 0.0, 0.0], [0.0, 0.0, -100.0]);
+        line.f0 = [0.0, 0.0, -1.0];
+        line.f1 = [0.0, 0.0, -1.0];
+        let moved = line.with_end_offsets([2.0, 1.0], [-4.0, 3.0]);
+        // Heading north (-Z): right is +X.
+        assert!(DVec3::from(moved.p0).distance(DVec3::new(2.0, 1.0, 0.0)) < 1e-9);
+        assert!(DVec3::from(moved.p1).distance(DVec3::new(-4.0, 3.0, -100.0)) < 1e-9);
+        let (mid, ..) = moved.frame(0.5);
+        assert!(mid.distance(DVec3::new(-1.0, 2.0, -50.0)) < 1e-9);
+    }
+
     /// roads-complete R2.2: Hermite slopes are `forward x L x factor x 3`; 1.0 (bit 21) triples the 0.33333334 slope.
     #[test]
     fn r2_2_curve_slopes_follow_item_length_and_factor() {
@@ -908,7 +965,7 @@ mod tests {
     }
 
     fn straight(len: f64) -> CurveRec {
-        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len], r0: 0.0, r1: 0.0 }
+        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len], r0: 0.0, r1: 0.0, f0: [0.0; 3], f1: [0.0; 3] }
     }
 
     /// A piece with colour and a second UV set keeps them through the bend, at
