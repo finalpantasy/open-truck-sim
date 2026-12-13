@@ -252,6 +252,10 @@ pub struct Frame {
     pub flare_col: [[f32; 4]; MAX_FLARES],
     /// x: sky_a slot (NO_TEXTURE = none), y: sky_b slot, z: stars slot, w: floatBitsToUint(blend)
     pub sky_tex: [u32; 4],
+    /// x: nice mask A slot, y: nice mask B, z: bad colour A, w: bad colour B (NO_TEXTURE = none)
+    pub sky_tex2: [u32; 4],
+    /// x: bad mask A slot, y: bad mask B, z: floatBitsToUint(nice-to-bad weight w), w: floatBitsToUint(night_weight)
+    pub sky_tex3: [u32; 4],
     /// rgb: sky_color; w: sun_opacity
     pub sky_col: [f32; 4],
     /// rgb: sky_bottom_color; w: stars_color
@@ -332,7 +336,7 @@ mod tests {
         assert_eq!(size_of::<Instance>(), 80);
         assert_eq!(size_of::<Material>(), 80);
         // `16 * 13`: the rows from `view` to `lamp_fill` that this sum had not followed (it failed on main).
-        // `16 * 8`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
+        // `16 * 10`: sky_tex..starmap_col skybox rows; `+ 32`: weather + weather2.
         // `+ 32`: shadow_cfg + shadow_ctrl.
         assert_eq!(
             size_of::<Frame>(),
@@ -346,7 +350,7 @@ mod tests {
                 + 16
                 + 64 * MAX_LAMPS
                 + 16 * 14
-                + 16 * 8
+                + 16 * 10
                 + 16
                 + 64 * MAX_FLARES
                 + 32

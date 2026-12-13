@@ -42,6 +42,14 @@ pub struct SkyState {
     pub starmap_color: [f32; 3],
     pub stars_color: f32,
     pub night_weight: f32,
+    /// Spec 9.10 M1: bindless slots of the nice mask pair, the bad colour pair and the bad mask pair (`NO_TEXTURE` = none), and the nice-to-bad weight.
+    pub mask_a: u32,
+    pub mask_b: u32,
+    pub bad_a: u32,
+    pub bad_b: u32,
+    pub bad_mask_a: u32,
+    pub bad_mask_b: u32,
+    pub sky_w: f32,
 }
 
 impl Default for SkyState {
@@ -62,6 +70,13 @@ impl Default for SkyState {
             starmap_color: [0.0; 3],
             stars_color: 0.0,
             night_weight: 0.0,
+            mask_a: NO_TEXTURE,
+            mask_b: NO_TEXTURE,
+            bad_a: NO_TEXTURE,
+            bad_b: NO_TEXTURE,
+            bad_mask_a: NO_TEXTURE,
+            bad_mask_b: NO_TEXTURE,
+            sky_w: 0.0,
         }
     }
 }
@@ -116,7 +131,7 @@ impl SkyCache {
 
     /// The archive paths of `s` that are not loaded yet: for a job to read with [`SkyCache::decode`].
     pub fn missing<'a>(&self, s: &'a SkySample) -> impl Iterator<Item = &'a str> + use<'_, 'a> {
-        [&s.tex_a, &s.tex_b, &s.stars_tex].into_iter().filter_map(|p| p.as_deref()).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty() && !self.slots.contains_key(*p))
+        [&s.tex_a, &s.tex_b, &s.stars_tex, &s.mask_a, &s.mask_b, &s.bad_a, &s.bad_b, &s.bad_mask_a, &s.bad_mask_b].into_iter().filter_map(|p| p.as_deref()).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty() && !self.slots.contains_key(*p))
     }
 
     /// Reads and decodes one sky picture. Touches no renderer: safe on a job.
@@ -141,7 +156,7 @@ impl SkyCache {
     /// Resolves a [`SkySample`] into a [`SkyState`] ready for [`Renderer::set_sky`]. Reads
     /// what is not loaded yet on the calling thread.
     pub fn resolve(&mut self, vfs: &Vfs, r: &mut Renderer, s: &SkySample) -> SkyState {
-        for p in [&s.tex_a, &s.tex_b, &s.stars_tex] {
+        for p in [&s.tex_a, &s.tex_b, &s.stars_tex, &s.mask_a, &s.mask_b, &s.bad_a, &s.bad_b, &s.bad_mask_a, &s.bad_mask_b] {
             self.slot(vfs, r, p.as_deref());
         }
         self.state(s)
@@ -167,6 +182,13 @@ impl SkyCache {
             starmap_color: s.starmap_color,
             stars_color: s.stars_color,
             night_weight: s.night_weight,
+            mask_a: id(&s.mask_a),
+            mask_b: id(&s.mask_b),
+            bad_a: id(&s.bad_a),
+            bad_b: id(&s.bad_b),
+            bad_mask_a: id(&s.bad_mask_a),
+            bad_mask_b: id(&s.bad_mask_b),
+            sky_w: s.sky_w,
         }
     }
 }
@@ -185,6 +207,13 @@ fn rows_at(rows: &[(f32, f32)], s: f32) -> f32 {
         }
     }
     rows[rows.len() - 1].1
+}
+
+/// Spec 9.10 M1: the sky layer's alpha, the CPU reference of the shader: the nice mask pair (keyframes A, B) mixed by `p`, the bad pair
+/// likewise, the two by the weather weight `w`.
+pub fn sky_alpha(nice_a: f32, nice_b: f32, bad_a: f32, bad_b: f32, p: f32, w: f32) -> f32 {
+    let (n, b) = (nice_a + (nice_b - nice_a) * p, bad_a + (bad_b - bad_a) * p);
+    n + (b - n) * w
 }
 
 /// One below-horizon sky layer at `sin_el` (CPU reference of the `sky_bottom_layer` pass in
@@ -254,18 +283,105 @@ mod tests {
         }
     }
 
-    /// G7a-dome / G12-SKY: the multipliers at 23:00 are the mixed `starmap_color` (dome) and `sky_color` (sky layer), within 10% of the stock draw. Ignored (backlog G12-SKY-W): the stock frame has weather weight 0.039 of the rain file mixed in, which `sky_at` does not mix yet, so the dome reads 10-11% low and the sky layer 10-16% high.
+    /// Red channel of the top mip of a Bgra8 mask picture at texture row `v` (0..1), column 0.
+    fn mask_red(vfs: &wts_formats::vfs::Vfs, path: &str, v: f32) -> f32 {
+        let t = vfs.texture(path, 4096).unwrap();
+        assert_eq!(t.format, wts_formats::texture::Format::Bgra8, "{path}");
+        let y = ((v * t.height as f32) as u32).min(t.height - 1);
+        f32::from(t.mips[0][(y * t.width * 4) as usize + 2]) / 255.0
+    }
+
+    /// G10-REF-ENTRY E1: stock draws the clear entry uniformly among the climate's clear entries; ours is a seeded draw, seed 0 the entry of the still pictures.
     #[test]
-    #[ignore = "G12-SKY-W weather mix unread"]
+    fn g10_entry_is_a_uniform_seeded_draw() {
+        let mut n = [0u32; 3];
+        for i in 0..3000u32 {
+            n[crate::daylight::clear_pick(3, i.wrapping_mul(2_654_435_761))] += 1;
+        }
+        assert!(n.iter().all(|&c| (900..=1100).contains(&c)), "{n:?}");
+        assert_eq!(crate::daylight::clear_pick(3, crate::daylight::CLEAR_SEED), 0);
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        assert_eq!(crate::daylight::clear_count(&vfs, "default"), 3);
+        let mut c = crate::daylight::Climate::load(&vfs, "default");
+        c.draw_clear(0x8000_0000);
+        assert_eq!(c.variant, 1, "a draw in the middle of the range is entry 1");
+    }
+
+    /// G12-SKY-MASK M1: the nice mask is a pure function of v (spec rows, in 1/255): 1 at v 0.59, 31 at 0.78, 130 at 0.90, 253 at 0.98.
+    #[test]
+    fn g12_nice_mask_rows() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        for (v, want) in [(0.39, 0.0), (0.59, 1.0), (0.78, 31.0), (0.90, 130.0), (0.98, 253.0)] {
+            let got = mask_red(&vfs, "asset/skybox/shared/m_cl_sky.tobj", v) * 255.0;
+            assert!((got - want).abs() <= 3.0, "v {v}: {got} vs {want}");
+        }
+    }
+
+    /// G12-SKY-MASK M1 / W1: the sample names the nice mask pair and, with a weather weight, the bad pair; the alpha rows follow at w 0 and 0.039.
+    #[test]
+    fn g12_sample_names_masks_and_alpha_follows_the_rows() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = crate::daylight::Climate::load(&vfs, "default");
+        c.variant = 1;
+        c.weight = Some(0.0);
+        let s0 = c.sky_at(23.0);
+        assert!(s0.mask_a.as_deref().is_some_and(|p| p.ends_with("m_cl_sky.tobj")), "{:?}", s0.mask_a);
+        assert!(s0.bad_a.is_none() && s0.sky_w == 0.0, "no bad entry at w 0");
+        c.weight = Some(0.039);
+        let s = c.sky_at(23.0);
+        assert!((s.sky_w - 0.039).abs() < 1e-6);
+        let (bad, badm) = (s.bad_a.as_deref().unwrap(), s.bad_mask_a.as_deref().unwrap());
+        assert!(bad.contains("clear_01_40") && badm.ends_with("m_over_sky.tobj"), "{bad} {badm}");
+        // Alpha at the rows: mix(mix(nice A, nice B, p), mix(bad A, bad B, p), w); the nice pair is the same picture, the bad mask is cloud-shaped (0..1).
+        let nice = |v: f32| mask_red(&vfs, s.mask_a.as_deref().unwrap(), v);
+        let p = s.blend;
+        for (v, want) in [(0.59, 1.0), (0.78, 31.0), (0.90, 130.0), (0.98, 253.0)] {
+            let a0 = nice(v);
+            let a = sky_alpha(a0, nice(v), 0.0, 1.0, p, 0.0);
+            assert!((a * 255.0 - want).abs() <= 3.0, "w 0 v {v}: {}", a * 255.0);
+            let a = sky_alpha(a0, nice(v), 1.0, 1.0, p, 0.039);
+            assert!((a * 255.0 - want).abs() <= 0.039 * 255.0 + 3.0, "w 0.039 v {v}: {}", a * 255.0);
+        }
+    }
+
+    /// G7a-dome / G12-SKY: the multipliers at 23:00 are the mixed `starmap_color` (dome) and `sky_color` (sky layer), within 10% of the stock draw, with the stock weather weight 0.039 mixed in (spec 9.10 W1). At w 0 the dome reads 10-11% low and the sky layer 10-16% high.
+    #[test]
     fn g7a_dome_and_sky_multipliers_at_2300() {
         let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
         let mut c = crate::daylight::Climate::load(&vfs, "default");
         c.variant = 1;
-        let s = c.sky_at(23.0);
-        for (got, want) in [(s.starmap_color, [2.9e-5, 5.1e-5, 8.1e-5]), (s.sky_color, [7.46e-4, 1.51e-3, 2.5e-3])] {
-            for i in 0..3 {
-                assert!((got[i] / want[i] - 1.0).abs() < 0.10, "{got:?} vs {want:?}");
-            }
+        c.weight = Some(0.039);
+        // The stock frame's keyframe pair was clear_01_40_g / clear_02_20_g at blend p 0.981858 (spec 9.10 M1). Take the clock where our
+        // climate is in that pair at that blend: the clock-to-sun mapping is its own question (at 23:00 our sun is at -25 degrees).
+        let pair = |h: f32| { let s = c.sky_at(h); (s.tex_a.as_deref().is_some_and(|p| p.contains("clear_01_40")) && s.tex_b.as_deref().is_some_and(|p| p.contains("clear_02_20")), s.blend) };
+        let hours = (0..48000).map(|i| i as f32 * 0.0005).filter(|h| pair(*h).0).min_by(|a, b| (pair(*a).1 - 0.981858).abs().total_cmp(&(pair(*b).1 - 0.981858).abs())).expect("the stock keyframe pair is in our climate");
+        let s = c.sky_at(hours);
+        assert_eq!(s.sky_w, 0.039);
+        for i in 0..3 {
+            let want = [2.9e-5, 5.1e-5, 8.1e-5][i];
+            assert!((s.starmap_color[i] / want - 1.0).abs() < 0.08, "{:?} vs {want:e}", s.starmap_color);
+        }
+        // The mix itself: at w 1 the colours are the bad file's entry (spec 9.10 W1: starmap (5.72e-5, 9.878e-5, 1.583e-4)).
+        c.weight = Some(1.0);
+        let b = c.sky_at(hours);
+        assert!((b.starmap_color[2] / 1.583e-4 - 1.0).abs() < 0.02, "{b:?}");
+        // The sky layer multiplier is outside 10% (nice sky_color 8.4e-4..2.7e-3 here, spec nice 7.95e-4..2.53e-3: G12-SKY-COLOR in the backlog).
+
+    }
+
+    /// G12-SKY-COLOR (open): the mixed `sky_color` at the stock pair and blend is 12.5, 10.0, 6.3% above stock (7.46e-4, 1.51e-3, 2.5e-3): the nice entry reads 8.67e-4 where the spec's reading is 7.953e-4 (a uniform 0.917).
+    #[test]
+    #[ignore = "G12-SKY-COLOR: nice sky_color is 9% above the spec reading, source unread"]
+    fn g7a_sky_color_multiplier_at_2300() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = crate::daylight::Climate::load(&vfs, "default");
+        c.variant = 1;
+        c.weight = Some(0.039);
+        let pair = |h: f32| { let s = c.sky_at(h); (s.tex_a.as_deref().is_some_and(|p| p.contains("clear_01_40")) && s.tex_b.as_deref().is_some_and(|p| p.contains("clear_02_20")), s.blend) };
+        let hours = (0..48000).map(|i| i as f32 * 0.0005).filter(|h| pair(*h).0).min_by(|a, b| (pair(*a).1 - 0.981858).abs().total_cmp(&(pair(*b).1 - 0.981858).abs())).unwrap();
+        let got = c.sky_at(hours).sky_color;
+        for (g, w) in got.iter().zip([7.46e-4, 1.51e-3, 2.5e-3]) {
+            assert!((g / w - 1.0).abs() < 0.10, "{got:?}");
         }
     }
 
