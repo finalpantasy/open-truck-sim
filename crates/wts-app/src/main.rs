@@ -93,6 +93,7 @@ mod hud_stock; // stock driving-HUD rules (specs/hud-driving.md)
 mod hud_format; // oracle-checked HUD text rules (specs/hud-complete.md, oracle tables)
 mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
 mod flares;
+mod beams; // head-light beam records (render-frame.md RA5)
 mod maplights;
 mod parity;
 mod perf_guard;

@@ -203,14 +203,21 @@ pub struct Frame {
     pub sun_spec: [f32; 4],
     /// rgb sky colour added towards the zenith
     pub sky_top: [f32; 4],
-    /// Spot lights (headlights): xyz position relative to the camera, w range in metres (0 = off)
-    pub spot_pos: [[f32; 4]; 2],
-    /// xyz forward, w tangent of the half angle across
-    pub spot_dir: [[f32; 4]; 2],
-    /// xyz right, w tangent of the half angle up and down
-    pub spot_right: [[f32; 4]; 2],
-    /// rgb diffuse colour, w specular colour over diffuse colour
-    pub spot_col: [[f32; 4]; 2],
+    /// Head-light records (RA5): xyz lamp position relative to the camera, w range in metres (0 = off)
+    pub spot_pos: [[f32; 4]; MAX_SPOTS],
+    /// The four projection rows (`SpotLight::rows`) over the offset from the lamp; r3 is `2 x forward`
+    pub spot_r0: [[f32; 4]; MAX_SPOTS],
+    pub spot_r1: [[f32; 4]; MAX_SPOTS],
+    pub spot_r2: [[f32; 4]; MAX_SPOTS],
+    pub spot_r3: [[f32; 4]; MAX_SPOTS],
+    /// rgb diffuse row
+    pub spot_col: [[f32; 4]; MAX_SPOTS],
+    /// rgb specular row
+    pub spot_spec: [[f32; 4]; MAX_SPOTS],
+    /// rgb ambient row (recorded; the shader does not use it yet, RA5-5)
+    pub spot_amb: [[f32; 4]; MAX_SPOTS],
+    /// x: mask texture slot
+    pub spot_mask: [[u32; 4]; MAX_SPOTS],
     /// rgb added to the ambient light on surfaces at night.
     pub lamp_fill: [f32; 4],
     /// x: map lights in use (0 by day)
@@ -305,6 +312,9 @@ pub struct Frame {
     pub cloud_uv: [[f32; 4]; 2],
 }
 
+/// Head-light records (two lamps, each with its refracted twin; matches common.glsl).
+pub const MAX_SPOTS: usize = 4;
+
 /// Mirror views drawn per frame at most (matches common.glsl).
 pub const MAX_MIRRORS: usize = 5;
 /// Mirror glass: shows the picture of its mirror view (`mirrors.rs`). `Material::k[1]` bit 0: 1 = the mirror on the driver's side.
@@ -358,6 +368,8 @@ mod tests {
                 + 16
                 + 64 * MAX_LAMPS
                 + 16 * 14
+                // `+ 16 * 28`: head-light records grew from 8 rows to 36 (RA5: projection rows, three colour rows, mask slot).
+                + 16 * 28
                 + 16 * 10
                 + 16
                 + 64 * MAX_FLARES

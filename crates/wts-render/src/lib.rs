@@ -473,7 +473,7 @@ pub struct Renderer {
     weather: weather::WeatherState,
     rain_streaks: rain_streaks::RainStreaks,
     /// Headlights.
-    spots: [daylight::SpotLight; 2],
+    spots: [daylight::SpotLight; gpu_types::MAX_SPOTS],
     /// Map lights (street lamps), nearest first; see `set_map_lights`.
     map_lights: Box<[daylight::MapLight; gpu_types::MAX_LAMPS]>,
     /// Falloff flags of each map light (`daylight::StockLamp::flags`).
@@ -3835,6 +3835,22 @@ impl Renderer {
             self.opts.height as f32 * ss / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
         let day = self.daylight.unwrap_or_else(unlit_day);
         let spots = self.spots;
+        // RA5-GATE: a record whose bounding pyramid lies wholly outside the frustum is not submitted (range 0).
+        let spots: [daylight::SpotLight; gpu_types::MAX_SPOTS] = spots.map(|mut s| {
+            let (c, r) = s.bound();
+            let at = [
+                (s.position[0] - cam.position[0]) as f32 + c.x,
+                (s.position[1] - cam.position[1]) as f32 + c.y,
+                (s.position[2] - cam.position[2]) as f32 + c.z,
+            ];
+            if planes.iter().any(|p| p[0] * at[0] + p[1] * at[1] + p[2] * at[2] + p[3] < -r) {
+                s.range = 0.0;
+            }
+            s
+        });
+        let rel = |s: &daylight::SpotLight| {
+            [(s.position[0] - cam.position[0]) as f32, (s.position[1] - cam.position[1]) as f32, (s.position[2] - cam.position[2]) as f32]
+        };
         // Map lights burn only while lamps are on, so a day frame carries none.
         let vn = self.vehicle_light_n as usize;
         let lamp_n = (vn
@@ -4019,16 +4035,17 @@ impl Renderer {
             ],
             sky_top: [day.sky_top[0], day.sky_top[1], day.sky_top[2], 0.0],
             spot_pos: spots.map(|s| {
-                [
-                    (s.position[0] - cam.position[0]) as f32,
-                    (s.position[1] - cam.position[1]) as f32,
-                    (s.position[2] - cam.position[2]) as f32,
-                    s.range,
-                ]
+                let p = rel(&s);
+                [p[0], p[1], p[2], s.range]
             }),
-            spot_dir: spots.map(|s| [s.forward.x, s.forward.y, s.forward.z, s.tan_h]),
-            spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
-            spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
+            spot_r0: spots.map(|s| s.rows()[0]),
+            spot_r1: spots.map(|s| s.rows()[1]),
+            spot_r2: spots.map(|s| s.rows()[2]),
+            spot_r3: spots.map(|s| s.rows()[3]),
+            spot_col: spots.map(|s| [s.diffuse[0], s.diffuse[1], s.diffuse[2], 0.0]),
+            spot_spec: spots.map(|s| [s.specular[0], s.specular[1], s.specular[2], 0.0]),
+            spot_amb: spots.map(|s| [s.ambient[0], s.ambient[1], s.ambient[2], 0.0]),
+            spot_mask: spots.map(|s| [ready(s.mask), 0, 0, 0]),
             lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
             lamp_n: [lamp_n as u32, 0, 0, 0],
             lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
@@ -4211,7 +4228,7 @@ impl Renderer {
         self.glass_drop_n = n as u32;
     }
 
-    /// Sets the headlights (at most two; a range of 0 is off).
+    /// Sets the head-light records (at most `MAX_SPOTS`; a range of 0 is off).
     pub fn set_spot_lights(&mut self, lights: &[daylight::SpotLight]) {
         self.spots = Default::default();
         for (s, l) in self.spots.iter_mut().zip(lights) {
