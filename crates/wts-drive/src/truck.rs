@@ -1551,7 +1551,7 @@ impl Truck {
         // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
         let ph = &self.spec.physics;
         if let Some(ambient) = self.ambient() {
-            self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
+            self.brake_temp = translated::brake_temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
         }
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.

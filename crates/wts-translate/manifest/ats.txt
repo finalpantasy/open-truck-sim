@@ -275,6 +275,69 @@ callback adblue_level len=128 hash=4bfa5304e5225a5c1b679df13a7e76f1 ret xmm0 f32
 callback uses_alt_map len=112 hash=d4b0ce7a3e2322c48082caa808e658d3 ret rax u8
 hle sinf len=845 hash=75327aa256dc114d1a2a39fcccbaf0e3
 hle modff len=137 hash=23ef99f4b6d7f03cd5f4859eb7ba960a
+
+# Brake temperature step of one frame (brake-torque BT-5; ours: wts-drive truck_heat brake temperature). The whole
+# per-frame heat step: the other temperatures' routine and the ambient-temperature helper are callbacks (the caller
+# supplies the ambient); the heat fields other than the brake temperature are named by position only. The ambient path
+# of a stopped engine makes a virtual call and stops (Trap::Unmodelled).
+fn brake_temperature_step len=1681 hash=01ffc53daa490741c9a70702d1bc4a98
+  arg rcx ptr vehicle
+  arg xmm1 f32 step
+  global game ptr game
+  global height_scale f32
+  node vehicle
+    ptr body body
+    ptr powertrain powertrain
+    ptr wear wear
+    field speed f32
+    field brake f32
+    field heat_a f32
+    field heat_b f32
+    field heat_c f32
+    field heat_d f32
+    field heat_e f32
+    field heat_f f32
+    field brake_temperature f32
+    field heat_g f32
+    field heat_input_a f32
+    field heat_input_b f32
+    field running u8
+  node body
+    ptr vtable body_vtable
+  node body_vtable
+    field position_fn u64
+  node powertrain
+    field engine_speed f32
+    field throttle f32
+    ptr engine engine
+  node engine
+    field kind u64
+  node wear
+    field wear_c f32
+    field wear_d f32
+    field wear_a f32
+    field wear_b f32
+  node game
+    ptr physics physics
+    ptr world world
+    field time_scale f32
+  node world
+    field air_temperature f32
+  node physics
+    field max_brake_temperature f32
+    field brake_cooling f32
+    field brake_heating f32
+
+# Exponential approach of a value towards a target with a time constant (called by brake_temperature_step).
+fn approach callee len=117 hash=ce87ddc1a9aa7879c513335863a0235c
+  arg xmm0 f32 value
+  arg xmm1 f32 target
+  arg xmm2 f32 time
+  arg xmm3 f32 step
+  ret xmm0 f32
+
+callback other_temperatures len=1095 hash=bc95f1a2d0be5483902204ed9c2a925e
+callback ambient_temperature len=117 hash=5e5e8cb588f990ca215ca9a57c1ed768 ret xmm0 f32
 # Library routines the listed functions call, run natively. A routine without its own exception-table entry is
 # hashed over its first `len` bytes from the call target.
 hle atanf len=512 hash=78d871d626f80d916cbff0e0b293bf0b

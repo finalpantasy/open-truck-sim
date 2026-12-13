@@ -287,10 +287,42 @@ pub fn node_addr(n: &Node, i: usize) -> u64 {
 const ARRAY_BASE: u64 = 0x1000_0000;
 const ARRAY_STEP: u64 = 0x0100_0000;
 
+
+/// The byte ranges of node `n` a [`Call`] maps (offset, length; 16-byte aligned): its fields (and array counts),
+/// with gaps of up to 32 bytes merged, so a large object of which the code reads a few fields stays small. A node
+/// without fields maps its first 16 bytes.
+pub fn node_regions(n: &Node, mut f: impl FnMut(u32, u32)) {
+    let mut cur: Option<(u32, u32)> = None;
+    let mut add = |a: u32, b: u32, f: &mut dyn FnMut(u32, u32)| match cur {
+        Some((s, e)) if a <= e + 32 => cur = Some((s, e.max(b))),
+        Some((s, e)) => {
+            f(s & !15, (e + 15 & !15) - (s & !15));
+            cur = Some((a, b));
+        }
+        None => cur = Some((a, b)),
+    };
+    for fl in n.fields {
+        add(fl.off, fl.off + fl.size, &mut f);
+        if let Kind::Array { count: Some(c), .. } = fl.kind {
+            add(c, c + 8, &mut f);
+        }
+    }
+    match cur {
+        Some((s, e)) => f(s & !15, (e + 15 & !15) - (s & !15)),
+        None => f(0, 16),
+    }
+}
+
+/// Bytes of the arena node `n` takes (see [`node_regions`]).
+pub fn node_bytes(n: &Node) -> usize {
+    let mut t = 0;
+    node_regions(n, |_, len| t += len as usize);
+    t
+}
 /// Bytes and regions of an [`ArenaMem`]: enough for every layout of the shipped manifest (checked by a test in
 /// `wts-translated`).
 pub const ARENA_BYTES: usize = 0x3000;
-pub const ARENA_REGIONS: usize = 32;
+pub const ARENA_REGIONS: usize = 64;
 
 /// [`Mem`] without heap allocation (a [`Call`]'s memory, so translated functions can run inside an
 /// allocation-free simulation tick): mapped regions packed into one fixed buffer. Only mapped bytes are ever
@@ -382,7 +414,7 @@ impl Call {
     pub fn new(layout: Layout) -> Call {
         let mut c = Call { layout, mem: ArenaMem::default(), regs: Regs::default(), arrays: [("", 0, 0); CALL_ARRAYS], n_arrays: 0, full: false };
         for (i, n) in layout.nodes.iter().enumerate() {
-            c.full |= c.mem.map(node_addr(n, i), n.size.max(16) as usize).is_err();
+            node_regions(n, |at, len| c.full |= c.mem.map(node_addr(n, i) + at as u64, len as usize).is_err());
         }
         if c.full {
             return c;
@@ -601,8 +633,8 @@ mod tests {
 
     #[test]
     fn full_call_memory_is_a_trap_not_a_panic() {
-        static BIG: [Node; 1] = [Node { name: "big", size: ARENA_BYTES as u32 + 16, fields: &[] }];
-        let mut c = Call::new(Layout { nodes: &BIG, args: &[] });
+        static MANY: [Node; ARENA_REGIONS + 1] = [Node { name: "n", size: 16, fields: &[] }; ARENA_REGIONS + 1];
+        let mut c = Call::new(Layout { nodes: &MANY, args: &[] });
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
         static ARR: [Field; 1] = [Field { role: "a", off: 0, size: 8, kind: Kind::Array { stride: 4, count: Some(8) } }];
         static ONE: [Node; 1] = [Node { name: "n", size: 16, fields: &ARR }];

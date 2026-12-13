@@ -24,7 +24,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread; effective throttle)"
+         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -175,6 +175,13 @@ pub fn effective_throttle(e: &drivetrain_engine::ThrottleEngine, i: &drivetrain_
     .map(|(_, u, cut)| (u, cut))
     .unwrap_or_else(|| drivetrain_engine::effective_throttle(e, i))
 }
+
+/// Brake temperature after one frame (brake-torque BT-5). Clean: `brake_torque::temperature_step`.
+#[allow(clippy::too_many_arguments)]
+pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: f32, max_t: f32, cooling: f32, warming: f32) -> f32 {
+    live::brake_temperature_step(t, speed, level, dt, ambient, max_t, cooling, warming)
+        .unwrap_or_else(|| crate::brake_torque::temperature_step(t, speed, level, dt, ambient, max_t, cooling, warming))
+}
 /// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
 pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
     live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
@@ -236,6 +243,8 @@ mod tests {
         } else {
             assert_eq!(u.to_bits(), uc.to_bits());
         }
+        let bt = brake_temperature_step(37.0, 26.8, 1.0, 1.0 / 60.0, 37.0, 200.0, 0.01, 4.0);
+        assert_eq!(bt.to_bits(), crate::brake_torque::temperature_step(37.0, 26.8, 1.0, 1.0 / 60.0, 37.0, 200.0, 0.01, 4.0).to_bits());
         assert_eq!(live::trap_total(), 0);
     }
 

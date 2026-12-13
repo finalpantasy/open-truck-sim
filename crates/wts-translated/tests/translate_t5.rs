@@ -261,3 +261,62 @@ fn effective_throttle_vs_ours() {
         println!("  {l}");
     }
 }
+
+// ---- brake temperature step (BT-5) ----
+
+fn btemp_rows() -> Vec<[f32; 8]> {
+    let mut v = Vec::new();
+    for t0 in [37.0, 100.0, 199.0, 250.0, 0.0] {
+        for sp in [0.0, 13.4, 26.8, -26.8] {
+            for u in [0.0, 0.5, 1.0] {
+                for dt in [0.0, 0.0166667, 1.0, 100.0] {
+                    for amb in [20.0, 37.0, -10.0] {
+                        v.push([t0, sp, u, dt, amb, 200.0, 0.01, 4.0]);
+                    }
+                }
+            }
+        }
+    }
+    for (tmax, cool, warm) in [(100.0, 0.05, 2.0), (650.0, 0.002, 9.0)] {
+        for t0 in [37.0, 90.0, 400.0] {
+            v.push([t0, 20.0, 0.7, 0.0166667, 25.0, tmax, cool, warm]);
+        }
+    }
+    v
+}
+
+#[test]
+fn brake_temperature_step_bit_exact_with_stock() {
+    if skip() {
+        return;
+    }
+    let input = btemp_rows();
+    let names = ["T0", "v", "u", "dt", "amb", "tmax", "cool", "warm"];
+    let rows: Vec<_> = input.iter().map(|r| names.iter().zip(r).map(|(n, x)| (*n, Val::F32(*x))).collect()).collect();
+    let Some(out) = emulate("ocv-brk-temp", &rows) else { return };
+    for (r, o) in input.iter().zip(&out) {
+        assert!(o.error.is_none(), "{r:?}: {:?}", o.error);
+        let [t, sp, u, dt, amb, tmax, cool, warm] = *r;
+        let ours = live::brake_temperature_step(t, sp, u, dt, amb, tmax, cool, warm).unwrap_or_else(|| panic!("{r:?}: stopped"));
+        assert!(exact(ours, f(o, "T1")), "{r:?}: ours {ours}, stock {}", o.cols["T1"]);
+    }
+    println!("brake_temperature_step: {} rows bit exact", input.len());
+}
+
+#[test]
+fn brake_temperature_step_vs_ours() {
+    if skip() {
+        return;
+    }
+    let (mut differ, mut worst, mut n) = (0, 0.0f32, 0);
+    for [t, sp, u, dt, amb, tmax, cool, warm] in btemp_rows() {
+        let s = live::brake_temperature_step(t, sp, u, dt, amb, tmax, cool, warm).unwrap();
+        let c = wts_drive::brake_torque::temperature_step(t, sp, u, dt, amb, tmax, cool, warm);
+        n += 1;
+        if s.to_bits() != c.to_bits() {
+            differ += 1;
+            worst = worst.max((s - c).abs() / s.abs().max(1.0));
+        }
+    }
+    println!("brake_temperature_step: ours differs from the translated stock function on {differ} of {n} rows (max relative {worst:e})");
+}

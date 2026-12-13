@@ -31,10 +31,11 @@ pub enum Fun {
     AlignTorque,
     BrakeFade,
     EffectiveThrottle,
+    BrakeTemperature,
 }
 
-pub const FUNS: [Fun; 11] =
-    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle];
+pub const FUNS: [Fun; 12] =
+    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
 static LOGGED: [AtomicBool; FUNS.len()] = [const { AtomicBool::new(false) }; FUNS.len()];
@@ -419,10 +420,11 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::TIRE_ALIGN_TORQUE_LAYOUT,
         g::BRAKE_FADE_LAYOUT,
         g::EFFECTIVE_THROTTLE_LAYOUT,
+        g::BRAKE_TEMPERATURE_STEP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
-            n += (node.size.max(16) as usize).next_multiple_of(16);
+            n += wts_translate::rt::node_bytes(node);
             for f in node.fields {
                 if let wts_translate::rt::Kind::Array { stride, .. } = f.kind {
                     n += (wheels * stride as usize).max(1).next_multiple_of(16);
@@ -535,6 +537,41 @@ pub fn effective_throttle(t: &ThrottleCall) -> Option<(f32, f32, bool)> {
     #[cfg(not(stock_translated))]
     {
         let _ = t;
+        None
+    }
+}
+
+/// Brake temperature after one frame (brake-torque BT-5): temperature `t`, chassis `speed` m/s, service brake `level`,
+/// frame `dt` s, `ambient` (the ambient helper's result), the physics `max_t`, `cooling` and `warming` rates. The
+/// stock step also moves the engine heat fields (left at zero here; only they read the game time scale, set to 1).
+#[allow(clippy::too_many_arguments)]
+pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: f32, max_t: f32, cooling: f32, warming: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::BRAKE_TEMPERATURE_STEP_LAYOUT);
+            for (role, v) in [
+                ("brake_temperature", t),
+                ("speed", speed),
+                ("brake", level),
+                ("step", dt),
+                ("ambient_temperature", ambient),
+                ("max_brake_temperature", max_t),
+                ("brake_cooling", cooling),
+                ("brake_heating", warming),
+                ("time_scale", 1.0),
+            ] {
+                c.set_f32(role, v);
+            }
+            c.set("running", 1);
+            c.run(|m, r| g::brake_temperature_step(m, r))?;
+            Ok(f32::from_bits(c.get("brake_temperature") as u32))
+        })();
+        settle(Fun::BrakeTemperature, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (t, speed, level, dt, ambient, max_t, cooling, warming);
         None
     }
 }
