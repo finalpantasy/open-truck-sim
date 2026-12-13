@@ -21,7 +21,7 @@ use glam::{DVec3, Quat, Vec3};
 use wts_render::daylight::SpotLight;
 
 /// RA5-AI-9 closed the four inputs, but our own sun and ambient rows do not yet reproduce the spec's worked `d` rows to 1e-3
-/// (test `daylight_matches_the_worked_rows`, ignored, prints the misses): stays false until it passes. Never tuned to pass.
+/// (test `daylight_matches_the_worked_rows`, ignored, prints the misses): stays false until it passes. Its values are not adjusted to pass.
 pub const AI_BEAMS_READ: bool = false;
 /// RA5-AI-LODSCALE: the main view's object LOD factor, 0.8 (measured).
 pub const LOD_SCALE_MAIN: f32 = 0.8;
