@@ -187,7 +187,6 @@ pub(crate) struct Trailer {
     pub limits: Limits,
     /// Static load on the fifth wheel, kg (6.7).
     pub pin_load_kg: f32,
-    body: (f32, f32),
     pub body_touched: bool,
 }
 
@@ -202,8 +201,20 @@ pub(crate) struct Setup<'a> {
     pub brake_intensity: f32,
     /// Weather factor on the brakes (5.2).
     pub weather: f32,
-    /// Body corner stiffness and friction (ours).
+    /// Unused: body corners against the ground are off (no spec rule).
+    #[allow(dead_code)]
     pub body: (f32, f32),
+}
+
+/// Trailer inertia length, truck-physics GA-1 [code]: 1.3 x (z of the last wheel - z of the hook locator).
+/// A sliding axle model would add its slider position to the wheel z; no stock trailer read so far has one.
+pub fn inertia_length(hook_z: f32, last_wheel_z: f32) -> f32 {
+    1.3 * (last_wheel_z - hook_z)
+}
+
+/// Pitch, yaw, roll inertia of the trailer box, GA-1 [code].
+pub fn box_inertia(mass: f32, a: f32, len: f32) -> Vec3 {
+    Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a)
 }
 
 impl Trailer {
@@ -220,18 +231,9 @@ impl Trailer {
         let o = mass::trailer_com(cargo_kg, lo, hi, spec.cog_cargo_offset.0, spec.cog_cargo_offset.1, spec.cog_height, setup.stability);
         let com = Vec3::new(o[0], o[1], o[2]);
 
-        // Inertia, 6.7: the truck's box with a = |y_cg - H|. The spec did not
-        // read the length; 1.5 times the axle span (`[inferred]`,
-        // section 9 row 26). On a semi-trailer the axles sit together at the
-        // back (1.4 m apart on the 53 ft van), which makes a 2 m box of a
-        // 16 m body: a loaded trailer then turns so easily about its centre
-        // that its own dampers throw it off the road at rest. Until the real
-        // length is read, the body's own length from its model is used, and
-        // the spec value only when it is longer.
+        // Inertia, truck-physics GA-1 [code]: the trailer's own length rule, L = 1.3 (z of the last wheel - z of the hook).
         let a = (com.y - spec.cog_height).abs();
-        let (first, last) = (spec.axles[0].z, spec.axles[spec.axles.len() - 1].z);
-        let len = (spec.body_max[2] - spec.body_min[2]).max(1.5 * (last - first));
-        let inertia = Vec3::new(mass / 12.0 * (len * len + 1.0) + mass * a * a, mass / 12.0 * (len * len + 6.25), mass / 12.0 * 7.25 + mass * a * a);
+        let inertia = box_inertia(mass, a, inertia_length(spec.kingpin[2], spec.axles[spec.axles.len() - 1].z));
 
         // Static loads, spec paint-and-lift-axle 8.7: a lever about the centre of mass, the kingpin a front support.
         // `brakes-shifts-coupling` 3.2: the anchor is the locator's height and length, lateral x forced to 0.
@@ -323,7 +325,7 @@ impl Trailer {
             ground: [None; 8],
             kingpin,
             pin_load_kg,
-            body: setup.body,
+
             body_touched: false,
         }
     }
@@ -346,9 +348,7 @@ impl Trailer {
         let input = WheelInput { pedal, parking, fade, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
         wheels::tires(&mut self.wheels[..n], &pose, &self.wheel, &input, &normal, &mut acc);
         acc.force += Vec3::new(0.0, -self.mass * G, 0.0);
-        if wheels::body_contacts(&self.body_points, &self.ground, &pose, self.mass, self.body.0, self.body.1, &mut acc) {
-            self.body_touched = true;
-        }
+        // Body corners against the ground: off (our own rule, no spec; owner order 12-13).
         self.linvel += acc.force * (H / self.mass);
         self.angvel += self.rot * ((self.rot.inverse() * acc.torque) * self.inv_inertia) * H;
     }
@@ -619,6 +619,20 @@ pub fn trailer_axle_loads(i: &TrailerLoadIn) -> TrailerLoadOut {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ga1_bottom_dump_inertia_length() {
+        // bottom_dump 45 ft: hook z -6.2266, last wheel z 5.5538.
+        assert!((super::inertia_length(-6.2266, 5.5538) - 15.315).abs() < 0.001);
+    }
+
+    #[test]
+    fn ga1_box_inertia_terms() {
+        let i = super::box_inertia(12000.0, 0.5, 10.0);
+        assert!((i.x - (1000.0 * 101.0 + 3000.0)).abs() < 0.1);
+        assert!((i.y - 1000.0 * 106.25).abs() < 0.1);
+        assert!((i.z - (1000.0 * 7.25 + 3000.0)).abs() < 0.1);
+    }
+
     use super::{lever_loads, trailer_axle_loads, TrailerLoadIn};
 
     fn load_in<'a>(z: &'a [f32], lifted: &'a [bool], wd: u8, behind: bool) -> TrailerLoadIn<'a> {

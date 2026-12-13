@@ -83,14 +83,6 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// Front axle to the front bumper of the W900, metres: measured in our top picture (2026-12-06).
 const FRONT_OVERHANG: f32 = 0.8;
 
-/// Camera 4 looks this many degrees above the truck's heading: fitted to stock's picture.
-const ROOF_LOOK_UP: f64 = 2.0;
-
-/// Distance of camera 8 ahead of a truck standing still, metres: measured in stock's picture (the truck
-/// fills 75 % of the frame height; that read 4.4 m from the grille at the 57 degrees then taken as vertical, which is
-/// 5.87 m at the measured 44.31, the same size in the frame). At speed it stands further ahead
-/// (3 s of travel, up to 0.85 of the unit's `max_distance`): an estimate, stock's rule is not measured.
-const TV_CLOSE: f32 = 4.4 / FOV_4X3;
 
 /// The units' `camera_fov` is the horizontal angle of a 4:3 picture: the vertical angle has 0.75 of its tangent.
 /// Every camera of the running stock game follows this (wts-re `specs/runtime-measured.md` section 1, 1280x720):
@@ -108,14 +100,6 @@ pub fn near() -> f32 {
     if state().selected == 3 { 3.0 } else { 0.2 }
 }
 
-/// Camera 8 stands on the truck's line (stock's picture is square on to the grille) and 0.9 m above the unit's road uplift
-/// (its horizon sits 26 % down the frame, about 8 degrees of look-down at that distance): fitted, 2026-12-06.
-const TV_SIDE: f64 = 0.0;
-const TV_RAISE: f32 = 0.9;
-
-fn tv_distance(speed: f32, reach: f64) -> f64 {
-    (f64::from(speed.abs()) * 3.0).clamp(f64::from(TV_CLOSE), reach * 0.85)
-}
 
 /// Least distance of camera 6 ahead of the front axle, metres: the front overhang plus clear air.
 const BUMPER_AHEAD: f32 = FRONT_OVERHANG + 0.15;
@@ -176,10 +160,11 @@ pub fn load(vfs: &Vfs, truck: &str) {
     state().rig = rig;
 }
 
-/// Picks camera `n` (3 to 8); anything else gives the view back to `play.rs`.
+/// Picks camera `n` (3, 5, 6 or 7); anything else gives the view back to `play.rs`. Cameras 4 (roof) and 8 (by the road) are
+/// off: their update behavior is unread (RUN CAM-K9, RQ-GA-TP7), and the fitted look-up, height and distance are not used.
 pub fn select(n: u8) {
     let mut s = state();
-    let n = if (3..=8).contains(&n) { n } else { 0 };
+    let n = if matches!(n, 3 | 5 | 6 | 7) { n } else { 0 };
     if n != s.selected {
         s.selected = n;
         s.tv_at = None;
@@ -221,33 +206,10 @@ pub fn pose(pos: DVec3, rot: Quat, eye: Vec3, rear: f32, front_axle: f32, speed:
             let height = ((rear - 1.0 - front_axle) * r.top_factor / FOV_4X3).clamp(r.top_height.0, r.top_height.1);
             (at(Vec3::new(0.0, 0.0, front_axle - FRONT_OVERHANG + 1.9)) + DVec3::Y * f64::from(height), yaw, 89.9, vertical_fov(r.top_fov))
         }
-        // Looks 2 degrees above the truck's heading: stock's horizon sits 5 % of the frame lower than ours at the same height
-        // (Barstow picture, 2026-12-06).
-        4 => (at(Vec3::new(0.0, eye.y + 1.3, eye.z)), yaw, down - ROOF_LOOK_UP, vertical_fov(r.roof_fov)),
         5 => (at(eye + r.window_from_eye), yaw - f64::from(r.window_look.0), down.mul_add(-1.0, -f64::from(r.window_look.1)), vertical_fov(r.window_fov)),
         // The file's offset from the origin can lie inside a long hood: then it goes ahead of the front axle.
         6 => (at(Vec3::new(r.bumper.x, r.bumper.y, r.bumper.z.min(front_axle - BUMPER_AHEAD))), yaw, down, vertical_fov(r.bumper_fov)),
         7 => (at(r.wheel), yaw, down, vertical_fov(r.wheel_fov)),
-        8 => {
-            let reach = f64::from(r.tv_reach);
-            // Metres from the origin to the bumper: stock's 4.4 m is measured from the grille.
-            let front_ahead = f64::from(FRONT_OVERHANG - front_axle);
-            let stand = match s.tv_at {
-                Some(p) if (p - pos).length() <= reach => p,
-                _ => {
-                    let flat = DVec3::new(f64::from(fwd.x), 0.0, f64::from(fwd.z)).normalize_or_zero();
-                    let right = DVec3::new(-flat.z, 0.0, flat.x);
-                    pos + flat * (tv_distance(speed, reach) + front_ahead) + right * TV_SIDE + DVec3::Y * f64::from(r.tv_uplift + TV_RAISE)
-                }
-            };
-            s.tv_at = Some(stand);
-            // It looks at the cab, 1.5 m over the truck's origin.
-            let to = pos + DVec3::Y * 1.5 - stand;
-            let flat = (to.x * to.x + to.z * to.z).sqrt();
-            // The zoom: the truck keeps the size it has at [`TV_CLOSE`] metres.
-            let fov = (2.0 * ((f64::from(vertical_fov(r.tv_fov)).to_radians() / 2.0).tan() * f64::from(TV_CLOSE) / (flat - front_ahead).max(f64::from(TV_CLOSE))).atan()).to_degrees().max(8.0);
-            (stand, to.x.atan2(-to.z).to_degrees(), (-to.y).atan2(flat).to_degrees(), fov as f32)
-        }
         _ => return None,
     };
     if std::mem::take(&mut s.report) {
@@ -294,13 +256,12 @@ mod tests {
         select(5);
         let (p, yaw, down, _) = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap();
         assert!((p[0] - 98.55).abs() < 1e-4 && (yaw + 180.0).abs() < 1e-9 && (down - 20.0).abs() < 1e-9);
-        // By the road: it stands still while the truck is within reach, then moves ahead again.
-        select(8);
-        let a = pose(pos, rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
-        let b = pose(pos + DVec3::new(0.0, 0.0, -50.0), rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
-        assert_eq!(a, b);
-        let c = pose(pos + DVec3::new(0.0, 0.0, -140.0), rot, eye, 8.0, -1.0, 0.0, true).unwrap().0;
-        assert!(c[2] < a[2] - 100.0);
+        // Roof (4) and by the road (8) are off until their update behavior is read (RQ-GA-TP7): the view goes back to the chase code.
+        for n in [4, 8] {
+            select(n);
+            assert_eq!(selected(), 0);
+            assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, true), None);
+        }
         // The seat view puts them away.
         assert_eq!(pose(pos, rot, eye, 8.0, -1.0, 0.0, false), None);
         assert_eq!(selected(), 0);
