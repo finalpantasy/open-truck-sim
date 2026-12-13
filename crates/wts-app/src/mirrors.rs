@@ -150,6 +150,7 @@ struct Fit {
     face: Vec3,
     radius: f32,
     driver_side: bool,
+    small: bool,
     uv: [f32; 4],
     rect: [f32; 4],
 }
@@ -436,7 +437,7 @@ fn from_locator(g: &Glass, (at, rot): (Vec3, Quat), fov: (f32, f32), rect: [f32;
         fov.0,
         fov.1,
     );
-    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: NEAR_M, face, radius, driver_side: g.driver_side, uv: [sx, sy, ox, oy], rect })
+    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: NEAR_M, face, radius, driver_side: g.driver_side, small: g.small, uv: [sx, sy, ox, oy], rect })
 }
 
 /// Least squares `t = a * x + b`.
@@ -523,7 +524,7 @@ fn fit(g: &Glass, eye: Vec3, rect: [f32; 4]) -> Option<Fit> {
         (face - v).dot(forward),
         worst,
     );
-    Some(Fit { eye: v, forward, right, up, tan: [l, r, bt, tp], near, face, radius, driver_side: g.driver_side, uv: [ax / (r - l), -ay / (tp - bt), (bx - l) / (r - l), (tp - by) / (tp - bt)], rect })
+    Some(Fit { eye: v, forward, right, up, tan: [l, r, bt, tp], near, face, radius, driver_side: g.driver_side, small: g.small, uv: [ax / (r - l), -ay / (tp - bt), (bx - l) / (r - l), (tp - by) / (tp - bt)], rect })
 }
 
 /// The mirror views of one truck: a set for the driver's seat and one for the outside views.
@@ -590,7 +591,7 @@ impl Mirrors {
         wts_trace::span!("mirrors");
         let _part = crate::spikes::Part::new("mirrors");
         let fits = &self.sets[usize::from(!seated)];
-        let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
+        let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, small: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
         let mut views = [blank; MAX_MIRRORS];
         for (v, f) in views.iter_mut().zip(fits) {
             *v = MirrorView {
@@ -603,6 +604,7 @@ impl Mirrors {
                 face: (pos + (rot * f.face).as_dvec3()).to_array(),
                 face_radius: f.radius,
                 driver_side: f.driver_side,
+                small: f.small,
                 uv: f.uv,
                 rect: f.rect,
             };

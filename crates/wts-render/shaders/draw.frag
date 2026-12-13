@@ -224,7 +224,7 @@ void main() {
     }
     if ((M.m.y & MAT_MIRROR) != 0u) {
         // Behaviour spec of the stock game: the glass adds 2 x vertex colour x the mirror's picture.
-        o_color = vec4(mirror_color(M.k.y & 1u, i_uv, i_cam) * (extras ? 2.0 * i_col.rgb : vec3(1.0)), 1.0);
+        o_color = vec4(mirror_color(M.k.y & 3u, i_uv, i_cam) * (extras ? 2.0 * i_col.rgb : vec3(1.0)), 1.0);
         return;
     }
     float base_a;
