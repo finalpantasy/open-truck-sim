@@ -49,6 +49,9 @@ pub struct Roads {
     lists: Vec<Vec<(u32, LaneNo)>>,
     /// Per edge: the list and the position in it; `u32::MAX` for anything that is not a road lane.
     at: Vec<(u32, u32)>,
+    /// Per edge: the first road lane piece after a prefab lane carrying the `lane_join` rule (the entry piece of stock's lane; its later
+    /// pieces are not armed: 27.22 item 2 measured entry only).
+    join_lane: Vec<bool>,
 }
 
 impl Roads {
@@ -79,7 +82,28 @@ impl Roads {
             }
             lists.push(list);
         }
-        Roads { lists, at }
+        // The first road piece after each `lane_join` prefab lane (CONTINUE link; a lateral link does not count). Measured (27.22 item 2): stock
+        // vehicles entering the lane from that prefab have bit 40 from s 0.1 to 0.9 m. Whether vehicles that spawn or enter further along the
+        // chain are armed is not measured, so only the entry piece is (RT-SPAWN-LANE holds the question).
+        let mut join_lane = vec![false; g.edges.len()];
+        for e in 0..g.edges.len() as u32 {
+            let r = g.edges[e as usize].traffic_rule;
+            if r == u16::MAX || g.name(u32::from(r)) != "lane_join" {
+                continue;
+            }
+            for &v in g.successors(e) {
+                let t = wts_nav::link::edge(v) as usize;
+                if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && t < join_lane.len() && road(t) {
+                    join_lane[t] = true;
+                }
+            }
+        }
+        Roads { lists, at, join_lane }
+    }
+
+    /// See [`Roads::join_lane`]: the lane is armed for the `lane_join` rule from its first metre.
+    pub fn on_join_lane(&self, edge: u32) -> bool {
+        self.join_lane.get(edge as usize).copied().unwrap_or(false)
     }
 
     /// The neighbor lane of `edge` by dir (24.11): the lookup result and the edge, or None.
@@ -116,7 +140,9 @@ impl Sim {
         Own {
             v: c.speed, a: c.a, x: c.s, rear: k.back, front: k.front, length: k.front + k.back, w48: 0.0, safe_distance: k.safe_distance,
             deceleration_limit: k.drive.deceleration_limit, vmax: k.max_speed, safety: c.ch.s, engine_power: k.drive.engine_power, mass: k.drive.mass,
-            state_word: 0, lane_flags: 0, piece_len: self.graph.edges[edge as usize].length,
+            state_word: 0, lane_flags: 0,
+            // 24.2 "current lane piece length" is the stock lane object: the chain from this piece on (x stays the position on the piece), 27.22 item 1.
+            piece_len: if self.chains.total(edge) > 0.0 { self.chains.total(edge) - self.chains.offset(edge) } else { self.graph.edges[edge as usize].length },
         }
     }
 
@@ -142,25 +168,62 @@ impl Sim {
         let g = &*self.graph;
         let (sa, wa) = lc::leader_window(o, g.edges[t as usize].length);
         let (sb, _wb) = lc::follower_window(o);
-        // Leader: rear of the candidate to the own front.
         let mk = |j: usize, gap: f32| Neighbor { v: self.cars[j].speed, a: self.cars[j].a, gap: gap + o.front + o.rear, lane_flags: u32::from(self.slots[t as usize].0) << 4, mp_owned: false };
+        // Leader: rear of the candidate to the own front. When the target piece holds none, the search continues along the lane (the chain of
+        // pieces is one stock lane, 27.22 item 1) until the window ends; stock looks "into the lane after it".
         let leader = if let Some((p, j)) = self.lc_pick(i, t, sa, true) {
             Some(mk(j, p - self.kinds[j].back - (o.x + o.front)))
         } else {
-            let rem = wa - (g.edges[t as usize].length - sa);
-            let next = g.successors(t).iter().find(|&&v| link::kind(v) == link::CONTINUE && drivable(g, link::edge(v))).map(|&v| link::edge(v));
-            next.and_then(|n| self.lc_pick(i, n, -1.0, true).filter(|&(p, j)| p - self.kinds[j].back < rem).map(|(p, j)| mk(j, g.edges[t as usize].length - (o.x + o.front) + p - self.kinds[j].back)))
+            let (mut cur, mut base, mut rem) = (t, g.edges[t as usize].length, wa - (g.edges[t as usize].length - sa));
+            let mut found = None;
+            for _ in 0..8 {
+                let Some(n) = g.successors(cur).iter().find(|&&v| link::kind(v) == link::CONTINUE && drivable(g, link::edge(v))).map(|&v| link::edge(v)) else { break };
+                if let Some((p, j)) = self.lc_pick(i, n, -1.0, true).filter(|&(p, j)| p - self.kinds[j].back < rem) {
+                    found = Some(mk(j, base - (o.x + o.front) + p - self.kinds[j].back));
+                    break;
+                }
+                base += g.edges[n as usize].length;
+                rem -= g.edges[n as usize].length;
+                if rem <= 0.0 {
+                    break;
+                }
+                cur = n;
+            }
+            found
         };
         let follower = if let Some((p, j)) = self.lc_pick(i, t, sb, false) {
             Some(mk(j, (o.x - o.rear) - (p + self.kinds[j].front)))
         } else {
-            let prev = &self.prev[self.prev_at[t as usize] as usize..self.prev_at[t as usize + 1] as usize];
             // Every vehicle on a lane before is behind its end (the bound was -1.0, which found none). Stock steps to "the" previous
-            // lane; where our graph has several (lanes merging), the nearest follower over all of them.
-            prev.iter().copied().filter(|&e| drivable(g, e)).filter_map(|pe| {
-                let len = g.edges[pe as usize].length;
-                self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + (len - p - self.kinds[j].front) < 100.0 + o.x).map(|(p, j)| mk(j, (o.x - o.rear) + (len - p) - self.kinds[j].front))
-            }).min_by(|a, b| a.gap.total_cmp(&b.gap))
+            // lane; where our graph has several (lanes merging), the nearest follower over all of them. The walk goes back piece by piece
+            // while the 100 m window is not used up, so a vehicle two or three pieces behind is seen too.
+            let mut best: Option<Neighbor> = None;
+            let mut frontier: Vec<(u32, f32)> = vec![(t, 0.0)];
+            for _ in 0..8 {
+                let mut next = Vec::new();
+                for (e, dist) in frontier {
+                    for &pe in &self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize] {
+                        if !drivable(g, pe) {
+                            continue;
+                        }
+                        let len = g.edges[pe as usize].length;
+                        let hit = self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + dist + (len - p - self.kinds[j].front) < 100.0 + o.x);
+                        if let Some((p, j)) = hit {
+                            let n = mk(j, (o.x - o.rear) + dist + (len - p) - self.kinds[j].front);
+                            if best.as_ref().is_none_or(|b| n.gap < b.gap) {
+                                best = Some(n);
+                            }
+                        } else if (o.x - o.rear) + dist + len < 100.0 + o.x {
+                            next.push((pe, dist + len));
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            best
         };
         (follower, leader)
     }
@@ -293,7 +356,10 @@ impl Sim {
         let map = if self.row { self.conflicts.as_deref() } else { None };
         // The participant scan is O(vehicles); bit 41 only acts together with bit 39 or 40. Those come from a lane_join ahead (25.4 id 17)
         // or from a turning vehicle at the slot (J6, 27.8), so the scan is made only for one of the two (C9-FIX 2, C11-FIX).
-        let (mut join, mut merge_at) = (false, None);
+        // RT-OURS-LC (27.22 item 2, measured at spot c): the road lane stretch after a prefab lane carrying the `lane_join` rule is armed from
+        // its first metre (stock: bit 40 at s 0.1 to 0.9 m of the 182.2 m lane), not only within the look-ahead of the rule at its far end.
+        let entered_by_join = self.roads.on_join_lane(c.edge);
+        let (mut join, mut merge_at) = (entered_by_join, None);
         let mut start = -c.s;
         for n in 0..=c.path_len as usize {
             let e = if n == 0 { c.edge } else { c.path[n - 1] };
@@ -320,7 +386,10 @@ impl Sim {
         let turning = q >= 2 && merge_at.is_some_and(|m| m.2) && merge.is_some_and(|(_, n)| n >= 2);
         // J6's bit 46 test (clear bits 20 and 40 at mode 5): this word is built fresh each call and nothing here sets bit 46, so it never fires.
         // J6 sets bit 40 (P = Q) or 39 (P = 1) for a turning vehicle: the same nibble split as the join rule.
-        lc::join_bits(p, q, join || turning, merge)
+        let bits = lc::join_bits(p, q, join || turning, merge);
+        // Bit 41 was set 0.1 to 0.2 s after bit 40 on every entrant of that lane, occupied merge or not (27.22 item 2); its writer is not read
+        // (27.22 item 7), so the lane entered from a `lane_join` prefab lane carries it as a stand-in.
+        if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits }
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].

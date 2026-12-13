@@ -2549,6 +2549,165 @@ mod tests {
         }
     }
 
+
+    /// RT-OURS-LC (traffic-complete 27.22 item 2, measured at spot c): a vehicle that enters the rightmost lane of a multi-lane road
+    /// from a prefab lane carrying the `lane_join` rule has bit 40 from its first sample on the lane, and opens the left task within
+    /// 3.2 m of the lane start (4 of 4 stock P3/Q3 entrants; the P2/Q3 entrants from a prefab lane without the rule never opened one).
+    fn entered_from(rule: bool, slots: (u8, u8), s: f32) -> Sim {
+        let mut sim = merge_sim_with(false, false, false);
+        let g = Arc::get_mut(&mut sim.graph).expect("the graph is not shared yet");
+        let mut edges = g.edges.to_vec();
+        edges[0].traffic_rule = if rule { 0 } else { u16::MAX };
+        g.edges = edges.into();
+        g.names = vec!["lane_join".to_string()].into();
+        let mut succ = g.succ.to_vec();
+        succ[0] = 1; // the rule lane (edge 0) continues into the road lane edge 1
+        g.succ = succ.into();
+        sim.roads = lane_wire::Roads::build(&sim.graph);
+        sim.slots[1] = slots;
+        sim.cars[0].s = s;
+        sim.cars[0].path_len = 0;
+        sim
+    }
+
+    #[test]
+    fn a_lane_entered_from_a_lane_join_prefab_lane_arms_the_join_at_its_start_27_22() {
+        // Rows: (rule on the lane before, P/Q, s on the lane, bit 40 expected). Stock: P3/Q3 from the rule lane: bit 40 at s 0.1 to 0.9
+        // m; P2/Q3 and P1 entrants (no rule lane) never.
+        let rows = [(true, (3, 3), 0.5, true), (true, (3, 3), 3.0, true), (false, (3, 3), 0.5, false), (true, (2, 3), 0.5, false), (false, (2, 3), 0.5, false)];
+        for (rule, pq, s, want) in rows {
+            let sim = entered_from(rule, pq, s);
+            let r = sim.lc_restrict(0);
+            assert_eq!(r.bit(40), want, "rule {rule} P{}/Q{} s {s}", pq.0, pq.1);
+            assert_eq!(r.bit(41), rule, "bit 41 stand-in on every entrant of the rule lane (stock 10 of 10, P2 and P1 too): rule {rule} P{}/Q{} s {s}", pq.0, pq.1);
+        }
+    }
+
+    #[test]
+    fn a_vehicle_entering_the_p3_lane_from_a_lane_join_prefab_lane_moves_left_within_3_m_27_22() {
+        let mut sim = entered_from(true, (3, 3), 1.0);
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut at = None;
+        for _ in 0..12 {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            if at.is_none() && (sim.cars[0].lc_task.is_some() || sim.cars[0].lc_child.is_some()) {
+                at = Some(sim.cars[0].s);
+            }
+        }
+        assert!(at.is_some_and(|s| s <= 3.2), "the left task opens at s <= 3.2 m of the lane start (stock 1.7 to 3.2): {at:?}");
+    }
+    /// RT-OURS-LC (27.22 items 1 and 2, 27.19 item 2): stock's lane is the run of road pieces between two prefabs, and the lateral links
+    /// of a road lane (change left / right) are not successors of the chain. Edges 0 and 1 (item 7) and 2 and 3 (item 8) each continue
+    /// into the next piece and link to their neighbor lane.
+    fn linked_pieces() -> Graph {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        for (e, start) in [(0usize, 0u32), (1, 2)] {
+            edges[e].succ_start = start;
+            edges[e].succ_count = 2;
+        }
+        g.succ = vec![2u32, 1 | (wts_nav::link::CHANGE_RIGHT << wts_nav::link::SHIFT), 3u32, wts_nav::link::CHANGE_LEFT << wts_nav::link::SHIFT].into();
+        g.edges = edges.into();
+        g
+    }
+
+    #[test]
+    fn the_join_arming_covers_only_the_entry_piece_after_the_lane_join_prefab_27_22() {
+        // Edge 0 carries lane_join and continues into edge 1 (road), which continues into edge 3; edge 2 is the neighbor chain's piece.
+        let mut g = linked_pieces();
+        let mut edges = g.edges.to_vec();
+        edges[0].traffic_rule = 0;
+        g.edges = edges.into();
+        g.names = vec!["lane_join".to_string()].into();
+        let mut succ = g.succ.to_vec();
+        succ[0] = 1;
+        g.succ = succ.into();
+        let roads = lane_wire::Roads::build(&g);
+        assert_eq!([roads.on_join_lane(1), roads.on_join_lane(3), roads.on_join_lane(2), roads.on_join_lane(0)], [true, false, false, false], "entry piece only: not the pieces after it (a long chain stays unarmed), not a lateral neighbor");
+    }
+
+    #[test]
+    fn a_visible_stopped_car_5_m_ahead_on_the_target_lane_refuses_the_move() {
+        // Same road as the follower test: mover on edge 1 (s 1, 18 m/s), a stopped car on the target lane (edge 0) 5 m ahead of it.
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 0, 7, 0, 200.0), mk(2, 0, 0, 7, 1, 200.0)];
+        let points = vec![[100.0, 0.0, 2000.0], [300.0, 0.0, 2000.0], [100.0, 0.0, 2004.0], [300.0, 0.0, 2004.0]];
+        let g = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }].into(), points: points.into(), edges: edges.into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.cars[0] = Car { alive: true, edge: 1, s: 1.0, speed: 18.0, age: 20.0, position: [101.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 0, s: 6.0, speed: 0.0, age: 0.3, position: [106.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let score = sim.lc_eval(0, -1, false, 2.0, 2.0).score;
+        assert!(score < sim.cars[0].ch.s, "the gate must refuse: score {score} against the bar {}", sim.cars[0].ch.s);
+    }
+
+    #[test]
+    fn a_follower_two_pieces_behind_on_the_target_lane_blocks_the_move_27_22() {
+        // Target lane (item 7, lane 0): edge 0 (60 m) after pieces 2 (6 m) and 3 (40 m); own lane edge 1 (item 7, lane 1). Vehicle 1 on edge 3
+        // at 35 m/s is about 9 m behind the mover, so the gap rule refuses the move. A lookup one piece
+        // back (edge 2 only) does not see it. Edge 2 is 6 m, edge 3 is 40 m: the follower is about 9 m behind.
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 0, 7, 0, 60.0), mk(2, 0, 0, 7, 1, 60.0), mk(4, 0, 1, 6, 0, 6.0), mk(6, 1, 1, 5, 0, 40.0)];
+        let points = vec![[100.0, 0.0, 2000.0], [160.0, 0.0, 2000.0], [100.0, 0.0, 2004.0], [160.0, 0.0, 2004.0], [70.0, 0.0, 2000.0], [100.0, 0.0, 2000.0], [30.0, 0.0, 2000.0], [70.0, 0.0, 2000.0]];
+        let g = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), succ: vec![0u32, 2u32].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.cars[0] = Car { alive: true, edge: 1, s: 1.0, speed: 10.0, age: 20.0, position: [101.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let follower_at = |sim: &mut Sim, edge: u32, s: f32| {
+            sim.cars[1] = Car { alive: true, edge, s, speed: 35.0, age: 20.0, position: [0.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        };
+        follower_at(&mut sim, 3, 38.0);
+        let seen = sim.lc_eval(0, -1, false, 2.0, 2.0).score;
+        follower_at(&mut sim, 2, 2.0);
+        let near = sim.lc_eval(0, -1, false, 2.0, 2.0).score;
+        sim.cars[1].alive = false;
+        let free = sim.lc_eval(0, -1, false, 2.0, 2.0).score;
+        assert!(free > 0.0, "no vehicle: the move is allowed ({free})");
+        assert!(near < 0.3, "a fast follower on the piece before: refused ({near})");
+        assert!(seen < 0.3, "a fast follower two pieces back: refused too ({seen})");
+    }
+
+    #[test]
+    fn lateral_links_do_not_break_a_chain_of_road_pieces_27_19() {
+        let g = linked_pieces();
+        let chains = crate::route::Chains::build(&g, &|_| 2);
+        assert_eq!((chains.total(0), chains.total(2), chains.offset(2)), (2000.0, 2000.0, 1000.0), "lane 0: pieces 0 and 2 are one lane");
+        assert_eq!((chains.total(1), chains.total(3), chains.offset(3)), (2000.0, 2000.0, 1000.0), "lane 1: pieces 1 and 3 are one lane");
+    }
+
+    #[test]
+    fn the_left_move_fits_the_lane_not_the_short_first_piece_27_22() {
+        // Rows (s on the 25.3 m first piece, speed): stock opened the task at s 1.7 to 3.2 m of the 182.2 m lane and moved at once;
+        // ours judged "does the curve fit" on the 25.3 m piece, so the move waited for the next piece (27 m after entry).
+        for (s, v) in [(0.5f32, 13.9f32), (1.0, 20.0), (2.0, 22.0)] {
+            let mut g = linked_pieces();
+            let mut edges = g.edges.to_vec();
+            edges[1].length = 25.3;
+            edges[3].length = 160.0;
+            edges[0].traffic_rule = 0;
+            g.edges = edges.into();
+            g.names = vec!["lane_join".to_string()].into();
+            let mut succ = g.succ.to_vec();
+            succ[0] = 1; // the rule lane (edge 0) continues into the road lane edge 1
+            g.succ = succ.into();
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.slots[1] = (3, 3);
+            let mut path = [NONE; PATH];
+            path[0] = 3;
+            sim.cars[0] = Car { alive: true, edge: 1, s, speed: v, age: 20.0, path, path_len: 1, position: [1400.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim.cars[0].prev_edge = NONE;
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            let mut at = None;
+            for _ in 0..30 {
+                sim.step(1.0 / 30.0, &player, &mut out);
+                if at.is_none() && sim.cars[0].edge == 0 {
+                    at = Some(sim.cars[0].travelled);
+                }
+            }
+            assert!(at.is_some_and(|a| s + a < 25.3), "s {s} v {v}: the switch starts on the 25.3 m entry piece, not on the next one: {at:?}");
+        }
+    }
+
     #[test]
     fn keep_right_needs_an_empty_route_record_even_for_a_lane_on_another_road_item_27_12_rule_2() {
         // P 1 of 2 on edge 0, old and fast: keep right asks for +1. A record lane on another road item (edge 3, item 8) is no route-rule step

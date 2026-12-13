@@ -232,13 +232,13 @@ play-check scenario="career-two" *args="":
 vs-stock area:
     #!/usr/bin/env bash
     set -uo pipefail
-    export RUSTC_WRAPPER= CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
+    unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER; export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
     case "{{area}}" in
       traffic) pkgs="-p wts-traffic --bin wts-traffic" ;;
       sound) pkgs="-p wts-app --bin ots" ;;
       *) echo "areas: traffic, sound"; exit 2 ;;
     esac
-    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
+    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo --config "build.rustc-wrapper=''" build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"
     [ -x "$exe" ] || { echo "vs-stock: build failed, no $exe (rerun the cargo build without the grep filter)"; exit 1; }
     "$exe" {{area}}
