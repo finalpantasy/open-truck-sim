@@ -104,6 +104,12 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut climate = wts_render::daylight::Climate::load(&world.vfs, "default");
+    // A still is one frame: an evening set pins the rising keyframes (G12-SKY-COLOR) and the w ramp reads 16 s after the set, the age of the
+    // stock stills (spec 9.13 KS4e); `OTS_SKY_AGE` or `OTS_SKY_W` override.
+    if let Some(h) = hours {
+        climate.note_clock_set(h);
+        climate.sky_age.get_or_insert(16.0);
+    }
     if let Some(n) = sky {
         climate.variant = n; // the sky entry both sides are pinned to (docs/slice-defects.md, spec sky-weather §6)
     }

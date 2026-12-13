@@ -126,6 +126,10 @@ impl DayNight {
             let raw = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ (d.as_nanos() >> 32) as u32);
             climate.draw_clear(raw);
         }
+        // G12-SKY-COLOR, G12-SKY-W-SRC: a launch-time evening set keeps the rising keyframes and starts the w ramp (spec 9.13 KS4).
+        if let Some(h) = hours {
+            climate.note_clock_set(h);
+        }
         if hours.is_some() && climate.is_empty() {
             eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");
         }
@@ -174,6 +178,9 @@ impl DayNight {
     pub fn set_clock(&mut self, hours: Option<f32>, rate: f32) {
         self.rate = rate;
         self.clock = hours.map(|h| Clock { hours: h.rem_euclid(24.0), rate: 0.0 });
+        if let Some(h) = hours {
+            self.climate.note_clock_set(h);
+        }
         self.shown = None;
     }
 
@@ -238,6 +245,9 @@ impl DayNight {
                 self.shown = None;
                 self.sky_init = false;
             }
+        }
+        if let Some(h) = self.clock.as_ref().map(|c| c.hours) {
+            self.climate.note_clock_hours(h);
         }
         let s = match &self.clock {
             Some(c) => {
