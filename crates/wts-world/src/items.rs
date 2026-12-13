@@ -922,7 +922,12 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         let pos = |n: &Node| [n.position[0].0, n.position[1].0, n.position[2].0];
         let len_f32 = crate::item_curve::item_length(c.flags, c.c.length, pos(c.a), pos(c.d));
         let len = f64::from(len_f32);
-        let curve = CurveRec::from_nodes_len(c.a, c.d, len_f32, crate::item_curve::tangent_factor(c.flags)).with_node_roll(c.a, c.d);
+        // item-collision-and-curves 14.1: bit 21 is the straight lerp between the nodes, and its evaluator takes no roll.
+        let curve = if c.flags & crate::item_curve::STRAIGHT != 0 {
+            CurveRec::from_nodes_straight(c.a, c.d, len_f32)
+        } else {
+            CurveRec::from_nodes_len(c.a, c.d, len_f32, crate::item_curve::tangent_factor(c.flags)).with_node_roll(c.a, c.d)
+        };
         if !crate::item_curve::draws(len_f32) {
             continue;
         }
