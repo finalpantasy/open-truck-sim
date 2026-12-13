@@ -1157,7 +1157,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 // The look of the road that ends at each node: its template looks (hand-over, roads-complete R1.6).
                 end_looks.insert(r.node1_uid, (r.road_look.0, [r.right_template_look.0, r.left_template_look.0]));
                 let pairs = [0, 1, 2].map(|i| (r.railings[i].right.model.0, r.railings[i].right.offset.0, r.railings[i].left.model.0, r.railings[i].left.offset.0));
-                rail_links.insert(item.header.uid, crate::road_rail::Link { slots: crate::road_rail::StoredSlots::from_pairs(pairs), item_flags: item.header.flags, road_flags: r.road_flags, look: r.road_look.0 });
+                rail_links.insert(item.header.uid, crate::road_rail::Link { slots: crate::road_rail::StoredSlots::from_pairs(pairs), item_flags: item.header.flags, road_flags: r.road_flags, look: r.road_look.0, heights: [r.right_road_height.to_f64(), r.left_road_height.to_f64()] });
                 road_item_ids.insert((r.node0_uid, r.node1_uid), item.header.uid);
             }
         }
@@ -1548,8 +1548,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     solid = half;
                 }
             }
-            // Road railings (roads-complete A3-RAIL rows 1 to 9). An item where the look-change ramp would apply (row 10,
-            // road_rail::RAMP_READ) and an item with no piece (row 11, road_rail::EDGE_READ) place nothing.
+            // Road railings (roads-complete A3-RAIL rows 1 to 15). Where the look changes from the previous road item the lateral origin and
+            // the side heights ramp (row 10, off: road_rail::RAMP_READ); an item with no piece (N = 0, row 11) places nothing.
             {
                 use crate::road_rail as rr;
                 let uid = road_item_ids.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
@@ -1559,8 +1559,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let linked = |n: &Node| [n.backward_item_uid, n.forward_item_uid].into_iter().find(|u| *u != 0 && *u != uid).and_then(|u| rail_links.get(&u));
                 let (prev, next) = (linked(a), linked(b));
                 let look_offset = |token: u64| defs.road_looks.get(&token.to_string()).and_then(|l| l.get("road_offset")).and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
-                if let (false, true, Some(n)) = (placed.is_empty(), rr::heights_usable(r.right_road_height.0, r.left_road_height.0), rr::piece_count(r.length, item_flags, r.road_flags)) {
+                if let (false, Some(n)) = (placed.is_empty(), rr::piece_count(r.length, item_flags, r.road_flags)) {
                     let ramp = rr::ramp_applies(prev.is_some(), r.road_look.0, prev.map_or(0, |p| p.look), offset, prev.map_or(0.0, |p| look_offset(p.look)), n);
+                    // Row 10: eased when the road look has a template_left or template_right, else stepped.
+                    let has_template = |k: &str| defs.road_looks.get(&r.road_look.0.to_string()).and_then(|l| l.get(k)).is_some_and(|v| !v.trim().is_empty() && v.trim() != "null");
+                    let ramp_in = prev.filter(|_| ramp).map(|p| rr::Ramp { eased: has_template("template_left") || has_template("template_right"), e_prev: f64::from(look_offset(p.look)), v_prev: p.heights });
                     if !ramp || rr::RAMP_READ {
                         let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);
                         let (prev_slots, next_slots) = (prev.map(|l| l.placements()), next.map(|l| l.placements()));
@@ -1569,7 +1572,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             let name = wts_formats::token_text(p.model);
                             let Some((model, look)) = railings.get(&name).and_then(Option::as_ref) else { continue };
                             let scheme = defs.railing_models.get(&name).and_then(|u| u.get("variation_scheme")).map(rr::parse_scheme);
-                            let rail = rr::Rail { model, look: *look, scheme: scheme.as_deref(), item_id: uid, suffix, e: f64::from(offset), height: if p.on_a { r.right_road_height.to_f64() } else { r.left_road_height.to_f64() } };
+                            let rail = rr::Rail { model, look: *look, scheme: scheme.as_deref(), item_id: uid, suffix, e: f64::from(offset), height: if p.on_a { r.right_road_height.to_f64() } else { r.left_road_height.to_f64() }, ramp: ramp_in };
                             rr::build(&curve, p, &rail, !rr::cap_off(p, prev_slots.as_deref()), !rr::cap_off(p, next_slots.as_deref()), n, &|m| layer_streams(vfs, m), &mut rails);
                         }
                     }
