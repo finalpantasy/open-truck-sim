@@ -79,6 +79,12 @@ impl CurveRec {
         CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
     }
 
+    /// Curve item with item flag bit 21: the straight lerp between the nodes, heading the chord (14.1 [code]). The
+    /// node forwards at exactly t = 0 and 1 and the start/end offsets are not applied here (open, see 14.6).
+    pub fn from_nodes_straight(a: &Node, b: &Node, _length: f32) -> Self {
+        Self::line(node_position(a), node_position(b))
+    }
+
     /// This curve with the roll stored in nodes `a` and `b` (see [`node_roll`]; spec road-node-roll).
     pub fn with_node_roll(mut self, a: &Node, b: &Node) -> Self {
         self.r0 = node_roll(a);
@@ -802,6 +808,30 @@ mod tests {
         assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
         assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
         assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
+    }
+
+    /// item-collision-and-curves 14.1 [code]: item flag bit 21 does not evaluate the cubic; every point is the straight
+    /// lerp between the two nodes and the heading is the chord. Barstow item 53d0a588...: its end node faces a quarter
+    /// turn off the chord (the next leg), and the old `forward x L` control legs swung it across the road.
+    #[test]
+    fn s14_1_linear_path_is_the_straight_lerp() {
+        use wts_formats::map::{Node, primitives::Coord};
+        let c = |v: f64| Coord::from_f64(v).unwrap();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let a = Node { position: [c(-95818.93), c(23.9), c(12553.91)], rotation: [1.0, 0.0, 0.0, 0.0], ..Default::default() };
+        let b = Node { position: [c(-95866.06), c(24.0), c(12576.11)], rotation: [h, 0.0, h, 0.0], ..Default::default() };
+        let (pa, pb) = (glam::DVec3::from(wts_formats::map::kdop::node_position(&a)), glam::DVec3::from(wts_formats::map::kdop::node_position(&b)));
+        let line = super::CurveRec::from_nodes_straight(&a, &b, 52.0625);
+        for k in 0..=20 {
+            let t = f64::from(k) / 20.0;
+            let (p, d) = line.at(t);
+            assert!(p.distance(pa + (pb - pa) * t) < 1e-6, "t {t}");
+            assert!(d.normalize().distance((pb - pa).normalize()) < 1e-9, "heading at {t}");
+        }
+        // Without the flag the end heading bends the path off the chord.
+        let bent = super::CurveRec::from_nodes_len(&a, &b, 52.0625, 1.0);
+        let (p, _) = bent.at(0.75);
+        assert!(p.distance(pa + (pb - pa) * 0.75) > 5.0);
     }
 
     /// roads-complete R2.2: Hermite slopes are `forward x L x factor x 3`; 1.0 (bit 21) triples the 0.33333334 slope.
