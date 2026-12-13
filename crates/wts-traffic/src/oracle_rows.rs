@@ -6,6 +6,11 @@
 //! compares the outputs; the input-name mapping is documented at each test.
 //!
 //! Plan-word bits are the rule-word bit numbers of 25.2 (38 to 45, plus 20, 30, 39 to 41, 46 for the slot event).
+//!
+//! UNREAD STUB INPUTS in our sim (the rows prove the decision, not these inputs; each is an [OPEN] line in run/lanes/backlog-traffic.md):
+//! J5 "contested" answers (own and other) = true; J5 "other active" = true; participant count = vehicles whose chain reaches the object
+//! within look-ahead; overtake leader rate = 1 (0 when the leader is itself held); lead side word = left, always; vehicle type scalar = -1
+//! for every type; plan bits 0 and 29 never set; the ot rows compare child type and direction only (timer states unread).
 
 use crate::lane_change::{
     direction, gate, pullout_child, slot_event, DirIn, GateIn, PullOutIn, Restrict, SlotEvent, ONCOMING,
