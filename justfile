@@ -228,18 +228,19 @@ play-check scenario="career-two" *args="":
 
 # Ours against stock, one table with PASS/FAIL per row (crates/wts-vs-stock, docs/vs-stock.md). Areas: traffic (headless, 3 spots, 8 seeds x 300 s pooled per spot),
 # sound (release ots at SOUND-LANE, hidden, muted), render (release ots stills seat+chase at 13:00/20:00/23:00, fixed boxes). Stock numbers: $OTS_STOCK_REFS/vs-stock/<area>.tsv (default A:/dev/wts-re/stock-refs).
+# The build line is pinned by wts-lint (spira-tool injects RUSTC_WRAPPER=sccache and passes the caller CARGO_INCREMENTAL): keep `env -u`, CARGO_INCREMENTAL=0 and the --config file.
 # Workers paste the table into the done note. Not `parity` (rule citations) or `parity-score` (pictures).
 vs-stock area:
     #!/usr/bin/env bash
     set -uo pipefail
-    unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER; export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
     case "{{area}}" in
       traffic) pkgs="-p wts-traffic --bin wts-traffic" ;;
       sound|render) pkgs="-p wts-app --bin ots" ;;
       *) echo "areas: traffic, sound, render"; exit 2 ;;
     esac
     mkdir -p "$CARGO_TARGET_DIR"
-    spira-tool heavy --cpu -n vs-stock-build -t 580 -- env RUSTC_WRAPPER= cargo build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never > "$CARGO_TARGET_DIR/vs-stock-build.log" 2>&1; rc=$?
+    spira-tool heavy --cpu -n vs-stock-build -t 580 -- env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER CARGO_INCREMENTAL=0 cargo --config tools/gate/no-sccache.toml build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never > "$CARGO_TARGET_DIR/vs-stock-build.log" 2>&1; rc=$?
     grep -E "^error|Finished" "$CARGO_TARGET_DIR/vs-stock-build.log"
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"
     [ "$rc" = 0 ] && [ -x "$exe" ] || { echo "vs-stock: build failed (exit $rc), not running an old exe; log $CARGO_TARGET_DIR/vs-stock-build.log"; exit 1; }
