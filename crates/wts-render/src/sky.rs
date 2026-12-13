@@ -273,8 +273,14 @@ pub fn bottom_fog_t(s: f32, start: f32, density: f32, gradient: f32, offset: f32
 /// The fog of one sky frame: colour, start distance, density, height gradient, height offset.
 pub type SkyFog = ([f32; 3], f32, f32, f32, f32);
 
+/// The sky layer's blend (spec render-frame.md FOb/FOe): premultiplied, `out = layer + (1 - alpha) x behind`. The layer colour is not
+/// scaled by the mask; the mask only dims what is behind it (dome, star points, moon). CPU reference of the same line in `sky_radiance`.
+pub fn sky_composite(layer: f32, alpha: f32, behind: f32) -> f32 {
+    layer + (1.0 - alpha) * behind
+}
+
 /// The sky above the horizon as the textured path of `sky_radiance` draws it (CPU reference): the starmap dome (picture x
-/// `starmap_color`, opaque) under the sky layer (picture x `sky_color`, blended by `alpha`), each fogged by its own radius
+/// `starmap_color`, opaque) under the sky layer (picture x `sky_color`, composited premultiplied by `alpha` over the dome, FOb), each fogged by its own radius
 /// (`out = fog + t x (colour - fog)`), nothing else (spec 9.9 S2: no night term, no boost).
 pub fn sky_layers(picture: [f32; 3], starmap: [f32; 3], sky: [f32; 3], alpha: f32, up: f32, fog: SkyFog) -> [f32; 3] {
     let (fc, start, density, gradient, offset) = fog;
