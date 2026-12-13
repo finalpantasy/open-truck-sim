@@ -1,5 +1,5 @@
 //! AI traffic wheels: layout, left/right variant, pose and spin (spec traffic-complete 27.83 and
-//! 27.84, all [code] unless said otherwise).
+//! 27.84w, all [code] unless said otherwise).
 //!
 //! - Layout (27.83 items 1, 2): wheel locators found by name `wheel_<letter>_<n>` (letters
 //!   alphabetical, then number; the first locator of a name counts), only the POSITION is kept,
@@ -11,8 +11,8 @@
 //! - Steer (item 6): OFF, the angle drawn is 0. Stock steers the frontmost axle by S = the sine of
 //!   the yaw from a body heading (a rear point dragged a length L behind the tracked point at the
 //!   front axle) to the path tangent at that point. The sim keeps only the path tangent at the model
-//!   origin, so there is no body heading to read. Open check in spec 27.84.
-//! - Spin (item 7, 27.84): -(distance / R) wrapped to 2 pi, R = the z of the wheel model's `bb`
+//!   origin, so there is no body heading to read. Open check in spec 27.84w.
+//! - Spin (item 7, 27.84w): -(distance / R) wrapped to 2 pi, R = the z of the wheel model's `bb`
 //!   locator. A wheel model with no `bb` locator does not spin.
 
 use std::collections::BTreeMap;
@@ -57,7 +57,7 @@ pub(super) fn is_left(i: usize) -> bool {
     i % 2 == 0
 }
 
-/// A wheel model's rolling radius: the z of its `bb` locator (27.84), `None` without one.
+/// A wheel model's rolling radius: the z of its `bb` locator (27.84w), `None` without one.
 pub(super) fn radius(locators: &[(&str, [f32; 3])]) -> Option<f32> {
     locators.iter().find(|l| l.0 == "bb").map(|l| l.1[2]).filter(|r| *r > 0.0)
 }
@@ -145,7 +145,7 @@ mod tests {
         assert!(wrapped.abs() < std::f32::consts::TAU);
     }
 
-    /// 27.84: R is the z of the wheel model's `bb` locator (chrome front 0.52, low cab 0.4006);
+    /// 27.84w: R is the z of the wheel model's `bb` locator (chrome front 0.52, low cab 0.4006);
     /// a model without one has no radius and does not spin.
     #[test]
     fn radius_is_the_bounding_locator_z() {

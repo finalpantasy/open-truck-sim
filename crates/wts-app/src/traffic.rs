@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[path = "traffic/wheels.rs"]
-mod wheels; // AI wheels: layout, variant, pose, spin (spec 27.83, 27.84)
+mod wheels; // AI wheels: layout, variant, pose, spin (spec 27.83, 27.84w)
 
 use anyhow::{Context, Result, bail};
 use glam::{DVec3, Mat3, Quat, Vec2, Vec3};
@@ -126,7 +126,7 @@ pub(super) fn lens_colors(vfs: &Vfs) -> [[f32; 3]; 3] {
 struct PartInst {
     instance: usize,
     pos: Vec3,
-    /// A wheel's rolling radius (27.84); 0 for the chassis and for a wheel with no `bb` locator (no spin).
+    /// A wheel's rolling radius (27.84w); 0 for the chassis and for a wheel with no `bb` locator (no spin).
     radius: f32,
 }
 
