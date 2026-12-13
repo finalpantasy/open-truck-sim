@@ -410,6 +410,9 @@ pub struct Daylight {
     pub tone: crate::tone::ToneCurve,
     /// `target_gray`, mixed by sun elevation: the stock exposure is the metered scale times this (spec 2.7).
     pub target_gray: f32,
+    /// The tone-map pass's low-light desaturation constants (spec render-frame.md 9.13 SS2b): `SunPost::low_intensity_row()`
+    /// and `SunPost::low_color_row()` at this hour.
+    pub low_light: [[f32; 4]; 2],
 }
 
 /// What the climate file says about exposure and colour after the light is worked out.
@@ -517,6 +520,10 @@ impl Daylight {
             },
             tone: if mix1("shoulder_length") > 0.0 { crate::tone::ToneCurve::build(mix1("contrast"), mix1("shoulder_length")) } else { crate::tone::ToneCurve::day() },
             target_gray: gray,
+            low_light: {
+                let post = c.sun_post_at(el, rising, variant, &BloomCvars::default()).unwrap_or_default();
+                [post.low_intensity_row(), post.low_color_row()]
+            },
         }
     }
 }
@@ -917,6 +924,15 @@ impl SunPost {
     }
 }
 
+/// The tone-map pass's low-light desaturation on a pre-exposure colour (spec render-frame.md 9.13 SS2b; the same
+/// arithmetic as the first lines of `tonemap` in common.glsl). `row` is `SunPost::low_intensity_row()`, `low` the
+/// `low_color_row()` colour. The weight `t` ramps 0..1 with luminance; below it the colour tends to `luma x low`.
+pub fn low_light_desaturate(c: [f32; 3], row: [f32; 4], low: [f32; 4]) -> [f32; 3] {
+    let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let t = ((luma - row[0]) * row[1]).clamp(0.0, 1.0);
+    std::array::from_fn(|i| luma * low[i] + t * (c[i] - luma * low[i]))
+}
+
 impl Climate {
     /// The mixed post-processing fields at a sun elevation (S2 on the bracketing keyframes), with `cv` applied.
     pub fn sun_post_at(&self, elevation: f32, rising: bool, variant: usize, cv: &BloomCvars) -> Option<SunPost> {
@@ -1276,5 +1292,69 @@ mod stub_weight_tests {
         for (h, w) in [(13.0, 0.0), (20.0, 0.0346), (23.0, 0.039)] {
             assert!((super::stub_weight(h) - w).abs() < 1e-6, "{h}");
         }
+    }
+}
+
+/// G12-SKY-STRIP (spec render-frame.md 9.13 SS2): the tone-map pass's luminance-gated desaturation.
+#[cfg(test)]
+mod low_light_tests {
+    use super::*;
+
+    const ROW: [f32; 4] = [1.907349e-9, 10000.0, 0.0, 0.0];
+    const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+    fn luma(c: [f32; 3]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+    fn ratio(c: [f32; 3]) -> f32 {
+        c[0].max(c[1]).max(c[2]) / c[0].min(c[1]).min(c[2])
+    }
+
+    /// SS2a/SS2b: stock's chase-corner pixel (HDR 2.45e-6, 4.5e-6, 9.5e-6, ratio 3.9) leaves the stage at (4.3, 4.4, 4.6)e-6.
+    #[test]
+    fn ss2_corner_becomes_nearly_grey() {
+        let c = [2.45e-6, 4.5e-6, 9.5e-6];
+        let o = low_light_desaturate(c, ROW, WHITE);
+        assert!((luma(o) / luma(c) - 1.0).abs() < 1e-4, "luma kept");
+        for (got, want) in o.iter().zip([4.3e-6, 4.4e-6, 4.6e-6]) {
+            assert!((got / want - 1.0).abs() < 0.03, "{o:?}");
+        }
+        assert!(ratio(o) < 1.1, "{o:?}");
+    }
+
+    /// SS2b: the open-sky pixel (luma 1.36e-5, t 0.136) leaves at (12.5, 13.6, 17.2)e-6, ratio 1.38 (inputs are the pre-image of that row).
+    #[test]
+    fn ss2_open_sky_keeps_a_little_blue() {
+        let c = [5.5e-6, 13.5e-6, 40.0e-6];
+        let o = low_light_desaturate(c, ROW, WHITE);
+        for (got, want) in o.iter().zip([12.5e-6, 13.6e-6, 17.2e-6]) {
+            assert!((got / want - 1.0).abs() < 0.03, "{o:?}");
+        }
+        assert!(ratio(o) < 1.4 && ratio(o) > 1.3, "{o:?}");
+    }
+
+    /// SS2b: luma 1e-4 and over (day, dusk) is untouched, black stays black.
+    #[test]
+    fn ss2_day_and_dusk_unchanged() {
+        for c in [[0.2, 0.3, 0.5], [1e-4, 1e-4, 1e-4], [3e-5, 1.5e-4, 2e-4], [0.5, 0.01, 0.0]] {
+            let o = low_light_desaturate(c, ROW, WHITE);
+            if luma(c) >= 1e-4 {
+                for i in 0..3 {
+                    assert!((o[i] / c[i].max(1e-30) - 1.0).abs() < 1e-5 || c[i] == 0.0, "{c:?} -> {o:?}");
+                }
+            }
+        }
+        assert_eq!(low_light_desaturate([0.0; 3], ROW, WHITE), [0.0; 3]);
+    }
+
+    /// The stage is wired: the hour's rows are the stock row, and `tonemap` reads them before the exposure multiply.
+    #[test]
+    fn rows_reach_tonemap() {
+        let d = Daylight::at(&Climate::default(), 23.0, 0.0);
+        assert_eq!(d.low_light[0], ROW);
+        assert_eq!(d.low_light[1], WHITE);
+        let g = include_str!("../shaders/common.glsl");
+        let tm = &g[g.find("vec3 tonemap(vec3 c)").unwrap()..];
+        let (read, expo) = (tm.find("F.low_light[0]").expect("tonemap never reads the row"), tm.find("c *= F.sun_color.w").unwrap());
+        assert!(read < expo, "desaturation must come before exposure");
     }
 }
