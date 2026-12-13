@@ -328,6 +328,7 @@ mod tests {
         assert!(s0.mask_a.as_deref().is_some_and(|p| p.ends_with("m_cl_sky.tobj")), "{:?}", s0.mask_a);
         assert!(s0.bad_a.is_none() && s0.sky_w == 0.0, "no bad entry at w 0");
         c.weight = Some(0.039);
+        c.note_clock_set(23.0); // G12-SKY-COLOR: a launch-set night stays on the rising keyframes (spec 9.13 KS4b)
         let s = c.sky_at(23.0);
         assert!((s.sky_w - 0.039).abs() < 1e-6);
         let (bad, badm) = (s.bad_a.as_deref().unwrap(), s.bad_mask_a.as_deref().unwrap());
@@ -351,6 +352,7 @@ mod tests {
         let mut c = crate::daylight::Climate::load(&vfs, "default");
         c.variant = 1;
         c.weight = Some(0.039);
+        c.note_clock_set(23.0); // G12-SKY-COLOR: a launch-set night stays on the rising keyframes (spec 9.13 KS4b)
         // The stock frame's keyframe pair was clear_01_40_g / clear_02_20_g at blend p 0.981858 (spec 9.10 M1). Take the clock where our
         // climate is in that pair at that blend: the clock-to-sun mapping is its own question (at 23:00 our sun is at -25 degrees).
         let pair = |h: f32| { let s = c.sky_at(h); (s.tex_a.as_deref().is_some_and(|p| p.contains("clear_01_40")) && s.tex_b.as_deref().is_some_and(|p| p.contains("clear_02_20")), s.blend) };
@@ -369,14 +371,14 @@ mod tests {
 
     }
 
-    /// G12-SKY-COLOR (open): the mixed `sky_color` at the stock pair and blend is 12.5, 10.0, 6.3% above stock (7.46e-4, 1.51e-3, 2.5e-3): the nice entry reads 8.67e-4 where the spec's reading is 7.953e-4 (a uniform 0.917).
+    /// G12-SKY-COLOR: after a 23:00 set the mixed `sky_color` at the stock pair and blend is 12.5, 10.0, 6.3% above stock (7.46e-4, 1.51e-3, 2.5e-3): the nice entry reads 8.67e-4 where the spec's reading is 7.953e-4 (a uniform 0.917).
     #[test]
-    #[ignore = "G12-SKY-COLOR: nice sky_color is 9% above the spec reading, source unread"]
     fn g7a_sky_color_multiplier_at_2300() {
         let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
         let mut c = crate::daylight::Climate::load(&vfs, "default");
         c.variant = 1;
         c.weight = Some(0.039);
+        c.note_clock_set(23.0); // G12-SKY-COLOR: a launch-set night stays on the rising keyframes (spec 9.13 KS4b)
         let pair = |h: f32| { let s = c.sky_at(h); (s.tex_a.as_deref().is_some_and(|p| p.contains("clear_01_40")) && s.tex_b.as_deref().is_some_and(|p| p.contains("clear_02_20")), s.blend) };
         let hours = (0..48000).map(|i| i as f32 * 0.0005).filter(|h| pair(*h).0).min_by(|a, b| (pair(*a).1 - 0.981858).abs().total_cmp(&(pair(*b).1 - 0.981858).abs())).unwrap();
         let got = c.sky_at(hours).sky_color;

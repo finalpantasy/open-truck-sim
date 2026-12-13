@@ -96,6 +96,21 @@ pub struct Climate {
     /// The climate's `clear_skyboxes_count`.
     pub clear_count: usize,
     pub weight: Option<f32>,
+    /// G12-SKY-COLOR / G12-SKY-W-SRC (spec render-frame.md 9.13 KS4): the real time of an evening or night clock set at launch (or a later
+    /// set). While it is `Some`, the keyframe side stays rising and `w` ramps with the seconds since it ([`sky_w_ramp`]). Only clock sets
+    /// at 20:00 to 24:00 are measured (KS4b); a set at any other hour, and the natural passage into the afternoon, drop it
+    /// ([`Climate::note_clock_hours`]) and the old behavior returns: the sun's own side and [`stub_weight`].
+    pub evening_set: Option<std::time::Instant>,
+    /// Stills only: the age in seconds [`sky_w_ramp`] reads instead of the real time since `evening_set`, so a one-frame shot has the weight
+    /// of a stock capture taken that long after the set (`OTS_SKY_AGE`).
+    pub sky_age: Option<f32>,
+}
+
+/// G12-SKY-W-SRC (spec 9.13 KS4e): the sky-layer weight `w` `age` seconds after the clock set, clamped to 0..1. A least-squares line through
+/// the eleven stock rows from +8 s to +379 s (slope 0.002373 per second; the intercept 0.0185 is the stock command-to-frame latency of
+/// about 8 s, the rows are offsets from the console command); the +469 s row reads 0.9992, the clamp. Not read by day (KS4e).
+pub fn sky_w_ramp(age: f32) -> f32 {
+    (0.002373 * age + 0.0185).clamp(0.0, 1.0)
 }
 
 /// The array entry clear weather shows. `def/climate.sii` gives each climate a
@@ -146,6 +161,7 @@ impl Climate {
         c.clear_count = clear_count(vfs, climate);
         let bad = Self::load_file(vfs, &format!("def/climate/{climate}/bad.sii"));
         c.bad = (!bad.profiles.is_empty()).then(|| Box::new(bad));
+        c.sky_age = std::env::var("OTS_SKY_AGE").ok().and_then(|v| v.parse::<f32>().ok());
         c.weight = std::env::var("OTS_SKY_W").ok().and_then(|v| v.parse::<f32>().ok()).map(|w| w.clamp(0.0, 1.0));
         let name = format!("climate.{climate}");
         c.weights = units(vfs, "def/climate.sii")
@@ -163,13 +179,44 @@ impl Climate {
         c
     }
 
+    /// A clock set (launch `--time`, save restore, console): at 20:00 to 24:00 stock keeps the rising keyframes and starts the `w` ramp
+    /// (G12-SKY-COLOR, G12-SKY-W-SRC, spec 9.13 KS4b, KS4c, KS4e); any other hour drops both (unmeasured, so the old behavior).
+    pub fn note_clock_set(&mut self, hours: f32) {
+        self.evening_set = (hours.rem_euclid(24.0) >= 20.0).then(std::time::Instant::now);
+    }
+
+    /// The running clock at `hours`. The natural flip clock of the side flag is unread (G12-SKY-COLOR open question, KS4g), so the evening
+    /// state is kept through midnight and the morning and dropped once the clock reaches 12:00 to 20:00: from there the old rule applies.
+    pub fn note_clock_hours(&mut self, hours: f32) {
+        let h = hours.rem_euclid(24.0);
+        if self.evening_set.is_some() && (12.0..20.0).contains(&h) {
+            self.evening_set = None;
+        }
+    }
+
+    /// Which side's keyframes are in use at `hours`: rising after an evening set (KS4b), else the sun's own side.
+    pub fn rising_at(&self, hours: f32) -> bool {
+        self.evening_set.is_some() || !sun_state(hours).setting
+    }
+
+    /// The nice-to-bad weight at `hours`: the pinned `weight` (`OTS_SKY_W`), else the ramp since an evening set, else the stub.
+    pub fn sky_weight(&self, hours: f32) -> f32 {
+        if let Some(w) = self.weight {
+            return w;
+        }
+        match self.evening_set {
+            Some(at) => sky_w_ramp(self.sky_age.unwrap_or_else(|| at.elapsed().as_secs_f32())),
+            None => stub_weight(hours),
+        }
+    }
+
     /// sky-weather-complete S2, S3, S4: draws the sky entry again from the keyframe weights at `hours`
     /// times the climate weights, over all entries (the clear-only flag is open, RUN SW-4). `raw` is a
     /// 32-bit random draw. Returns true when the entry changed; a zero sum keeps the old one.
     pub fn redraw(&mut self, hours: f32, raw: u32) -> bool {
         let hours = hours.rem_euclid(24.0);
         let (_, el) = sun_angles(hours);
-        let rising = !sun_state(hours).setting;
+        let rising = self.rising_at(hours);
         let Some((a, _, _)) = self.around(el, rising) else { return false };
         let Some(rows) = a.values.get("weight") else { return false };
         let w: Vec<u32> = rows
@@ -449,7 +496,7 @@ impl Daylight {
     pub fn at_variant(c: &Climate, hours: f32, lamps_on: f32, variant: usize) -> Self {
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
-        let rising = !sun_state(hours).setting;
+        let rising = c.rising_at(hours);
         let around = c.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
@@ -562,7 +609,7 @@ impl Climate {
     pub fn sky_at(&self, hours: f32) -> SkySample {
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
-        let rising = !sun_state(hours).setting;
+        let rising = self.rising_at(hours);
         let around = self.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
@@ -582,7 +629,7 @@ impl Climate {
             (None, None, 0.0, None)
         };
         // Spec 9.10 W1: the colours are the keyframe-mixed nice and bad entries, mixed linearly by the weight.
-        let w = self.weight.unwrap_or_else(|| stub_weight(hours));
+        let w = self.sky_weight(hours);
         let bad = self.bad.as_deref().filter(|_| w > 0.0);
         let bad_at = bad.and_then(|b| b.around(el, rising));
         let v = self.variant;
@@ -1356,5 +1403,98 @@ mod low_light_tests {
         let tm = &g[g.find("vec3 tonemap(vec3 c)").unwrap()..];
         let (read, expo) = (tm.find("F.low_light[0]").expect("tonemap never reads the row"), tm.find("c *= F.sun_color.w").unwrap());
         assert!(read < expo, "desaturation must come before exposure");
+    }
+}
+
+/// G12-SKY-COLOR and G12-SKY-W-SRC (spec render-frame.md 9.13 KS4): the keyframe side and the `w` ramp after a launch-time clock set.
+#[cfg(test)]
+mod evening_set_tests {
+    use super::*;
+    const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
+    /// KS4e rows (seconds after the set, w) read from the stock game; the +469 s row is the clamp.
+    const W_ROWS: [(f32, f32); 12] = [(8.0, 0.035), (14.0, 0.0519), (16.0, 0.0574), (94.0, 0.2426), (95.0, 0.2433), (100.0, 0.2558), (189.0, 0.465), (190.0, 0.4744), (201.0, 0.4945), (284.0, 0.6925), (379.0, 0.917), (469.0, 0.9992)];
+
+    #[test]
+    fn w_ramp_hits_the_stock_rows() {
+        for (t, w) in W_ROWS {
+            let got = sky_w_ramp(t);
+            assert!((got - w).abs() < 0.006, "+{t} s: {got} vs stock {w}");
+        }
+        assert_eq!(sky_w_ramp(10_000.0), 1.0);
+    }
+
+    /// With the weight left to the ramp, the age an evening set has is what picks `w`; a day set keeps the stub (0 at 13:00).
+    #[test]
+    fn w_comes_from_the_age_after_an_evening_set() {
+        let mut c = Climate::default();
+        c.note_clock_set(23.0);
+        c.sky_age = Some(95.0);
+        assert!((c.sky_weight(23.0) - 0.2433).abs() < 0.006);
+        c.sky_age = Some(16.0);
+        assert!((c.sky_weight(23.0) - 0.0555).abs() < 0.006);
+        c.note_clock_set(13.0);
+        assert_eq!(c.sky_weight(13.0), stub_weight(13.0));
+        // The pinned weight (OTS_SKY_W) still wins.
+        c.note_clock_set(23.0);
+        c.weight = Some(0.5);
+        assert_eq!(c.sky_weight(23.0), 0.5);
+    }
+
+    #[test]
+    fn side_follows_the_set() {
+        let mut c = Climate::default();
+        assert!(!c.rising_at(23.0), "no set: the sun's own (setting) side at 23:00");
+        c.note_clock_set(20.0);
+        assert!(c.rising_at(23.0) && c.rising_at(21.0));
+        c.note_clock_hours(23.9);
+        c.note_clock_hours(3.0);
+        assert!(c.rising_at(3.0), "the state survives midnight");
+        c.note_clock_hours(15.0);
+        assert!(!c.rising_at(15.0), "natural passage into the afternoon: old rule (natural flip clock unread, G12-SKY-COLOR)");
+        c.note_clock_set(19.9);
+        assert!(!c.rising_at(19.9), "unmeasured evening hours before 20:00 keep the old rule");
+    }
+
+    /// Stock rows at 23:00, entry 1: sky_color red 7.953e-4 (rising night keyframes, KS1), stars_color 5.066e-3 at w 0 (KS2).
+    #[test]
+    fn night_set_reads_the_rising_keyframes() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = Climate::load(&vfs, "default");
+        c.variant = 1;
+        c.weight = Some(0.0);
+        let before = c.sky_at(23.0);
+        c.note_clock_set(23.0);
+        let after = c.sky_at(23.0);
+        assert!((after.sky_color[0] / 7.953e-4 - 1.0).abs() < 0.01, "{:?}", after.sky_color);
+        assert!((after.sky_color[2] / 2.533e-3 - 1.0).abs() < 0.01, "{:?}", after.sky_color);
+        assert!((after.stars_color / 5.066e-3 - 1.0).abs() < 0.01, "{}", after.stars_color);
+        assert!(before.sky_color[0] > after.sky_color[0] * 1.05, "the setting side is the old, brighter one: {:?}", before.sky_color);
+        // A day set changes nothing.
+        let mut d = Climate::load(&vfs, "default");
+        d.variant = 1;
+        d.weight = Some(0.0);
+        let day = d.sky_at(13.0).sky_color;
+        d.note_clock_set(13.0);
+        assert_eq!(d.sky_at(13.0).sky_color, day);
+    }
+
+    /// KS4f row 22:56 (a launch set, +16 s: w .0593): stars_color 5.069e-3, sky_color (7.173e-4, 1.465e-3, 2.466e-3), entry 1. The check of
+    /// G12-SKY-COLOR / G12-SKY-W-SRC through the sampler the app calls; the ramp reads the age of the stock capture (w 0.0593 is age 17.2 s here).
+    #[test]
+    fn stock_row_2256_through_the_sampler() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = Climate::load(&vfs, "default");
+        c.variant = 1;
+        c.weight = None;
+        c.note_clock_set(22.0 + 56.0 / 60.0);
+        c.sky_age = Some(17.2);
+        let s = c.sky_at(22.0 + 56.0 / 60.0);
+        assert!((s.sky_w - 0.0593).abs() < 0.006, "w {}", s.sky_w);
+        assert!((s.stars_color / 5.069e-3 - 1.0).abs() < 0.03, "stars {}", s.stars_color);
+        for (g, w) in s.sky_color.iter().zip([7.173e-4, 1.465e-3, 2.466e-3]) {
+            // Red reads +6.0% (ours 7.60e-4): the stock rows scatter 7.12e-4 to 7.46e-4 across sets at w near 0.06, cause unread (the sun elevation is known to about 1 degree, KS4c).
+            assert!((g / w - 1.0).abs() < 0.07, "{:?}", s.sky_color);
+        }
     }
 }

@@ -364,6 +364,8 @@ mod tests {
                 + 16 * 5
                 + 16 * 3
                 + 32
+                // `+ 32`: low_light (the tone-map desaturation rows, d14).
+                + 32
         );
     }
 
