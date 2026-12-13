@@ -124,7 +124,7 @@ impl DayNight {
         // Stock draws the clear sky entry at random (spec render-frame.md 9.10 E1): a session does too, unless a shot or test pinned it.
         if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
             let raw = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ (d.as_nanos() >> 32) as u32);
-            climate.draw_clear(raw);
+            climate.start_chain(hours.unwrap_or(13.0), raw);
         }
         // G12-SKY-COLOR, G12-SKY-W-SRC: a launch-time evening set keeps the rising keyframes and starts the w ramp (spec 9.13 KS4).
         if let Some(h) = hours {
@@ -246,7 +246,12 @@ impl DayNight {
                 self.sky_init = false;
             }
         }
+        // G12-SKY-KF-CHAIN (spec render-frame.md FHd): the entries are drawn again when the hour crosses 12:00.
         if let Some(h) = self.clock.as_ref().map(|c| c.hours) {
+            if self.climate.note_half(h) {
+                self.shown = None;
+                self.sky_init = false;
+            }
             self.climate.note_clock_hours(h);
         }
         let s = match &self.clock {
