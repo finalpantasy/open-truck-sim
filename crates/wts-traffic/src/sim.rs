@@ -1317,7 +1317,12 @@ impl Sim {
     /// keep test (10.3) keeps a 50 km/h vehicle there driving along the lane. No spawn_min, no cone (27.37).
     fn second_point_exists(&self, ci: usize) -> bool {
         let edge = self.candidates[ci];
-        if !self.graph.edges[edge as usize].start_unlinked() {
+        let e = &self.graph.edges[edge as usize];
+        if !e.start_unlinked() {
+            return false;
+        }
+        // A road item gives a free-end point only when its flag words allow it (27.50 item 7; the lane exists, so its list is not empty).
+        if e.kind == kind::ROAD && self.graph.items.get(e.item as usize).is_some_and(|it| !crate::road_end::point_allowed(it.aux, it.flags, 1, 1)) {
             return false;
         }
         let (p, dir) = at(&self.graph, edge, 0.0);
@@ -3624,6 +3629,28 @@ mod tests {
         assert!(!sim.second_point_exists(0), "node flag clear: linked, no second source");
         let (sim, _) = gather_sim(a, b);
         assert!(sim.second_point_exists(0), "node flag set: unlinked, second source");
+    }
+
+    /// Spec 27.50 item 7: a free road end gives a second-source point only when the item's flag words allow it. Rows (27.49 item 5):
+    /// item 15125 (header 0xac0000a, road 0xc20080, bit 22 set): stock dropped it; 15575 (0xa900e4a, 0xc20084): kept; 15587 (header
+    /// bit 25 only): kept; road bit 25 set: no point. Same lane, same place, only the item's flag words differ.
+    #[test]
+    fn a_free_road_end_needs_its_item_flags_to_allow_it_27_50() {
+        let with = |header: u32, road: u32| {
+            let mut g = one_lane([1000.0, 2600.0], [1000.0, 2660.0]);
+            g.items = vec![wts_nav::ItemInfo { uid: 1, flags: road, aux: header, kdop: [0.0; 10] }].into();
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+            player.parts[0].forward = [0.0, -1.0];
+            let truck = ([1000.0, 2000.0], [0.0, -1.0]);
+            sim.zones.update(truck, truck, 0.1);
+            sim.refresh_candidates(&player);
+            sim.second_point_exists(0)
+        };
+        assert!(with(0xa900e4a, 0xc20084), "15575: kept");
+        assert!(with(0x3a80000a, 0x20081), "15587: header bit 25 alone: kept");
+        assert!(!with(0xac0000a, 0xc20080), "15125: header bit 22: dropped");
+        assert!(!with(0xa900e4a, 0x2000000), "road bit 25: no point");
     }
 
     /// Second source (traffic-complete 2.2 item 5g, 27.37): an unlinked lane start is a point of its own at the node, accepted when

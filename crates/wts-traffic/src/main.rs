@@ -205,8 +205,16 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
-            let heading_arg = take(&mut args, "--heading");
+            // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (stock's sign: 0 looks along -Z, +90 along -X), or snapped to nearest MAIN lane.
+            let mut heading_arg = take(&mut args, "--heading");
+            // `--stock-pose`: the player stands as in the stock captures (spec 27.41): the spot's settled heading and the cab camera
+            // as the traffic camera zone origin (0.4 m west, 1.44 m ahead of the truck origin).
+            let mut cab_camera = None;
+            if flag(&mut args, "--stock-pose") {
+                let (h, off) = wts_traffic::pose::spot_pose([at[0], at[2]]).unwrap_or((0.0, wts_traffic::pose::CAB_OFFSET));
+                heading_arg = Some(format!("{h}"));
+                cab_camera = Some((h, off));
+            }
             let (base_pos, f) = if snap || heading_arg.is_none() {
                 if let Some(hit) = graph.nearest_with([at[0], at[1], at[2]], 1.0, wts_nav::eflag::MAIN) {
                     let mut pts = [wts_nav::query::LanePoint::default(); 8];
@@ -224,11 +232,11 @@ fn main() -> Result<()> {
                     (hit.position, dir)
                 } else {
                     let h: f64 = heading_arg.map_or(Ok(0.0), |r| r.parse())?;
-                    ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                    ([at[0], at[1], at[2]], wts_traffic::pose::forward_of(h))
                 }
             } else {
                 let h: f64 = heading_arg.unwrap().parse()?;
-                ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                ([at[0], at[1], at[2]], wts_traffic::pose::forward_of(h))
             };
             let tractor = Part { position: base_pos, forward: f, front: 2.0, back: 6.5, half_width: 1.3 };
             let mut tf = f;
@@ -276,6 +284,12 @@ fn main() -> Result<()> {
             }
             let trailer = Part { position: [base_pos[0] - f64::from(f[0]) * 3.25 - f64::from(tf[0]) * 6.85, base_pos[1], base_pos[2] - f64::from(f[1]) * 3.25 - f64::from(tf[1]) * 6.85], forward: tf, front: 8.1, back: 8.2, half_width: 1.3 };
             let player = Player { position: base_pos, speed: 0.0, parts: [tractor, trailer], count: 2 };
+            if let Some((h, off)) = cab_camera {
+                let w = wts_traffic::pose::turned_offset(h, off);
+                let fwd = f;
+                sim.set_camera([base_pos[0] + w[0], base_pos[1] + 2.29, base_pos[2] + w[1]], [fwd[0], 0.0, fwd[1]]);
+                println!("stock pose: heading {h:.3} deg, camera zone origin {:.2},{:.2}", base_pos[0] + w[0], base_pos[2] + w[1]);
+            }
             let mut poses = [Pose::default(); MAX_VEHICLES];
             let steps = (seconds / STEP) as u64;
             let (mut worst, mut sum) = (0u128, 0u128);

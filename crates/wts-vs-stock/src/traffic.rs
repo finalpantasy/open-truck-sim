@@ -124,7 +124,7 @@ pub fn pool(runs: &[(Counts, Summary)]) -> Pooled {
 /// onto the nearest main lane and blocks it (spec 27.25 item 3: queue of 25 behind the player, window km 15.9 instead of 32).
 pub fn run_args(at: &str) -> Vec<String> {
     let secs = format!("{RUN_SECONDS}");
-    ["run", "--at", at, "--heading", "0", "--seconds", &secs]
+    ["run", "--at", at, "--heading", "0", "--stock-pose", "--seconds", &secs]
         .iter()
         .map(|s| (*s).to_string())
         .collect()
@@ -336,6 +336,7 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let a = run_args("-95700,30,12500");
         let i = a.iter().position(|x| x == "--heading").expect("--heading given");
         assert_eq!(a[i + 1], "0");
+        assert!(a.iter().any(|x| x == "--stock-pose"), "the camera zone sits at the measured cab camera, not the truck origin (27.41)");
         assert_eq!(&a[..3], ["run", "--at", "-95700,30,12500"]);
         assert_eq!(a.last().map(String::as_str), Some("300"));
     }

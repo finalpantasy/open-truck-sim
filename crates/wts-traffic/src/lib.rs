@@ -32,6 +32,8 @@ pub mod mix;
 pub mod limits;
 pub mod params;
 pub mod prefab_points;
+pub mod pose;
+pub mod road_end;
 pub mod removal;
 pub mod route;
 pub mod signals;
