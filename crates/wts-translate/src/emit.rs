@@ -448,6 +448,7 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         // ---- calls and returns ----
         M::Call if ins.code() == Code::Call_rel32_64 => match c.calls.get(&ins.near_branch_target()) {
             Some(Target::Hle(r)) if r == "modff" => "{ let (fr, i) = hle::modff(lo_f32(x[0])); f.wr32(g[2], i.to_bits())?; x[0] = fr.to_bits() as u128; }".to_string(),
+            Some(Target::Hle(r)) if r == "powf" => "x[0] = set_lo_f32(x[0], hle::powf(lo_f32(x[0]), lo_f32(x[1])));".to_string(),
             Some(Target::Hle(r)) => format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));"),
             Some(Target::Callback(i)) => callback_call(c, *i)?,
             Some(Target::Fn(name)) => fn_call(name),

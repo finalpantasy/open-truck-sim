@@ -433,7 +433,7 @@ fn weather_grip len=674 hash=fd981227d842d44a0531b911b5772a15
     field grip f32
   node tire_list
     array handles u64 8 counted
-  node tire
+  node object
     ptr vtable tire_vtable
     field flags u32
     field wet_grip f32
@@ -461,7 +461,7 @@ callback angular_velocity virtual out rdx f32x3
 callback setting_int len=214 hash=a335a685d8f51134ecc4463034b077b8 ret rax u32 key rcx
 callback full_brake_torque len=463 hash=00582ff7a9b608aa2c1d7fdf5da542e6 ret xmm0 f32 index rdx
 hle tanf len=730 hash=f1ff7147bf834dfd93e49c7ac861774c
-callback tire_of len=185 hash=f2ec0e7b117c682cb99f25dbc42599b9 ret rax ptr tire
+callback object_of len=185 hash=f2ec0e7b117c682cb99f25dbc42599b9 ret rax ptr object
 
 # Road wetness step of one frame (weather-driving 1.2; ours: wts-world weather::step_wetness): the per-frame weather
 # step of the world. Its sound, wind, particle and camera routines are callbacks without effect or untranslated
@@ -543,3 +543,125 @@ extern particles_step len=209 hash=7771095f63a8137b2086ba5515f57a61
 extern rand len=41 hash=1b3c2f31086daa3bdb4172522b1f0ba3
 extern crt_unary len=346 hash=600b914ee10be224cd7e690c48c76db7
 extern crt_binary len=842 hash=4cf3c8728aaa6aed03de817b70a7b100
+
+# Clutch coupling strength K and the converter lock-up state (drivetrain 4.1 and 4.3; ours: wts-drive
+# drivetrain_stall::coupling_strength and lockup_step). Reads the six clutch viscosities from the physics data, the
+# pedal-clutch-range setting through a stock routine whose result the caller supplies, and asks the driver input
+# object whether the clutch is automatic (a virtual call the caller supplies).
+fn clutch_strength len=811 hash=0d4e22b0073a9f0004d4a8f3d7844399
+  arg rcx ptr powertrain
+  const pedal_range_setting
+  arg xmm1 f32 pedal_value
+  ret xmm0 f32
+  global game ptr game
+  node powertrain
+    ptr vehicle vehicle
+    field step f32
+    field cold_boost f32
+    field engine_speed f32
+    field pedal f32
+    field lockup f32
+    field lock_inhibit u8
+    ptr transmission transmission
+    ptr engine engine
+    ptr driver driver
+  node vehicle
+    field gear i32
+  node driver
+    ptr driver_vtable driver_vtable
+  node driver_vtable
+    vfn automatic_fn automatic_clutch
+  node transmission
+    field stall_torque_ratio f32
+    field lock_gear u32
+    field class u64
+  node engine
+    field kind u64
+    field torque f32
+    field idle_rpm f32
+    field limit_rpm f32
+  node game
+    ptr physics physics
+  node physics
+    field manual_open f32
+    field manual_connected f32
+    field clutch_open f32
+    field clutch_connected f32
+    field converter_open f32
+    field converter_locked f32
+
+callback automatic_clutch virtual ret rax u8
+callback pedal_range len=196 hash=df583ed3fd23ced91389ddd4486398e4 ret xmm0 f32
+hle powf len=3766 hash=a9df5c936e25a187744adafad5ea2179
+
+# Engine speed after one implicit update through the clutch (drivetrain 4.2 path B; ours: wts-drive
+# drivetrain_stall::path_b). Calls the clutch strength with the closing value as its pedal value and reads the same
+# objects.
+fn clutch_engine_speed len=120 hash=30f4b29c827186208264b61f88344b4f
+  arg rcx ptr powertrain
+  arg xmm1 f32 closure
+  ret xmm0 f32
+  global game ptr game
+  node powertrain
+    ptr vehicle vehicle
+    field step f32
+    field engine_inertia f32
+    field driven_speed f32
+    field cold_boost f32
+    field engine_speed f32
+    field net_torque f32
+    field pedal f32
+    field lockup f32
+    field lock_inhibit u8
+    ptr transmission transmission
+    ptr engine engine
+    ptr driver driver
+  node vehicle
+    field gear i32
+  node driver
+    ptr driver_vtable driver_vtable
+  node driver_vtable
+    vfn automatic_fn automatic_clutch
+  node transmission
+    field stall_torque_ratio f32
+    field lock_gear u32
+    field class u64
+  node engine
+    field kind u64
+    field torque f32
+    field idle_rpm f32
+    field limit_rpm f32
+  node game
+    ptr physics physics
+  node physics
+    field manual_open f32
+    field manual_connected f32
+    field clutch_open f32
+    field clutch_connected f32
+    field converter_open f32
+    field converter_locked f32
+
+# Clutch closing rate of an automatic shift (drivetrain 4.8; ours: wts-drive drivetrain_ctl::close_rate). The
+# automatic-clutch test of the controller is a virtual call the caller supplies.
+fn clutch_close_rate len=351 hash=9a71a57ef126fba5adfcc9b83097fde6
+  arg rcx ptr controller
+  arg rdx u8 slow_close
+  ret xmm0 f32
+  node controller
+    ptr controller_vtable controller_vtable
+    ptr vehicle vehicle
+  node controller_vtable
+    vfn automatic_fn automatic_clutch
+  node vehicle
+    ptr powertrain powertrain
+    field transmission_handle u64
+  node powertrain
+    field cold_boost f32
+    field engine_speed f32
+    ptr engine engine
+  node engine
+    field kind u64
+    field idle_rpm f32
+  node object
+    field stall_torque_ratio f32
+    field shift_time f32

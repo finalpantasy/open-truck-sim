@@ -25,7 +25,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step, weather grip, road wetness)"
+         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step, weather grip, road wetness, the automatic-shift clutch closing rate; clutch strength and the implicit engine update have switches but no caller yet)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -499,4 +499,105 @@ mod tests {
         let wet = weather_grip(1.0, 20.0, 1.0);
         assert!(wet < dry, "wet {wet} dry {dry}");
     }
+}
+
+/// Clutch closing rate of an automatic shift (4.8, GB-C4/C5), per second. `kind` says electric or a converter,
+/// `stall_ratio` is the gearbox `stall_torque_ratio`, `lock_inhibited` the launch flag of GB-C4 (`launch && rpm_c <=
+/// down_n`), `omega_e` the engine speed in rad/s and `idle` the idle speed in rev/min, `cold_boost` the cold-start addition to it. Clean: `drivetrain_ctl::engage_rate`.
+///
+/// Constant inputs of the translated call and their source:
+/// - engine type token: `electric` for an electric engine, `diesel` otherwise. The stock routine tells only electric
+///   from the rest; the oracle sweep `drivetrain-closerate` (diesel and electric) and the test with the petrol token
+///   (same bits as diesel on every row) show it.
+/// - cold-start idle boost `cold_boost` = `rpm_idle_eff - rpm_idle` (truck-physics A 3.4, `truck_heat::idle_rpm_eff`): spec 4.8 runs the anti-stall on `rpm_idle_eff`, which stock reads as idle plus this boost (pt field the oracle case `drivetrain-closerate` sets, rows with boost 0 and 100). The clean fallback uses `idle + cold_boost`.
+/// - transmission handle 1 and the handle lookup callback answering "valid": one gearbox object stands for the handle
+///   (the oracle fixture does the same; the lookup only maps the handle to the gearbox data).
+/// - automatic-clutch test: the driver option `auto_clutch` (`Truck::tuning`), the answer the virtual call gives.
+#[allow(clippy::too_many_arguments)]
+pub fn engage_rate(kind: crate::drivetrain_ctl::Kind, stall_ratio: f32, shift_time: f32, launch: bool, rpm_c: f32, down_n: f32, auto_clutch: bool, omega_e: f32, idle: f32, cold_boost: f32) -> f32 {
+    let token = wts_formats::token(if kind.electric { "electric" } else { "diesel" });
+    live::clutch_close_rate(launch && rpm_c <= down_n, auto_clutch, token, omega_e, cold_boost, idle, stall_ratio, shift_time)
+        .unwrap_or_else(|| crate::drivetrain_ctl::engage_rate(kind, shift_time, launch, rpm_c, down_n, auto_clutch, omega_e * wheels::RPM, idle + cold_boost))
+}
+
+/// What the clutch strength and the implicit engine update read (4.1 to 4.3), in the clean rules' units: the engine speed `omega_e` in rad/s, idle and limit in rev/min, `p` the clutch pedal 0..1, `lock` the converter lock-up state `L`, `pedal_range` the pedal-clutch-range
+/// setting `q`, `standard` the gearbox class `standard`.
+#[derive(Debug, Clone, Copy)]
+pub struct ClutchIn {
+    pub kind: Kind,
+    pub stall_ratio: f32,
+    pub auto_clutch: bool,
+    pub p: f32,
+    pub lock: f32,
+    pub inhibit: bool,
+    pub gear: i32,
+    pub lock_gear: u32,
+    pub standard: bool,
+    pub omega_e: f32,
+    pub idle: f32,
+    pub rpm_limit: f32,
+    pub t_max: f32,
+    pub viscosity: crate::drivetrain_stall::Viscosity,
+    pub pedal_range: f32,
+    pub h: f32,
+}
+
+fn live_clutch(i: &ClutchIn) -> Option<live::ClutchIn> {
+    let v = &i.viscosity;
+    Some(live::ClutchIn {
+        pedal_value: i.p,
+        step: i.h,
+        cold_boost: 0.0,
+        omega: i.omega_e,
+        pedal: i.p,
+        lockup: i.lock,
+        inhibit: i.inhibit,
+        gear: i.gear,
+        stall_torque_ratio: i.stall_ratio,
+        lock_gear: i.lock_gear,
+        class: if i.standard { wts_formats::token("standard") } else { 0 },
+        kind: wts_formats::token(match i.kind {
+            Kind::Electric => "electric",
+            Kind::Petrol | Kind::Diesel => "diesel",
+        }),
+        torque: i.t_max,
+        idle_rpm: i.idle,
+        limit_rpm: i.rpm_limit,
+        viscosity: [v.manual, v.manual_connected, v.clutch, v.clutch_connected, v.converter, v.converter_locked],
+        auto_clutch: i.auto_clutch,
+        pedal_range: i.pedal_range,
+    })
+}
+
+/// Clutch coupling strength `K` (4.1) and the lock-up state after the step (4.3): `(K, L)`. Clean:
+/// `drivetrain_stall::coupling_strength` and `lockup_step`. No caller yet (the truck's engine update does not use `K`).
+///
+/// Constant inputs of the translated call and their source:
+/// - cold-start idle boost 0 and the clutch pedal copy equal to `p`: the clean rules take one pedal value and one idle.
+/// - gearbox class token: `standard` or 0, the two values the oracle sweep `drivetrain-clutchk-tc` covers; the stock routine compares it only with `standard`.
+/// - engine type token: `electric`, else `diesel` (the sweeps cover those two; petrol is the clean rule's non-electric case).
+/// - gear ratio and the six viscosities are the caller's data (`physics_data`, 1.7).
+/// - the pedal-clutch-range setting is the caller's `pedal_range` (default 1.0, spec 4.1).
+pub fn clutch_strength(i: &ClutchIn) -> (f32, f32) {
+    if let Some(r) = live_clutch(i).and_then(|c| live::clutch_strength(&c)) {
+        return r;
+    }
+    use crate::drivetrain_stall as ds;
+    let electric = i.kind == Kind::Electric;
+    let fam = ds::clutch_family(electric, i.stall_ratio, i.auto_clutch);
+    let k = ds::coupling_strength(fam, electric, &i.viscosity, i.p, i.lock, i.omega_e * wheels::RPM, i.idle, i.rpm_limit, i.t_max, i.pedal_range);
+    let l = ds::lockup_step(i.lock, i.lock_gear, i.gear, i.omega_e * wheels::RPM, i.idle, i.p, i.inhibit, i.standard, i.h);
+    (k, l)
+}
+
+/// Engine speed after one implicit update through the clutch (4.2 path B), rad/s, closure `e = 1 - p`. Clean:
+/// `drivetrain_stall::path_b` with the clean `K`. No caller yet. Constant inputs as for [`clutch_strength`]; the
+/// stock routine asks `K` at its own pedal value from the stored pedal copy `i.p`.
+pub fn clutch_engine_speed(i: &ClutchIn, e: f32, i_e: f32, w_c: f32, t_net: f32) -> f32 {
+    let w_e = i.omega_e;
+    if let Some(w) = live_clutch(i).and_then(|c| live::clutch_engine_speed(&c, e, i_e, w_c, t_net)) {
+        return w;
+    }
+    let (k, _) = clutch_strength(&ClutchIn { p: 1.0 - e, ..*i });
+    crate::drivetrain_stall::path_b(w_e, w_c, t_net, i_e, i.h, k, e)
 }
