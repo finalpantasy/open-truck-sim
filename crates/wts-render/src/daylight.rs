@@ -2046,6 +2046,7 @@ mod spot_tests {
         assert_eq!(c.air_temperature(12.8, Some(0)), Some(34.0));
         c.temperatures.clear();
         assert_eq!(c.air_temperature(12.8, None), Some(31.0), "no copy: the list is not applied");
+    }
 
     // climate-env 11.2: the side is the wrapped solar hour, not the evening-set override of the sky side.
     #[test]
@@ -2063,6 +2064,5 @@ mod spot_tests {
         assert_eq!(c.air_temperature(8.0, None), morning);
         assert_eq!(c.air_temperature(8.0, None), Some(10.0), "morning uses the rising keyframe");
         assert_eq!(c.air_temperature(18.0, None), Some(20.0), "evening uses the setting keyframe even with evening_set on");
-    }
     }
 }
