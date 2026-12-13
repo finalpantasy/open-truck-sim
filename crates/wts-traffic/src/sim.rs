@@ -2628,6 +2628,20 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_stopped_car_5_m_ahead_on_the_target_lane_refuses_the_move() {
+        // Same road as the follower test: mover on edge 1 (s 1, 18 m/s), a stopped car on the target lane (edge 0) 5 m ahead of it.
+        let mk = |first_point: u32, succ_start: u32, succ_count: u8, item: u32, lane: i16, length: f32| wts_nav::Edge { first_point, succ_start, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edges = vec![mk(0, 0, 0, 7, 0, 200.0), mk(2, 0, 0, 7, 1, 200.0)];
+        let points = vec![[100.0, 0.0, 2000.0], [300.0, 0.0, 2000.0], [100.0, 0.0, 2004.0], [300.0, 0.0, 2004.0]];
+        let g = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 2, point_start: 0, point_count: 4 }].into(), points: points.into(), edges: edges.into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.cars[0] = Car { alive: true, edge: 1, s: 1.0, speed: 18.0, age: 20.0, position: [101.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 0, s: 6.0, speed: 0.0, age: 0.3, position: [106.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let score = sim.lc_eval(0, -1, false, 2.0, 2.0).score;
+        assert!(score < sim.cars[0].ch.s, "the gate must refuse: score {score} against the bar {}", sim.cars[0].ch.s);
+    }
+
+    #[test]
     fn a_follower_two_pieces_behind_on_the_target_lane_blocks_the_move_27_22() {
         // Target lane (item 7, lane 0): edge 0 (60 m) after pieces 2 (6 m) and 3 (40 m); own lane edge 1 (item 7, lane 1). Vehicle 1 on edge 3
         // at 35 m/s is about 9 m behind the mover, so the gap rule refuses the move. A lookup one piece
@@ -2690,7 +2704,6 @@ mod tests {
                     at = Some(sim.cars[0].travelled);
                 }
             }
-            eprintln!("row s {s} v {v}: switch after {at:?} m travelled");
             assert!(at.is_some_and(|a| s + a < 25.3), "s {s} v {v}: the switch starts on the 25.3 m entry piece, not on the next one: {at:?}");
         }
     }
