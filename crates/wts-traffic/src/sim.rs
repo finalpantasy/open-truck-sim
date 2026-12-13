@@ -67,6 +67,8 @@ const SECOND: u32 = 1 << 31;
 const PREFAB: u32 = 1 << 30;
 /// The virtual vehicle of the second source drives at 50 km/h (spec 2.2 item 5g).
 const SECOND_SPEED: f32 = 13.888889;
+/// 2.3 item 2 (27.59): a road lane needs more than this many meters past its point.
+const LANE_PAST_POINT_MIN: f32 = 15.0;
 /// The zones' update cycle, seconds (spec A 0).
 const ZONE_CYCLE: f32 = 0.1;
 /// The traffic density setting `g_traffic` (stock default 1).
@@ -424,9 +426,6 @@ pub struct Sim {
     spawn_chain: Option<(Vec<(u32, f32)>, f32)>,
     #[cfg(test)]
     pub birth_log: Vec<String>,
-    /// Test seam for the J5 flag (RT-JOIN-FLAG stub): vehicles whose wait flag reads nonzero whatever their state.
-    #[cfg(test)]
-    pub flag_pinned: u64,
     /// Merge-object participant scans made for the lane-join word (an O(vehicles) scan each); counted for the test of C9-FIX 2.
     #[cfg(test)]
     pub merge_scans: std::sync::atomic::AtomicU64,
@@ -793,7 +792,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1044,7 +1043,7 @@ impl Sim {
             debug_assert!(g.edges[sector.edge_start as usize].sector == si as u32 || sector.edge_count == 0);
             for edge in sector.edge_start..sector.edge_start + sector.edge_count {
                 let e = &g.edges[edge as usize];
-                if e.kind != kind::ROAD || e.flags & eflag::NOT_ROAD_LANE != 0 || e.length < 12.0 || e.point_count < 2 {
+                if e.kind != kind::ROAD || e.flags & eflag::NOT_ROAD_LANE != 0 || e.point_count < 2 {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
@@ -1166,6 +1165,9 @@ impl Sim {
     /// attempt runs (6.1, then the spawn check of [`Sim::try_spawn_at_s`]).
     fn attempt_point(&mut self, player: &Player, r: usize, rule: &crate::density::Rule, group: usize, point: usize, index: u8, global: usize) -> crate::timers::Attempt {
         use crate::timers::Attempt;
+        // 27.66 item 5: no chain survives from an earlier attempt; a prefab lane of this attempt sets one just before its spawn.
+        self.spawn_chain = None;
+        let mut chain = None;
         let Some(&raw) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
         let (edge, s) = if raw & PREFAB != 0 {
             // 5.3 step 3: the lanes of the point that carry the rule, ascending; index i is the lane at k - 1 - i.
@@ -1178,7 +1180,7 @@ impl Sim {
             match self.prefab.chains.get(&e) {
                 Some((parts, total)) => {
                     let start = parts.iter().find(|p| p.0 == e).map_or(0.0, |p| p.1);
-                    self.spawn_chain = Some((parts.clone(), *total));
+                    chain = Some((parts.clone(), *total));
                     (parts[0].0, start + s)
                 }
                 None => (e, s),
@@ -1213,6 +1215,7 @@ impl Sim {
         if crate::life::global_count(self.cars.iter().filter(|c| c.alive).count()) >= global {
             return Attempt::Fail;
         }
+        self.spawn_chain = chain.clone();
         match self.try_spawn_at_s(player, edge, Some(s), Some(rule.truck), Some((r, rule.tags.as_str()))) {
             // 6.1 step 6: on create the vehicle leaves the cache.
             Spawn::Created => {
@@ -1221,7 +1224,7 @@ impl Sim {
             }
             // 6.1 step 7: a retry-class result from a spawn point opens a record or adds 1 to its counter.
             Spawn::Retry => {
-                self.pending.retry(edge, s, r);
+                self.pending.retry(edge, s, r, chain);
                 Attempt::Fail
             }
             Spawn::Fail => Attempt::Fail,
@@ -1259,7 +1262,7 @@ impl Sim {
     /// A random spot on the lane, 2 m from either end (ours).
     fn draw_spot(&mut self, edge: u32) -> f32 {
         let length = self.graph.edges[edge as usize].length;
-        2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0)
+        2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0).max(0.0)
     }
 
     /// 6.4 on each 0.1 s tick: every record tries its spot again, outside its rule's timer and spending no token, under
@@ -1269,7 +1272,7 @@ impl Sim {
         self.pending.retain_lanes(|l| cands.contains(&l));
         let mut i = 0;
         while i < self.pending.records.len() {
-            let rec = self.pending.records[i];
+            let rec = self.pending.records[i].clone();
             let rule = &density.rules[rec.rule];
             let live = self.cars.iter().filter(|c| c.alive).count();
             let of_type = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[rec.rule]).count();
@@ -1280,6 +1283,8 @@ impl Sim {
                 continue;
             };
             let limited = live >= global || of_type >= count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
+            // 27.66 item 5: a prefab lane retries along its whole chain.
+            self.spawn_chain = if limited { None } else { rec.chain.clone() };
             let result = if limited { Spawn::Fail } else { self.try_spawn_at_s(player, rec.lane, Some(rec.pos), Some(rule.truck), Some((rec.rule, rule.tags.as_str()))) };
             if result == Spawn::Created {
                 self.prepared.take(ready);
@@ -1326,11 +1331,31 @@ impl Sim {
     /// 2.2 / 27.36: the point of candidate `ci` exists only when its item bound meets the gather volume of a zone pair and the
     /// pair's own accept test passes at the candidate point (`spawn_spot`). The front list goes first; an item in it leaves the
     /// back list whether or not its point is accepted. No list is tested by the other pair.
+    /// 27.61: the records of candidate `ci`'s point: the zones of its list's pair whose volume meets the item (0, 1 or 2), when the point exists.
+    fn point_copies(&self, ci: usize) -> u8 {
+        match self.list_of(ci) {
+            Some(back) if self.point_exists(ci) => self.zones.gather_count(back, &self.cand_bound[ci]),
+            _ => 0,
+        }
+    }
+
     fn point_exists(&self, ci: usize) -> bool {
         let Some(back) = self.list_of(ci) else { return false };
         let edge = self.candidates[ci];
-        let (p, dir) = at(&self.graph, edge, self.spawn_spot(edge, back));
+        let spot = self.spawn_spot(edge, back);
+        if self.road_lane_too_short(edge, spot) {
+            return false;
+        }
+        let (p, dir) = at(&self.graph, edge, spot);
         self.zones.accepts_list(back, [p[0], p[2]], [dir[0], dir[2]])
+    }
+
+    /// 2.3 items 2 and 3 (27.59 item 1): a road lane is kept at its point only when more than 15 m of it lie past the point; a road item
+    /// has no same-item successor, so nothing rescues a shorter lane and the point is thrown away ("this traffic item is too short").
+    /// Prefab lanes are parts and keep their own chain rule (27.57). Ours measures the lane from the point toward its end.
+    fn road_lane_too_short(&self, edge: u32, spot: f32) -> bool {
+        let e = &self.graph.edges[edge as usize];
+        e.kind == kind::ROAD && e.length - spot <= LANE_PAST_POINT_MIN
     }
 
     /// 2.2 item 5g second source: a lane whose start node has no item beyond (the node-link flag, 27.45); its start node is a point when any zone's
@@ -1343,6 +1368,9 @@ impl Sim {
         }
         // A road item gives a free-end point only when its flag words allow it (27.50 item 7; the lane exists, so its list is not empty).
         if e.kind == kind::ROAD && self.graph.items.get(e.item as usize).is_some_and(|it| !crate::road_end::point_allowed(it.aux, it.flags, 1, 1)) {
+            return false;
+        }
+        if self.road_lane_too_short(edge, 0.0) {
             return false;
         }
         let (p, dir) = at(&self.graph, edge, 0.0);
@@ -1400,33 +1428,45 @@ impl Sim {
             }
             let mut all: Vec<u32> = (lo..=hi).filter(|&i| of_item(i)).map(|i| i as u32).collect();
             all.sort_by_key(|&e| (g.edges[e as usize].lane, e));
-            let world = |e: u32| -> Vec<[f64; 2]> {
+            let world = |e: u32| -> Vec<[f64; 3]> {
                 let o = g.origin(g.edges[e as usize].sector);
-                g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect()
+                g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2]), f64::from(q[1])]).collect()
             };
-            let lanes: Vec<pp::PLane> = pp::chains(&all, |e| g.successors(e).iter().filter(|&&l| link::kind(l) == link::CONTINUE).map(|&l| link::edge(l)).collect())
+            let continues = |e: u32| -> Vec<u32> { g.successors(e).iter().filter(|&&l| link::kind(l) == link::CONTINUE).map(|&l| link::edge(l)).collect() };
+            let mut lanes: Vec<pp::PLane> = pp::chains(&all, continues)
                 .into_iter()
                 .map(|chain| {
-                    let (mut pts, mut parts, mut start): (Vec<[f64; 2]>, Vec<(u32, f64)>, f64) = (Vec::new(), Vec::new(), 0.0);
+                    let (mut pts, mut ys, mut parts, mut start): (Vec<[f64; 2]>, Vec<f64>, Vec<(u32, f64)>, f64) = (Vec::new(), Vec::new(), Vec::new(), 0.0);
                     for &e in &chain {
                         parts.push((e, start));
-                        for p in world(e) {
+                        for q in world(e) {
+                            let p = [q[0], q[1]];
                             if pts.last().is_none_or(|l| (l[0] - p[0]).hypot(l[1] - p[1]) > 1e-6) {
                                 if let Some(l) = pts.last() {
                                     start += (l[0] - p[0]).hypot(l[1] - p[1]);
                                 }
                                 pts.push(p);
+                                ys.push(q[2]);
                             }
                         }
                     }
-                    pp::PLane { edge: chain[0], parts, pts, unlinked_start: g.edges[chain[0] as usize].start_unlinked() }
+                    let last = *chain.last().unwrap();
+                    pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: continues(last).into_iter().filter(|s| all.contains(s)).map(|s| (s, 0.0)).collect() }
                 })
                 .collect();
-            let nodes: Vec<[f64; 2]> = g.prefab_nodes_of(g.items[g.edges[edges[0] as usize].item as usize].uid).iter().map(|n| [n.pos[0], n.pos[2]]).collect();
+            // 2.3 item 3: a successor's length is that of the lane it starts (a successor not continued from this chain heads its own).
+            let head_len: Vec<(u32, f32)> = lanes.iter().map(|l| (l.edge, l.pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f64>() as f32)).collect();
+            for l in &mut lanes {
+                for s in &mut l.succ {
+                    s.1 = head_len.iter().find(|h| h.0 == s.0).map_or(0.0, |h| h.1);
+                }
+            }
+            let nodes3: Vec<[f64; 3]> = g.prefab_nodes_of(g.items[g.edges[edges[0] as usize].item as usize].uid).iter().map(|n| [n.pos[0], n.pos[1], n.pos[2]]).collect();
+            let nodes: Vec<[f64; 2]> = nodes3.iter().map(|n| [n[0], n[2]]).collect();
             if nodes.is_empty() {
                 continue;
             }
-            let points = pp::points_of(&lanes, &nodes);
+            let points = pp::points_of(&lanes, &nodes3);
             if points.is_empty() {
                 continue;
             }
@@ -1464,21 +1504,21 @@ impl Sim {
     /// Per prefab point: [first source, second source] this second. First source: the item's bound meets a list's volume and the
     /// list's accept test passes at the point's node, which must be the item's candidate node (farthest inside remove_max of the
     /// list's owner). Second source: the node starts an unlinked lane and any zone keeps a 50 km/h vehicle there (2.2 item 5g).
-    fn prefab_exists(&self) -> Vec<[bool; 2]> {
-        let chosen: Vec<(Option<bool>, usize)> = self.prefab.items.iter().map(|it| {
+    fn prefab_exists(&self) -> Vec<[u8; 2]> {
+        let chosen: Vec<(Option<bool>, usize, u8)> = self.prefab.items.iter().map(|it| {
             let b = it.bound;
             let list = if self.zones.gather_meets(false, &b) { Some(false) } else if self.zones.gather_meets(true, &b) { Some(true) } else { None };
             let node = list.map_or(0, |back| {
                 let z = &self.zones.z[if back { crate::zones::B_CAM } else { crate::zones::F_CAM }];
                 crate::prefab_points::choose_node(&it.nodes, [z.position[0], z.position[1]], f64::from(z.remove_max))
             });
-            (list, node)
+            (list, node, list.map_or(0, |back| self.zones.gather_count(back, &b)))
         }).collect();
         self.prefab.points.iter().map(|(item, pt)| {
-            let (list, node) = chosen[*item];
-            let first = list.is_some_and(|back| node == pt.node && self.zones.accepts_list(back, pt.pos, pt.dir));
+            let (list, node, copies) = chosen[*item];
+            let first = if list.is_some_and(|back| node == pt.node && self.zones.accepts_list(back, pt.pos, pt.dir)) { copies } else { 0 };
             let second = pt.unlinked && self.zones.keeps(pt.pos, [pt.dir[0] * SECOND_SPEED, pt.dir[1] * SECOND_SPEED]);
-            [first, second]
+            [first, u8::from(second)]
         }).collect()
     }
 
@@ -1491,7 +1531,7 @@ impl Sim {
         if self.timers.is_empty() {
             return;
         }
-        let exists: Vec<[bool; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_exists(ci), self.second_point_exists(ci)] } else { [false; 2] }).collect();
+        let exists: Vec<[u8; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_copies(ci), u8::from(self.second_point_exists(ci))] } else { [0; 2] }).collect();
         let pexists = self.prefab_exists();
         for r in 0..self.timers.len() {
             let bit = 1u32 << r;
@@ -1499,16 +1539,20 @@ impl Sim {
             let mut entries: Vec<(u32, u8)> = Vec::new();
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
                 if mask & bit != 0 {
-                    for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
+                    for (k, n) in exists[ci].iter().copied().enumerate() {
+                    for _ in 0..n {
                         entries.push((ci as u32 | if k == 1 { SECOND } else { 0 }, self.slots[c as usize].1.clamp(1, 8)));
+                    }
                     }
                 }
             }
             for (pi, (_, pt)) in self.prefab.points.iter().enumerate() {
                 let k = pt.lanes.iter().filter(|l| self.prefab.lane_rules.get(&l.0).is_some_and(|m| m & bit != 0)).count();
                 if k > 0 {
-                    for (v, _) in pexists[pi].iter().enumerate().filter(|(_, e)| **e) {
+                    for (v, n) in pexists[pi].iter().copied().enumerate() {
+                        for _ in 0..n {
                         entries.push((PREFAB | (pi as u32) << 1 | v as u32, k.min(8) as u8));
+                    }
                     }
                 }
             }
@@ -1579,6 +1623,54 @@ impl Sim {
         }
     }
 
+    /// 6.6 follow flag (27.59 item 2): vehicles waiting in the group rules around the lane count as occupants, though they stand on
+    /// no lane of this spawn query. Ours has no rule queue object; its stand-in is the set of standing vehicles held at a red or a
+    /// right-of-way slot (STUB, inferred: the queue rule and its offset key are the spec's, the group is ours). Ahead: (1) the other
+    /// lanes that continue into this lane's only next lane, at distance (lane end - s) + max(distance to their end - the waiting
+    /// vehicle's front, 0); (2) a prefab lane with nothing found yet and a start shared with sibling lanes: the vehicles waiting
+    /// on its previous lane (the sibling start rule). Behind: when the lane has several previous lanes (the plain walk back stops at
+    /// a merge) the vehicles waiting on all of them, at their own distance back from the lane start. Within range of the point.
+    fn occupants_waiting(&self, first: u32, last: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
+        let waiting = |lane: u32, out: &mut Vec<crate::spawn_check::Occupant>| {
+            let len = self.graph.edges[lane as usize].length;
+            out.extend(self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == lane && c.speed < 0.5 && (c.held || c.row_only > 0.0)).map(|(i, c)| {
+                let k = &self.kinds[i];
+                crate::spawn_check::Occupant { pos: len - c.s - k.front, front: k.front, back: k.back, speed: c.speed, margin: k.safe_distance }
+            }));
+        };
+        let mut queue: Vec<crate::spawn_check::Occupant> = Vec::new();
+        let mut nexts = self.graph.successors(last).iter().filter(|&&l| link::kind(l) == link::CONTINUE);
+        if let (Some(&n), None) = (nexts.next(), nexts.next()) {
+            let n = link::edge(n);
+            for &sib in &self.prev[self.prev_at[n as usize] as usize..self.prev_at[n as usize + 1] as usize] {
+                if sib != last {
+                    waiting(sib, &mut queue);
+                }
+            }
+        }
+        if queue.is_empty() && crate::spawn_check::nearest_ahead(occ, (s - back).max(0.0), front + back + crate::spawn_check::QUERY_EXTRA).is_none() && self.graph.edges[first as usize].kind == kind::PREFAB {
+            let list = &self.prev[self.prev_at[first as usize] as usize..self.prev_at[first as usize + 1] as usize];
+            if let [p] = list {
+                let siblings = self.graph.successors(*p).iter().filter(|&&l| link::kind(l) == link::CONTINUE).count();
+                if siblings > 1 {
+                    waiting(*p, &mut queue);
+                }
+            }
+        }
+        crate::spawn_check::add_waiting(occ, &queue, length, s, front, back);
+        // Behind (states 3 to 5): the vehicles waiting at the rule the lane starts from. The plain walk back stops at a merge (two or more
+        // previous lanes); the queue of the group does not.
+        let list = &self.prev[self.prev_at[first as usize] as usize..self.prev_at[first as usize + 1] as usize];
+        if list.len() > 1 {
+            for &p in list {
+                let mut at_p = Vec::new();
+                waiting(p, &mut at_p);
+                // `waiting` keys by distance to the lane end; behind the point the origin is that far back from the lane start.
+                occ.extend(at_p.iter().map(|o| crate::spawn_check::Occupant { pos: -(o.pos + o.front), ..*o }));
+            }
+        }
+    }
+
     /// Replaces `out` with the occupants of `edge` (the buffer is reused, so the spawn path does not allocate).
     fn occupants_into(&self, edge: u32, out: &mut Vec<crate::spawn_check::Occupant>) {
         out.clear();
@@ -1590,6 +1682,7 @@ impl Sim {
         {
             // 27.56: a lane of chained curves is one lane: `edge` is its first curve and `s` runs along the whole lane.
             let chain = self.spawn_chain.take();
+            let asked = edge;
             let length = chain.as_ref().map_or_else(|| self.graph.edges[edge as usize].length, |c| c.1);
             let s = s.unwrap_or(2.0).clamp(0.0, length);
             // The stock vehicle choice at this spot (3.6); no passing vehicle, no spawn.
@@ -1616,9 +1709,11 @@ impl Sim {
                 }
                 self.occupants_next(parts[parts.len() - 1].0, length, s, kind.front, kind.back, &mut occ, &mut tmp);
                 self.occupants_behind(edge, length, s, kind.front, kind.back, &mut occ, &mut tmp);
+                self.occupants_waiting(edge, parts[parts.len() - 1].0, length, s, kind.front, kind.back, &mut occ);
             } else {
                 self.occupants_into(edge, &mut occ);
                 self.occupants_through_next(edge, length, s, kind.front, kind.back, &mut occ, &mut tmp);
+                self.occupants_waiting(edge, edge, length, s, kind.front, kind.back, &mut occ);
             }
             let space = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ);
             let ahead = space.and_then(|s| crate::spawn_check::nearest_ahead(&occ, s, kind.front + kind.back + crate::spawn_check::QUERY_EXTRA)).map(|o| o.speed);
@@ -1684,7 +1779,7 @@ impl Sim {
                 let (p, q) = self.slots[edge as usize];
                 let rule_point = rule.map_or_else(|| "none".to_string(), |(r, _)| r.to_string());
                 let class = if kind.truck { "truck" } else { "car" };
-                let line = format!("birth t {:.1}: edge {edge} item {} P{p}/Q{q} len {:.1} s {s:.1} rule {rule_point} at {:.1},{:.1} v {speed:.1} class {class}", self.time, e.item, e.length, position[0], position[2]);
+                let line = format!("birth t {:.1}: edge {edge} item {} P{p}/Q{q} len {:.1} s {s:.1} rule {rule_point} at {:.1},{:.1} v {speed:.1} class {class} asked {}", self.time, e.item, e.length, position[0], position[2], self.graph.edges[asked as usize].item);
                 println!("{line}");
                 #[cfg(test)]
                 self.birth_log.push(line);
@@ -2439,13 +2534,13 @@ mod tests {
         density.rules.push(rule);
         density.by_lane.insert("lane.a".into(), vec![0]);
         sim.set_density(density);
-        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let player = Player { position: [700.0, 0.0, 2000.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
         for _ in 0..(30 * 40) {
             sim.step(1.0 / 30.0, &player, &mut out);
         }
-        // the lane is isolated: its middle (first source) and its unlinked start (second source, 27.37) are two points
-        assert_eq!(sim.timers[0].group_points(1), 2);
+        // the lane is isolated: its middle (first source, in both zone volumes of the pair: two records, 27.61) and its unlinked start (second source, 27.37) are three points
+        assert_eq!(sim.timers[0].group_points(1), 3);
         assert!(sim.type_spawns[0].1 > 0, "the rule never spawned");
     }
 
@@ -2592,6 +2687,64 @@ mod tests {
         assert!(seen_through(chain_graph(50.0, &fork), 0, 40.0, 1, 3.0).is_empty(), "two next lanes: none searched");
     }
 
+    /// RT-A-NEAR-POINTS (traffic-complete 6.6 follow flag, 27.59 item 2): the free-space query also sees vehicles waiting in the group
+    /// rules ahead and at a prefab's sibling start rule, at (lane end - s) + max(key, 0), key = distance before the rule minus the
+    /// waiting vehicle's front. Fixture: lanes 0 and 1 (50 m) continue into lane 2; a spawn on lane 0 at s = 40 (10 m to the end).
+    /// Rows: a standing held vehicle on lane 1 at s = 45 (5 m before the rule, front 2.3): key 2.7, occupant at 52.7; a moving one,
+    /// an unheld standing one, and a lane that is not a sibling (fork: lane 0 continues into two): none. Prefab: lane 0 continues
+    /// into lanes 1 and 2, spawn on lane 1 at s = 40, a held vehicle on lane 0 at s = 48 (2 m before): key 0, occupant at 50; a road
+    /// lane in the same shape sees none from the sibling rule; with a vehicle already ahead on the lane the sibling rule adds none.
+    #[test]
+    fn waiting_vehicles_of_group_rules_are_occupants_6_6_27_59() {
+        let seen = |g: Graph, edge: u32, cars: &[(u32, f32, f32, bool, bool)], ahead: Option<f32>| {
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            for (i, &(e, s, v, held, row)) in cars.iter().enumerate() {
+                sim.cars[i] = Car { alive: true, edge: e, s, speed: v, held, row_only: if row { 1.0 } else { 0.0 }, ..NO_CAR };
+            }
+            let mut occ: Vec<crate::spawn_check::Occupant> = ahead.map(|p| crate::spawn_check::Occupant { pos: p, front: 2.3, back: 2.3, speed: 5.0, margin: 1.0 }).into_iter().collect();
+            let n = occ.len();
+            sim.occupants_waiting(edge, edge, 50.0, 40.0, 2.3, 2.3, &mut occ);
+            occ.split_off(n)
+        };
+        let cont = |e: u32| e;
+        let merge = || chain_graph(50.0, &[vec![cont(2)], vec![cont(2)], vec![]]);
+        let q = seen(merge(), 0, &[(1, 45.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a held vehicle on the sibling lane");
+        assert!((q[0].pos - 52.7).abs() < 1e-3, "pos {}", q[0].pos);
+        assert_eq!(seen(merge(), 0, &[(1, 45.0, 0.0, false, true)], None).len(), 1, "held by a right-of-way slot also waits");
+        assert!(seen(merge(), 0, &[(1, 45.0, 3.0, true, false)], None).is_empty(), "moving: not waiting");
+        assert!(seen(merge(), 0, &[(1, 45.0, 0.0, false, false)], None).is_empty(), "standing but held by nothing");
+        assert!(seen(merge(), 0, &[(2, 5.0, 0.0, true, false)], None).is_empty(), "on the next lane: the next-lane query's, not the queue's");
+        let fork = chain_graph(50.0, &[vec![cont(1), cont(2)], vec![], vec![]]);
+        assert!(seen(fork, 0, &[(1, 45.0, 0.0, true, false)], None).is_empty(), "two next lanes: no group");
+        let q = seen(merge(), 0, &[(1, 5.0, 0.0, true, false)], None);
+        assert!((q[0].pos - 50.0 - 42.7).abs() < 1e-3, "45 m before the rule: key 42.7, pos {}", q[0].pos);
+        assert!(seen(merge(), 0, &[(1, 45.0, 0.0, true, false)], Some(48.0)).len() == 1, "the nearest occupant still wins in the query");
+        // Prefab sibling start rule.
+        let prefab = |road: bool| {
+            let mut g = chain_graph(50.0, &[vec![cont(1), cont(2)], vec![], vec![]]);
+            if !road {
+                let mut e = g.edges.to_vec();
+                e.iter_mut().for_each(|e| e.kind = kind::PREFAB);
+                g.edges = e.into();
+            }
+            g
+        };
+        let q = seen(prefab(false), 1, &[(0, 48.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a vehicle waiting at the sibling start rule");
+        assert!((q[0].pos - 50.0).abs() < 1e-3, "key below 0 counts as 0: pos {}", q[0].pos);
+        assert!(seen(prefab(true), 1, &[(0, 48.0, 0.0, true, false)], None).is_empty(), "a road lane has no sibling start rule");
+        assert!(seen(prefab(false), 1, &[(0, 48.0, 0.0, true, false)], Some(45.0)).is_empty(), "the base search found a vehicle: the sibling rule is not asked");
+        // Behind: lanes 0 and 1 merge into lane 2 (the plain walk back stops at a merge); a spawn on lane 2 at s = 5 sees the vehicle
+        // waiting on lane 0 at s = 45 (5 m before the rule) 5 m behind the lane start (origin at -5), and not a moving one.
+        let q = seen(merge(), 2, &[(0, 45.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a vehicle waiting on one of the merging lanes is behind the point");
+        assert!((q[0].pos + 5.0).abs() < 1e-3, "pos {}", q[0].pos);
+        assert!(seen(merge(), 2, &[(0, 45.0, 4.0, true, false)], None).is_empty());
+        let single = chain_graph(50.0, &[vec![cont(1)], vec![]]);
+        assert!(seen(single, 1, &[(0, 45.0, 0.0, true, false)], None).is_empty(), "one previous lane: the plain walk back has it already");
+    }
+
     fn density_sim(vtype: &str) -> Sim {
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
@@ -2610,7 +2763,7 @@ mod tests {
         // traffic-complete 6.2: the first expiry prepares a vehicle and ends "model not ready" (timer 1.0 s, no spawn); the
         // entry is ready a frame or two later, and the next expiry spawns it.
         let mut sim = density_sim("car");
-        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let player = Player { position: [700.0, 0.0, 2000.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
         let (mut prepared_at, mut spawned_at) = (None, None);
         for k in 0..(30 * 20) {
@@ -2993,6 +3146,7 @@ mod tests {
         }
         let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
         let map = crate::conflict::ConflictMap::from_objects(4, &[(4, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.slots[2] = (2, 2);
         sim.set_conflicts(Some(Arc::new(map)));
         let path = |e: u32| {
             let mut p = [NONE; PATH];
@@ -3051,7 +3205,10 @@ mod tests {
         let mut path = [NONE; PATH];
         path[0] = 2;
         sim.cars[1] = match o_before {
-            Some(d) => Car { alive: true, edge: o_edge, s: 1000.0 + 5.0 - 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR },
+            Some(d) => {
+                sim.slots[2] = if o_edge == 0 { (1, 2) } else { (2, 2) };
+                Car { alive: true, edge: o_edge, s: 1000.0 + 5.0 - 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR }
+            },
             None => {
                 sim.slots[2] = (2, 2);
                 Car { alive: true, edge: 2, s: 7.3, speed: 0.0, age: 0.0, position: [1507.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR }
@@ -3064,11 +3221,12 @@ mod tests {
     fn bits_43_and_45_on_p2_of_q2_open_a_left_task_and_bit_44_does_not_27_24_j5() {
         // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its item holding an approaching vehicle (bit 43):
         // 13 of 26 passes moved left; O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
-        // 27.34 (a): a vehicle registers on a slot item inside 2p + 3 = 4 m of its start; O 2 m before its slot is registered and approaching: bit 43.
+        // 27.67: a vehicle registers on a mode 4 slot item inside 500 m of its start; O 3.5 m before its slot is registered and approaching: bit 43.
         assert!(run_merge(pair_sim(1, Some(3.5))).1, "O rightmost, 3.5 m before its slot: bits 43 + 45, vehicle 0 moves left");
         assert!(!run_merge(pair_sim(0, Some(3.5))).1, "O leftmost, 3.5 m before its slot: bits 43 + 44, vehicle 0 stays");
-        // 27.34 item 2: 30 m before the slot is outside the horizon: not registered, bit 43 clear, bit 45 alone opens no task.
-        assert!(!pair_sim(1, Some(30.0)).lc_restrict(0).bit(43), "O rightmost, 30 m before its slot: not registered, bit 43 clear");
+        // 27.67: 30 m before the slot is inside the 500 m horizon (registered); 520 m is outside: bit 43 clear, bit 45 alone opens no task.
+        assert!(pair_sim(1, Some(30.0)).lc_restrict(0).bit(43), "O rightmost, 30 m before its slot: registered, bit 43");
+        assert!(!pair_sim(1, Some(520.0)).lc_restrict(0).bit(43), "O rightmost, 520 m before its slot: not registered, bit 43 clear");
         // (b): the only vehicle has reached the slot start (distance <= 0): bit 43 clear, bit 45 only, no task.
         assert!(!run_merge(pair_sim(1, None)).1, "O rightmost, past its slot start: bit 45 only, vehicle 0 stays");
     }
@@ -3080,17 +3238,99 @@ mod tests {
         assert!(pair_sim(1, None).lc_restrict(0).bit(45), "O rightmost: bit 45");
         // O 3.5 m before its slot start: registered and approaching.
         assert!(pair_sim(1, Some(3.5)).lc_restrict(0).bit(43), "approaching inside 4 m (3.5)");
-        assert!(!pair_sim(1, Some(5.0)).lc_restrict(0).bit(43), "5 m: outside the 4 m horizon, not registered");
+        assert!(pair_sim(1, Some(480.0)).lc_restrict(0).bit(43), "480 m: inside the 500 m horizon of a mode 4 item, registered");
+        assert!(!pair_sim(1, Some(520.0)).lc_restrict(0).bit(43), "520 m: outside the 500 m horizon, not registered");
         // No vehicle at all on O's item: no other participant, no bit 43.
         let mut empty = pair_sim(1, None);
         empty.cars[1].alive = false;
         assert!(!empty.lc_restrict(0).bit(43), "no vehicle: clear");
-        // 27.31 item 2: a third participant on the object switches J5 off, even with an approaching entry.
+        // 27.68 item 1: the shape is the object's slot items, not vehicles: a third VEHICLE changes nothing, a third ITEM switches J5 off.
         let mut path = [NONE; PATH];
         path[0] = 2;
+        let mut third = pair_sim(1, Some(3.5));
+        third.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert!(third.lc_restrict(0).bit(43), "a third vehicle: still two items, bit 43");
         let mut three = pair_sim(1, Some(3.5));
-        three.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
-        assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three participants: no J5 bit");
+        three.set_conflicts(Some(Arc::new(crate::conflict::ConflictMap::from_objects(4, &[(4, &[(1, 5.0, 10.0, 12), (2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]))));
+        assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three slot items: no J5 bit");
+    }
+
+    #[test]
+    fn a_pass_vehicle_alone_never_sets_bit_43_on_its_own_object_27_68() {
+        // Vehicle 0 alone: O is a static item, so bit 45 (P == Q) is there, bit 43 is not (27.68 item 6).
+        let alone = pair_sim(1, None);
+        let mut alone = { let mut s = alone; s.cars[1].alive = false; s };
+        assert!(alone.lc_restrict(0).bit(45) && !alone.lc_restrict(0).bit(43), "alone: bit 45, no bit 43");
+        // Its own chain reaching BOTH items (path 2 then 3, own item first = edge 2... here edge 3 first): the old per-item count registered it on
+        // both and made O look occupied. One entry, on the first item reached: the pass vehicle never counts, wherever its chain goes.
+        let mut path = [NONE; PATH];
+        path[0] = 3;
+        path[1] = 2;
+        alone.cars[0].path = path;
+        alone.cars[0].path_len = 2;
+        assert!(!alone.lc_restrict(0).bit(43), "own chain through both items: still no bit 43");
+        // Same on the other order.
+        path[0] = 2;
+        path[1] = 3;
+        alone.cars[0].path = path;
+        assert!(!alone.lc_restrict(0).bit(43), "own chain through both items, O first: still no bit 43");
+    }
+
+    #[test]
+    fn a_vehicle_on_the_o_chain_inside_the_horizon_sets_bit_43_one_entry_per_object_27_68() {
+        // pair_sim: vehicle 0's own item is on edge 3, O's on edge 2. Vehicle 1 on edge 1, 100 m before the slot of edge 2.
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        let mut sim = pair_sim(1, Some(100.0));
+        assert!(sim.lc_restrict(0).bit(43), "a vehicle on O's chain inside 500 m: bit 43");
+        // Sibling-exclusive: the same vehicle whose chain reaches the own item FIRST holds its entry there, not on O (27.28 item 4a).
+        path[0] = 3;
+        path[1] = 2;
+        sim.cars[1].path = path;
+        sim.cars[1].path_len = 2;
+        assert!(!sim.lc_restrict(0).bit(43), "its first item is the own one: no entry on O, bit 43 clear");
+        // Past the first item's start but still inside it: its entry stays there, still none on O.
+        sim.cars[1].edge = 3;
+        sim.cars[1].s = 8.0;
+        sim.cars[1].path_len = 0;
+        assert!(!sim.lc_restrict(0).bit(43), "inside the own item: bit 43 clear");
+        // Another vehicle beyond the horizon does not count; one 400 m away does.
+        let far = pair_sim(1, Some(520.0));
+        assert!(!far.lc_restrict(0).bit(43) && far.lc_restrict(0).bit(45), "520 m: bit 45 only");
+        assert!(pair_sim(1, Some(400.0)).lc_restrict(0).bit(43), "400 m: bit 43");
+    }
+
+    #[test]
+    fn a_slot_event_is_active_inside_500_m_at_modes_4_and_5_else_inside_0_25_v2_plus_50_27_67() {
+        use crate::lane_change::{slot_horizon, slot_registered};
+        assert_eq!((slot_horizon(4, 3.0), slot_horizon(5, 30.0)), (500.0, 500.0), "modes 4 and 5: constant 500 m");
+        assert_eq!(slot_horizon(1, 20.0), 150.0, "other modes: 0.25 * 400 + 50");
+        assert!(slot_registered(149.0, 2, 20.0) && !slot_registered(151.0, 2, 20.0));
+        // Vehicle 0 straight on the right lane (J5 gate: bit 43 needs O registered, bit 41 needs both): its own event is active only inside H.
+        // Mode 4: O (item on edge 2) 60 m before its slot, vehicle 0 on edge 1 at the same lane, 100 m / 400 m / 600 m before its own slot.
+        let own_active = |s: f32, mode: u8| {
+            let mut sim = merge_sim_with(true, false, false);
+            let map = crate::conflict::ConflictMap::from_objects(4, &[(mode, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+            sim.set_conflicts(Some(Arc::new(map)));
+            sim.cars[0].s = s;
+            sim.cars[0].path_len = 1;
+            sim.cars[1].s = 940.0;
+            sim.lc_restrict(0).bit(45)
+        };
+        // Own slot 5 m + (1000 - s) - 2.3 ahead on its chain: s 600 is 402.7 m (inside 500), s 450 is 552.7 m (outside).
+        assert!(own_active(600.0, 4), "mode 4, 402.7 m before the slot: active, J5 bit 45 from O");
+        assert!(!own_active(450.0, 4), "mode 4, 552.7 m before the slot: not active");
+        // The 500 m edge itself (d = 1002.7 - s): the 417.4 m lane's second us_12 registers at the same constant (stock: first bit 41 near s 92).
+        assert!(!own_active(502.0, 4) && own_active(503.5, 4), "mode 4: registers between d 500.7 and 499.2 m");
+        // Mode 1 at 13.9 m/s: H = 98.3 m; 82.7 m ahead is active, 152.7 m is not.
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        let map = crate::conflict::ConflictMap::from_objects(4, &[(1, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.set_conflicts(Some(Arc::new(map)));
+        sim.cars[0].s = 920.0;
+        assert!(sim.lc_restrict(0).bit(40), "mode 1, 82.7 m before the slot, speed 13.9: active (H 98 m)");
+        sim.cars[0].s = 850.0;
+        assert!(!sim.lc_restrict(0).bit(40), "mode 1, 152.7 m before the slot: not active (H 98 m)");
     }
 
     #[test]
@@ -3114,9 +3354,14 @@ mod tests {
             }
             right
         };
+        // 27.68 item 1: O is the object's other slot item, static: it blocks the move right whether or not a vehicle is near it.
         let mut no_o = right_sim(1);
         no_o.cars[1].alive = false;
-        assert!(moved_right(no_o), "no other participant: keep right moves vehicle 0");
+        assert!(!moved_right(no_o), "no vehicle near O, O's lane rightmost: bit 45 still blocks");
+        let mut left_o = right_sim(1);
+        left_o.cars[1].alive = false;
+        left_o.slots[3] = (1, 2);
+        assert!(moved_right(left_o), "O's lane leftmost: bit 44 only, keep right moves vehicle 0");
         assert!(!moved_right(right_sim(1)), "O rightmost: bit 45 blocks the move right");
     }
 
@@ -3152,6 +3397,8 @@ mod tests {
         for mode in [0, 1, 3, 4, 5] {
             let mut sim = merge_sim_with(true, false, true);
             sim.cars[0].path_len = 1;
+            // 27.67: the slot event must be active; 80 m from the slot is inside 0.25 v^2 + 50 = 98 m at 13.9 m/s (modes 0 to 3).
+            sim.cars[0].s = 920.0;
             let map = crate::conflict::ConflictMap::from_objects(4, &[(mode, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
             sim.set_conflicts(Some(Arc::new(map)));
             let r = sim.lc_restrict(0);
@@ -3653,6 +3900,22 @@ mod tests {
         assert!(!sim.point_exists(0), "90 m behind inside the 40 degree cone refuses");
     }
 
+    /// 27.61 items 2 and 3 (RT-REC-DOUBLE): a pair's list is the camera zone's gather plus the truck zone's gather, with no merge, so an
+    /// item whose bound meets both volumes has two records; one volume, one; the front list leaves only an item of the back list.
+    #[test]
+    fn an_item_in_both_zone_volumes_of_a_pair_has_two_points_27_61() {
+        let (mut sim, _) = gather_sim([1000.0, 2180.0], [1000.0, 2120.0]);
+        assert_eq!(sim.point_copies(0), 2, "150 m behind, camera and truck at one place: both back volumes meet");
+        let cam = ([1000.0, 2000.0], [0.0, -1.0]);
+        sim.zones.update(cam, ([1000.0, 1600.0], [0.0, -1.0]), 0.1);
+        assert_eq!(sim.point_copies(0), 1, "truck 400 m ahead: only the camera's back volume meets");
+        let (sim, _) = gather_sim([1000.0, 2120.0], [1000.0, 2060.0]);
+        assert_eq!(sim.point_copies(0), 0, "refused by the cone: no records");
+        let (sim, _) = gather_sim([1000.0, 1400.0], [1000.0, 1340.0]);
+        assert_eq!(sim.list_of(0), Some(false));
+        assert_eq!(sim.point_copies(0), 2, "front list, both front volumes");
+    }
+
     /// Row: an item in the front list leaves the back list. A 190 m lane 60 m east running through both volumes: the back pair
     /// would accept its middle (d 60, beside the player, same way), the front pair refuses (d < 80), so no point exists.
     #[test]
@@ -3661,6 +3924,19 @@ mod tests {
         assert_eq!(sim.list_of(0), Some(false), "front list first");
         assert!(sim.zones.accepts_list(true, [1060.0, 2000.0], [0.0, -1.0]), "the back pair alone would accept");
         assert!(!sim.point_exists(0));
+    }
+
+    /// RT-A-NEAR-POINTS (traffic-complete 27.59 item 1, 2.3 items 2 and 3): a road lane is kept at its point only when more than
+    /// 15 m of it lie past the point; a road has no same-item successor to rescue it. Rows: item 189926 (29.3 m, point at the middle,
+    /// 14.65 m past it) has no point; item 190030 (59.7 m) has one; the 15 m edge is exclusive (30 m: 15.0 past, none; 30.2 m: one).
+    #[test]
+    fn a_road_lane_with_15_m_or_less_past_its_point_has_no_point_27_59() {
+        let rows = [(29.3f32, false, "189926"), (59.7, true, "190030"), (30.0, false, "30.0 m: exactly 15 past"), (30.2, true, "30.2 m: 15.1 past")];
+        for (len, want, what) in rows {
+            let (sim, _) = gather_sim([1000.0, 2180.0], [1000.0, 2180.0 - len]);
+            assert_eq!(sim.list_of(0), Some(true), "{what}: gathered by the back volume");
+            assert_eq!(sim.point_exists(0), want, "{what}");
+        }
     }
 
     fn prefab_lane(a: [f32; 2], b: [f32; 2], links: u8) -> Graph {
@@ -3714,17 +3990,17 @@ mod tests {
         let sim = setup([1000.0, 1240.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert_eq!(sim.prefab.points.len(), 1, "one node, one direction");
         let e = sim.prefab_exists();
-        assert!(e[0][0], "first source: front list, 700 m ahead");
-        assert!(e[0][1], "second source: unlinked start inside 800 m");
-        assert_eq!(sim.rule_points[0][0].len(), 2, "both registered, flagged PREFAB: {:?}", sim.rule_points[0]);
+        assert!(e[0][0] > 0, "first source: front list, 700 m ahead");
+        assert!(e[0][1] > 0, "second source: unlinked start inside 800 m");
+        assert_eq!(sim.rule_points[0][0].len(), 3, "first source twice (27.61) and second source registered, flagged PREFAB: {:?}", sim.rule_points[0]);
         assert!(sim.rule_points[0][0].iter().all(|k| k & PREFAB != 0));
         let sim = setup([1000.0, 1286.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert!(sim.prefab.points.is_empty(), "14 m lane: nothing more than 15 m past the node");
         let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], wts_nav::nlink::START_UNLINKED);
-        assert!(!sim.prefab_exists()[0][0], "300 m east: in no list");
+        assert!(sim.prefab_exists()[0][0] == 0, "300 m east: in no list");
         let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], 0);
         sim.build_prefab([1000.0, 2000.0]);
-        assert!(!sim.prefab_exists()[0][1], "linked start: no second-source point");
+        assert!(sim.prefab_exists()[0][1] == 0, "linked start: no second-source point");
     }
 
     /// RT-LINK (spec 27.45 item 4): "unlinked" is the item's node flag (`Edge::start_unlinked`), not lane geometry. A lane with no previous
@@ -3864,7 +4140,7 @@ mod tests {
         let mut out = [Pose::default(); MAX_VEHICLES];
         player.parts[0].forward = [0.0, -1.0];
         sim.step(0.1, &player, &mut out);
-        assert_eq!(sim.rule_points[0][0].len(), 2, "behind: the gather point and the unlinked-start point (27.37)");
+        assert_eq!(sim.rule_points[0][0].len(), 3, "behind: the gather point twice (27.61) and the unlinked-start point (27.37)");
         player.parts[0].forward = [0.0, 1.0];
         for _ in 0..12 {
             sim.step(0.1, &player, &mut out);
@@ -4140,6 +4416,11 @@ mod tests {
         lens.sort_by(f32::total_cmp);
         let want = [56.8, 57.0, 59.0];
         assert!(lens.len() == 3 && lens.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.2), "lane lengths at node 0: {lens:?}, stock {want:?}");
+        // 27.70 item 5: the stored order is stock array[0], [1], [2] = the outer 59.0 m part, the 56.8 m chain, the 57.0 m chain (the heavy draw takes
+        // the last: a merging chain that carries the mode 4 slot, not the outer part).
+        let three = at_node.iter().find(|(_, pt)| pt.lane_len.len() == 3).expect("the 3-lane point");
+        let want_order = [59.0, 56.8, 57.0];
+        assert!(three.1.lane_len.iter().zip(want_order).all(|(a, b)| (a - b).abs() <= 0.2), "lane order at node 0 {:?}, stock {want_order:?}", three.1.lane_len);
     }
 
     /// 27.49 items 1 and 2: the gather bound of a road item is the box the map file stores (ten f32, the kdop), not the lane
@@ -4182,5 +4463,72 @@ mod tests {
         for (name, got, want) in &listed {
             assert_eq!(got, want, "{name}: item gathered {got}, stock {want}; all {listed:?}");
         }
+    }
+
+    /// 27.66 item 5 fixture: a prefab lane of two 30 m curves (edges 0 and 1, chained) with a registered point at lane offset
+    /// `lane_s`, and a road lane (edge 2, item 1, its own candidate point) far off. Rule 0 carries both; a ready prepared vehicle
+    /// is in the cache when `ready`. Registered keys: [prefab point, road candidate].
+    fn stale_chain_sim(lane_s: f32, ready: bool) -> Sim {
+        let mk = |first_point: u32, item: u32, kind: u8, length: f32| wts_nav::Edge { first_point, succ_start: 0, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0, 0] };
+        let edges = vec![mk(0, 0, kind::PREFAB, 30.0), mk(2, 0, kind::PREFAB, 30.0), mk(4, 1, kind::ROAD, 60.0)];
+        let points = vec![[1000.0, 0.0, 1300.0], [1000.0, 0.0, 1270.0], [1000.0, 0.0, 1270.0], [1000.0, 0.0, 1240.0], [1400.0, 0.0, 1300.0], [1400.0, 0.0, 1240.0]];
+        let g = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }].into(), points: points.into(), edges: edges.into(), names: vec!["lane.a".to_string(); 3].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        sim.set_density(density);
+        let chain = (vec![(0u32, 0.0f32), (1, 30.0)], 60.0f32);
+        sim.prefab.chains.insert(0, chain.clone());
+        sim.prefab.chains.insert(1, chain);
+        sim.prefab.lane_rules.insert(0, 1);
+        sim.prefab.points.push((0, crate::prefab_points::PPoint { node: 0, pos: [1000.0, 1300.0], dir: [0.0, -1.0], lanes: vec![(0, lane_s)], lane_len: vec![60.0], unlinked: false }));
+        sim.candidates = vec![2, 0]; // the road lane, and the prefab lane a pending record outlives the 6.4 lane check with
+        sim.slots[2] = (1, 1);
+        sim.cand_rules = vec![1, 1];
+        sim.cand_bound = vec![[0.0; 8]; 2];
+        sim.rule_points[0][0] = vec![PREFAB, 0];
+        if ready {
+            sim.prepared.entries.push(crate::spawn_check::Prepared { rule: 0, region: 0, ready: true, age: 5.0, polls: 0 });
+        }
+        sim.fill_active = true; // the zone keep test is not what these rows are about
+        sim
+    }
+
+    /// 27.66 item 5, RT-BIRTH-STALE-CHAIN: a prefab attempt that returns early (model not ready) must not leave its chain for the
+    /// next call: the road attempt after it is born on its own item (edge 2), not on the prefab lane's curves.
+    #[test]
+    fn a_road_attempt_after_an_early_return_prefab_attempt_is_born_on_its_own_item_27_66() {
+        use crate::timers::Attempt;
+        let mut sim = stale_chain_sim(10.0, false);
+        let player = Player::default();
+        let density = sim.density.take().unwrap();
+        let rule = &density.rules[0];
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 0, 0, 50), Attempt::ModelNotReady, "the prefab attempt ends early");
+        sim.prepared.entries.clear();
+        sim.prepared.entries.push(crate::spawn_check::Prepared { rule: 0, region: 0, ready: true, age: 5.0, polls: 0 });
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 1, 0, 50), Attempt::Create, "the road attempt creates");
+        let born: Vec<u32> = sim.cars.iter().filter(|c| c.alive).map(|c| c.edge).collect();
+        assert_eq!(born, vec![2], "born on the road item's own lane, not on a curve of the prefab chain");
+    }
+
+    /// 27.66 item 5: a retry-class prefab attempt keeps its chain on the pending record, and the retry runs along the whole 60 m
+    /// lane: offset 40 is on the second curve (edge 1, s 10). With no chain the retry saw the first curve only (edge 0, s 30).
+    #[test]
+    fn a_pending_retry_of_a_prefab_lane_uses_the_full_chain_27_66() {
+        use crate::timers::Attempt;
+        let mut sim = stale_chain_sim(40.0, true);
+        let player = Player::default();
+        let density = sim.density.take().unwrap();
+        let rule = &density.rules[0];
+        sim.fill_active = false; // zones empty: the keep test refuses, a retry-class result
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 0, 0, 50), Attempt::Fail);
+        assert_eq!(sim.pending.records.len(), 1, "a retry-class result opens a record");
+        assert_eq!(sim.pending.records[0].chain.as_ref().map(|c| c.1), Some(60.0), "the record carries the chain");
+        sim.fill_active = true;
+        sim.run_pending(&player, &density, 50, 50);
+        let born: Vec<(u32, i32)> = sim.cars.iter().filter(|c| c.alive).map(|c| (c.edge, c.s.round() as i32)).collect();
+        assert_eq!(born, vec![(1, 10)], "offset 40 of the 60 m lane is edge 1 at 10 m");
+        assert!(sim.pending.records.is_empty());
     }
 }

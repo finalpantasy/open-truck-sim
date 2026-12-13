@@ -54,7 +54,8 @@ impl Sim {
     /// The danger kind of slot `own` (the slot on the new vehicle's path) from its object's mode and live state (6.9).
     fn slot_danger(&self, map: &crate::conflict::ConflictMap, own: &crate::conflict::Slot) -> Danger {
         let mode = map.mode(own.object);
-        let entries = self.slot_walk(map, |sl| sl.object == own.object, |d, _| lc::slot_registered(d, lc::SLOT_PARAM));
+        let entries = self.slot_walk(map, |sl| sl.object == own.object, |_, _| true);
+        // `slot_walk` counts only registered entries (27.67 items 7a, 8: d < H), and the 6.9 live entry is that count, so the horizon applies here.
         // STUB (27.57 item 4, [OPEN] RT-BORN-COUNTS): mode 2 reads only its own count; ours keeps one count per object
         // (the registered entries), so own and participant counts are the same number here.
         let live = crate::attempt::live_entry(mode, entries, entries);
@@ -101,7 +102,7 @@ mod tests {
     /// lane 1 at 990.5 m, 2.2 m from the slot start (registered, 27.34: below the 4 m horizon), so the object has a live entry.
     #[test]
     fn a_birth_is_refused_inside_the_conflict_objects_danger_window_6_9() {
-        let rows: [(u8, Option<f32>, f32, bool, &str); 10] = [
+        let rows: [(u8, Option<f32>, f32, bool, &str); 12] = [
             (3, None, 960.0, true, "mode 3, no entry: 5 m ahead of the front (967.3) is short of the slot"),
             (3, None, 989.0, false, "mode 3, no entry: front 991.3 + 5 reaches the slot (default 5 / 5)"),
             (3, None, 986.0, true, "mode 3, no entry: front 988.3 + 5 = 993.3 stops short"),
@@ -112,6 +113,8 @@ mod tests {
             (2, None, 992.0, true, "mode 2, no own entry, no vehicle on the other lane: not tested"),
             (2, Some(900.0), 989.0, false, "mode 2, a vehicle on the other participant lane: 5 / 5"),
             (3, Some(900.0), 975.0, true, "mode 3, the other vehicle 92.7 m short of the slot is not registered: 5 / 5"),
+            (4, Some(700.0), 950.0, false, "mode 4, the other vehicle 292.7 m short is registered (500 m horizon): live, 50 m ahead"),
+            (4, Some(400.0), 950.0, true, "mode 4, the other vehicle 592.7 m short is past the 500 m horizon: 5 / 5 stops short"),
         ];
         let mut bad = Vec::new();
         for (mode, other, s, want, why) in rows {
