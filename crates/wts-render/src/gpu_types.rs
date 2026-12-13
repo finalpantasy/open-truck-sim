@@ -372,6 +372,8 @@ mod tests {
                 + 32
                 // `+ 32`: low_light (the tone-map desaturation rows, d14).
                 + 32
+                // `+ 64`: cloud_info, cloud_w and the two cloud_uv rows (cloud shadows).
+                + 64
         );
     }
 
