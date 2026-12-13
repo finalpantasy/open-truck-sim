@@ -4,7 +4,7 @@ One command per area that runs ours, reads stock's numbers from a reference file
 Workers paste the table into the done note instead of building their own check. It does not replace `just parity` (rule citations
 per spec) or `just parity-score` (pictures) or `just replay` (truck drive). Crate: `crates/wts-vs-stock`.
 
-- `traffic`: headless `wts-traffic run` with `OTS_TRAFFIC_LC_TRACE` at each spot of the file, 300 s. Per spot: lane changes per km, keep right,
+- `traffic`: headless `wts-traffic run --heading 0` (player not snapped onto a lane) with `OTS_TRAFFIC_LC_TRACE` at each spot of the file, 300 s. Per spot: lane changes per km, keep right,
   join, route and other (overtake and the rest) per km, stuck, smallest bumper gap.
 - `sound`: release `ots play` at SOUND-LANE (hidden, muted, scripted keys, `--sound-wav`), RMS dBFS of four windows (cab coast, cab
   throttle, chase coast, chase throttle) against stock's, with the dB difference.
