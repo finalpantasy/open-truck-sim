@@ -118,13 +118,16 @@ pub struct Kind {
     pub trailer: bool,
     /// `displacement_limit` (spec 18.14.2): -1 leaves the lateral offset free, 0 turns it off, above 0 clamps it.
     pub displacement_limit: f32,
+    /// Front axle ahead of the origin (m) and the steer drag length L (27.84w item 1); L = 0 draws no steer.
+    pub front_axle: f32,
+    pub drag_len: f32,
 }
 
 impl Kind {
     /// A car or truck of this size with its type's stock mover defaults.
     pub fn sized(front: f32, back: f32, half_width: f32, truck: bool) -> Kind {
         let d = if truck { TypeDefaults::TRUCK } else { TypeDefaults::OTHER };
-        Kind { front, back, half_width, truck, max_speed: d.max_speed, drive: Drive { engine_power: d.engine_power, mass: d.mass, deceleration_limit: d.deceleration_limit }, safe_distance: d.safe_distance, trailer: false, displacement_limit: -1.0 }
+        Kind { front, back, half_width, truck, max_speed: d.max_speed, drive: Drive { engine_power: d.engine_power, mass: d.mass, deceleration_limit: d.deceleration_limit }, safe_distance: d.safe_distance, trailer: false, displacement_limit: -1.0, front_axle: 0.0, drag_len: 0.0 }
     }
 
     /// The mover fields of a vehicle definition. `trailer` stays as it is: it
@@ -238,6 +241,8 @@ pub struct Pose {
     pub s: f32,
     /// The driver's safety draw `s` (traffic.md 5.1), fixed at creation: the AI head-lamp number `f` (render-frame.md RA5-AI-F).
     pub safety: f32,
+    /// The vehicle steer of the frontmost wheel pair, radians (27.93 item 4; forward only, 0 while the vehicle has no drag length).
+    pub steer: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +282,9 @@ struct Car {
     /// Last lane speed `ls`, m/s.
     limit: f32,
     travelled: f32,
+    /// The previous tracked point and body heading of the steer (steer.rs); none until its first tick.
+    steer_state: Option<crate::steer::Steer>,
+    steer: f32,
     /// Seconds standing at the `stop` rule ahead; the edge whose rule was served.
     stop_wait: f32,
     stop_served: u32,
@@ -349,7 +357,7 @@ pub mod lane_wire;
 #[path = "posted.rs"]
 pub mod posted;
 
-const NO_CAR: Car = Car { alive: false, posted: None, age: 0.0, kill: false, unseen: crate::removal::UNSEEN_START, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, posted: None, age: 0.0, kill: false, unseen: crate::removal::UNSEEN_START, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, steer_state: None, steer: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -679,7 +687,7 @@ impl PrefabIndex {
                         }
                     }
                 }
-                pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: Vec::new(), nibble: 0 }
+                pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: Vec::new(), nibble: crate::lanes::part_nibble(g, chain[0], *chain.last().expect("a chain has a curve")) }
             })
             .collect()
     }
@@ -2412,6 +2420,20 @@ impl Sim {
                 continue;
             }
             (c.position, c.forward) = at(g, c.edge, c.s);
+            // 27.93 item 4: the steer of the front wheel pair, from the tracked point at the front axle (forward only; this sim has no reverse).
+            if kind_i.drag_len > 0.0 && dt > 0.0 {
+                let ahead = c.s + kind_i.front_axle;
+                let edge_len = g.edges[c.edge as usize].length;
+                let (tracked, tangent) = if ahead <= edge_len || c.path_len == 0 { at(g, c.edge, ahead.min(edge_len)) } else { at(g, c.path[0], ahead - edge_len) };
+                c.steer = match c.steer_state.as_mut() {
+                    Some(st) => st.step(tracked, tangent, kind_i.drag_len),
+                    None => {
+                        // open: RUN W83-SEED: the first tick has no previous tracked point; the spec gives no seed, so the state starts at this tick (steer 0).
+                        c.steer_state = Some(crate::steer::Steer::start(tracked, tangent));
+                        0.0
+                    }
+                };
+            }
             // The body lies along the line through two points of its path, as one on two axles does,
             // not along the lane's direction at one point.
             let lead = if c.s + AXLE <= g.edges[c.edge as usize].length { Some(at(g, c.edge, c.s + AXLE).0) } else if c.path_len > 0 { Some(at(g, c.path[0], c.s + AXLE - g.edges[c.edge as usize].length).0) } else { None };
@@ -2469,7 +2491,7 @@ impl Sim {
             self.touching = self.touching & !(1u64 << i) | u64::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { lead_kind: c.lead.0, lead_gap: c.lead.1, alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s, safety: c.ch.s };
+            *o = Pose { lead_kind: c.lead.0, lead_gap: c.lead.1, alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s, safety: c.ch.s, steer: c.steer };
         }
         self.stats.queued = queued;
         self.stats.peak_queued = self.stats.peak_queued.max(queued);
@@ -4766,9 +4788,9 @@ mod tests {
     }
 
     /// 27.70 item 5 / 27.86: stock's stored order at this node is array[0], [1], [2] = the outer 59.0 m part, the 56.8 m chain, the 57.0 m chain (the heavy
-    /// draw takes the last). 27.86 gives it by the lanes' index nibbles, which wts-nav does not yet carry per curve: ignored until RT-NIBBLE-FEED lands.
+    /// draw takes the last). 27.86 gives it by the lanes' index nibbles, fed from the .ppd node slots (27.93 item 2; the graph cache carries them).
     #[test]
-    #[ignore = "RT-NIBBLE-FEED: the .ppd node lane slots are not in the lane graph, so the nibble sort of 27.86 has only ties"]
+    #[ignore = "RT-ROADWORD-FIELDS: node 0 of this item joins roads, where stock takes the road lane word (27.93 item 3) and ours keeps the slot nibble OFF; with the slot feed on at this node the order matches"]
     fn a_prefab_point_at_spot_a_keeps_stock_lane_order_27_86() {
         let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
         let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache"); return };

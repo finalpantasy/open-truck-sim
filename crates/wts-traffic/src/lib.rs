@@ -41,6 +41,7 @@ pub mod route;
 pub mod signals;
 pub mod sim;
 pub mod spawn_check;
+pub mod steer;
 pub mod spawn_cond;
 pub mod speed;
 pub mod stops;

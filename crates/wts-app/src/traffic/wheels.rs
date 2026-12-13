@@ -8,10 +8,9 @@
 //! - Variant (item 3): list index even is `left`, odd is `right`.
 //! - Rest pose (item 4): identity, whatever the locator rotates.
 //! - Pose (item 5): body * Ry(steer) * Rx(spin).
-//! - Steer (item 6): OFF, the angle drawn is 0. Stock steers the frontmost axle by S = the sine of
-//!   the yaw from a body heading (a rear point dragged a length L behind the tracked point at the
-//!   front axle) to the path tangent at that point. The sim keeps only the path tangent at the model
-//!   origin, so there is no body heading to read. Open check in spec 27.84w.
+//! - Steer (item 6, 27.93 item 4): forward only. The sim keeps a tracked point at the front axle and
+//!   a body heading dragged a length L behind it (wts-traffic `steer`); the frontmost pair draws
+//!   S = the sine of the yaw from that heading to the path tangent. Reversing is open (W83-REV).
 //! - Spin (item 7, 27.84w): -(distance / R) wrapped to 2 pi, R = the z of the wheel model's `bb`
 //!   locator. A wheel model with no `bb` locator does not spin.
 

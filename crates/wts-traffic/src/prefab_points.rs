@@ -204,13 +204,10 @@ fn lanes_at(lanes: &[PLane], n3: [f64; 3], d: [f64; 2]) -> Vec<(usize, f64)> {
     let mut hits: Vec<Hit> = lanes.iter().enumerate().filter_map(|(i, l)| first_hit(i, l, n3, d, perp)).collect();
     hits.sort_by(|a, b| a.d2.total_cmp(&b.d2));
     hits.truncate(MAX_HITS);
-    // open: RUN RT-CROSS-SIDE. Which end of the cross-line is side 0 is not read (the decompile builds the end points from the node rotation in a
-    // form that does not reduce to a plain perpendicular), so the groups are split by the sign of the lateral offset (a hit on the point joins the
-    // nearest hit's group), which needs no sign. When both groups have hits they are emitted merged by hit distance, one sign-free order; a one-sided
-    // point is unchanged.
+    // 27.93 item 1: the cross-line starts at p - 27 perp (perp = (-dz, dx)). A hit is side 0 when (start - p) . (hit - p) > 0, so a negative lateral
+    // offset is side 0 and a hit exactly on the point (offset 0) is side 1.
     let lateral = |h: &Hit| (h.at[0] - n[0]) * perp[0] + (h.at[1] - n[1]) * perp[1];
-    let reference = hits.iter().map(lateral).find(|l| l.abs() > 1e-6).unwrap_or(0.0);
-    let side = |h: &Hit| usize::from(lateral(h).abs() > 1e-6 && lateral(h) * reference < 0.0);
+    let side = |h: &Hit| usize::from(-CROSS_HALF * lateral(h) <= 0.0);
     if let Some(&near) = hits.first() {
         let ns = side(&near);
         let clear = hits.iter().find(|h| side(h) != ns && h.dir[0] * near.dir[0] + h.dir[1] * near.dir[1] < SAME_DIR_DOT).map(|h| side(h));
@@ -235,7 +232,7 @@ fn lanes_at(lanes: &[PLane], n3: [f64; 3], d: [f64; 2]) -> Vec<(usize, f64)> {
             kept[s].push(*h);
         }
     }
-    let all: Vec<Hit> = if kept[0].is_empty() || kept[1].is_empty() { kept.concat() } else { let mut m = kept.concat(); m.sort_by(|a, b| a.d2.total_cmp(&b.d2).then(a.lane.cmp(&b.lane))); m };
+    let all: Vec<Hit> = kept.concat();
     all.iter().map(|h| (h.lane, h.offset)).collect()
 }
 
@@ -340,13 +337,13 @@ mod tests {
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(pts.len(), 2);
         let p = toward(&pts, 1.0);
-        assert_eq!(edges(p), vec![2, 1, 3], "k = 3 (the 5 m high lane is out); side 0 = the nearest hit's side (RT-CROSS-SIDE open): the lane on the point, then x = -3.5 ties with +3.5 by lane order");
+        assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out); perp = (-1, 0) here, so the lane at x = +3.5 has lateral -3.5 = side 0 and comes first; x = 0 (on the point) and x = -3.5 are side 1, nearest first (27.93 item 1)");
         assert_eq!(p.lanes[0].1, 5.0, "offset: the crossing is 5 m along the lane");
         assert_eq!(edges(toward(&pts, -1.0)), vec![4]);
     }
 
-    /// us_12 (298267) node 0: three lanes at the cross-line (outer +6.75, chains +2.25 and -2.25). Two-sided points are merged by distance (open RT-CROSS-SIDE);
-    /// stock's array order (outer part first) comes from the lane nibbles (27.86), not yet fed (open RT-NIBBLE-FEED).
+    /// us_12 (298267) node 0: three lanes at the cross-line (outer +6.75, chains +2.25 and -2.25). Side 0 first (27.93 item 1, perp = (-1, 0): x = +2.25 and +6.75 are side 0, x = -2.25 side 1).
+    /// Stock's array order (outer part first) comes from the lane nibbles (27.86); this synthetic input has none, so the lookup order stands.
     #[test]
     fn the_outer_part_comes_first_and_a_merging_chain_last_in_a_prefab_points_lane_array_27_70() {
         let lanes = vec![
@@ -356,8 +353,8 @@ mod tests {
         ];
         let p = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         let p = toward(&p, 1.0);
-        assert_eq!(edges(p), vec![46, 47, 49], "open RT-CROSS-SIDE: both sides merged by hit distance (ties by lane index), no nibble yet");
-        assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![57, 57, 59]);
+        assert_eq!(edges(p), vec![46, 49, 47], "side 0 (lateral < 0) nearest first: 46 at 2.25 m, 49 at 6.75 m; then side 1: 47 (27.93 item 1)");
+        assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![57, 59, 57]);
     }
 
     /// 27.74 item 3 (RT-X-DIRECTION): the point direction is the map node's own direction, not the tangent of the nearest chord. A short stub
@@ -404,7 +401,7 @@ mod tests {
             lane(3, &[[9.2, -5.0], [9.2, 52.0]], false, &[]),
         ];
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
-        assert_eq!(edges(toward(&pts, 1.0)), vec![1, 2], "lane 1 on the point, lane 2 4.5 m on; lane 3 is 4.7 m past lane 2 and ends the side");
+        assert_eq!(edges(toward(&pts, 1.0)), vec![2, 1], "perp = (-1, 0): lane 2 (x = 4.5) and lane 3 (x = 9.2) are side 0, lane 1 on the point is side 1; lane 3 is 4.7 m past lane 2 and ends side 0 (27.93 item 1)");
     }
 
     /// 27.85 item 6: the far side is cleared when its first hit runs 15 degrees or more off the nearest hit's direction.
