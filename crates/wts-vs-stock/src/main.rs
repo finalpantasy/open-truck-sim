@@ -125,6 +125,18 @@ fn render(area: &str, rows: &[Row]) -> Vec<String> {
 
 fn main() {
     let area = std::env::args().nth(1).unwrap_or_default();
+    if area == "measure" {
+        // Debug aid: `vs-stock measure seat|chase PNG...` prints the render boxes of each picture (stock refs are remeasured with it).
+        let a: Vec<String> = std::env::args().skip(2).collect();
+        match render::measure_cli(a.first().map_or("", String::as_str), a.get(1..).unwrap_or(&[])) {
+            Ok(l) => l.iter().for_each(|l| println!("{l}")),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     if area == "env" {
         // Debug aid: `vs-stock env FILE.wav` prints RMS dBFS per second, to see where the key script landed.
         let p = std::env::args().nth(2).unwrap_or_default();

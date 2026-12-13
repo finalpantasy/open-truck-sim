@@ -132,7 +132,42 @@ fn repeats() -> usize {
     std::env::var("OTS_VS_RENDER_REPEAT").ok().and_then(|v| v.parse().ok()).filter(|n| (1..=9).contains(n)).unwrap_or(1)
 }
 
+/// The stock stills must come from engine-default graphics: the launch recorded `r_setup_done=1` (else the game's first-run
+/// auto setup picks values per GPU, FLi) and the config the game left holds the engine defaults of the cvars that setup changes.
+pub fn stock_launch_ok(launch: &str, config: &str) -> Result<(), String> {
+    if !launch.lines().any(|l| l.trim() == "r_setup_done=1") {
+        return Err("launch-cvars.txt missing or without r_setup_done=1 (first-run auto setup makes stills GPU dependent)".into());
+    }
+    for (k, v) in [("r_interior_shadow", "1"), ("r_ssao", "2"), ("r_aa", "6"), ("r_sun_shadow_quality", "3")] {
+        let want = format!("uset {k} \"{v}\"");
+        if !config.lines().any(|l| l.trim() == want) {
+            return Err(format!("config.cfg missing or without {want} (engine default)"));
+        }
+    }
+    Ok(())
+}
+
+/// `vs-stock measure seat|chase PNG...`: the harness's own box luma and RGB per picture (to remeasure stock refs).
+pub fn measure_cli(cam: &str, files: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        let (px, w, h, ch) = read_png(Path::new(f))?;
+        let mut line = f.clone();
+        for (_, bn, b) in BOXES.iter().filter(|b| b.0 == cam) {
+            let (l, c) = measure_rects(&px, w, h, ch, b).ok_or_else(|| format!("{f} is {w}x{h}: box {bn} does not fit"))?;
+            line.push_str(&format!(" {bn} {l:.1} ({:.0},{:.0},{:.0})", c[0], c[1], c[2]));
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
+    for id in ["barstow-1300", "barstow-2000", "barstow-2300"] {
+        let d = Path::new(&crate::table::root()).join("render").join(id);
+        let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        stock_launch_ok(&read("launch-cvars.txt"), &read("config.cfg")).map_err(|e| format!("stock refs {}: {e}", d.display()))?;
+    }
     let reps = repeats();
     // Every clock and repeat is its own launch (the spread we look for is launch to launch), side by side:
     // spira-tool's queue admits as many as the GPU and CPU budget allows.
@@ -208,6 +243,16 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_refs_must_come_from_engine_default_graphics() {
+        let cfg = "uset r_interior_shadow \"1\"\nuset r_ssao \"2\"\nuset r_aa \"6\"\nuset r_sun_shadow_quality \"3\"\n";
+        assert!(stock_launch_ok("g_traffic=0\nr_setup_done=1\n", cfg).is_ok());
+        assert!(stock_launch_ok("g_traffic=0\n", cfg).is_err(), "no r_setup_done");
+        assert!(stock_launch_ok("", cfg).is_err(), "no launch record");
+        let auto = cfg.replace("r_interior_shadow \"1\"", "r_interior_shadow \"0\"");
+        assert!(stock_launch_ok("r_setup_done=1\n", &auto).is_err(), "auto-setup value in the config");
+    }
 
     #[test]
     fn boxes_scale_with_width_and_round_half_to_even() {
