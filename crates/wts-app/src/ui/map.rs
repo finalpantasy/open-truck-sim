@@ -3,7 +3,8 @@
 //!
 //! Roads come from the lane graph (`wts-nav`), turned once at start-up into
 //! the overlay's line set: one band per road item on its node line, as wide as the
-//! map's width rule makes it, and one strip per prefab lane curve. Straight runs are thinned
+//! map's width rule makes it, one stroke per pair of neighbouring prefab map points, and the
+//! prefab map polygons (gps-map-draw.md); the cab's GPS screen draws the same set. Straight runs are thinned
 //! (a point is dropped when it sits within [`THIN`] metres of the line through
 //! its neighbors). Segments are grouped by map sector, so the mini-map draws
 //! only the sectors around the truck. After that a frame costs a few
@@ -18,15 +19,15 @@
 //! The mini-map is the map widget's camera at four zoom levels ([`mini_camera`], hud-complete.md 4.8); the world map is flat.
 //! Roads the truck drives turn to the game's driven color (`driven.rs`).
 //!
-//! Differences from the game's map, for now: prefabs are drawn as their lane curves, one
-//! lane wide, not as the filled shapes of their map points; roads the game hides from its
-//! map are drawn; no background picture, crossroad arrows, road numbers or icons.
+//! Differences from the game's map, for now: roads and prefabs the game hides from its map are
+//! drawn; no background picture, crossroad arrows, road numbers or icons.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use wts_formats::vfs::Vfs;
-use wts_nav::{Graph, SECTOR_SIZE, eflag, kind};
+use wts_nav::{Graph, SECTOR_SIZE, eflag, kind, mapshape, mflag};
 use wts_render::overlay::{LineView, MapSeg, Overlay};
 
 use super::{Font, Img, hex_color};
@@ -42,6 +43,11 @@ pub struct SectorRange {
     pub z: i32,
     pub first: u32,
     pub count: u32,
+    /// The last `dashed` segments of the range are the dash blocks of secret roads (gps-map-draw.md R1).
+    pub dashed: u32,
+    /// The prefab polygons of the cell: `MapData::quads[poly_first..][..poly_count]`.
+    pub poly_first: u32,
+    pub poly_count: u32,
 }
 
 /// Values of `/def/map_data.sii`.
@@ -59,11 +65,15 @@ pub struct MapStyle {
     pub pitch: f32,
     /// `full_detail[0..7]`: the road fill of that map mode is dashed (hud-complete.md 4.8).
     pub full_detail: [bool; 8],
+    /// Prefab polygon fills by kind (visual flag bit 17 light, 18 dark, 19 green; gps-map-draw.md P4):
+    /// `prefab_color`, `prefab_obstacle_color`, `prefab_grass_color` and their `_discovered_` pairs.
+    pub area: [Option<[u8; 4]>; 3],
+    pub area_discovered: [Option<[u8; 4]>; 3],
 }
 
 impl MapStyle {
     pub fn load(vfs: &Vfs) -> MapStyle {
-        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false] };
+        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false], area: [None; 3], area_discovered: [None; 3] };
         for u in wts_formats::defs::units(vfs, "/def/map_data.sii") {
             let color = |k: &str| u.get(k).and_then(hex_color);
             // No profile, so no road has been driven: every road is in the color of a new game.
@@ -73,6 +83,10 @@ impl MapStyle {
             // the file does not set it, as stock's does not), not in `navigation_color`.
             s.navigation = color("navigation_current_color").unwrap_or(s.navigation);
             s.discovered = color("road_discovered_color").unwrap_or(s.discovered);
+            for (k, name) in ["prefab", "prefab_obstacle", "prefab_grass"].into_iter().enumerate() {
+                s.area[k] = color(&format!("{name}_color")).or(s.area[k]);
+                s.area_discovered[k] = color(&format!("{name}_discovered_color")).or(s.area_discovered[k]);
+            }
             s.pitch = u.get("map_3d_camera_pitch").and_then(|v| v.trim().parse().ok()).filter(|p: &f32| (5.0..=85.0).contains(p)).unwrap_or(s.pitch);
             for (i, v) in u.all("zoom_uplift").enumerate().take(8) {
                 s.uplift[i] = v.trim().parse().unwrap_or(s.uplift[i]);
@@ -102,6 +116,8 @@ pub struct MapData {
     pub sectors: Vec<SectorRange>,
     pub total: u32,
     pub style: MapStyle,
+    /// The prefab polygons ([`build_segments`]).
+    pub quads: Vec<MapQuad>,
     /// Filled by the loader thread; empty until it is done.
     pub cities: Arc<Mutex<Vec<City>>>,
 }
@@ -115,33 +131,6 @@ fn offset(pts: &[[f32; 2]], shift: f32, out: &mut Vec<[f32; 2]>) {
         let len = (dx * dx + dz * dz).sqrt().max(1e-6);
         // Right of the direction of travel on a map with z down.
         out.push([pts[i][0] - dz / len * shift, pts[i][1] + dx / len * shift]);
-    }
-}
-
-/// Appends one strip: the polyline `pts` (metres, x east and z south),
-/// moved `shift` metres to the right of its direction, thinned.
-fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>, scratch: &mut Vec<[f32; 2]>) {
-    if pts.len() < 2 {
-        return;
-    }
-    offset(pts, shift, scratch);
-    let mut anchor = 0;
-    while anchor + 1 < scratch.len() {
-        // The farthest point that keeps every point between within THIN of the chord.
-        let mut end = anchor + 1;
-        'grow: while end + 1 < scratch.len() {
-            let (a, b) = (scratch[anchor], scratch[end + 1]);
-            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
-            for p in &scratch[anchor + 1..=end] {
-                if ((p[0] - a[0]) * dz - (p[1] - a[1]) * dx).abs() / len > THIN {
-                    break 'grow;
-                }
-            }
-            end += 1;
-        }
-        out.push(MapSeg { a: scratch[anchor], b: scratch[end], half_width, half_end: half_width, color });
-        anchor = end;
     }
 }
 
@@ -245,14 +234,23 @@ pub fn road_looks(vfs: &Vfs, graph: &Graph) -> Vec<RoadLook> {
 const NO_LOOK: u16 = u16::MAX;
 
 /// What the map's road bands are built from: the looks, the road look joined to each end of each
-/// road item (for the end merge), and whether the fill is dashed.
+/// road item (for the end merge), whether secret roads are dashed, and the prefab colours.
 pub struct RoadMap {
     pub looks: Vec<RoadLook>,
     /// Per map item: the look of the road item at its start node and at its end node, [`NO_LOOK`] for none.
     ends: Vec<[u16; 2]>,
-    /// `full_detail[L]` for the mini-map levels (4.8: true for all four in stock): the fill is dashed.
-    pub dashed: bool,
+    /// `full_detail[L]` for the mini-map levels (4.8: true for all four in stock): a secret road's fill
+    /// is in dash blocks (gps-map-draw.md R1). Every other road and prefab is one solid fill.
+    pub full_detail: bool,
+    /// Road and prefab polygon colours (P4).
+    pub style: MapStyle,
+    /// Prefab map lines by the sector cell of their middle, polygons by that of their first corner.
+    lines_in: HashMap<(i32, i32), Vec<u32>>,
+    polys_in: HashMap<(i32, i32), Vec<u32>>,
 }
+
+/// The one [`RoadMap`] of the run: the route advisor and the cab's GPS screen draw from it.
+static SHARED: std::sync::OnceLock<Arc<RoadMap>> = std::sync::OnceLock::new();
 
 impl RoadMap {
     pub fn new(vfs: &Vfs, graph: &Graph, style: &MapStyle) -> RoadMap {
@@ -275,7 +273,22 @@ impl RoadMap {
                 ends[f.item as usize][f_side] = e.def;
             }
         }
-        RoadMap { looks: road_looks(vfs, graph), ends, dashed: style.full_detail[..MINI_STEPS].iter().all(|d| *d) }
+        let mut lines_in: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for (i, l) in graph.map_lines.iter().enumerate() {
+            lines_in.entry(sector_of([(l.a[0] + l.b[0]) * 0.5, (l.a[1] + l.b[1]) * 0.5])).or_default().push(i as u32);
+        }
+        let mut polys_in: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for (i, q) in graph.map_polys.iter().enumerate() {
+            if let Some(p) = graph.map_poly_pts.get(q.first as usize) {
+                polys_in.entry(sector_of(*p)).or_default().push(i as u32);
+            }
+        }
+        RoadMap { looks: road_looks(vfs, graph), ends, full_detail: style.full_detail[..MINI_STEPS].iter().all(|d| *d), style: *style, lines_in, polys_in }
+    }
+
+    /// The run's shared map (built on first use; the lane graph does not change during a run).
+    pub fn shared(vfs: &Vfs, graph: &Graph, style: &MapStyle) -> Arc<RoadMap> {
+        SHARED.get_or_init(|| Arc::new(RoadMap::new(vfs, graph, style))).clone()
     }
 
     /// The half widths of road item `item` of look `look` at its start and end ([`item_half_width`]).
@@ -285,23 +298,102 @@ impl RoadMap {
         let far = |i: usize| self.looks.get(usize::from(end[i]));
         Some(item_half_width(own, far(0), far(1)))
     }
+
+    /// The half width of one end of a prefab map line (gps-map-draw.md P2): an auto-size point at a
+    /// road takes the road rule on the larger lane count and the larger `s` of the road looks at its
+    /// node; every other point the size and offset fields of its visual flags.
+    pub fn point_half(&self, visual: u32, looks: [u16; 2]) -> f32 {
+        let mut found: Option<(u32, f32)> = None;
+        for l in looks.iter().filter_map(|&l| self.looks.get(usize::from(l))) {
+            found = Some(found.map_or((l.lanes, l.s), |(n, s)| (n.max(l.lanes), s.max(l.s))));
+        }
+        found.map_or_else(|| mapshape::half_width(visual), |(n, s)| width_rule(n, s))
+    }
+
+    /// The fill colour of a prefab polygon of visual flags `visual` (P4): by its kind bit (17 light,
+    /// 18 dark, 19 green, the first set), else the road colour; the discovered pair when `discovered`.
+    pub fn poly_color(&self, visual: u32, discovered: bool) -> Option<[u8; 4]> {
+        let k = (17..20).position(|b| visual >> b & 1 != 0);
+        match (k, discovered) {
+            (Some(k), false) => self.style.area[k],
+            (Some(k), true) => self.style.area_discovered[k],
+            (None, false) => Some(self.style.road),
+            (None, true) => Some(self.style.discovered),
+        }
+    }
 }
 
-/// The line set for a lane graph, and where each sector's segments are in it: one band per road
-/// item and one strip per prefab lane curve ([`item_segments`]).
-pub fn build_segments(graph: &Graph, roads: &RoadMap, style: &MapStyle) -> (Vec<MapSeg>, Vec<SectorRange>) {
-    let mut out: Vec<MapSeg> = Vec::with_capacity(graph.edges.len());
-    let mut ranges = Vec::with_capacity(graph.sectors.len());
+/// One prefab map polygon on the map (P3): four corners in walk order (metres, x east, z south).
+#[derive(Clone, Copy, Debug)]
+pub struct MapQuad {
+    pub pts: [[f32; 2]; 4],
+    pub visual: u32,
+    pub item: u32,
+}
+
+/// The cell of the map sector a point lies in.
+fn sector_of(p: [f64; 2]) -> (i32, i32) {
+    ((p[0] / SECTOR_SIZE).floor() as i32, (p[1] / SECTOR_SIZE).floor() as i32)
+}
+
+/// The line set for a lane graph, and where each sector's segments are in it (gps-map-draw.md):
+/// one band per road item ([`item_segments`]), one stroke per pair of neighbouring prefab map points
+/// ([`prefab_segments`], in the sector of the stroke's middle), secret roads last in each sector's
+/// range ([`SectorRange::dashed`]); and the prefab polygons, in the sector of their first corner.
+pub fn build_segments(graph: &Graph, roads: &RoadMap, style: &MapStyle) -> (Vec<MapSeg>, Vec<SectorRange>, Vec<MapQuad>) {
+    let mut out: Vec<MapSeg> = Vec::with_capacity(graph.edges.len() + graph.map_lines.len());
     let mut pts: Vec<[f32; 2]> = Vec::new();
     let mut scratch: Vec<[f32; 2]> = Vec::new();
-    for s in &graph.sectors {
+    let mut cells: Vec<(i32, i32)> = graph.sectors.iter().map(|s| (s.x, s.z)).collect();
+    let known: std::collections::HashSet<(i32, i32)> = cells.iter().copied().collect();
+    let mut extra: Vec<(i32, i32)> = roads.lines_in.keys().chain(roads.polys_in.keys()).copied().filter(|c| !known.contains(c)).collect();
+    extra.sort_unstable();
+    extra.dedup();
+    cells.extend(extra);
+    let mut ranges = Vec::with_capacity(cells.len());
+    let mut quads = Vec::with_capacity(graph.map_polys.len());
+    for (si, &(x, z)) in cells.iter().enumerate() {
         let first = out.len() as u32;
-        for e in s.edge_start..s.edge_start + s.edge_count {
-            item_segments(graph, roads, e, style.road, &mut out, &mut pts, &mut scratch);
+        let edges = graph.sectors.get(si).map_or(0..0, |s| s.edge_start..s.edge_start + s.edge_count);
+        for e in edges.clone() {
+            if graph.edges[e as usize].map_flags() & mflag::ROAD_SECRET == 0 {
+                item_segments(graph, roads, e, style.road, &mut out, &mut pts, &mut scratch);
+            }
         }
-        ranges.push(SectorRange { x: s.x, z: s.z, first, count: out.len() as u32 - first });
+        sector_lines(graph, roads, (x, z), style.road, &mut out);
+        let dashed_from = out.len();
+        for e in edges {
+            if graph.edges[e as usize].map_flags() & mflag::ROAD_SECRET != 0 {
+                item_segments(graph, roads, e, style.road, &mut out, &mut pts, &mut scratch);
+            }
+        }
+        let poly_first = quads.len() as u32;
+        sector_quads(graph, roads, (x, z), &mut quads);
+        ranges.push(SectorRange { x, z, first, count: out.len() as u32 - first, dashed: (out.len() - dashed_from) as u32, poly_first, poly_count: quads.len() as u32 - poly_first });
     }
-    (out, ranges)
+    (out, ranges, quads)
+}
+
+/// The four corners of a prefab polygon as f32 map metres.
+pub fn map_quad(graph: &Graph, q: &wts_nav::MapPoly) -> Option<MapQuad> {
+    let c = graph.map_poly_pts.get(q.first as usize..q.first as usize + 4)?;
+    Some(MapQuad { pts: [0, 1, 2, 3].map(|k| [c[k][0] as f32, c[k][1] as f32]), visual: q.visual, item: q.item })
+}
+
+/// Appends one prefab map line as a band (P1, P2): its half width runs linearly from one end's to the other's.
+fn line_segment(roads: &RoadMap, l: &wts_nav::MapLine, color: [u8; 4], out: &mut Vec<MapSeg>) {
+    let (a, b) = ([l.a[0] as f32, l.a[1] as f32], [l.b[0] as f32, l.b[1] as f32]);
+    if a == b {
+        return;
+    }
+    out.push(MapSeg { a, b, half_width: roads.point_half(l.visual[0], l.looks[0]), half_end: roads.point_half(l.visual[1], l.looks[1]), color });
+}
+
+/// Appends the map lines of prefab item `item` in `color` (driven prefabs come from here, driven.rs).
+pub fn prefab_segments(graph: &Graph, roads: &RoadMap, item: u32, color: [u8; 4], out: &mut Vec<MapSeg>) {
+    for l in graph.map_lines_of(item) {
+        line_segment(roads, l, color, out);
+    }
 }
 
 /// Appends the thinned segments of the polyline `pts`, as it is, its half width running linearly
@@ -368,27 +460,23 @@ fn dashed(line: &[[f32; 2]], dashes: bool, half: [f32; 2], color: [u8; 4], out: 
 
 /// Appends what the map draws for one lane of the graph in `color` (driven roads come from here
 /// too, driven.rs). A road item is one band on its node line, its [`RoadMap::half`] to each side
-/// (hud-complete.md 4.8: the emitted fill pairs run straight across the whole road), in dash blocks
-/// ([`dash_blocks`]); it is drawn from the innermost lane of `lanes_right` (of `lanes_left` on a
-/// road that has none on the right). A prefab lane curve is a solid strip one lane wide: the prefab
-/// map points are not drawn yet.
+/// (hud-complete.md 4.8: the emitted fill pairs run straight across the whole road), solid, or in
+/// dash blocks ([`dash_blocks`]) when the road is secret (gps-map-draw.md R1); it is drawn from the
+/// innermost lane of `lanes_right` (of `lanes_left` on a road that has none on the right). A prefab
+/// lane draws nothing: prefabs are drawn from their map points ([`prefab_segments`]).
 pub fn item_segments(graph: &Graph, roads: &RoadMap, e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
     let edge = &graph.edges[e as usize];
-    if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
+    if edge.kind != kind::ROAD || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
         return;
     }
     let (look, info) = (roads.looks.get(usize::from(edge.def)), graph.looks.get(usize::from(edge.def)));
     let reverse = edge.flags & eflag::REVERSE != 0;
-    if edge.kind == kind::ROAD && (edge.lane != 0 || reverse != info.is_some_and(|l| l.lanes_right == 0)) {
+    if edge.lane != 0 || reverse != info.is_some_and(|l| l.lanes_right == 0) {
         return;
     }
     let origin = graph.origin(edge.sector);
     pts.clear();
     pts.extend(graph.local_points(e).iter().map(|p| [(origin[0] + f64::from(p[0])) as f32, (origin[1] + f64::from(p[2])) as f32]));
-    if edge.kind != kind::ROAD {
-        strip(pts, 0.0, LANE * 0.5, color, out, scratch);
-        return;
-    }
     let lanes = info.map_or(1, |l| u32::from(l.lanes_left) + u32::from(l.lanes_right));
     let half = roads.half(edge.item, edge.def).unwrap_or_else(|| [road_half_width(lanes, None, None); 2]);
     // The points of a REVERSE lane run from the item's end node to its start node.
@@ -397,39 +485,32 @@ pub fn item_segments(graph: &Graph, roads: &RoadMap, e: u32, color: [u8; 4], out
     let mirror = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
     // The node line in `scratch`; `pts` then holds one dash block at a time.
     offset(pts, mirror * to_node, scratch);
-    dashed(scratch, roads.dashed, half, color, out, pts);
+    dashed(scratch, road_dashes(roads.full_detail, edge.map_flags()), half, color, out, pts);
 }
 
-/// Appends the strips of one sector of the lane graph (the cab's GPS screen draws from these too, gps.rs).
-pub fn sector_segments(graph: &Graph, si: usize, style: &MapStyle, out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
-    let s = &graph.sectors[si];
-    for e in s.edge_start..s.edge_start + s.edge_count {
-        edge_segments(graph, e, style.road, out, pts, scratch);
+/// Whether a road item's fill is cut into dash blocks (gps-map-draw.md R1): only a secret road (item
+/// flag bit 16), and only on a map mode whose `full_detail` is set. Every other road is one solid fill.
+pub fn road_dashes(full_detail: bool, map_flags: u8) -> bool {
+    full_detail && map_flags & mflag::ROAD_SECRET != 0
+}
+
+/// Appends the prefab map lines whose middle lies in sector cell `cell`.
+pub fn sector_lines(graph: &Graph, roads: &RoadMap, cell: (i32, i32), color: [u8; 4], out: &mut Vec<MapSeg>) {
+    for &i in roads.lines_in.get(&cell).map_or(&[][..], |v| &v[..]) {
+        line_segment(roads, &graph.map_lines[i as usize], color, out);
     }
 }
 
-/// Appends the strip of one lane of the graph in `color`, if the map shows that lane
-/// (the roads a driven item is painted with come from here too, driven.rs).
-pub fn edge_segments(graph: &Graph, e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
-    let edge = &graph.edges[e as usize];
-    if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
-        return;
+/// Appends the prefab polygons whose first corner lies in sector cell `cell`.
+pub fn sector_quads(graph: &Graph, roads: &RoadMap, cell: (i32, i32), quads: &mut Vec<MapQuad>) {
+    for &i in roads.polys_in.get(&cell).map_or(&[][..], |v| &v[..]) {
+        quads.extend(map_quad(graph, &graph.map_polys[i as usize]));
     }
-    let origin = graph.origin(edge.sector);
-    pts.clear();
-    pts.extend(graph.local_points(e).iter().map(|p| [(origin[0] + f64::from(p[0])) as f32, (origin[1] + f64::from(p[2])) as f32]));
-    if edge.kind == kind::ROAD {
-        // One strip per direction: the innermost lane's line, moved to the middle of its side.
-        if edge.lane != 0 {
-            return;
-        }
-        let look = graph.looks.get(usize::from(edge.def));
-        let lanes = look.map_or(1, |l| if edge.flags & eflag::REVERSE != 0 { l.lanes_left } else { l.lanes_right }).max(1) as f32;
-        let outward = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
-        strip(pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, color, out, scratch);
-    } else {
-        strip(pts, 0.0, LANE * 0.5, color, out, scratch);
-    }
+}
+
+/// The sector cells that hold prefab map lines or polygons.
+pub fn shape_cells(roads: &RoadMap) -> impl Iterator<Item = (i32, i32)> + '_ {
+    roads.lines_in.keys().chain(roads.polys_in.keys()).copied()
 }
 
 /// Starts the city loader. The list appears in `cities` when it is done.
@@ -575,7 +656,7 @@ impl MapData {
     /// ([`mini_camera`]), the truck's direction up the window, clipped to `rect`.
     /// `u` is pixels per design unit.
     #[allow(clippy::too_many_arguments)]
-    pub fn mini(&self, o: &mut Overlay, rect: [f32; 4], pos: [f64; 3], forward: [f32; 2], level: usize, u: f32, arrow: Option<&Img>) {
+    pub fn mini(&self, o: &mut Overlay, rect: [f32; 4], pos: [f64; 3], forward: [f32; 2], level: usize, u: f32, arrow: Option<&Img>, roads: &RoadMap, seen: &dyn Fn(u32) -> bool) {
         let cam = mini_camera(&self.style, level, [rect[2], rect[3]]);
         let sin = cam.squeeze;
         // The camera looks at the truck, which so lands in the middle of the map rectangle.
@@ -595,18 +676,33 @@ impl MapData {
             tilt: cam.tilt,
             squeeze: cam.squeeze,
             far: cam.far,
-            // Dash blocks end where the spec puts them: no reach past a segment end (4.8 dashes).
+            // Fill pairs end at the item ends (4.8): no reach past a segment end.
             end_reach: 0.0,
         };
         // Sectors reach out to the far plane (tilted) or past the rectangle's corners (flat).
         let reach = f64::from(if cam.tilted { cam.distance + MINI_FAR_PAST } else { rect[2].hypot(rect[3]) * 0.5 / cam.zoom }) + 60.0;
-        for s in &self.sectors {
+        let near = |s: &SectorRange| {
             let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
             let dx = (x0 - pos[0]).max(pos[0] - x0 - SECTOR_SIZE).max(0.0);
             let dz = (z0 - pos[2]).max(pos[2] - z0 - SECTOR_SIZE).max(0.0);
-            if s.count > 0 && dx * dx + dz * dz < reach * reach {
-                o.lines(s.first, s.count, &view);
+            dx * dx + dz * dz < reach * reach
+        };
+        // Prefab polygons under the strokes (gps-map-draw.md P3, P4); one whose corners do not all project is skipped.
+        o.clip(Some(rect));
+        for s in self.sectors.iter().filter(|s| s.poly_count > 0 && near(s)) {
+            for q in &self.quads[s.poly_first as usize..(s.poly_first + s.poly_count) as usize] {
+                if let [Some(a), Some(b), Some(c), Some(d)] = q.pts.map(|p| view.window(view.ground(p))) {
+                    // Walk order a b c d around the shape; the quad takes top left, top right, bottom left, bottom right.
+                    if let Some(color) = roads.poly_color(q.visual, seen(q.item)) {
+                        o.solid([a, b, d, c], color);
+                    }
+                }
             }
+        }
+        o.clip(None);
+        for s in self.sectors.iter().filter(|s| s.count > 0 && near(s)) {
+            // Secret roads are last in the range (`dashed`), so they lie over the rest.
+            o.lines(s.first, s.count, &view);
         }
         // Roads the truck has driven, over the gray (driven.rs).
         o.added_lines(0, o.added_line_count(), &view);
@@ -789,8 +885,9 @@ mod minimap_tests {
     use super::*;
     use wts_render::overlay::LineView;
 
+    /// Stock `/def/map_data.sii` values (ATS) for the prefab area colours [data].
     fn stock() -> MapStyle {
-        MapStyle { road: [0; 4], outline: [0; 4], navigation: [0; 4], discovered: [0; 4], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false] }
+        MapStyle { road: [0; 4], outline: [0; 4], navigation: [0; 4], discovered: [0; 4], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true, true, true, true, true, true, false, false], area: [Some([115, 115, 115, 255]), Some([51, 51, 51, 255]), Some([115, 115, 115, 255])], area_discovered: [Some([235, 202, 152, 255]), Some([224, 162, 59, 255]), Some([169, 202, 149, 255])], }
     }
 
     fn view(cam: &MiniCamera, size: [f32; 2]) -> LineView {
@@ -976,5 +1073,55 @@ mod minimap_tests {
         assert!(near(out[0].half_width, 22.5) && near(out[0].half_end, w(10.0)), "{:?}", out[0]);
         assert!(near(out[5].half_width, w(190.0)) && near(out[5].half_end, w(210.0)), "{:?}", out[5]);
         assert!(near(out[10].half_width, w(390.0)) && near(out[10].half_end, 28.0), "{:?}", out[10]);
+    }
+
+    fn road_map(looks: Vec<RoadLook>) -> RoadMap {
+        RoadMap { looks, ends: Vec::new(), full_detail: true, style: MapStyle { road: [112, 112, 112, 255], discovered: [255, 188, 32, 255], ..stock() }, lines_in: HashMap::new(), polys_in: HashMap::new() }
+    }
+
+    #[test]
+    fn r1_only_secret_roads_are_dashed() {
+        // gps-map-draw.md R1 worked example: road item flags 0x801000a carry bit 16, so it is secret.
+        let secret = if 0x0801_000a_u32 >> 16 & 1 != 0 { mflag::ROAD_SECRET } else { 0 };
+        assert!(road_dashes(true, secret));
+        assert!(!road_dashes(true, 0));
+        assert!(!road_dashes(true, mflag::UI_HIDDEN));
+        // A map mode without full detail draws even a secret road solid.
+        assert!(!road_dashes(false, secret));
+        // A solid road of any length is one block, end to end.
+        let mut out = Vec::new();
+        let mut piece = Vec::new();
+        dashed(&[[0.0, 0.0], [510.66, 0.0]], road_dashes(true, 0), [22.5; 2], [0; 4], &mut out, &mut piece);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].a, out[0].b), ([0.0, 0.0], [510.66, 0.0]));
+    }
+
+    #[test]
+    fn p2_point_half_at_a_road_takes_the_road_rule() {
+        let roads = road_map(vec![look(2, 0.0), look(4, 4.5)]);
+        // Two road looks at the point's node: max lanes 4 and max s 4.5 -> 4 x 4.5 + 4.5.
+        assert_eq!(roads.point_half(0xE00, [0, 1]), 22.5);
+        // One one-lane look: max(4.5, 9) x 0.75.
+        let one = road_map(vec![look(1, 0.0)]);
+        assert_eq!(one.point_half(0xE00, [0, wts_nav::NO_MAP_LOOK]), 6.75);
+        // No road: the size field of the visual flags, 9 x lane factor + class extra (size 0x300 -> 27, class 0x2000 -> +2).
+        assert_eq!(roads.point_half(0x2300, [wts_nav::NO_MAP_LOOK; 2]), 29.0);
+        assert_eq!(roads.point_half(0x2300, [wts_nav::NO_MAP_LOOK; 2]), mapshape::half_width(0x2300));
+    }
+
+    #[test]
+    fn p4_polygon_color_by_kind_bit() {
+        let roads = road_map(Vec::new());
+        let s = roads.style;
+        assert_eq!(roads.poly_color(0, false), Some(s.road));
+        assert_eq!(roads.poly_color(0, true), Some(s.discovered));
+        // A kind whose colour the file does not set is not drawn.
+        let unset = RoadMap { style: MapStyle { area: [None; 3], ..s }, ..road_map(Vec::new()) };
+        assert_eq!(unset.poly_color(1 << 17, false), None);
+        assert_eq!(roads.poly_color(1 << 17, false), s.area[0]);
+        assert_eq!(roads.poly_color(1 << 18, true), s.area_discovered[1]);
+        assert_eq!(roads.poly_color(1 << 19, false), s.area[2]);
+        // The lowest kind bit wins when several are set.
+        assert_eq!(roads.poly_color(1 << 18 | 1 << 19, false), s.area[1]);
     }
 }

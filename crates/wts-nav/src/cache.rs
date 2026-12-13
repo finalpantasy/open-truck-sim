@@ -16,7 +16,7 @@ use memmap2::Mmap;
 use crate::{Graph, Table};
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 16;
+pub const FORMAT_VERSION: u32 = 17;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 
 
@@ -135,6 +135,9 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
         w.put(&graph.edge_snap)?;
         w.put(&graph.exits)?;
         w.put(&graph.prefab_nodes)?;
+        w.put(&graph.map_lines)?;
+        w.put(&graph.map_polys)?;
+        w.put(&graph.map_poly_pts)?;
         w.w.flush()?;
     }
     std::fs::rename(&part, path).with_context(|| path.display().to_string())
@@ -172,7 +175,7 @@ pub fn load(path: &Path) -> Result<Graph> {
     let map_name = s.text()?;
     let names = s.text()?.split('\n').map(str::to_string).collect();
     let report = s.text()?;
-    Ok(Graph { map: map_name, names, report, sectors: s.table()?, edges: s.table()?, succ: s.table()?, points: s.table()?, items: s.table()?, looks: s.table()?, cells: s.table()?, segs: s.table()?, alt: s.table()?, curve_len: s.table()?, snap_nodes: s.table()?, edge_snap: s.table()?, exits: s.table()?, prefab_nodes: s.table()? })
+    Ok(Graph { map: map_name, names, report, sectors: s.table()?, edges: s.table()?, succ: s.table()?, points: s.table()?, items: s.table()?, looks: s.table()?, cells: s.table()?, segs: s.table()?, alt: s.table()?, curve_len: s.table()?, snap_nodes: s.table()?, edge_snap: s.table()?, exits: s.table()?, prefab_nodes: s.table()?, map_lines: s.table()?, map_polys: s.table()?, map_poly_pts: s.table()? })
 }
 
 #[cfg(test)]
