@@ -406,7 +406,7 @@ impl Sim {
             }
             let (po, qo) = self.slots[self.cars[o].edge as usize];
             // RT-JOIN-FLAG (OPEN; spec 27.25 items 1 and 2): J5 reads a separate per-slot int whose writer is not located, and the wait-word
-            // reading of 27.24 item 10 is NOT supported. The model is "a per-slot nonzero flag"; the shipped stub is a guess, the most
+            // reading of 27.24 item 10 is NOT supported. The model is "a per-slot nonzero flag"; the shipped stub is an unread placeholder, the most
             // inert choice: always false, so bit 43 never fires in the app (the test seam pins it to test the wiring). No rule is invented.
             let flag = self.test_flag(o);
             // J5 reads the turn word's bit 0 (straight) of the plan entry: set for a straight vehicle, the only case here.
