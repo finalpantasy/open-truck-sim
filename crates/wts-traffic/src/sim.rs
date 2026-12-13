@@ -3110,7 +3110,7 @@ mod tests {
     fn a_lane_entered_from_a_lane_join_prefab_lane_arms_the_join_at_its_start_27_22() {
         // Rows: (rule on the lane before, P/Q, s on the lane, bit 40 expected). Stock: P3/Q3 from the rule lane: bit 40 at s 0.1 to 0.9
         // m; P2/Q3 and P1 entrants (no rule lane) never.
-        let rows = [(true, (3, 3), 0.5, true), (true, (3, 3), 3.0, true), (false, (3, 3), 0.5, false), (true, (2, 3), 0.5, false), (false, (2, 3), 0.5, false)];
+        let rows = [(true, (3, 3), 0.5, true), (true, (3, 3), 3.0, true), (true, (3, 3), 35.0, true), (true, (3, 3), 84.0, true), (false, (3, 3), 35.0, false), (false, (3, 3), 0.5, false), (true, (2, 3), 0.5, false), (false, (2, 3), 0.5, false)];
         for (rule, pq, s, want) in rows {
             let sim = entered_from(rule, pq, s);
             let r = sim.lc_restrict(0);
@@ -3149,18 +3149,32 @@ mod tests {
     }
 
     #[test]
-    fn the_join_arming_covers_only_the_entry_piece_after_the_lane_join_prefab_27_22() {
-        // Edge 0 carries lane_join and continues into edge 1 (road), which continues into edge 3; edge 2 is the neighbor chain's piece.
+    fn the_join_arming_covers_the_whole_chain_after_the_lane_join_prefab_up_to_the_next_prefab_27_23() {
+        // Edge 0 carries lane_join and continues into edge 1 (road), then edge 3 (road). Edge 3 continues into edge 4, a second prefab lane
+        // (not a road piece), whose own road piece 5 is beyond it. Edge 2 is the neighbor chain's piece. Stock (27.23 item 3): 5 of 5 births at
+        // s 4 to 85 m of the stretch armed, so a vehicle on edge 3 is armed too; one past the next prefab is not.
         let mut g = linked_pieces();
         let mut edges = g.edges.to_vec();
         edges[0].traffic_rule = 0;
+        edges[3].succ_start = 4;
+        edges[3].succ_count = 1;
+        let mut prefab = edges[3];
+        prefab.kind = kind::PREFAB;
+        prefab.succ_start = 5;
+        let mut beyond = edges[3];
+        beyond.succ_count = 0;
+        edges.push(prefab);
+        edges.push(beyond);
         g.edges = edges.into();
         g.names = vec!["lane_join".to_string()].into();
         let mut succ = g.succ.to_vec();
         succ[0] = 1;
+        succ.push(4); // edge 3 -> prefab edge 4
+        succ.push(5); // prefab edge 4 -> road edge 5
         g.succ = succ.into();
         let roads = lane_wire::Roads::build(&g);
-        assert_eq!([roads.on_join_lane(1), roads.on_join_lane(3), roads.on_join_lane(2), roads.on_join_lane(0)], [true, false, false, false], "entry piece only: not the pieces after it (a long chain stays unarmed), not a lateral neighbor");
+        assert_eq!([roads.on_join_lane(1), roads.on_join_lane(3)], [true, true], "entry piece and the piece after it: a vehicle born at any s of the stretch is armed");
+        assert_eq!([roads.on_join_lane(2), roads.on_join_lane(0), roads.on_join_lane(4), roads.on_join_lane(5)], [false; 4], "not a lateral neighbor, not the rule lane, not the next prefab, nothing past the next prefab");
     }
 
     #[test]
