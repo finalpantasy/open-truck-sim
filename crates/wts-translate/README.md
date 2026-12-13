@@ -33,7 +33,12 @@ Pipeline, one function at a time:
    virtual call reads its vtable slot and runs the callback or translated function whose token a `vfn` field put
    there, and stops with `Trap::Unmodelled` on any other value. A pointer passed on the stack and a field chosen
    between two offsets by a flag are followed by discovery (stack slots and two-valued pointers). A call maps only
-   the field ranges of each object.
+   the field ranges of each object. A pointer that walks an array (loaded, then advanced in a loop) is an element of
+   it; a `cmov` between a zeroed register and a pointer is either value. A callback may return a pointer to one of
+   the caller's objects (`ret rax ptr <node>`), a class descriptor (`ret rax class`, the parent links a check walks
+   are read from the executable) or values written through a pointer (`out`). Read-only data the code takes the
+   address of (`data <role> <bytes>`) is mapped for the call from the executable; `data <role> 0` names an address in
+   a writable section and maps nothing, so a read there stops.
 6. Typed wrappers (`src/typed.rs`): one struct per manifest function with a field per value argument, scalar,
    array and global, named by role, and `call()`, generated from the manifest alone (they exist, returning
    `None`, without a game).

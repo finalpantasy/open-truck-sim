@@ -663,7 +663,7 @@ impl Truck {
             anchors: [crate::rest_anchor::RestAnchor::default(); MAX_WHEELS],
             torque_sent: 0.0,
             wetness: tuning.wetness,
-            weather: crate::tire_slip::weather_grip(tuning.wetness, 0.0, spec.tires.wet_grip, 0.0),
+            weather: crate::translated::weather_grip(tuning.wetness, 0.0, spec.tires.wet_grip),
             spec,
             tuning,
             c,
@@ -1497,15 +1497,18 @@ impl Truck {
             t.begin_step(&self.frame_origin, view, self.tuning.abs);
         }
         // Weather grip factor `W` (5.2, GA-7.5) from the road wetness, the speed and the tires (wear X = 0), once a step.
-        self.weather = crate::tire_slip::weather_grip(self.wetness, self.linvel.dot(pose.fwd), self.spec.tires.wet_grip, 0.0);
+        self.weather = crate::translated::weather_grip(self.wetness, self.linvel.dot(pose.fwd), self.spec.tires.wet_grip);
         // Anti-slip, one evaluation a step (5.7, GA-7.1, N1; `anti_slip::step`): slip and yaw requests per wheel and the
         // throttle limit, from the last sub-step's tire torques and drive torque.
         if self.tuning.anti_slip && !self.diff_lock {
             let n = self.wheel_count;
             let fade = self.brake_fade();
             let mut asr = [crate::anti_slip::AsrWheel::default(); MAX_WHEELS];
-            for (w, a) in self.wheels[..n].iter().zip(&mut asr) {
-                let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+            let mut contact = [crate::translated::AsrContact::default(); MAX_WHEELS];
+            for ((w, a), c) in self.wheels[..n].iter().zip(&mut asr).zip(&mut contact) {
+                let v = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius);
+                let v_f = v.dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+                *c = crate::translated::AsrContact { across: v.dot(pose.right * w.angle.cos() - pose.fwd * w.angle.sin()), along: v_f, omega: w.omega, radius: w.radius };
                 *a = crate::anti_slip::AsrWheel {
                     rho: if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f },
                     powered: w.powered,
@@ -1525,7 +1528,7 @@ impl Truck {
                 m: self.throttle_limit,
                 player: true,
             };
-            self.throttle_limit = crate::anti_slip::step(&i, &asr[..n], &mut self.slip_extra[..n]);
+            self.throttle_limit = crate::translated::anti_slip_step(&i, &asr[..n], &contact[..n], &mut self.slip_extra[..n]);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;

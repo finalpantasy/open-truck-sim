@@ -278,7 +278,7 @@ impl Dynamics {
                 }
             }
         }
-        self.wetness = w::step_wetness(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(real_dt));
+        self.wetness = wts_drive::translated::road_wetness_step(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(real_dt));
         let mut rng = self.rng;
         self.wind.step(real_dt, || {
             rng ^= rng << 13;

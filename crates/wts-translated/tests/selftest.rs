@@ -329,3 +329,93 @@ fn translate_t5_forms_callbacks_and_modff() {
     }
     assert_eq!(wts_translate::rt::hle::modff(-3.0).0.to_bits(), (-0.0f32).to_bits(), "a whole negative x has fraction -0");
 }
+
+#[test]
+fn translate_t6_forms() {
+    for (rcx, rdx, a, b, ne) in [(5u64, 5u64, 8u64, 8u64, 8u64), (6, 5, 9, 8, 9), (4, 5, 8, 9, 9), (u64::MAX, 1, 9, 8, 9), (0, 1, 8, 9, 9)] {
+        let r = |f: Fun| run(f, &mut mem(), &[(RCX, rcx), (RDX, rdx), (R8, 8), (R9, 9)], &[]).unwrap().gpr[RAX];
+        assert_eq!((r(st::cmova64), r(st::cmovb64), r(st::cmovne64)), (a, b, ne), "cmova/cmovb/cmovne {rcx:#x} {rdx:#x}");
+    }
+    for (rcx, want) in [(4u64, 1u64), (5, 0), (6, 0), (0, 1), (u64::MAX, 0)] {
+        assert_eq!(branch(st::cmp64_imm8_jb, rcx, 0), want, "cmp rcx,5; jb with {rcx:#x}");
+    }
+    for (rcx, rdx, want) in [(0x1_0000_0000u64, 0x1_0000_0000u64, 1u64), (0x1_0000_0000, 0xffff_ffff, 0), (0, u64::MAX, 0)] {
+        assert_eq!(branch(st::test64_jne, rcx, rdx), want, "test rcx,rdx; jne with {rcx:#x} {rdx:#x}");
+    }
+    let mut m = mem();
+    m.put(P, &[0x11; 2]);
+    let r = run(st::mov8_store, &mut m, &[(RCX, P), (RDX, 0x1234_5678_9abc_de5a), (RAX, 0xffff)], &[]).unwrap();
+    assert_eq!(read::<2>(&mut m, P), [0x5a, 0x11], "mov [rcx],dl stores one byte");
+    assert_eq!(r.gpr[RAX], 0xff5a, "mov al,dl keeps the rest of rax");
+    let mut m = mem();
+    m.put(P, &0x4009_21fb_5444_2d18u64.to_le_bytes());
+    let hi = 0xdead_beef_0000_0000_0000_0000u128;
+    let r = run(st::movsd_moves, &mut m, &[(RCX, P)], &[(0, u128::MAX), (1, hi | 7)]).unwrap();
+    assert_eq!(r.xmm[0], 0x4009_21fb_5444_2d18, "movsd from memory clears the upper half");
+    assert_eq!(u64::from_le_bytes(read::<8>(&mut m, P + 8)), 0x4009_21fb_5444_2d18, "movsd to memory stores 8 bytes");
+    assert_eq!(r.xmm[1], hi | 0x4009_21fb_5444_2d18, "movsd between registers keeps the upper half");
+    for (rcx, want, cf) in [(5u64, 5u64.wrapping_neg(), 1u64), (0, 0, 0), (1 << 63, 1 << 63, 1)] {
+        let r = run(st::neg64, &mut mem(), &[(RCX, rcx), (RDX, 0xab00)], &[]).unwrap();
+        assert_eq!((r.gpr[RAX], r.gpr[RDX]), (want, 0xab00 | cf), "neg {rcx:#x}");
+    }
+    for (rcx, rdx, a, b, e) in [(6u64, 5u64, 1u64, 0u64, 0u64), (5, 6, 0, 1, 0), (5, 5, 0, 0, 1), (u64::MAX, 0, 1, 0, 0)] {
+        let r = run(st::setcc, &mut mem(), &[(RCX, rcx), (RDX, rdx), (RAX, 0x7700), (RBX, 0x6600), (R8, 0x5500)], &[]).unwrap();
+        assert_eq!((r.gpr[RAX], r.gpr[RBX], r.gpr[R8]), (0x7700 | a, 0x6600 | b, 0x5500 | e), "seta/setb/sete {rcx:#x} {rdx:#x}");
+    }
+    let r = run(st::shr32_imm, &mut mem(), &[(RCX, 0xffff_ffff_8000_0040)], &[]).unwrap();
+    assert_eq!(r.gpr[RAX], 0x0400_0002, "shr ecx,5 (32-bit, upper half cleared)");
+}
+
+fn quad(v: [f32; 4]) -> u128 {
+    v.iter().enumerate().fold(0u128, |a, (i, x)| a | (x.to_bits() as u128) << (32 * i))
+}
+
+#[test]
+fn translate_t6_packed_word_and_branch_forms() {
+    let (a, b) = (quad([1.5, -2.0, 3.25, 1e30]), quad([0.5, 4.0, -1.25, 1e30]));
+    let r = run(st::packed_arith, &mut mem(), &[], &[(0, a), (1, b), (2, a), (3, a)]).unwrap();
+    assert_eq!(r.xmm[0], quad([2.0, 2.0, 2.0, 2e30]), "addps");
+    assert_eq!(r.xmm[2], quad([1.0, -6.0, 4.5, 0.0]), "subps");
+    assert_eq!(r.xmm[3], quad([0.75, -8.0, -4.0625, f32::INFINITY]), "mulps (overflow to infinity)");
+    let (d, s) = (quad([1.0, 2.0, 3.0, 4.0]), quad([5.0, 6.0, 7.0, 8.0]));
+    let r = run(st::packed_shuffle, &mut mem(), &[], &[(0, d), (1, s), (2, d), (3, d)]).unwrap();
+    assert_eq!(r.xmm[0], quad([4.0, 3.0, 6.0, 5.0]), "shufps 0x1b: d3 d2 s1 s0");
+    assert_eq!(r.xmm[2], quad([1.0, 5.0, 2.0, 6.0]), "unpcklps");
+    assert_eq!(r.xmm[3], quad([7.0, 8.0, 3.0, 4.0]), "movhlps keeps the high half");
+    let ints = (-3i32 as u32 as u128) | (16_777_217u128 << 32) | (0x8000_0000u128 << 64) | (7u128 << 96);
+    let r = run(st::packed_convert, &mut mem(), &[(RCX, -5i64 as u64), (RDX, 0xffff_ffff_1234_5678)], &[(1, ints), (3, u128::MAX), (4, 2.5f64.to_bits() as u128), (5, u128::MAX)]).unwrap();
+    assert_eq!(r.xmm[0], quad([-3.0, 16_777_216.0, -2_147_483_648.0, 7.0]), "cvtdq2ps rounds to nearest even");
+    let pd = (1.0000001f64).to_bits() as u128 | (1e300f64.to_bits() as u128) << 64;
+    let r2 = run(st::packed_convert, &mut mem(), &[], &[(1, pd)]).unwrap();
+    assert_eq!(r2.xmm[2], quad([1.0000001f64 as f32, f32::INFINITY, 0.0, 0.0]), "cvtpd2ps (high lanes zero)");
+    assert_eq!(r.xmm[3], (u128::MAX & !(u64::MAX as u128)) | (-12.5f64).to_bits() as u128, "cvtsi2sd then mulsd keep the upper half");
+    assert_eq!(r.xmm[5], 0x1234_5678, "movd zero-extends");
+    let mut m = mem();
+    m.put(P, &(0..20u8).collect::<Vec<_>>());
+    let r = run(st::movups_load, &mut m, &[(RCX, P)], &[]).unwrap();
+    assert_eq!(r.xmm[0], u128::from_le_bytes((1..17u8).collect::<Vec<_>>().try_into().unwrap()), "movups unaligned load");
+    let r = run(st::int64_more, &mut mem(), &[(RCX, 0x1234_5677), (RDX, 0x88), (8, 0x0f00_0000_0000_0001), (9, 0x100), (10, 0x10), (RBX, 1 << 63)], &[]).unwrap();
+    assert_eq!(r.gpr[RAX], 0x1234_5670, "and rax,-8");
+    assert_eq!(r.gpr[RDX], 0x11, "shr rdx,3");
+    assert_eq!(r.gpr[8], 0xf000_0000_0000_0010, "shl r8,4");
+    assert_eq!((r.gpr[9], r.gpr[10]), (0xef, 0xffff_ffff_ffff_ffff), "sub r9,rdx; sub r10,rdx (both orders)");
+    assert_eq!(r.gpr[RBX], (1 << 63) + 0x11, "add rbx,rdx");
+    let mut m = mem();
+    m.put(P, &[0x55; 8]);
+    run(st::mov64_imm_store, &mut m, &[(RCX, P)], &[]).unwrap();
+    assert_eq!(u64::from_le_bytes(read::<8>(&mut m, P)), (-2i64) as u64, "mov qword [rcx],imm32 sign-extends");
+    for (word, dx, r9, r8, want_dx, ne) in [(0xbeefu16, 0x1_00ffu64, 0xf0f0u64, 0x00f0u64, 0x1_00f0u64, 0u64), (0x0001, 0xffff, 0x8000, 0x7fff, 0x8000, 1)] {
+        let mut m = mem();
+        m.put(P, &word.to_le_bytes());
+        let r = run(st::word_ops, &mut m, &[(RCX, P), (RDX, dx), (9, r9), (8, r8), (RAX, u64::MAX), (10, 0x3300)], &[]).unwrap();
+        assert_eq!(r.gpr[RAX], word as u64, "movzx eax,word");
+        assert_eq!(r.gpr[RDX], want_dx, "and dx,r9w keeps the upper bits");
+        assert_eq!(r.gpr[10], 0x3300 | ne, "cmp dx,r8w; setne");
+    }
+    for (rcx, rdx, g, ge) in [(5u64, 5u64, 0u64, 1u64), (6, 5, 1, 1), (4, 5, 0, 0), (u64::MAX, 1, 0, 0), (1, u64::MAX, 1, 1)] {
+        assert_eq!((branch(st::jg8, rcx, rdx), branch(st::jge32, rcx, rdx)), (g, ge), "jg/jge {rcx:#x} {rdx:#x}");
+    }
+    for (rcx, want) in [(0u64, 1u64), (5, 1), (1 << 63, 0)] {
+        assert_eq!(branch(st::jns32, rcx, 0), want, "test rcx,rcx; jns with {rcx:#x}");
+    }
+}

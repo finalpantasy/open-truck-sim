@@ -32,6 +32,12 @@ fn one(f: &FnEntry, o: &mut String) {
     for n in &f.nodes {
         for fl in &n.fields {
             match &fl.kind {
+                FieldKind::Scalar(t) if elem_size(t).unwrap() > 8 => {
+                    let z = elem_size(t).unwrap();
+                    fields.push((fl.role.clone(), rust_ty(t)));
+                    writeln!(sets, "            {{ let mut v = Vec::new(); self.{}.put(&mut v); v.resize(16, 0); c.set_wide({:?}, u128::from_le_bytes(v.try_into().unwrap())); }}", fl.role, fl.role).unwrap();
+                    writeln!(gets, "                self.{} = Elem::take(&c.get_wide({:?}).to_le_bytes()[..{z}]);", fl.role, fl.role).unwrap();
+                }
                 FieldKind::Scalar(t) => {
                     fields.push((fl.role.clone(), rust_ty(t)));
                     writeln!(sets, "            c.set({:?}, Elem::to_bits(&self.{}));", fl.role, fl.role).unwrap();

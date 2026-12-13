@@ -32,10 +32,15 @@ pub enum Fun {
     BrakeFade,
     EffectiveThrottle,
     BrakeTemperature,
+    AntiSlip,
+    WeatherGrip,
+    RoadWetness,
 }
 
-pub const FUNS: [Fun; 12] =
-    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature];
+pub const FUNS: [Fun; 15] = [
+    Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
+    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness,
+];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
 static LOGGED: [AtomicBool; FUNS.len()] = [const { AtomicBool::new(false) }; FUNS.len()];
@@ -421,6 +426,9 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::BRAKE_FADE_LAYOUT,
         g::EFFECTIVE_THROTTLE_LAYOUT,
         g::BRAKE_TEMPERATURE_STEP_LAYOUT,
+        g::ANTI_SLIP_STEP_LAYOUT,
+        g::WEATHER_GRIP_LAYOUT,
+        g::ROAD_WETNESS_STEP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
@@ -572,6 +580,215 @@ pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: 
     #[cfg(not(stock_translated))]
     {
         let _ = (t, speed, level, dt, ambient, max_t, cooling, warming);
+        None
+    }
+}
+
+/// One wheel of an anti-slip step (stock per-wheel arrays; wheels in pairs `2a`, `2a + 1`, one pair per axle).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntiSlipWheel {
+    /// Contact velocity (across, along), m/s, and wheel speed, rad/s; radius, m.
+    pub velocity: [f32; 2],
+    pub omega: f32,
+    pub radius: f32,
+    /// The two tire force values the step sums for the carried torque, and the factor it scales them by.
+    pub tire_force: [f32; 2],
+    pub force_scale: f32,
+    /// ABS gate of the wheel (0..1) and its full-pedal brake torque (the stock routine's result).
+    pub gate: f32,
+    pub full_brake_torque: f32,
+    /// Persistent anti-slip request (read and written).
+    pub request: f32,
+}
+
+/// Vehicle values of an anti-slip step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntiSlipCall {
+    /// The two game settings `g_anti_slip` and `g_abs`.
+    pub anti_slip_enabled: bool,
+    pub abs_enabled: bool,
+    /// The vehicle is the player's (stock skips the slip and yaw requests otherwise).
+    pub player: bool,
+    /// Chassis speed m/s, steering -1..1, service brake level, body yaw rate rad/s.
+    pub speed: f32,
+    pub steer: f32,
+    pub pedal: f32,
+    pub yaw_rate: f32,
+    /// Chassis `max_steering_angle` (whole degrees, as stock stores it) and wheelbase, m.
+    pub lock_deg: u32,
+    pub wheelbase: f32,
+    /// Bit per wheel: rear-group wheel; ABS acts on the wheel.
+    pub rear_mask: u32,
+    pub abs_mask: u32,
+    /// The three drive factors the step multiplies (engine torque, ratio, flywheel factor) and the throttle limit `m`.
+    pub drive: [f32; 3],
+    pub limit: f32,
+}
+
+/// Anti-slip and ABS step (truck-physics 5.7, GA-7.1) over `wheels` (pairs) with `powered` one flag per axle: updates
+/// each wheel's `request`, writes the ABS brake level of each wheel to `brake` and returns the new throttle limit.
+pub fn anti_slip_step(v: &AntiSlipCall, wheels: &mut [AntiSlipWheel], powered: &[bool], brake: &mut [f32]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let n = wheels.len();
+        let r = (|| {
+            if n > MAX_WHEELS || brake.len() < n || powered.len() * 2 < n {
+                return Err(Trap::Full);
+            }
+            let mut c = Call::new(g::ANTI_SLIP_STEP_LAYOUT);
+            c.set("class_of", g::CLASS_EXACT_CLASS);
+            c.set("not_player", u64::from(!v.player));
+            c.set_f32s("angular_velocity0", &[0.0]);
+            c.set_f32("angular_velocity1", v.yaw_rate);
+            c.set("anti_slip_enabled", u64::from(v.anti_slip_enabled));
+            c.set("abs_enabled", u64::from(v.abs_enabled));
+            for (role, x) in [("speed", v.speed), ("steer", v.steer), ("pedal", v.pedal), ("wheelbase", v.wheelbase), ("drive_a", v.drive[0]), ("drive_b", v.drive[1]), ("drive_c", v.drive[2]), ("limit", v.limit)] {
+                c.set_f32(role, x);
+            }
+            c.set("lock", v.lock_deg as u64);
+            c.set("rear_mask", v.rear_mask as u64);
+            c.set("abs_mask", v.abs_mask as u64);
+            c.set("wheel_count", n as u64);
+            let mut full = [0f32; MAX_WHEELS];
+            for (k, w) in wheels.iter().enumerate() {
+                full[k] = w.full_brake_torque;
+            }
+            c.set_f32s("full_brake_torque", &full[..n]);
+            let b = c.array_mut("powered", powered.len())?;
+            for (k, p) in powered.iter().enumerate() {
+                b[k] = u8::from(*p);
+            }
+            for (role, stride) in [("tire_force", 8), ("velocity", 8), ("omega", 4), ("radius", 4), ("force_scale", 4), ("gate", 4), ("request", 4)] {
+                let b = c.array_mut(role, n)?;
+                for (k, w) in wheels.iter().enumerate() {
+                    let o = k * stride;
+                    match role {
+                        "tire_force" => (put_f32(b, o, w.tire_force[0]), put_f32(b, o + 4, w.tire_force[1])).0,
+                        "velocity" => (put_f32(b, o, w.velocity[0]), put_f32(b, o + 4, w.velocity[1])).0,
+                        "omega" => put_f32(b, o, w.omega),
+                        "radius" => put_f32(b, o, w.radius),
+                        "force_scale" => put_f32(b, o, w.force_scale),
+                        "gate" => put_f32(b, o, w.gate),
+                        _ => put_f32(b, o, w.request),
+                    }
+                }
+            }
+            c.array_mut("slip", n)?;
+            c.array_mut("brake", n)?;
+            c.run(|m, r| g::anti_slip_step(m, r))?;
+            let req = c.array_bytes("request");
+            for (k, w) in wheels.iter_mut().enumerate() {
+                w.request = f32_at(req, k * 4);
+            }
+            let out = c.array_bytes("brake");
+            for (k, x) in brake.iter_mut().take(n).enumerate() {
+                *x = f32_at(out, k * 4);
+            }
+            Ok(f32::from_bits(c.get("limit") as u32))
+        })();
+        settle(Fun::AntiSlip, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (v, wheels, powered, brake);
+        None
+    }
+}
+
+/// Weather grip factor `W` (tire-slip Round 4 section 2) of a vehicle at world wetness `wet` (0..1) and speed
+/// `speed` (m/s): `wet_grip` holds the `wet_grip` of each of its tires (stock adds them up and divides by the count,
+/// so the mean of two tires passed as one gives the same bits), `wear_a`/`wear_b` the two tire-state lists whose
+/// means stock caches. Each call starts with the caches cleared, as after a stock change of the tires.
+pub fn weather_grip(wet: f32, speed: f32, wet_grip: &[f32], wear_a: &[f32], wear_b: &[f32]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            if wet_grip.len() > MAX_WHEELS || wear_a.len() > MAX_WHEELS || wear_b.len() > MAX_WHEELS || wet_grip.iter().any(|&x| x != wet_grip[0]) {
+                // One tire object stands for every handle: tires with different values are not modelled.
+                return Err(Trap::Unmodelled);
+            }
+            let mut c = Call::new(g::WEATHER_GRIP_LAYOUT);
+            c.set("class_of", g::CLASS_EXACT_CLASS);
+            c.set("tire_of", 1);
+            c.set("flags", u32::MAX as u64);
+            c.set_f32("wet_grip", wet_grip.first().copied().unwrap_or(0.0));
+            c.set_f32("wetness", wet);
+            c.set_f32("speed", speed);
+            for role in ["wear_a_mean", "wear_b_mean", "grip"] {
+                c.set_f32(role, -1.0);
+            }
+            c.array_mut("handles", wet_grip.len())?.fill(1);
+            for (role, v) in [("wear_a", wear_a), ("wear_b", wear_b)] {
+                let b = c.array_mut(role, v.len())?;
+                for (k, &x) in v.iter().enumerate() {
+                    put_f32(b, k * 4, x);
+                }
+            }
+            c.run(|m, r| g::weather_grip(m, r))?;
+            Ok(f32::from_bits(c.regs.xmm[0] as u32))
+        })();
+        settle(Fun::WeatherGrip, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (wet, speed, wet_grip, wear_a, wear_b);
+        None
+    }
+}
+
+/// Inputs of one road-wetness step (weather-driving 1.2), by manifest role.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WetnessCall {
+    /// Road wetness before the step, the mixed rain level and the wetness ceiling of the keyframe.
+    pub wetness: f32,
+    pub rain: f32,
+    pub wet_max: f32,
+    /// Frame length, s.
+    pub step: f32,
+    /// Wetting and drying rates of the current climate profile and of the next one, the climate transition state
+    /// (1: crossfading to the next profile) and the crossfade weight the stock routine would return.
+    pub wet_rate: f32,
+    pub dry_rate: f32,
+    pub next_wet_rate: f32,
+    pub next_dry_rate: f32,
+    pub transition: u32,
+    pub crossfade: f32,
+}
+
+/// One road-wetness step: the new wetness. The rest of the stock per-frame weather step runs on idle state (no
+/// lightning flash, list entries or sound to restart, gust timers far from expiry, the rain-sound level past its
+/// period), as in the oracle sweeps; its callbacks have no effect.
+pub fn road_wetness_step(v: &WetnessCall) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::ROAD_WETNESS_STEP_LAYOUT);
+            c.set_f32("step", v.step);
+            c.set("crossfade", v.crossfade.to_bits() as u64);
+            for (role, x) in [
+                ("wetness", v.wetness),
+                ("rain", v.rain),
+                ("wet_max", v.wet_max),
+                ("wet_rate", v.wet_rate),
+                ("dry_rate", v.dry_rate),
+                ("next_wet_rate", v.next_wet_rate),
+                ("next_dry_rate", v.next_dry_rate),
+                ("rain_level", 100.0),
+            ] {
+                c.set_f32(role, x);
+            }
+            c.set("transition", v.transition as u64);
+            for role in ["gust_timer", "gust_timer2"] {
+                c.set(role, 1_000_000_000_000);
+            }
+            c.run(|m, r| g::road_wetness_step(m, r))?;
+            Ok(f32::from_bits(c.get("wetness") as u32))
+        })();
+        settle(Fun::RoadWetness, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = v;
         None
     }
 }

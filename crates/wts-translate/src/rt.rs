@@ -181,6 +181,10 @@ pub mod hle {
     pub fn sinf(x: f32) -> f32 {
         x.sin()
     }
+    /// Single-precision tangent.
+    pub fn tanf(x: f32) -> f32 {
+        x.tan()
+    }
     /// Single-precision `modff`: `(fraction, integer part)`, both with the sign of `x` (a whole or infinite
     /// `x` has a signed zero fraction; NaN gives NaN twice).
     pub fn modff(x: f32) -> (f32, f32) {
@@ -188,6 +192,69 @@ pub mod hle {
         let fr = if x.is_infinite() || x == i { 0.0f32.copysign(x) } else { x - i };
         (fr, i)
     }
+}
+
+/// Lane `i` of four packed `f32`.
+#[inline]
+pub fn lane(x: u128, i: u32) -> f32 {
+    f32::from_bits((x >> (32 * i)) as u32)
+}
+
+#[inline]
+fn lanes(f: impl Fn(u32) -> f32) -> u128 {
+    (0..4).fold(0u128, |acc, i| acc | (f(i).to_bits() as u128) << (32 * i))
+}
+
+/// `addps`, `subps`, `mulps`: lane by lane.
+#[inline]
+pub fn ps_add(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) + lane(b, i))
+}
+#[inline]
+pub fn ps_sub(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) - lane(b, i))
+}
+#[inline]
+pub fn ps_mul(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) * lane(b, i))
+}
+
+/// `shufps d, s, imm`: lanes 0 and 1 from `d`, 2 and 3 from `s`, each chosen by two bits of `imm`.
+#[inline]
+pub fn shufps(d: u128, s: u128, imm: u64) -> u128 {
+    lanes(|i| lane(if i < 2 { d } else { s }, ((imm >> (2 * i)) & 3) as u32))
+}
+
+/// `unpcklps d, s`: `[d0, s0, d1, s1]`.
+#[inline]
+pub fn unpcklps(d: u128, s: u128) -> u128 {
+    lanes(|i| lane(if i % 2 == 0 { d } else { s }, i / 2))
+}
+
+/// `cvtdq2ps`: four `i32` to `f32` (round to nearest).
+#[inline]
+pub fn cvtdq2ps(s: u128) -> u128 {
+    lanes(|i| ((s >> (32 * i)) as u32 as i32) as f32)
+}
+
+/// `cvtpd2ps`: two `f64` to `f32` in the low lanes (round to nearest), the high lanes zero.
+#[inline]
+pub fn cvtpd2ps(s: u128) -> u128 {
+    let a = f64::from_bits(s as u64) as f32;
+    let b = f64::from_bits((s >> 64) as u64) as f32;
+    a.to_bits() as u128 | (b.to_bits() as u128) << 32
+}
+
+/// Low `f64` of an XMM value.
+#[inline]
+pub fn lo_f64(x: u128) -> f64 {
+    f64::from_bits(x as u64)
+}
+
+/// Replace the low `f64`, keeping the upper half.
+#[inline]
+pub fn set_lo_f64(x: u128, v: f64) -> u128 {
+    (x & !(u64::MAX as u128)) | v.to_bits() as u128
 }
 
 /// `minss a, b`: `a` when `a < b`, else `b` (so `b` when either is NaN or both are zero, as the instruction does).
@@ -259,6 +326,8 @@ pub struct Arg {
 pub struct Layout {
     pub nodes: &'static [Node],
     pub args: &'static [Arg],
+    /// Read-only data of the executable the code reads (address, bytes), mapped at its address for each call.
+    pub data: &'static [(u64, &'static [u8])],
 }
 
 impl Layout {
@@ -451,6 +520,9 @@ impl Call {
                 c.regs.gpr[a.reg] = node_addr(&layout.nodes[n], n);
             }
         }
+        for &(at, b) in layout.data {
+            c.full |= c.mem.map(at, b.len()).is_err() || c.mem.put(at, b).is_err();
+        }
         c
     }
 
@@ -469,9 +541,33 @@ impl Call {
         self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
     }
 
+    /// Set a field wider than 8 bytes (low `size` bytes of `bits`).
+    pub fn set_wide(&mut self, role: &str, bits: u128) {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
+        self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+    }
+
+    /// A field's value after the call, up to 16 bytes.
+    pub fn get_wide(&mut self, role: &str) -> u128 {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let mut b = [0u8; 16];
+        let _ = Mem::read(&mut self.mem, node_addr(&self.layout.nodes[i], i) + f.off as u64, &mut b[..f.size as usize]);
+        u128::from_le_bytes(b)
+    }
+
     /// Set an `f32` value argument or field.
     pub fn set_f32(&mut self, role: &str, v: f32) {
         self.set(role, v.to_bits() as u64);
+    }
+
+    /// Set the `f32` values of an indexed callback (element `k` at `4 k` of its field; extra values are ignored).
+    pub fn set_f32s(&mut self, role: &str, v: &[f32]) {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let at = node_addr(&self.layout.nodes[i], i) + f.off as u64;
+        for (k, x) in v.iter().take(f.size as usize / 4).enumerate() {
+            self.full |= self.mem.put(at + 4 * k as u64, &x.to_le_bytes()).is_err();
+        }
     }
 
     /// Map an array of `n` elements (zero bytes), store its pointer and count, and return its bytes to fill
@@ -653,11 +749,11 @@ mod tests {
     #[test]
     fn full_call_memory_is_a_trap_not_a_panic() {
         static MANY: [Node; ARENA_REGIONS + 1] = [Node { name: "n", size: 16, fields: &[] }; ARENA_REGIONS + 1];
-        let mut c = Call::new(Layout { nodes: &MANY, args: &[] });
+        let mut c = Call::new(Layout { nodes: &MANY, args: &[], data: &[] });
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
         static ARR: [Field; 1] = [Field { role: "a", off: 0, size: 8, kind: Kind::Array { stride: 4, count: Some(8) } }];
         static ONE: [Node; 1] = [Node { name: "n", size: 16, fields: &ARR }];
-        let mut c = Call::new(Layout { nodes: &ONE, args: &[] });
+        let mut c = Call::new(Layout { nodes: &ONE, args: &[], data: &[] });
         assert!(c.array_mut("a", 4).is_ok());
         assert_eq!(c.array_mut("a", ARENA_BYTES).err(), Some(Trap::Full));
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));

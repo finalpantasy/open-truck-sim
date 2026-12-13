@@ -168,6 +168,8 @@ struct Ctx<'a> {
     groot: Option<usize>,
     g: Graph,
     depth: u32,
+    /// Direct call targets that are callbacks returning a pointer to an object: target -> callback index.
+    returns: HashMap<u64, usize>,
 }
 
 const VOLATILE: [usize; 7] = [0, 1, 2, 8, 9, 10, 11];
@@ -193,10 +195,18 @@ impl Ctx<'_> {
     }
 
     fn base(&self, ins: &Instruction, s: &State) -> Option<Sym> {
-        match ins.memory_base() {
-            Register::RIP | Register::None => None,
+        let b = match ins.memory_base() {
+            Register::RIP | Register::None => return None,
             b => gpr(b).map(|r| s.r[r]),
+        };
+        // `[i + p]` with scale 1 where only the index register holds a pointer: the pointer is the base.
+        let pointer = |x: Sym| x.alts().iter().any(|a| matches!(a, Sym::Val(..) | Sym::Addr(..) | Sym::Elem(_)));
+        if ins.memory_index_scale() == 1 && b.is_some_and(|x| !pointer(x)) {
+            if let Some(i) = gpr(ins.memory_index()).map(|r| s.r[r]).filter(|&x| pointer(x)) {
+                return Some(i);
+            }
         }
+        b
     }
 
     /// Stack offset of a memory operand based on the stack pointer (no index).
@@ -381,6 +391,9 @@ impl Ctx<'_> {
                     for r in VOLATILE {
                         s.r[r] = Sym::Unk;
                     }
+                    if let Some(&i) = self.returns.get(&t) {
+                        s.r[0] = Sym::Addr(self.g.node(None, CALLBACK_ROOT + i as i64), 0);
+                    }
                 }
             }
             Code::Call_rm64 => {
@@ -410,6 +423,15 @@ impl Ctx<'_> {
                     s.r[d] = v;
                 }
             }
+            // Zeroing a register (a null pointer joined with an object by a cmov below).
+            Code::Xor_r32_rm32 | Code::Xor_r64_rm64 if ins.op1_kind() == OpKind::Register && dst.is_some() && gpr(ins.op1_register()) == dst => {
+                s.r[dst.unwrap()] = Sym::Const(0);
+            }
+            // A conditional move: either value.
+            _ if format!("{:?}", ins.mnemonic()).starts_with("Cmov") && ins.op1_kind() == OpKind::Register && dst.is_some() => {
+                let src = gpr(ins.op1_register()).map(|r| s.r[r]).unwrap_or(Sym::Unk);
+                s.r[dst.unwrap()] = merge1(&self.g, s.r[dst.unwrap()], src);
+            }
             Code::Cdq | Code::Cqo => s.r[2] = Sym::Unk,
             Code::Cdqe => s.r[0] = Sym::Unk,
             _ => {
@@ -436,7 +458,7 @@ fn successors(e: End) -> Vec<u64> {
     }
 }
 
-fn merge1(a: Sym, b: Sym) -> Sym {
+fn merge1(g: &Graph, a: Sym, b: Sym) -> Sym {
     if a == b {
         return a;
     }
@@ -446,15 +468,30 @@ fn merge1(a: Sym, b: Sym) -> Sym {
             v.push(x);
         }
     }
+    // A pointer walking an array: the loaded pointer joined with itself advanced (or an element of it).
+    if let [x, y] = v[..] {
+        let walk = |p: Sym, q: Sym| match (p, q) {
+            (Sym::Val(n, o), Sym::Addr(c, k)) if k != 0 => g.index.get(&(Some(n), o)) == Some(&c),
+            (Sym::Val(n, o) | Sym::Addr(n, o), Sym::Elem(c)) => g.index.get(&(Some(n), o)) == Some(&c) || matches!(p, Sym::Addr(m, _) if m == c),
+            _ => false,
+        };
+        if walk(x, y) || walk(y, x) {
+            let c = match (x, y) {
+                (Sym::Elem(c), _) | (_, Sym::Elem(c)) | (Sym::Addr(c, _), _) | (_, Sym::Addr(c, _)) => c,
+                _ => unreachable!(),
+            };
+            return Sym::Elem(c);
+        }
+    }
     Sym::join(&v)
 }
 
-fn merge(a: &State, b: &State) -> State {
-    let r = std::array::from_fn(|i| merge1(a.r[i], b.r[i]));
+fn merge(g: &Graph, a: &State, b: &State) -> State {
+    let r = std::array::from_fn(|i| merge1(g, a.r[i], b.r[i]));
     let mut stk = BTreeMap::new();
     for (k, v) in &a.stk {
         if let Some(w) = b.stk.get(k) {
-            let m = merge1(*v, *w);
+            let m = merge1(g, *v, *w);
             if m != Sym::Unk {
                 stk.insert(*k, m);
             }
@@ -483,7 +520,7 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
             let ti = idx[&t];
             let merged = match &at[ti] {
                 None => s.clone(),
-                Some(old) => merge(old, &s),
+                Some(old) => merge(&cx.g, old, &s),
             };
             if at[ti].as_ref() != Some(&merged) {
                 at[ti] = Some(merged);
@@ -506,7 +543,7 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
         if b.end == End::Ret {
             ret = Some(match ret {
                 None => s,
-                Some(r) => merge(&r, &s),
+                Some(r) => merge(&cx.g, &r, &s),
             });
         }
     }
@@ -517,8 +554,22 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
 /// `prog` holds every translated function by entry address, for calls between them.
 /// `globals`: the mutable globals the manifest names (address, manifest-wide slot), in the order of their first
 /// read (they form the object `globals`, one 8-byte slot each).
-pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry, globals: &[(u64, u32)]) -> Result<Found, String> {
-    let mut cx = Ctx { prog, globals, groot: None, g: Graph::default(), depth: 0 };
+pub fn discover(
+    prog: &HashMap<u64, Lifted>,
+    l: &Lifted,
+    entry: &FnEntry,
+    globals: &[(u64, u32)],
+    calls: &HashMap<u64, crate::emit::Target>,
+    m: &crate::manifest::Manifest,
+) -> Result<Found, String> {
+    let returns: HashMap<u64, usize> = calls
+        .iter()
+        .filter_map(|(t, k)| match k {
+            crate::emit::Target::Callback(i) if m.callbacks[*i].ret_ptr.is_some() => Some((*t, *i)),
+            _ => None,
+        })
+        .collect();
+    let mut cx = Ctx { prog, globals, groot: None, g: Graph::default(), depth: 0, returns };
     if !globals.is_empty() {
         cx.groot = Some(cx.g.node(None, GLOBALS_ROOT));
     }
@@ -551,13 +602,16 @@ pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry, global
             }
         }
     }
-    bind(&cx.g, entry, cx.groot)
+    bind(&cx.g, entry, cx.groot, m)
 }
+
+/// Graph keys of objects a callback returns: this plus the callback index (no register has these numbers).
+const CALLBACK_ROOT: i64 = 1000;
 
 /// Graph key of the `globals` object (no register has this number).
 const GLOBALS_ROOT: i64 = 100;
 
-fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, String> {
+fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>, m: &crate::manifest::Manifest) -> Result<Found, String> {
     let gnode = entry.globals_node();
     let node_of = |name: &str| if name == GLOBALS { gnode.as_ref() } else { entry.node(name) };
     let name = &entry.name;
@@ -567,6 +621,11 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, Strin
     for a in &entry.args {
         if let ArgKind::Ptr(node) = &a.kind {
             queue.push((g.index[&(None, a.reg as i64)], node.clone()));
+        }
+    }
+    for (i, c) in m.callbacks.iter().enumerate() {
+        if let (Some(node), Some(&n)) = (&c.ret_ptr, g.index.get(&(None, CALLBACK_ROOT + i as i64))) {
+            queue.insert(0, (n, node.clone()));
         }
     }
     if let Some(g) = groot {
@@ -588,10 +647,12 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, Strin
             Count,
         }
         let mut seen: Vec<(i64, Seen)> = Vec::new();
+        // The furthest byte any read reaches (a scalar also read wider, as the low part of a wider load).
+        let widest = g.fields[n].iter().map(|(o, z)| o + *z.iter().last().unwrap() as i64).max().unwrap_or(0);
         for (&off, sizes) in &g.fields[n] {
             let child = g.index.get(&(Some(n), off)).copied();
             let count_of = g.index.get(&(Some(n), off - 8)).copied().filter(|&c| g.is_array(c));
-            if sizes.len() != 1 {
+            if sizes.len() != 1 && (child.is_some_and(|c| g.is_array(c) || !g.fields[c].is_empty()) || count_of.is_some()) {
                 return Err(format!("{name}: {mname} field read with mixed sizes"));
             }
             let size = *sizes.iter().next().unwrap();
@@ -619,7 +680,7 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, Strin
             }
             let (size, kind) = match (s, &mf.kind) {
                 (Seen::Scalar(z), FieldKind::Scalar(ty)) => {
-                    if type_size(ty) != Some(*z) {
+                    if elem_size(ty) != Some(*z) {
                         return Err(format!("{name}: {mname}.{} is {z} bytes in the code", mf.role));
                     }
                     (*z, FoundKind::Scalar)
@@ -657,7 +718,7 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, Strin
                 end = end.max(off + 16);
             }
         }
-        let top = node.fields.iter().map(|f| f.off as i64 + f.size as i64).chain([end]).max().unwrap_or(0);
+        let top = node.fields.iter().map(|f| f.off as i64 + f.size as i64).chain([end, widest]).max().unwrap_or(0);
         if top < 0 || seen.first().is_some_and(|(o, _)| *o < 0) {
             return Err(format!("{name}: {mname} is read below its start"));
         }
