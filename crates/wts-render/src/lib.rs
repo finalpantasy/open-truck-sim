@@ -28,6 +28,7 @@
 //! A frame records about forty commands and allocates nothing.
 
 pub mod chunks;
+pub mod cloud_shadow;
 mod compact;
 mod contact_shadows;
 pub mod ctx;
@@ -601,6 +602,8 @@ pub struct Renderer {
     ssao: ssao::Ssao,
     contact_shadows: contact_shadows::ContactShadows,
     sky: sky::SkyState,
+    /// The cloud shadow layers of the frame (`cloud_shadow.rs`).
+    cloud_shadow: cloud_shadow::State,
 
     /// Measuring runs only (all off by default): per-pass GPU marks, the culling
     /// filter, the kept depth buffer and the hidden-draw test.
@@ -1137,6 +1140,7 @@ impl Renderer {
             ssao: ssao::Ssao::default(),
             contact_shadows: contact_shadows::ContactShadows::default(),
             sky: sky::SkyState::default(),
+            cloud_shadow: cloud_shadow::State::default(),
             pass_timer: None,
             band: None,
             keep_depth: false,
@@ -4077,6 +4081,13 @@ impl Renderer {
                 self.shadow_cfg.far_res,
             ],
             low_light: day.low_light,
+            cloud_info: [ready(self.cloud_shadow.slot[0]), ready(self.cloud_shadow.slot[1]), 0, 0],
+            cloud_w: [self.cloud_shadow.weight[0], self.cloud_shadow.weight[1], 0.0, 0.0],
+            cloud_uv: std::array::from_fn(|i| {
+                let (a, o) = (self.cloud_shadow.area[i], self.cloud_shadow.offset[i]);
+                let b = cloud_shadow::camera_base(cam.position[0], cam.position[2], a, o);
+                [if a[0] > 0.0 { 1.0 / a[0] } else { 0.0 }, if a[1] > 0.0 { 1.0 / a[1] } else { 0.0 }, b[0], b[1]]
+            }),
         }
     }
 
@@ -4258,6 +4269,11 @@ impl Renderer {
         tex: &Arc<wts_cook::texture::CookedTexture>,
     ) -> Result<u32> {
         self.tex_acquire(key, tex, None)
+    }
+
+    /// Sets the cloud shadow layers of the coming frames (empty state: no shadow, factor 1).
+    pub fn set_cloud_shadow(&mut self, s: cloud_shadow::State) {
+        self.cloud_shadow = s;
     }
 
     /// Sets the game skybox, halo, moon, and stars state (`sky::SkyState::default()` falls back to procedural).

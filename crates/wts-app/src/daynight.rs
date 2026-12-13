@@ -107,6 +107,7 @@ pub struct DayNight {
     /// Lamps are lit at the hour shown.
     night: bool,
     lamps: crate::maplights::MapLights,
+    cloud: crate::cloud_hook::CloudShadows,
 }
 
 impl DayNight {
@@ -153,6 +154,7 @@ impl DayNight {
             sky_last: None,
             night: false,
             lamps: crate::maplights::MapLights::new(),
+            cloud: Default::default(),
         })
     }
 
@@ -223,6 +225,7 @@ impl DayNight {
             c.advance(dt);
         }
         self.light(r);
+        self.cloud.frame(r, &self.vfs, self.sky_jobs.as_ref(), dt);
         self.beams(r, truck);
     }
 
@@ -263,6 +266,7 @@ impl DayNight {
                 self.shown = Some(c.hours);
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
+                self.cloud.set_layers(self.climate.cloud_layers(c.hours));
                 r.set_daylight(Some(d));
                 CLEAR_LIGHT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.climate.sky_at(c.hours)
@@ -272,6 +276,7 @@ impl DayNight {
                     return;
                 }
                 self.sky_init = true;
+                self.cloud.set_layers(self.climate.cloud_layers(13.0));
                 // The fixed frame's exposure bounds and saturation come from the file's 1:00 pm too (meter.rs).
                 r.set_fixed_grade(Some(Daylight::at(&self.climate, 13.0, self.lamps_on).grade));
                 self.climate.sky_at(13.0)
