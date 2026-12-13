@@ -320,8 +320,16 @@ fn teleport(pipe: &mut Pipe, spot: &Spot, form: &mut Option<usize>) -> Result<()
 /// Settles, sets clock and sky, takes the game's screenshot and writes the pose file.
 fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     console(pipe, &format!("g_set_weather {}", a.weather))?;
+    // The debug line is on BEFORE the clock set and off two seconds after it (it floods the log): the first "Active change" line
+    // names the pair stock draws while it fades to the new side (spec render-frame.md FMc).
+    let log = home.join("American Truck Simulator").join("game.log.txt");
+    let mark = std::fs::read_to_string(&log).map(|t| t.lines().count()).unwrap_or(0);
+    console(pipe, "g_debug_environment 2")?;
     console(pipe, &format!("g_set_time {}", a.time))?;
-    hold(pipe, a.settle)?;
+    hold(pipe, 2.0)?;
+    console(pipe, "g_debug_environment 0")?;
+    let env_log = active_changes(&std::fs::read_to_string(&log).unwrap_or_default(), mark, 3);
+    hold(pipe, (a.settle - 2.0).max(0.0))?;
     // The clock ran during the settle; set it again so every picture has the same sun.
     console(pipe, &format!("g_set_time {}", a.time))?;
     let v = hold(pipe, 2.0)?;
@@ -346,6 +354,7 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     let pose = json!({
         "id": spot.id,
         "sky_entries": env,
+        "env_log": env_log,
         "position": v["position"],
         "heading_turns": v["heading"],
         "pitch_turns": v["pitch"],
@@ -372,6 +381,25 @@ fn env_entries(pipe: &mut Pipe, home: &Path, steer: f64) -> Result<Value> {
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let line = text.lines().skip(before).find(|l| l.contains("Active change") || l.contains("Regular weather"));
     Ok(line.map_or(Value::Null, |l| json!(l.trim())))
+}
+
+/// The pair of profiles of an "Active change" line (the part after the first `profile `, before its `(mixed`).
+fn change_pair(l: &str) -> &str {
+    l.split_once("profile ").map_or(l, |p| p.1).split(" (mixed").next().unwrap_or("")
+}
+
+/// The first `max` "Active change" lines of the log after line `skip`, each pair of profiles once (the fade logs one line per frame).
+fn active_changes(text: &str, skip: usize, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines().skip(skip).filter(|l| l.contains("Active change")) {
+        if !out.iter().any(|o| change_pair(o) == change_pair(l)) {
+            out.push(l.trim().to_string());
+        }
+        if out.len() == max {
+            break;
+        }
+    }
+    out
 }
 
 /// Takes the game's own screenshot and moves it to `<out>/<name>.game.png`.
@@ -403,6 +431,18 @@ fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Resul
 
 #[cfg(test)]
 mod launch_cfg_tests {
+    #[test]
+    fn active_changes_keep_each_pair_once_after_the_mark() {
+        let a = "[env] Active change (0.02): profile _desert.nice[8][9]/_desert.nice[9][9] (mixed 0.50) to profile _desert.nice[26][2]/_desert.nice[25][2] (mixed 0.33)";
+        let b = a.replace("(0.02)", "(0.03)").replace("mixed 0.50", "mixed 0.51");
+        let c = a.replace("[8][9]/_desert.nice[9][9]", "[9][9]/_desert.nice[10][9]");
+        let text = format!("old line\n{a}\nnoise\n{b}\n{c}\n");
+        let got = super::active_changes(&text, 1, 3);
+        assert_eq!(got, vec![a.to_string(), c.clone()], "the second frame of the same pair is dropped");
+        assert!(super::active_changes(&text, 5, 3).is_empty(), "lines before the mark do not count");
+        assert_eq!(super::active_changes(&text, 0, 1).len(), 1);
+    }
+
     #[test]
     fn stock_launch_keeps_engine_default_graphics() {
         assert_eq!(super::ENGINE_DEFAULT_GFX, "r_setup_done=1");
