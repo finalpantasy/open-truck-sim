@@ -161,6 +161,9 @@ impl Hook {
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
     pub fn load_save(&mut self, profile: &std::path::Path, slot: &str, resume: bool, damage: &mut crate::damage_hook::Hook, active_job: bool) {
+        // Any future reload or quick-load path must call `load_save` or `MapTriggers::reset()`: sites and the state list are not saved.
+    // Stock saves hold no trigger-site or state data: a load makes every site fresh (FINE-SAVE-TRIGGER).
+        if let Some(t) = self.triggers.as_mut() { t.reset(); }
         if let Ok(p) = wts_save::profile::Profile::open(profile) {
             self.simple = p.cvar("g_fuel_simulation").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) == 0;
             self.rules.fatigue.fatigue_option = p.cvar("g_fatigue").and_then(|v| v.parse::<i32>().ok()).unwrap_or(1) != 0;
