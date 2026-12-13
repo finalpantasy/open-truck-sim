@@ -226,7 +226,7 @@ play-check scenario="career-two" *args="":
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n play-check-build -t 580 -- cargo build --release -p wts-app -p wts-playcheck --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" spira-tool heavy --gpu -n play-check-run -t 580 -- "$T/release/play-check.exe" {{scenario}} {{args}}
 
-# Ours against stock, one table with PASS/FAIL per row (crates/wts-vs-stock, docs/vs-stock.md). Areas: traffic (headless, 3 spots, 300 s),
+# Ours against stock, one table with PASS/FAIL per row (crates/wts-vs-stock, docs/vs-stock.md). Areas: traffic (headless, 3 spots, 8 seeds x 300 s pooled per spot),
 # sound (release ots at SOUND-LANE, hidden, muted), render (release ots stills seat+chase at 13:00/20:00/23:00, fixed boxes). Stock numbers: $OTS_STOCK_REFS/vs-stock/<area>.tsv (default A:/dev/wts-re/stock-refs).
 # Workers paste the table into the done note. Not `parity` (rule citations) or `parity-score` (pictures).
 vs-stock area:
@@ -238,7 +238,9 @@ vs-stock area:
       sound|render) pkgs="-p wts-app --bin ots" ;;
       *) echo "areas: traffic, sound, render"; exit 2 ;;
     esac
-    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo --config "build.rustc-wrapper=''" build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
+    mkdir -p "$CARGO_TARGET_DIR"
+    spira-tool heavy --cpu -n vs-stock-build -t 580 -- env RUSTC_WRAPPER= cargo build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never > "$CARGO_TARGET_DIR/vs-stock-build.log" 2>&1; rc=$?
+    grep -E "^error|Finished" "$CARGO_TARGET_DIR/vs-stock-build.log"
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"
-    [ -x "$exe" ] || { echo "vs-stock: build failed, no $exe (rerun the cargo build without the grep filter)"; exit 1; }
+    [ "$rc" = 0 ] && [ -x "$exe" ] || { echo "vs-stock: build failed (exit $rc), not running an old exe; log $CARGO_TARGET_DIR/vs-stock-build.log"; exit 1; }
     "$exe" {{area}}
