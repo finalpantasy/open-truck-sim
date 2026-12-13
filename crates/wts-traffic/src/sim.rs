@@ -1382,7 +1382,11 @@ impl Sim {
                     pp::PLane { edge: e, pts: g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect(), unlinked_start: g.edges[e as usize].start_unlinked() }
                 })
                 .collect();
-            let nodes = pp::nodes_of(&lanes);
+            // 2.2: the item's own map nodes in file order (27.55); an item the graph holds no nodes for makes no point.
+            let nodes: Vec<[f64; 2]> = g.prefab_nodes_of(g.items[g.edges[edges[0] as usize].item as usize].uid).iter().map(|n| [n.pos[0], n.pos[2]]).collect();
+            if nodes.is_empty() {
+                continue;
+            }
             let points = pp::points_of(&lanes, &nodes);
             if points.is_empty() {
                 continue;
@@ -3591,7 +3595,7 @@ mod tests {
     fn prefab_lane(a: [f32; 2], b: [f32; 2], links: u8) -> Graph {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [links, 0] };
-        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), items: vec![wts_nav::ItemInfo { uid: 1, flags: 0, aux: 0, kdop: [0.0; 10] }].into(), prefab_nodes: vec![wts_nav::PrefabNode { prefab: 1, pos: [f64::from(a[0]), 0.0, f64::from(a[1])] }, wts_nav::PrefabNode { prefab: 1, pos: [f64::from(b[0]), 0.0, f64::from(b[1])] }].into(), ..Graph::default() }
     }
 
     /// 27.29 / 27.30 wiring: a road lane carries only the rules of the vehicle types its lane type's access word admits. Word
@@ -4042,6 +4046,25 @@ mod tests {
             }
         }
         assert!(got.iter().all(|(_, _, ours, listed)| ours == listed), "(spot, point, ours, stock): {got:?}");
+    }
+
+    /// 27.55: stock's prefab spawn point sits on the prefab item's own map node (2.2 other lane items: node 0, or the farthest later
+    /// node inside remove_max), not on a lane end. Real map item at spot a: the prefab whose node 0 is (-95799.0, 12418.1). Its
+    /// points must include one on that node (within 0.5 m), that holds the 59.0 m entry lane.
+    /// Skips without the game install.
+    #[test]
+    fn a_prefab_point_sits_on_the_items_real_node_0_at_spot_a_27_55() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache for the game install (set WTS_GAME)"); return };
+        let graph = Arc::new(graph);
+        let mut sim = Sim::new(graph.clone(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.build_prefab([-95700.0, 12500.0]);
+        let node0 = [-95799.0, 12418.1];
+        let at_node: Vec<_> = sim.prefab.points.iter().filter(|(_, pt)| (pt.pos[0] - node0[0]).hypot(pt.pos[1] - node0[1]) < 0.5).collect();
+        assert!(!at_node.is_empty(), "no prefab point within 0.5 m of node 0 {node0:?}; points within 150 m of it: {:?}", sim.prefab.points.iter().filter(|(_, pt)| (pt.pos[0] - node0[0]).hypot(pt.pos[1] - node0[1]) < 150.0).map(|(_, pt)| (pt.pos, pt.lanes.len())).collect::<Vec<_>>());
+        // Stock lists three lanes here (59.0, 56.8, 57.0 m: the last two are chains of a 1.7 / 1.1 m, an 11.2 / 15.7 m and a 43.9 / 40.3 m
+        // curve); ours has one edge per curve and keeps the 59.0 m and the 15.7 m curve (open: 2.3 item 3, 27.55 item 7).
+        assert!(at_node.iter().any(|(_, pt)| pt.lanes.iter().any(|&(e, _)| (graph.edges[e as usize].length - 59.0).abs() < 0.5)), "the 59.0 m entry lane is in the point");
     }
 
     /// 27.49 items 1 and 2: the gather bound of a road item is the box the map file stores (ten f32, the kdop), not the lane

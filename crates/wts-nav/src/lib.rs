@@ -254,6 +254,17 @@ pub struct Exit {
     pub pos: [f64; 3],
 }
 
+/// A map node of a prefab item in world space (traffic-complete 2.2 other lane items, 27.55): the candidate a spawn point sits on. Map
+/// node positions are the SCS map format's item node list (SCS wiki "Map" format: a prefab item stores its node uids; `.base`
+/// nodes hold world positions).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct PrefabNode {
+    /// Uid of the prefab item.
+    pub prefab: u64,
+    pub pos: [f64; 3],
+}
+
 /// Road look of a road item (`def/world/road_look*.sii`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -325,17 +336,26 @@ pub struct Graph {
     pub edge_snap: Table<[u32; 2]>,
     /// Prefab exit points, by prefab uid, each prefab's in file order.
     pub exits: Table<Exit>,
+    /// Map node positions of each prefab item, by prefab uid, each prefab's in the item's node order (file order).
+    pub prefab_nodes: Table<PrefabNode>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }
 
 impl Graph {
+    /// The map nodes of one prefab item (file order); empty when the uid is unknown.
+    pub fn prefab_nodes_of(&self, uid: u64) -> &[PrefabNode] {
+        let lo = self.prefab_nodes.partition_point(|n| n.prefab < uid);
+        let hi = lo + self.prefab_nodes[lo..].partition_point(|n| n.prefab == uid);
+        &self.prefab_nodes[lo..hi]
+    }
+
     /// Bytes of the arrays held in the heap (built, or copied out of the mapped cache file by a change).
     pub fn heap_bytes(&self) -> u64 {
         fn b<T: bytemuck::Pod>(t: &Table<T>) -> u64 {
             if t.is_mapped() { 0 } else { std::mem::size_of_val(&t[..]) as u64 }
         }
-        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits)
+        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits) + b(&self.prefab_nodes)
     }
 
     /// World position of a sector's corner (x, z).
