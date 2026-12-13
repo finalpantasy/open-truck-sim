@@ -76,7 +76,8 @@ mod translate_impl {
                     continue;
                 }
                 let mem = (0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory);
-                if !mem || ins.memory_base() != iced_x86::Register::RIP {
+                // `lea` takes an address (a `class` or `const` role), it reads nothing.
+                if !mem || ins.memory_base() != iced_x86::Register::RIP || ins.mnemonic() == iced_x86::Mnemonic::Lea {
                     continue;
                 }
                 let va = ins.ip_rel_memory_address();
@@ -112,7 +113,8 @@ mod translate_impl {
         Ok(seen)
     }
 
-    /// The callbacks (manifest index) `l` and the translated functions it calls reach, in manifest order.
+    /// The callbacks (manifest index) `l` and the translated functions it calls reach, in manifest order: direct
+    /// calls, and the targets of the `vfn` slots of `f`'s objects (`m`, `f` given at the top level).
     fn callbacks_of(l: &lift::Lifted, lifted: &HashMap<u64, lift::Lifted>, calls: &HashMap<u64, Target>, at: &BTreeMap<String, u64>, out: &mut Vec<usize>, depth: u32) {
         if depth > 8 {
             return;
@@ -125,6 +127,53 @@ mod translate_impl {
             }
         }
         out.sort();
+    }
+
+    fn vfn_callbacks(m: &manifest::Manifest, f: &manifest::FnEntry, out: &mut Vec<usize>) {
+        for fl in f.nodes.iter().flat_map(|n| &n.fields) {
+            if let manifest::FieldKind::Fn(t) = &fl.kind {
+                if let Some(i) = m.callbacks.iter().position(|c| &c.name == t) {
+                    if !out.contains(&i) {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+        out.sort();
+    }
+
+    /// Fixed addresses `l` takes with a RIP-relative `lea` (not in assertion blocks), unique, in code order.
+    fn lea_refs(l: &lift::Lifted) -> Vec<u64> {
+        let mut v = Vec::new();
+        for ins in l.blocks.iter().filter(|b| b.end != lift::End::Trap).flat_map(|b| &b.insns) {
+            if ins.mnemonic() == iced_x86::Mnemonic::Lea && ins.memory_base() == iced_x86::Register::RIP && !v.contains(&ins.ip_rel_memory_address()) {
+                v.push(ins.ip_rel_memory_address());
+            }
+        }
+        v
+    }
+
+    /// Loads that walk a class descriptor's parent link: `mov r,[r+d]` in a block that loops back while `r` is not
+    /// null (instruction address, displacement).
+    fn class_walks(l: &lift::Lifted) -> Vec<(u64, i64)> {
+        use iced_x86::{Code, Register};
+        let mut v = Vec::new();
+        for b in &l.blocks {
+            let lift::End::Cond { cc: iced_x86::ConditionCode::ne, taken, .. } = b.end else { continue };
+            if taken > b.start {
+                continue;
+            }
+            for ins in &b.insns {
+                if ins.code() == Code::Mov_r64_rm64
+                    && ins.memory_index() == Register::None
+                    && ins.memory_base() != Register::RIP
+                    && ins.memory_base() == ins.op0_register()
+                {
+                    v.push((ins.ip(), ins.memory_displacement64() as i64));
+                }
+            }
+        }
+        v
     }
 
     /// Where a [`crate::rt::Call`] holds each global `seen` lists (address -> slot address in the node `globals` at
@@ -152,14 +201,21 @@ mod translate_impl {
     /// Add the node `callbacks` (one slot per callback with a result, at `8 * manifest index`) to `found`.
     fn bind_callbacks(m: &manifest::Manifest, reach: &[usize], found: &mut bind::Found) {
         let mut fields = Vec::new();
+        let (slots, first) = m.callback_slots();
+        let consts = m.consts();
         for &i in reach {
-            if let Some((_, ty)) = &m.callbacks[i].ret {
-                let size = manifest::type_size(ty).unwrap();
-                fields.push(bind::FoundField { role: m.callbacks[i].name.clone(), off: i as u32 * 8, size, kind: bind::FoundKind::Scalar });
+            let c = &m.callbacks[i];
+            for (role, off, size) in &slots {
+                let own = *off >= first[i] && first.get(i + 1).is_none_or(|n| off < n) && !consts.contains(role);
+                let keyed = c.key.is_some() && consts.contains(role);
+                if own || keyed {
+                    fields.push(bind::FoundField { role: role.clone(), off: *off, size: *size, kind: bind::FoundKind::Scalar });
+                }
             }
         }
+        fields.sort_by_key(|f| f.off);
         if !fields.is_empty() {
-            let top = fields.iter().map(|f| f.off + 8).max().unwrap();
+            let top = fields.iter().map(|f| f.off + f.size.max(8)).max().unwrap();
             found.nodes.push(bind::FoundNode { name: manifest::CALLBACKS.into(), size: top.next_multiple_of(16), fields });
         }
     }
@@ -222,7 +278,7 @@ mod translate_impl {
                     }
                 }
                 for (i, c) in m.callbacks.iter().enumerate() {
-                    if matches(c.fp)? {
+                    if c.fp.map(matches).transpose()?.unwrap_or(false) {
                         found.push(Target::Callback(i));
                     }
                 }
@@ -269,18 +325,83 @@ mod translate_impl {
             reads.insert(f.name.clone(), seen);
         }
 
+        // Fixed addresses the code takes (`class` and `const` roles, one address per role across the manifest), the
+        // class parent links read from the executable, and the loads that walk them.
+        let mut role_addr: BTreeMap<String, u64> = BTreeMap::new();
+        let mut refs: HashMap<String, Vec<u64>> = HashMap::new();
+        let mut walks: HashMap<String, Vec<u64>> = HashMap::new();
+        let mut link: Option<i64> = None;
+        for f in &m.functions {
+            let l = &lifted[&at[&f.name]];
+            let seen = lea_refs(l);
+            if seen.len() != f.refs.len() {
+                return Err(format!("{}: the code takes {} fixed addresses, the manifest names {} (class/const)", f.name, seen.len(), f.refs.len()));
+            }
+            for (va, (role, class)) in seen.iter().zip(&f.refs) {
+                if role_addr.insert(role.clone(), *va).is_some_and(|old| old != *va) {
+                    return Err(format!("{}: {role} is another address than in an earlier function", f.name));
+                }
+                if *class {
+                    pe.const_bytes(*va, 8).map_err(|e| format!("{}: class {role}: {e}", f.name))?;
+                }
+            }
+            if f.refs.iter().any(|r| r.1) {
+                let w = class_walks(l);
+                for &(_, d) in &w {
+                    if link.is_some_and(|k| k != d) {
+                        return Err(format!("{}: class parent links at two offsets", f.name));
+                    }
+                    link = Some(d);
+                }
+                walks.insert(f.name.clone(), w.iter().map(|x| x.0).collect());
+            }
+            refs.insert(f.name.clone(), seen);
+        }
         let mut code = String::from("use wts_translate::rt::*;\n\n");
+        let classes = m.classes();
+        let mut parents: BTreeMap<u64, u64> = BTreeMap::new();
+        if let Some(d) = link {
+            for r in &classes {
+                let mut p = role_addr[r];
+                for _ in 0..64 {
+                    if p == 0 || parents.contains_key(&p) {
+                        break;
+                    }
+                    let b = pe.const_bytes(p.wrapping_add(d as u64), 8).map_err(|e| format!("class {r}: parent link: {e}"))?;
+                    let q = u64::from_le_bytes(b.try_into().unwrap());
+                    parents.insert(p, q);
+                    p = q;
+                }
+            }
+        }
+        code += "/// Parent link of a class descriptor (read from the executable at translation time).\n#[allow(dead_code)]\nfn class_parent(a: u64) -> Result<u64, Trap> {\n    match a {\n";
+        for (a, p) in &parents {
+            writeln!(code, "        {a:#x} => Ok({p:#x}),").unwrap();
+        }
+        code += "        _ => Err(Trap::Unmodelled),\n    }\n}\n\n/// Class descriptor of a class callback's value (1-based manifest `class` index, 0 null).\n#[allow(dead_code)]\nfn class_addr(i: u64) -> Result<u64, Trap> {\n    match i {\n        0 => Ok(0),\n";
+        for (i, r) in classes.iter().enumerate() {
+            if let Some(a) = role_addr.get(r) {
+                writeln!(code, "        {} => Ok({a:#x}),", i + 1).unwrap();
+            }
+        }
+        code += "        _ => Err(Trap::Unmodelled),\n    }\n}\n\n";
+        for (i, r) in classes.iter().enumerate() {
+            writeln!(code, "/// Value of a class callback that returns `{r}`.\npub const CLASS_{}: u64 = {};\n", r.to_uppercase(), i + 1).unwrap();
+        }
+        let consts: Vec<(u64, String)> = m.consts().into_iter().filter_map(|r| role_addr.get(&r).map(|a| (*a, r))).collect();
         for f in &m.functions {
             let va = at[&f.name];
             let l = &lifted[&va];
             let seen = &reads[&f.name];
             let gs: Vec<(u64, u32)> = seen.iter().map(|g| (g.0, slots[&g.0])).collect();
-            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f, &gs)? };
+            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f, &gs, &calls, m)? };
             let globals = bind_globals(f, seen, &slots, &mut found, raw);
             let mut reach = Vec::new();
             callbacks_of(l, &lifted, &calls, &at, &mut reach, 0);
+            vfn_callbacks(m, f, &mut reach);
             bind_callbacks(m, &reach, &mut found);
-            code += &emit::function(&pe, f, l, &calls, &found, &globals, m)?;
+            let ex = emit::Extra { refs: &refs[&f.name], walks: walks.get(&f.name).map(|v| v.as_slice()).unwrap_or(&[]), consts: &consts };
+            code += &emit::function(&pe, f, l, &calls, &found, &globals, m, &ex)?;
             let fp = fp_of(f)?;
             let lifted_n: usize = l.coverage.values().sum();
             writeln!(

@@ -56,12 +56,22 @@ fn mask(bits: u32) -> String {
     if bits == 64 { "u64::MAX".into() } else { format!("{:#x}u64", (1u64 << bits) - 1) }
 }
 
+/// Per-function inputs beyond the layout: the fixed addresses the code takes (`class` and `const` roles), the loads
+/// that walk a class descriptor's parent link, and the manifest's `const` roles by address.
+pub struct Extra<'a> {
+    pub refs: &'a [u64],
+    pub walks: &'a [u64],
+    pub consts: &'a [(u64, String)],
+}
+
 struct Ctx<'a> {
     pe: &'a Pe<'a>,
     m: &'a crate::manifest::Manifest,
     calls: &'a HashMap<u64, Target>,
     /// Mutable globals the manifest models: address -> where the call holds the value.
     globals: &'a HashMap<u64, u64>,
+    found: &'a Found,
+    ex: &'a Extra<'a>,
 }
 
 impl Ctx<'_> {
@@ -244,9 +254,22 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
     let s = match m {
         M::Nop => return Ok(()),
         // ---- integer ----
+        // A walk up a class descriptor's parent link: the table read from the executable.
+        M::Mov if c.ex.walks.contains(&ins.ip()) => {
+            let r = g(ins.op0_register())?;
+            format!("g[{r}] = class_parent(g[{r}])?;")
+        }
         M::Mov => {
             let w = width(ins, 0);
             c.wr(ins, 0, w, &c.rd(ins, 1, w)?)?
+        }
+        // A fixed address the manifest names (`class` or `const`): its value, compared or passed on.
+        M::Lea if ins.memory_base() == Register::RIP => {
+            let va = ins.ip_rel_memory_address();
+            if !c.ex.refs.contains(&va) {
+                return Err("RIP-relative address the manifest does not name (class/const)".into());
+            }
+            c.wr(ins, 0, width(ins, 0), &format!("{va:#x}u64"))?
         }
         M::Movzx => c.wr(ins, 0, width(ins, 0), &c.rd(ins, 1, width(ins, 1))?)?,
         M::Movsx | M::Movsxd => {
@@ -328,7 +351,7 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
             format!("if {} {{ {} }} else {{ {keep} }}", cond(ins.condition_code())?, c.wr(ins, 0, w, &c.rd(ins, 1, w)?)?)
         }
         _ if ins.condition_code() != ConditionCode::None && format!("{m:?}").starts_with("Set") => {
-            c.wr(ins, 0, 8, &format!("({} as u64)", cond(ins.condition_code())?))?
+            c.wr(ins, 0, 8, &format!("(({}) as u64)", cond(ins.condition_code())?))?
         }
         M::Push => format!("{{ let v = {}; g[4] = g[4].wrapping_sub(8); f.wr64(g[4], v)?; }}", c.rd(ins, 0, 64)?),
         M::Pop => format!("{{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); g[{}] = v; }}", g(ins.op0_register())?),
@@ -349,6 +372,10 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         }
         M::Movsd if mem0 => format!("f.wr64({}, x[{}] as u64)?;", c.ea(ins)?, x(ins.op1_register())?),
         M::Movsd if ins.op1_kind() == OpKind::Memory => format!("x[{}] = {} as u128;", x(ins.op0_register())?, c.load(ins, 64, false)?),
+        M::Movsd => {
+            let (d, s) = (x(ins.op0_register())?, x(ins.op1_register())?);
+            format!("x[{d}] = (x[{d}] & !(u64::MAX as u128)) | (x[{s}] & u64::MAX as u128);")
+        }
         M::Andps | M::Orps | M::Xorps | M::Andnps => {
             let d = x(ins.op0_register())?;
             let s = c.srcx(ins, 1, true)?;
@@ -389,7 +416,7 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         M::Call if ins.code() == Code::Call_rel32_64 => match c.calls.get(&ins.near_branch_target()) {
             Some(Target::Hle(r)) if r == "modff" => "{ let (fr, i) = hle::modff(lo_f32(x[0])); f.wr32(g[2], i.to_bits())?; x[0] = fr.to_bits() as u128; }".to_string(),
             Some(Target::Hle(r)) => format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));"),
-            Some(Target::Callback(i)) => callback_call(c.m, *i),
+            Some(Target::Callback(i)) => callback_call(c, *i)?,
             Some(Target::Fn(name)) => fn_call(name),
             Some(Target::Extern) => "return Err(Trap::Unmodelled);".into(),
             None => return Err("call to a routine the manifest does not list".into()),
@@ -399,7 +426,7 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         M::Call if ins.code() == Code::Call_rm64 => {
             let mut arms = String::new();
             for i in 0..c.m.callbacks.len() {
-                write!(arms, "{:#x} => {{ {} }} ", crate::rt::callback_token(i), callback_call(c.m, i)).unwrap();
+                write!(arms, "{:#x} => {{ {} }} ", crate::rt::callback_token(i), callback_call(c, i).unwrap_or_else(|_| "return Err(Trap::Unmodelled);".into())).unwrap();
             }
             for (i, g) in c.m.functions.iter().enumerate() {
                 write!(arms, "{:#x} => {} ", crate::rt::fn_token(i), fn_call(&g.name)).unwrap();
@@ -428,8 +455,9 @@ pub fn function(
     found: &Found,
     globals: &HashMap<u64, u64>,
     m: &crate::manifest::Manifest,
+    ex: &Extra,
 ) -> Result<String, String> {
-    let c = Ctx { pe, m, calls, globals };
+    let c = Ctx { pe, m, calls, globals, found, ex };
     let name = &entry.name;
     let mut o = String::new();
     let up = name.to_uppercase();
@@ -497,13 +525,52 @@ pub fn function(
 }
 
 /// A call to manifest callback `i`: its result from the node `callbacks` (nothing without a result).
-fn callback_call(m: &crate::manifest::Manifest, i: usize) -> String {
-    let at = crate::rt::CALLBACKS_ADDR + i as u64 * 8;
-    match m.callbacks[i].ret.as_ref().map(|r| (r.0, crate::manifest::type_size(&r.1).unwrap())) {
+fn callback_call(c: &Ctx, i: usize) -> Result<String, String> {
+    let m = c.m;
+    let cb = &m.callbacks[i];
+    let (slots, first) = m.callback_slots();
+    let at = crate::rt::CALLBACKS_ADDR + first[i] as u64;
+    // Keyed by the `const` address in rcx: that role's slot; any other address stops.
+    if cb.key.is_some() {
+        let (reg, ty) = cb.ret.as_ref().unwrap();
+        let z = crate::manifest::type_size(ty).unwrap() * 8;
+        let mut arms = String::new();
+        for (va, role) in c.ex.consts {
+            let off = slots.iter().find(|s| &s.0 == role).map(|s| s.1).ok_or("const slot")?;
+            let slot = crate::rt::CALLBACKS_ADDR + off as u64;
+            let set = if *reg == 0 { format!("g[0] = f.rd{z}({slot:#x})? as u64;") } else { format!("x[0] = f.rd{z}({slot:#x})? as u128;") };
+            write!(arms, "{va:#x} => {{ {set} }} ").unwrap();
+        }
+        return Ok(format!("match g[1] {{ {arms}_ => return Err(Trap::Unmodelled) }}"));
+    }
+    if let Some(node) = &cb.ret_ptr {
+        let n = c.found.nodes.iter().position(|x| &x.name == node).ok_or_else(|| format!("callback {} returns {node}, not an object of this function", cb.name))?;
+        let addr = crate::rt::NODE_BASE + n as u64 * crate::rt::NODE_STEP;
+        return Ok(format!("g[0] = if f.rd64({at:#x})? != 0 {{ {addr:#x} }} else {{ 0 }};"));
+    }
+    if cb.class {
+        return Ok(format!("g[0] = class_addr(f.rd64({at:#x})?)?;"));
+    }
+    if cb.index {
+        let (reg, ty) = cb.ret.as_ref().unwrap();
+        let z = crate::manifest::type_size(ty).unwrap();
+        let set = if *reg == 0 { format!("g[0] = f.rd{}(a)? as u64;", z * 8) } else { format!("x[0] = f.rd{}(a)? as u128;", z * 8) };
+        return Ok(format!("{{ if g[2] >= {} {{ return Err(Trap::Unmodelled); }} let a = {at:#x}u64 + g[2] * {z}; {set} }}", crate::manifest::INDEXED));
+    }
+    if let Some((reg, elem)) = &cb.out {
+        let n = crate::manifest::elem_size(elem).unwrap() / 4;
+        let mut s = String::from("{ ");
+        for k in 0..n as u64 {
+            write!(s, "let v = f.rd32({:#x})?; f.wr32(g[{reg}].wrapping_add({}), v)?; ", at + 4 * k, 4 * k).unwrap();
+        }
+        s.push('}');
+        return Ok(s);
+    }
+    Ok(match cb.ret.as_ref().map(|r| (r.0, crate::manifest::type_size(&r.1).unwrap())) {
         None => String::new(),
         Some((0, z)) => format!("g[0] = f.rd{}({at:#x})? as u64;", z * 8),
         Some((_, z)) => format!("x[0] = f.rd{}({at:#x})? as u128;", z * 8),
-    }
+    })
 }
 
 /// A call into translated function `name` (its return address pushed on the shared stack).

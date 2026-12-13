@@ -24,7 +24,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature)"
+         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -182,6 +182,68 @@ pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: 
     live::brake_temperature_step(t, speed, level, dt, ambient, max_t, cooling, warming)
         .unwrap_or_else(|| crate::brake_torque::temperature_step(t, speed, level, dt, ambient, max_t, cooling, warming))
 }
+/// Contact values of one wheel the stock anti-slip step reads itself (it computes `rho` with the translated tire rho):
+/// contact velocity across and along the wheel, m/s, wheel speed rad/s and radius m.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AsrContact {
+    pub across: f32,
+    pub along: f32,
+    pub omega: f32,
+    pub radius: f32,
+}
+
+/// Anti-slip step 5.7 / GA-7.1 (requests `q` and the new throttle limit). Clean: `anti_slip::step`. The stock step
+/// also runs the ABS gate; it is fed off here (gate 1, `g_abs` off) and only the requests and the limit are taken.
+/// Wheels are pairs per axle (`powered` and `rear` of the first wheel of a pair stand for the axle, as stock keeps
+/// them per axle); an odd wheel count or a steering lock that is not whole degrees answers with the clean rule.
+pub fn anti_slip_step(i: &crate::anti_slip::AsrIn, w: &[crate::anti_slip::AsrWheel], contact: &[AsrContact], q: &mut [f32]) -> f32 {
+    let n = w.len();
+    if stock_live() && n % 2 == 0 && n <= live::MAX_WHEELS && contact.len() >= n && q.len() >= n && i.lock_deg.fract() == 0.0 && i.lock_deg >= 0.0 {
+        let mut wheels = [live::AntiSlipWheel::default(); live::MAX_WHEELS];
+        let mut powered = [false; live::MAX_WHEELS / 2];
+        let mut rear_mask = 0u32;
+        for (k, (a, c)) in w.iter().zip(contact).enumerate() {
+            wheels[k] = live::AntiSlipWheel {
+                velocity: [c.across, c.along],
+                omega: c.omega,
+                radius: c.radius,
+                tire_force: [a.tire_torque, 0.0],
+                force_scale: 1.0,
+                gate: 1.0,
+                full_brake_torque: a.brake_full,
+                request: q[k],
+            };
+            if k % 2 == 0 {
+                powered[k / 2] = a.powered;
+                rear_mask |= u32::from(a.rear) << (k / 2);
+            }
+        }
+        let call = live::AntiSlipCall {
+            anti_slip_enabled: true,
+            abs_enabled: false,
+            player: i.player,
+            speed: i.speed,
+            steer: i.steer,
+            pedal: 0.0,
+            yaw_rate: i.yaw_rate,
+            lock_deg: i.lock_deg as u32,
+            wheelbase: i.wheelbase,
+            rear_mask,
+            abs_mask: 0,
+            drive: [i.drive, 1.0, 1.0],
+            limit: i.m,
+        };
+        let mut brake = [0.0f32; live::MAX_WHEELS];
+        if let Some(m) = live::anti_slip_step(&call, &mut wheels[..n], &powered[..n / 2], &mut brake[..n]) {
+            for (k, x) in q[..n].iter_mut().enumerate() {
+                *x = wheels[k].request;
+            }
+            return m;
+        }
+    }
+    crate::anti_slip::step(i, w, q)
+}
+
 /// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
 pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
     live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
@@ -270,5 +332,28 @@ mod tests {
             assert!((f[i] - fc[i]).abs() <= 1e-5 * fc[i].abs(), "wheel {i}: {} vs {}", f[i], fc[i]);
         }
         assert_eq!(f[3], 0.0);
+    }
+
+    /// The anti-slip switch: without a game it is our rule exactly; with one the translated step runs (no stop) and
+    /// keeps the limit in 0.2..1 and the requests at or above zero over spinning, gripping and turning cases.
+    #[test]
+    fn anti_slip_switch_follows_the_build() {
+        use crate::anti_slip::{AsrIn, AsrWheel};
+        let before = trap_total();
+        for (spin, yaw, m) in [(1.0f32, 0.0f32, 1.0f32), (1.3, 0.0, 1.0), (1.3, 0.2, 0.6), (0.9, -0.3, 1.0)] {
+            let i = AsrIn { speed: 10.0, steer: 0.3, lock_deg: 40.0, wheelbase: 4.0, yaw_rate: yaw, drive: 1000.0, m, player: true };
+            let w: Vec<AsrWheel> = (0..6).map(|k| AsrWheel { rho: if k >= 2 { spin } else { 1.0 }, powered: k >= 2, rear: k >= 2, brake_full: 300.0, tire_torque: 120.0 }).collect();
+            let c: Vec<AsrContact> = w.iter().map(|a| AsrContact { across: 0.0, along: 10.0, omega: 10.0 * a.rho / 0.5, radius: 0.5 }).collect();
+            let (mut q, mut qc) = ([0.05f32; 6], [0.05f32; 6]);
+            let got = anti_slip_step(&i, &w, &c, &mut q);
+            let clean = crate::anti_slip::step(&i, &w, &mut qc);
+            if stock_live() {
+                assert!((0.2..=1.0).contains(&got), "limit {got}");
+                assert!(q.iter().all(|x| *x >= 0.0), "{q:?}");
+            } else {
+                assert_eq!((got.to_bits(), q.map(f32::to_bits)), (clean.to_bits(), qc.map(f32::to_bits)));
+            }
+        }
+        assert_eq!(trap_total(), before, "the translated anti-slip step stopped");
     }
 }

@@ -257,6 +257,20 @@ pub const CASES: &[Case] = &[
         refs: &[(5, Ref::Case("native_modff"))],
         translate: true,
     },
+    // Fourth set (translate-t6).
+    // cmp rcx,rdx; mov rax,r8; cmov<cc> rax,r9; ret (rax = r9 when the condition holds, else r8)
+    case("cmova64", &[0x48, 0x39, 0xd1, 0x4c, 0x89, 0xc0, 0x49, 0x0f, 0x47, 0xc1, 0xc3]),
+    case("cmovb64", &[0x48, 0x39, 0xd1, 0x4c, 0x89, 0xc0, 0x49, 0x0f, 0x42, 0xc1, 0xc3]),
+    case("cmovne64", &[0x48, 0x39, 0xd1, 0x4c, 0x89, 0xc0, 0x49, 0x0f, 0x45, 0xc1, 0xc3]),
+    branch8!("cmp64_imm8_jb", [0x48, 0x83, 0xf9, 0x05], 0x72), // cmp rcx,5; jb (eax = 1 when rcx < 5 unsigned)
+    branch8!("test64_jne", [0x48, 0x85, 0xd1], 0x75), // test rcx,rdx; jne (eax = 1 when rcx & rdx != 0)
+    case("mov8_store", &[0x88, 0x11, 0x88, 0xd0, 0xc3]), // mov [rcx],dl; mov al,dl; ret
+    // movsd xmm0,[rcx]; movsd [rcx+8],xmm0; movsd xmm1,xmm0; ret
+    case("movsd_moves", &[0xf2, 0x0f, 0x10, 0x01, 0xf2, 0x0f, 0x11, 0x41, 0x08, 0xf2, 0x0f, 0x10, 0xc8, 0xc3]),
+    case("neg64", &[0x48, 0xf7, 0xd9, 0x0f, 0x92, 0xc2, 0x48, 0x89, 0xc8, 0xc3]), // neg rcx; setb dl; mov rax,rcx; ret
+    // cmp rcx,rdx; seta al; setb bl; sete r8b; ret
+    case("setcc", &[0x48, 0x39, 0xd1, 0x0f, 0x97, 0xc0, 0x0f, 0x92, 0xc3, 0x41, 0x0f, 0x94, 0xc0, 0xc3]),
+    case("shr32_imm", &[0xc1, 0xe9, 0x05, 0x89, 0xc8, 0xc3]), // shr ecx,5; mov eax,ecx; ret
     // int3 path: an index check (ecx < edx stops).
     case("assert", &[0x39, 0xd1, 0x73, 0x01, 0xcc, 0xc3]), // cmp ecx,edx; jae +1; int3; ret
     // Call targets that are never translated: a test double for a native routine and an extern.
@@ -362,7 +376,7 @@ pub fn manifest(img: &[u8], at: &[u32], extra: &[(&'static str, usize)]) -> Resu
             "native_atanf" => m.hle.push(HleEntry { routine: "atanf".into(), fp: f }),
             "not_translated" => m.externs.push((c.name.into(), f)),
             "native_modff" => m.hle.push(HleEntry { routine: "modff".into(), fp: f }),
-            "cb_value" => m.callbacks.push(crate::manifest::CallbackEntry { name: c.name.into(), fp: f, ret: Some((16, "f32".into())) }),
+            "cb_value" => m.callbacks.push(crate::manifest::CallbackEntry { name: c.name.into(), fp: Some(f), ret: Some((16, "f32".into())), ..Default::default() }),
             "global_read" => m.functions.push(FnEntry {
                 name: c.name.into(),
                 fp: Some(f),

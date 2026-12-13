@@ -97,6 +97,20 @@ pub const SUPPORTED: &[Code] = &[
     Code::Jne_rel32_64,
     Code::Cmovae_r64_rm64,
     Code::Call_rm64,
+    // Fourth set (translate-t6: anti-slip step, weather grip).
+    Code::Cmova_r64_rm64,
+    Code::Cmovb_r64_rm64,
+    Code::Cmovne_r64_rm64,
+    Code::Cmp_rm64_imm8,
+    Code::Mov_rm8_r8,
+    Code::Movsd_xmm_xmmm64,
+    Code::Movsd_xmmm64_xmm,
+    Code::Neg_rm64,
+    Code::Seta_rm8,
+    Code::Setb_rm8,
+    Code::Sete_rm8,
+    Code::Test_rm64_r64,
+    Code::Shr_rm32_imm8,
 ];
 
 /// Conditions the emitter evaluates from the flags.

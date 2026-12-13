@@ -342,3 +342,75 @@ callback ambient_temperature len=117 hash=5e5e8cb588f990ca215ca9a57c1ed768 ret x
 # hashed over its first `len` bytes from the call target.
 hle atanf len=512 hash=78d871d626f80d916cbff0e0b293bf0b
 hle expf len=346 hash=2dc10f3171a1a343cf193bb3f0615e1f
+
+# Anti-slip and ABS step of one physics step (truck-physics 5.7, GA-7.1; ours: wts-drive anti_slip::step). Runs for a
+# vehicle whose class derives from the first class or is the second; the two settings (g_anti_slip, g_abs) are read
+# through one routine keyed by the setting's address. Per wheel: the ABS brake gate, the anti-slip requests and the
+# throttle limit. The full-pedal brake torque of each wheel is a stock routine whose result the caller supplies.
+fn anti_slip_step len=4068 hash=b2e29ad7d11dd9b3358d601c122e60f7
+  arg rcx ptr vehicle
+  class vehicle_base_class
+  class exact_class
+  const anti_slip_enabled
+  const abs_enabled
+  node vehicle
+    ptr vtable vehicle_vtable
+    ptr body body
+    ptr wheels wheels
+    ptr chassis chassis
+    field speed f32
+    array force_scale f32 4 counted
+    field rear_mask u32
+    array gate f32 4 counted
+    array request f32 4 counted
+    array slip f32 4 counted
+    field steer f32
+    field pedal f32
+    array brake f32 4 counted
+    field abs_mask u32
+  node vehicle_vtable
+    vfn class_fn class_of
+    vfn not_player_fn not_player
+  node body
+    ptr body_vt body_vtable
+  node body_vtable
+    vfn angular_velocity_fn angular_velocity
+  node wheels
+    ptr owner owner
+    array tire_force f32x2 8 counted
+    array velocity f32x2 8 counted
+    array omega f32 4 counted
+    field drive_a f32
+    field drive_b f32
+    field limit f32
+    field drive_c f32
+  node owner
+    ptr data owner_data
+  node owner_data
+    array radius f32 4 counted
+  node chassis
+    array powered u8 1 counted
+    field lock u32
+    field wheelbase f32
+    field wheel_count u32
+
+# Spin speed of one wheel from its contact velocity, speed and radius (called by anti_slip_step).
+fn wheel_spin_speed callee len=430 hash=c54749c2ac30900da9bf6f9020968fdd
+  arg rcx ptr wheels
+  arg rdx u64 wheel
+  ret xmm0 f32
+  node wheels
+    ptr vehicle vehicle
+    array velocity f32x2 8 counted
+    array omega f32 4 counted
+  node vehicle
+    ptr data vehicle_data
+  node vehicle_data
+    array radius f32 4 counted
+
+callback class_of virtual ret rax class
+callback not_player virtual ret rax u8
+callback angular_velocity virtual out rdx f32x3
+callback setting_int len=214 hash=a335a685d8f51134ecc4463034b077b8 ret rax u32 key rcx
+callback full_brake_torque len=463 hash=00582ff7a9b608aa2c1d7fdf5da542e6 ret xmm0 f32 index rdx
+hle tanf len=730 hash=f1ff7147bf834dfd93e49c7ac861774c

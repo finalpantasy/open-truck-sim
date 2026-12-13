@@ -1504,8 +1504,11 @@ impl Truck {
             let n = self.wheel_count;
             let fade = self.brake_fade();
             let mut asr = [crate::anti_slip::AsrWheel::default(); MAX_WHEELS];
-            for (w, a) in self.wheels[..n].iter().zip(&mut asr) {
-                let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+            let mut contact = [crate::translated::AsrContact::default(); MAX_WHEELS];
+            for ((w, a), c) in self.wheels[..n].iter().zip(&mut asr).zip(&mut contact) {
+                let v = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius);
+                let v_f = v.dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
+                *c = crate::translated::AsrContact { across: v.dot(pose.right * w.angle.cos() - pose.fwd * w.angle.sin()), along: v_f, omega: w.omega, radius: w.radius };
                 *a = crate::anti_slip::AsrWheel {
                     rho: if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f },
                     powered: w.powered,
@@ -1525,7 +1528,7 @@ impl Truck {
                 m: self.throttle_limit,
                 player: true,
             };
-            self.throttle_limit = crate::anti_slip::step(&i, &asr[..n], &mut self.slip_extra[..n]);
+            self.throttle_limit = crate::translated::anti_slip_step(&i, &asr[..n], &contact[..n], &mut self.slip_extra[..n]);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;

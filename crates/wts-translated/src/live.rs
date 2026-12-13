@@ -32,10 +32,13 @@ pub enum Fun {
     BrakeFade,
     EffectiveThrottle,
     BrakeTemperature,
+    AntiSlip,
 }
 
-pub const FUNS: [Fun; 12] =
-    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature];
+pub const FUNS: [Fun; 13] = [
+    Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
+    Fun::AntiSlip,
+];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
 static LOGGED: [AtomicBool; FUNS.len()] = [const { AtomicBool::new(false) }; FUNS.len()];
@@ -421,6 +424,7 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::BRAKE_FADE_LAYOUT,
         g::EFFECTIVE_THROTTLE_LAYOUT,
         g::BRAKE_TEMPERATURE_STEP_LAYOUT,
+        g::ANTI_SLIP_STEP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
@@ -572,6 +576,117 @@ pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: 
     #[cfg(not(stock_translated))]
     {
         let _ = (t, speed, level, dt, ambient, max_t, cooling, warming);
+        None
+    }
+}
+
+/// One wheel of an anti-slip step (stock per-wheel arrays; wheels in pairs `2a`, `2a + 1`, one pair per axle).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntiSlipWheel {
+    /// Contact velocity (across, along), m/s, and wheel speed, rad/s; radius, m.
+    pub velocity: [f32; 2],
+    pub omega: f32,
+    pub radius: f32,
+    /// The two tire force values the step sums for the carried torque, and the factor it scales them by.
+    pub tire_force: [f32; 2],
+    pub force_scale: f32,
+    /// ABS gate of the wheel (0..1) and its full-pedal brake torque (the stock routine's result).
+    pub gate: f32,
+    pub full_brake_torque: f32,
+    /// Persistent anti-slip request (read and written).
+    pub request: f32,
+}
+
+/// Vehicle values of an anti-slip step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AntiSlipCall {
+    /// The two game settings `g_anti_slip` and `g_abs`.
+    pub anti_slip_enabled: bool,
+    pub abs_enabled: bool,
+    /// The vehicle is the player's (stock skips the slip and yaw requests otherwise).
+    pub player: bool,
+    /// Chassis speed m/s, steering -1..1, service brake level, body yaw rate rad/s.
+    pub speed: f32,
+    pub steer: f32,
+    pub pedal: f32,
+    pub yaw_rate: f32,
+    /// Chassis `max_steering_angle` (whole degrees, as stock stores it) and wheelbase, m.
+    pub lock_deg: u32,
+    pub wheelbase: f32,
+    /// Bit per wheel: rear-group wheel; ABS acts on the wheel.
+    pub rear_mask: u32,
+    pub abs_mask: u32,
+    /// The three drive factors the step multiplies (engine torque, ratio, flywheel factor) and the throttle limit `m`.
+    pub drive: [f32; 3],
+    pub limit: f32,
+}
+
+/// Anti-slip and ABS step (truck-physics 5.7, GA-7.1) over `wheels` (pairs) with `powered` one flag per axle: updates
+/// each wheel's `request`, writes the ABS brake level of each wheel to `brake` and returns the new throttle limit.
+pub fn anti_slip_step(v: &AntiSlipCall, wheels: &mut [AntiSlipWheel], powered: &[bool], brake: &mut [f32]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let n = wheels.len();
+        let r = (|| {
+            if n > MAX_WHEELS || brake.len() < n || powered.len() * 2 < n {
+                return Err(Trap::Full);
+            }
+            let mut c = Call::new(g::ANTI_SLIP_STEP_LAYOUT);
+            c.set("class_of", g::CLASS_EXACT_CLASS);
+            c.set("not_player", u64::from(!v.player));
+            c.set_f32s("angular_velocity0", &[0.0]);
+            c.set_f32("angular_velocity1", v.yaw_rate);
+            c.set("anti_slip_enabled", u64::from(v.anti_slip_enabled));
+            c.set("abs_enabled", u64::from(v.abs_enabled));
+            for (role, x) in [("speed", v.speed), ("steer", v.steer), ("pedal", v.pedal), ("wheelbase", v.wheelbase), ("drive_a", v.drive[0]), ("drive_b", v.drive[1]), ("drive_c", v.drive[2]), ("limit", v.limit)] {
+                c.set_f32(role, x);
+            }
+            c.set("lock", v.lock_deg as u64);
+            c.set("rear_mask", v.rear_mask as u64);
+            c.set("abs_mask", v.abs_mask as u64);
+            c.set("wheel_count", n as u64);
+            let mut full = [0f32; MAX_WHEELS];
+            for (k, w) in wheels.iter().enumerate() {
+                full[k] = w.full_brake_torque;
+            }
+            c.set_f32s("full_brake_torque", &full[..n]);
+            let b = c.array_mut("powered", powered.len())?;
+            for (k, p) in powered.iter().enumerate() {
+                b[k] = u8::from(*p);
+            }
+            for (role, stride) in [("tire_force", 8), ("velocity", 8), ("omega", 4), ("radius", 4), ("force_scale", 4), ("gate", 4), ("request", 4)] {
+                let b = c.array_mut(role, n)?;
+                for (k, w) in wheels.iter().enumerate() {
+                    let o = k * stride;
+                    match role {
+                        "tire_force" => (put_f32(b, o, w.tire_force[0]), put_f32(b, o + 4, w.tire_force[1])).0,
+                        "velocity" => (put_f32(b, o, w.velocity[0]), put_f32(b, o + 4, w.velocity[1])).0,
+                        "omega" => put_f32(b, o, w.omega),
+                        "radius" => put_f32(b, o, w.radius),
+                        "force_scale" => put_f32(b, o, w.force_scale),
+                        "gate" => put_f32(b, o, w.gate),
+                        _ => put_f32(b, o, w.request),
+                    }
+                }
+            }
+            c.array_mut("slip", n)?;
+            c.array_mut("brake", n)?;
+            c.run(|m, r| g::anti_slip_step(m, r))?;
+            let req = c.array_bytes("request");
+            for (k, w) in wheels.iter_mut().enumerate() {
+                w.request = f32_at(req, k * 4);
+            }
+            let out = c.array_bytes("brake");
+            for (k, x) in brake.iter_mut().take(n).enumerate() {
+                *x = f32_at(out, k * 4);
+            }
+            Ok(f32::from_bits(c.get("limit") as u32))
+        })();
+        settle(Fun::AntiSlip, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (v, wheels, powered, brake);
         None
     }
 }

@@ -181,6 +181,10 @@ pub mod hle {
     pub fn sinf(x: f32) -> f32 {
         x.sin()
     }
+    /// Single-precision tangent.
+    pub fn tanf(x: f32) -> f32 {
+        x.tan()
+    }
     /// Single-precision `modff`: `(fraction, integer part)`, both with the sign of `x` (a whole or infinite
     /// `x` has a signed zero fraction; NaN gives NaN twice).
     pub fn modff(x: f32) -> (f32, f32) {
@@ -472,6 +476,15 @@ impl Call {
     /// Set an `f32` value argument or field.
     pub fn set_f32(&mut self, role: &str, v: f32) {
         self.set(role, v.to_bits() as u64);
+    }
+
+    /// Set the `f32` values of an indexed callback (element `k` at `4 k` of its field; extra values are ignored).
+    pub fn set_f32s(&mut self, role: &str, v: &[f32]) {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let at = node_addr(&self.layout.nodes[i], i) + f.off as u64;
+        for (k, x) in v.iter().take(f.size as usize / 4).enumerate() {
+            self.full |= self.mem.put(at + 4 * k as u64, &x.to_le_bytes()).is_err();
+        }
     }
 
     /// Map an array of `n` elements (zero bytes), store its pointer and count, and return its bytes to fill

@@ -1,0 +1,169 @@
+//! translate-t6 functions against the stock function in the emulator (bit for bit over the oracle sweeps), and the
+//! native routines they bind (`tanf`) against the stock routine. Every test skips with a message when the game
+//! (ROADWRIGHT_GAME_DIR) or the emulator is absent; with `WTS_ORACLE_REQUIRED=1` a missing emulator fails.
+
+use wts_oracle::{Oracle, Row, Val};
+use wts_translated::live::{self, AntiSlipCall, AntiSlipWheel};
+use wts_translated::*;
+
+fn skip() -> bool {
+    if !available() {
+        eprintln!("SKIPPED translate-t6 tests: {STATUS}");
+    }
+    !available()
+}
+
+fn exact(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+fn f(r: &Row, col: &str) -> f32 {
+    r.cols[col].parse().unwrap_or_else(|_| panic!("{col}: {}", r.cols[col]))
+}
+
+fn emulate(case: &str, rows: &[Vec<(&'static str, Val)>]) -> Option<Vec<Row>> {
+    let o = Oracle::for_test(case)?;
+    Some(o.run(case, rows).expect("emulator run"))
+}
+
+#[test]
+fn tanf_matches_stock() {
+    if skip() {
+        return;
+    }
+    // The anti-slip step takes the tangent of the steering lock angle: |x| well under 2.
+    let mut xs: Vec<f32> = (0..=4000).map(|i| (i as f32 / 2000.0 - 1.0) * 2.0).collect();
+    xs.extend([0.0, -0.0, 1e-5, -1e-5, 0.7853982, 1.5707963, -1.5707963, 3.0, 10.0, 100.0, 1e4]);
+    let rows: Vec<_> = xs.iter().map(|&x| vec![("x", Val::F32(x))]).collect();
+    if let Some(out) = emulate("hle-tanf", &rows) {
+        let mut differ = 0;
+        for (&x, r) in xs.iter().zip(&out) {
+            assert!(r.error.is_none(), "tanf {x}: {:?}", r.error);
+            differ += !exact(wts_translate::rt::hle::tanf(x), f(r, "y")) as u32;
+        }
+        println!("tanf: {} inputs, {differ} differ", xs.len());
+        assert_eq!(differ, 0, "native tanf differs from stock");
+    }
+}
+
+// ---- anti-slip and ABS step (5.7, GA-7.1) ----
+
+#[derive(Clone, Copy, Debug)]
+struct AsrRow {
+    abs: bool,
+    notplayer: bool,
+    gate: f32,
+    vx: f32,
+    w: f32,
+    u: f32,
+    extra: f32,
+    spd: f32,
+    steer: f32,
+    yaw: f32,
+    lock: u32,
+    wb: f32,
+    trq: f32,
+    bk: f32,
+    lim: f32,
+}
+
+/// The sweep of oracle case ocv-drt-antislip (its defaults and value lists), plus the ABS gate and settings off.
+fn asr_rows() -> Vec<AsrRow> {
+    let base = AsrRow { abs: true, notplayer: false, gate: 1.0, vx: 20.0, w: -40.0, u: 0.0, extra: 0.0, spd: 10.0, steer: 0.5, yaw: 0.0, lock: 40, wb: 4.0, trq: 0.1, bk: 0.0, lim: 1.0 };
+    let mut v = Vec::new();
+    for spd in [0.5, 5.0, 10.0, 20.0] {
+        for steer in [0.5, -0.5, 0.0] {
+            for yaw in [0.0, 0.05, -0.1, 0.3, -0.3] {
+                for w in [-40.0, -41.6, -42.0, -50.0] {
+                    for extra in [0.0, 0.2] {
+                        for trq in [0.0, 0.1, 0.5] {
+                            for bk in [0.0, 0.1, 0.5] {
+                                for lim in [1.0, 0.6] {
+                                    for notplayer in [false, true] {
+                                        v.push(AsrRow { spd, steer, yaw, w, extra, trq, bk, lim, notplayer, ..base });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for abs in [false, true] {
+        for gate in [0.0, 0.05, 0.5, 0.95] {
+            for u in [0.0, 0.4, 1.0] {
+                for w in [-40.0, -30.0, -45.0] {
+                    v.push(AsrRow { abs, gate, u, w, extra: 0.1, yaw: 0.05, ..base });
+                }
+            }
+        }
+    }
+    v
+}
+
+fn ours_asr(r: &AsrRow) -> Option<([f32; 6], [f32; 6], f32)> {
+    let call = AntiSlipCall {
+        anti_slip_enabled: r.abs,
+        abs_enabled: r.abs,
+        player: !r.notplayer,
+        speed: r.spd,
+        steer: r.steer,
+        pedal: r.u,
+        yaw_rate: r.yaw,
+        lock_deg: r.lock,
+        wheelbase: r.wb,
+        rear_mask: 7,
+        abs_mask: 0,
+        drive: [1.0; 3],
+        limit: r.lim,
+    };
+    let w = AntiSlipWheel { velocity: [0.0, r.vx], omega: r.w, radius: 0.5, tire_force: [r.bk, 0.0], force_scale: 1.0, gate: r.gate, full_brake_torque: r.trq, request: r.extra };
+    let mut wheels = [w; 6];
+    let mut brake = [0.0; 6];
+    let m = live::anti_slip_step(&call, &mut wheels, &[true; 3], &mut brake)?;
+    Some((wheels.map(|w| w.request), brake, m))
+}
+
+#[test]
+fn anti_slip_step_bit_exact_with_stock() {
+    if skip() {
+        return;
+    }
+    let input = asr_rows();
+    let rows: Vec<_> = input
+        .iter()
+        .map(|r| {
+            vec![
+                ("abs", Val::Int(r.abs as i64)),
+                ("notplayer", Val::Int(r.notplayer as i64)),
+                ("gate", Val::F32(r.gate)),
+                ("vx", Val::F32(r.vx)),
+                ("w", Val::F32(r.w)),
+                ("u", Val::F32(r.u)),
+                ("extra", Val::F32(r.extra)),
+                ("spd", Val::F32(r.spd)),
+                ("steer", Val::F32(r.steer)),
+                ("yaw", Val::F32(r.yaw)),
+                ("lock", Val::Int(r.lock as i64)),
+                ("wb", Val::F32(r.wb)),
+                ("trq", Val::F32(r.trq)),
+                ("bk", Val::F32(r.bk)),
+                ("lim", Val::F32(r.lim)),
+            ]
+        })
+        .collect();
+    let Some(out) = emulate("ocv-drt-antislip", &rows) else { return };
+    for (r, o) in input.iter().zip(&out) {
+        assert!(o.error.is_none(), "{r:?}: {:?}", o.error);
+        let (req, brake, m) = ours_asr(r).unwrap_or_else(|| panic!("{r:?}: translated call stopped"));
+        for k in 0..6 {
+            assert!(exact(req[k], f(o, &format!("e{k}"))), "{r:?}: request {k} ours {}, stock {}", req[k], o.cols[&format!("e{k}")]);
+        }
+        for k in 0..2 {
+            assert!(exact(brake[k], f(o, &format!("u{k}"))), "{r:?}: brake {k} ours {}, stock {}", brake[k], o.cols[&format!("u{k}")]);
+        }
+        assert!(exact(m, f(o, "lim_after")), "{r:?}: limit ours {m}, stock {}", o.cols["lim_after"]);
+    }
+    println!("anti_slip_step: {} rows bit exact (6 requests, 2 brake levels, throttle limit)", input.len());
+}

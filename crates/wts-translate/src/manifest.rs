@@ -25,6 +25,22 @@
 //!                                          a stock routine whose result the caller supplies: the call returns
 //!                                          the value set for role <name> (an input of the call, like a field);
 //!                                          without `ret` the call has no effect
+//! callback <name> virtual ...              the same for a routine reached only through a vtable slot (`vfn`): no
+//!                                          fingerprint
+//!   ... ret rax ptr <node>                 returns a pointer to the calling function's object <node> when role
+//!                                          <name> is nonzero, else null
+//!   ... ret rax class                      returns a class descriptor: role <name> holds the 1-based index of a
+//!                                          manifest `class` role (0: null)
+//!   ... out <reg> <elem>                   writes <elem> (for example f32x3) where <reg> points; the values are
+//!                                          roles <name>0, <name>1, ...
+//!   ... key rcx                            the result depends on the `const` address passed in rcx: one value per
+//!                                          `const` role (that role holds it); any other address stops
+//!   ... index rdx                          the result depends on the element index in rdx: role <name> holds one
+//!                                          value per index below `INDEXED`; a larger index stops
+//!   class <role>                           (in a fn) a class descriptor the code takes the address of and compares;
+//!                                          with `const`, in the order of the code's first `lea`. A walk up the
+//!                                          descriptor's parent links reads a table built from the executable
+//!   const <role>                           (in a fn) another fixed address the code takes and passes on (a key)
 //! ```
 //! A callee may read globals; every function that calls it lists them too (a global's slot is shared by the
 //! whole manifest, see `lib.rs`).
@@ -85,6 +101,8 @@ pub struct FnEntry {
     /// Mutable globals the code reads, in the order of their first read (role, type); every one is an input. A pointer
     /// global has the type `ptr <node>`.
     pub globals: Vec<(String, String)>,
+    /// Fixed addresses the code takes (`lea`), in the order of first use: (role, is a class descriptor).
+    pub refs: Vec<(String, bool)>,
 }
 
 impl FnEntry {
@@ -108,12 +126,83 @@ pub struct HleEntry {
 }
 
 /// A stock routine whose result the caller of the translated function supplies (by role `name`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CallbackEntry {
     pub name: String,
-    pub fp: Fingerprint,
+    /// `None`: reached only through a vtable slot.
+    pub fp: Option<Fingerprint>,
     /// (register number as in [`Arg::reg`], type); `None`: the call has no effect.
     pub ret: Option<(usize, String)>,
+    /// Returns a pointer to this node of the calling function (or null).
+    pub ret_ptr: Option<String>,
+    /// Returns a class descriptor chosen by index among the manifest's `class` roles.
+    pub class: bool,
+    /// Writes a value of this element type where the register (number) points.
+    pub out: Option<(usize, String)>,
+    /// The result is chosen by the `const` address in this register.
+    pub key: Option<usize>,
+    /// The result is chosen by the element index in rdx: role <name> holds [`INDEXED`] values of the result type.
+    pub index: bool,
+}
+
+impl Manifest {
+    /// Every `class` role in order of first appearance (a class callback's value is a 1-based index into it).
+    pub fn classes(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for (r, c) in self.functions.iter().flat_map(|f| &f.refs) {
+            if *c && !v.contains(r) {
+                v.push(r.clone());
+            }
+        }
+        v
+    }
+
+    /// Every `const` role in order of first appearance (each holds the keyed callback's value for that address).
+    pub fn consts(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for (r, c) in self.functions.iter().flat_map(|f| &f.refs) {
+            if !*c && !v.contains(r) {
+                v.push(r.clone());
+            }
+        }
+        v
+    }
+
+    /// Slots of the node `callbacks`: (role, offset, size) for every callback result and `const` value, and the
+    /// offset of each callback's first slot (manifest order; out values take one slot of up to 16 bytes).
+    pub fn callback_slots(&self) -> (Vec<(String, u32, u32)>, Vec<u32>) {
+        let mut slots = Vec::new();
+        let mut first = Vec::new();
+        let mut off = 0u32;
+        for c in &self.callbacks {
+            first.push(off);
+            if let (true, Some((_, ty))) = (c.index, &c.ret) {
+                let z = type_size(ty).unwrap();
+                slots.push((c.name.clone(), off, z * INDEXED));
+                off += (z * INDEXED).next_multiple_of(8) - 8;
+            } else if let Some((_, ty)) = &c.ret {
+                slots.push((c.name.clone(), off, type_size(ty).unwrap()));
+            } else if c.ret_ptr.is_some() || c.class {
+                slots.push((c.name.clone(), off, 8));
+            } else if let Some((_, elem)) = &c.out {
+                let (t, n) = elem.split_once('x').map(|(t, n)| (t, n.parse::<u32>().unwrap())).unwrap_or((elem.as_str(), 1));
+                let z = type_size(t).unwrap();
+                for k in 0..n {
+                    slots.push((format!("{}{k}", c.name), off + k * z, z));
+                }
+                off += 8;
+            }
+            off += 8;
+        }
+        if let Some(k) = self.callbacks.iter().find(|c| c.key.is_some()) {
+            let z = type_size(&k.ret.as_ref().unwrap().1).unwrap();
+            for r in self.consts() {
+                slots.push((r, off, z));
+                off += 8;
+            }
+        }
+        (slots, first)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -125,7 +214,10 @@ pub struct Manifest {
 }
 
 /// Native routines `rt::hle` provides, with their call shape.
-pub const HLE_ROUTINES: &[&str] = &["atanf", "expf", "sinf", "modff"];
+/// Values an `index rdx` callback holds (element indices 0 to this minus 1; a larger index stops).
+pub const INDEXED: u32 = 16;
+
+pub const HLE_ROUTINES: &[&str] = &["atanf", "expf", "sinf", "modff", "tanf"];
 
 /// Name of the layout node that holds a function's mutable globals (reserved for manifest nodes).
 pub const GLOBALS: &str = "globals";
@@ -214,18 +306,55 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 });
             }
             "extern" if w.len() >= 4 => m.externs.push((ident(w[1], n)?, fp(&w[2..], n)?)),
-            "callback" if w.len() >= 4 => {
-                let fp = fp(&w[2..4], n)?;
-                let ret = match &w[4..] {
-                    [] => None,
-                    ["ret", r, ty] => {
-                        let reg = reg_number(r).filter(|&r| r == 0 || r == 16).ok_or_else(|| format!("manifest line {n}: ret is rax or xmm0"))?;
-                        type_size(ty).ok_or_else(|| format!("manifest line {n}: unknown type {ty}"))?;
-                        Some((reg, ty.to_string()))
-                    }
+            "callback" if w.len() >= 3 => {
+                let (fp, mut r) = match w[2] {
+                    "virtual" => (None, &w[3..]),
+                    _ if w.len() >= 4 => (Some(fp(&w[2..4], n)?), &w[4..]),
                     _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
                 };
-                m.callbacks.push(CallbackEntry { name: ident(w[1], n)?, fp, ret });
+                let mut c = CallbackEntry { name: ident(w[1], n)?, fp, ..Default::default() };
+                while !r.is_empty() {
+                    r = match r {
+                        ["ret", "rax", "ptr", node, more @ ..] => {
+                            c.ret_ptr = Some(ident(node, n)?);
+                            more
+                        }
+                        ["ret", "rax", "class", more @ ..] => {
+                            c.class = true;
+                            more
+                        }
+                        ["ret", reg, ty, more @ ..] => {
+                            let reg = reg_number(reg).filter(|&r| r == 0 || r == 16).ok_or_else(|| format!("manifest line {n}: ret is rax or xmm0"))?;
+                            type_size(ty).ok_or_else(|| format!("manifest line {n}: unknown type {ty}"))?;
+                            c.ret = Some((reg, ty.to_string()));
+                            more
+                        }
+                        ["out", reg, elem, more @ ..] => {
+                            let reg = reg_number(reg).filter(|&r| r < 16).ok_or_else(|| format!("manifest line {n}: out needs a general register"))?;
+                            elem_size(elem).filter(|&z| z <= 16 && z % 4 == 0).ok_or_else(|| format!("manifest line {n}: out element {elem}"))?;
+                            c.out = Some((reg, elem.to_string()));
+                            more
+                        }
+                        ["key", "rcx", more @ ..] => {
+                            c.key = Some(1);
+                            more
+                        }
+                        ["index", "rdx", more @ ..] => {
+                            c.index = true;
+                            more
+                        }
+                        _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
+                    };
+                }
+                let kinds = usize::from(c.ret.is_some()) + usize::from(c.ret_ptr.is_some()) + usize::from(c.class) + usize::from(c.out.is_some());
+                if kinds > 1 || ((c.key.is_some() || c.index) && c.ret.is_none()) || (c.key.is_some() && c.index) {
+                    return Err(format!("manifest line {n}: a callback has one result (a key needs ret)"));
+                }
+                m.callbacks.push(c);
+            }
+            "class" | "const" if w.len() == 2 => {
+                let f = last(&mut m.functions, n)?;
+                f.refs.push((ident(w[1], n)?, w[0] == "class"));
             }
             "hle" if w.len() >= 4 => {
                 if !HLE_ROUTINES.contains(&w[1]) {
@@ -294,8 +423,18 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
             _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
         }
     }
+    let returned: Vec<String> = m.callbacks.iter().filter_map(|c| c.ret_ptr.clone()).collect();
     for f in &m.functions {
-        check(f)?;
+        check(f, &returned)?;
+    }
+    if m.callbacks.iter().filter(|c| c.key.is_some()).count() > 1 {
+        return Err("only one keyed callback is supported (the `const` roles hold its values)".into());
+    }
+    let mut kinds: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+    for (role, class) in m.functions.iter().flat_map(|f| &f.refs) {
+        if *kinds.entry(role).or_insert(*class) != *class {
+            return Err(format!("{role} is a class in one function and a const in another"));
+        }
     }
     let mut names = std::collections::BTreeSet::new();
     for c in &m.callbacks {
@@ -316,9 +455,10 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
 }
 
 /// Roles unique within a function, every node reached from an argument, every referenced node described.
-fn check(f: &FnEntry) -> Result<(), String> {
+fn check(f: &FnEntry, returned: &[String]) -> Result<(), String> {
     let mut roles = std::collections::BTreeSet::new();
-    let mut reached = Vec::new();
+    // Objects a callback returns are reached from that call.
+    let mut reached: Vec<String> = f.nodes.iter().filter(|n| returned.contains(&n.name)).map(|n| n.name.clone()).collect();
     for a in &f.args {
         if let ArgKind::Ptr(node) = &a.kind {
             reached.push(node.clone());
