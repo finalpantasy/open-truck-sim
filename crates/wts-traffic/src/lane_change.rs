@@ -1170,7 +1170,10 @@ mod tests {
         // Signal gives up on its timer (10 s at 3 m/s or less), not on a stopped leader.
         let mut s = Overtake::Signal(1.0);
         // 27.29: a stopped leader (speed 0) does not end the signal state; only the timer does.
-        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..base }), OvertakeOut::Keep, "stopped leader: still signalling");
+        let sig = OvertakeIn { safety: 0.5, speed: 2.0, dt: 0.1, ..base };
+        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..sig }), OvertakeOut::Keep, "stopped leader, score under safety: still signalling");
+        let mut s = Overtake::Signal(0.05);
+        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..sig }), OvertakeOut::End, "signal timer expired");
         let mut w = Overtake::Wait;
         w.tick(&OvertakeIn { close: Some(1.0), speed: 3.0, ..base });
         assert_eq!(w, Overtake::Signal(10.0));

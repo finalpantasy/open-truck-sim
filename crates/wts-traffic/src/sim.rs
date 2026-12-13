@@ -2875,7 +2875,7 @@ mod tests {
         sim.cars[1] = Car { alive: true, edge: 1, s: 56.0, speed: 0.0, age: 20.0, path, path_len: 1, position: [556.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         let player = Player { position: [560.0, 0.0, 1900.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
-        let (mut opened, mut pulled) = (None, None);
+        let (mut opened, mut pulled, mut on_left) = (None, None, false);
         for k in 0..(30 * 12) {
             sim.step(1.0 / 30.0, &player, &mut out);
             let t = k as f32 / 30.0;
@@ -2885,13 +2885,17 @@ mod tests {
             if pulled.is_none() && sim.stats.overtake_pulls > 0 {
                 pulled = Some(t);
             }
-            if std::env::var_os("OT_TRACE").is_some() && k % 15 == 0 {
-                eprintln!("t {t:.1} l alive {} s {:.1} v {:.1} kill {} | s {:.1} v {:.1} ot {:?} held {} ht {:.2} gap {:.1}", sim.cars[1].alive, sim.cars[1].s, sim.cars[1].speed, sim.cars[1].kill, sim.cars[0].s, sim.cars[0].speed, sim.cars[0].ot, sim.cars[0].held_mark, sim.cars[0].held_t, sim.cars[1].s - sim.cars[0].s);
+            if sim.cars[0].edge == 0 {
+                on_left = true;
+            }
+            if sim.cars[0].edge == 1 {
+                assert!((sim.cars[0].s - sim.cars[1].s).abs() > 3.0, "overlaps the stopped leader at t {t}: {} vs {}", sim.cars[0].s, sim.cars[1].s);
             }
         }
         let o = opened.expect("the held-up timer ran out and opened an overtake task");
         let p = pulled.expect("the opened overtake never pulled out");
         assert!(p - o <= 6.0, "pull-out {p} s after open {o} s");
+        assert!(on_left, "the pull ended on the left lane (edge 0)");
     }
 
     /// Three lanes of road item 7 (edges 0 to 2, edge 2 rightmost) continuing into item 8 (edges 3 to 5); every lane of item 7 enters
