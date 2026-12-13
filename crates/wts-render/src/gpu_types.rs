@@ -295,6 +295,8 @@ pub struct Frame {
     pub shadow_cfg: [f32; 4],
     /// Shadow control: mode (0..3), frame_no, contact_active (0/1), far_res.
     pub shadow_ctrl: [u32; 4],
+    /// The tone-map pass's low-light desaturation (spec render-frame.md 9.13 SS2b): (minimum, 1 / range, 0, 0), then the low colour.
+    pub low_light: [[f32; 4]; 2],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).

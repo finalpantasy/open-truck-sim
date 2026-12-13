@@ -140,6 +140,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 tone[3];         // tone curve (src/tone.rs): (xt, xb, xs, xe), (black, yb, ys, white), (slope, toe exp, shoulder exp, -)
     vec4 shadow_cfg;      // x: sun angular radius, y: 1 / atlas_w, z: 1 / atlas_h, w: cascade_res
     uvec4 shadow_ctrl;    // x: mode (0=stock,1=stable,2=soft,3=ultra), y: frame_no, z: contact_active, w: far_res
+    vec4 low_light[2];    // tone-map low-light desaturation: (min luma, 1 / range, -, -), low colour (spec render-frame.md 9.13 SS2b)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -529,6 +530,10 @@ vec3 id_bytes(uvec3 b) {
 vec3 tonemap(vec3 c) {
     // The vehicle cube keeps scene-linear radiance, not clipped (specs: the cube is HDR float).
     if (HDR_OUT == 1u) return max(c, vec3(0.0));
+    // Low-light desaturation on the pre-exposure colour (spec render-frame.md 9.13 SS2b): luminance-gated, only under about 1e-4.
+    float lum0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float lo_t = clamp((lum0 - F.low_light[0].x) * F.low_light[0].y, 0.0, 1.0);
+    c = lum0 * F.low_light[1].rgb + lo_t * (c - lum0 * F.low_light[1].rgb);
     c *= F.sun_color.w;
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     if (lum <= 1e-8) return vec3(0.0);

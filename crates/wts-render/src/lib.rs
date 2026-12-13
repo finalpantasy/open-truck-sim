@@ -4076,6 +4076,7 @@ impl Renderer {
                 ),
                 self.shadow_cfg.far_res,
             ],
+            low_light: day.low_light,
         }
     }
 
@@ -4929,6 +4930,7 @@ fn fixed_day(sun: Vec3) -> daylight::Daylight {
         grade: daylight::Grade::default(),
         tone: crate::tone::ToneCurve::day(),
         target_gray: crate::meter::spec::SCALE,
+        low_light: [[1.907349e-9, 10000.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0]],
     }
 }
 
