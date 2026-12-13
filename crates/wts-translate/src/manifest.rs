@@ -41,10 +41,14 @@
 //!                                          with `const`, in the order of the code's first `lea`. A walk up the
 //!                                          descriptor's parent links reads a table built from the executable
 //!   const <role>                           (in a fn) another fixed address the code takes and passes on (a key)
+//!   data <role> <bytes>                    (in a fn) read-only data the code takes the address of and reads: that many
+//!                                          bytes of the executable from the address are mapped for the call (reads
+//!                                          past them stop; 0: nothing is mapped, for state in a writable section, so
+//!                                          any read stops)
 //! ```
 //! A callee may read globals; every function that calls it lists them too (a global's slot is shared by the
 //! whole manifest, see `lib.rs`).
-//! Types: `u8 u16 u32 i32 u64 f32`; elements also `<type>x<N>` (N values side by side).
+//! Types: `u8 u16 u32 i32 u64 f32`; elements and fields also `<type>x<N>` (N values side by side, a field at most 16 bytes).
 
 use crate::fingerprint::Fingerprint;
 
@@ -103,6 +107,8 @@ pub struct FnEntry {
     pub globals: Vec<(String, String)>,
     /// Fixed addresses the code takes (`lea`), in the order of first use: (role, is a class descriptor).
     pub refs: Vec<(String, bool)>,
+    /// The `data` roles among `refs` and the bytes each maps.
+    pub data: Vec<(String, u32)>,
 }
 
 impl FnEntry {
@@ -159,9 +165,10 @@ impl Manifest {
 
     /// Every `const` role in order of first appearance (each holds the keyed callback's value for that address).
     pub fn consts(&self) -> Vec<String> {
+        let data: Vec<&String> = self.functions.iter().flat_map(|f| &f.data).map(|d| &d.0).collect();
         let mut v: Vec<String> = Vec::new();
         for (r, c) in self.functions.iter().flat_map(|f| &f.refs) {
-            if !*c && !v.contains(r) {
+            if !*c && !v.contains(r) && !data.contains(&r) {
                 v.push(r.clone());
             }
         }
@@ -352,6 +359,13 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 }
                 m.callbacks.push(c);
             }
+            "data" if w.len() == 3 => {
+                let f = last(&mut m.functions, n)?;
+                let role = ident(w[1], n)?;
+                let size: u32 = w[2].parse().ok().filter(|z| (0..=4096).contains(z)).ok_or_else(|| format!("manifest line {n}: data size 0..4096"))?;
+                f.refs.push((role.clone(), false));
+                f.data.push((role, size));
+            }
             "class" | "const" if w.len() == 2 => {
                 let f = last(&mut m.functions, n)?;
                 f.refs.push((ident(w[1], n)?, w[0] == "class"));
@@ -401,7 +415,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 let node = f.nodes.last_mut().ok_or_else(|| format!("manifest line {n}: field before node"))?;
                 let kind = match (w[0], w.len()) {
                     ("field", 3) => {
-                        type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
+                        elem_size(w[2]).filter(|&z| z <= 16).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
                         FieldKind::Scalar(w[2].to_string())
                     }
                     ("ptr", 3) => FieldKind::Ptr(ident(w[2], n)?),
@@ -525,5 +539,16 @@ mod tests {
         assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr obj\n").is_err(), "undescribed node");
         assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr o\n  node o\n    field a f32\n    field a u32\n").is_err());
         assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr o\n  node o\n    array a f32x4 8\n").is_err());
+    }
+
+    #[test]
+    fn data_roles_and_vector_fields() {
+        let h = "fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr o\n  const k\n  data top 4\n  data table 0\n  node o\n    field q f32x4\n";
+        let m = parse(h).unwrap();
+        assert_eq!(m.functions[0].data, vec![("top".to_string(), 4), ("table".to_string(), 0)]);
+        assert_eq!(m.functions[0].refs.len(), 3, "data roles keep the code order of the fixed addresses");
+        assert_eq!(m.consts(), vec!["k".to_string()], "data roles hold no keyed value");
+        assert!(parse(&h.replace("data top 4", "data top 5000")).is_err());
+        assert!(parse(&h.replace("f32x4", "f32x5")).is_err(), "a field is at most 16 bytes");
     }
 }

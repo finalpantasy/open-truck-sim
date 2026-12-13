@@ -462,3 +462,84 @@ callback setting_int len=214 hash=a335a685d8f51134ecc4463034b077b8 ret rax u32 k
 callback full_brake_torque len=463 hash=00582ff7a9b608aa2c1d7fdf5da542e6 ret xmm0 f32 index rdx
 hle tanf len=730 hash=f1ff7147bf834dfd93e49c7ac861774c
 callback tire_of len=185 hash=f2ec0e7b117c682cb99f25dbc42599b9 ret rax ptr tire
+
+# Road wetness step of one frame (weather-driving 1.2; ours: wts-world weather::step_wetness): the per-frame weather
+# step of the world. Its sound, wind, particle and camera routines are callbacks without effect or untranslated
+# (Trap::Unmodelled); the climate crossfade is a callback. The lightning flash, gust and particle-list paths read
+# state the caller leaves idle (a read of the writable tint table stops).
+fn road_wetness_step len=2312 hash=ad6ebe0b7e5550dd9870697aa518c491
+  arg rcx ptr env
+  arg xmm1 f32 step
+  global game u64
+  global time_b u64
+  global time_a u64
+  data clamp_top 4
+  data tint_table 0
+  node env
+    ptr camera camera
+    field wind u64
+    ptr rain_effect rain_fx
+    field sound_id u32
+    field sound_timer u64
+    field restart_timer u64
+    field restart_rate f32
+    field rain_gain f32
+    field rain_level f32
+    ptr tint tint
+    field flash_state u32
+    field flash_color f32x2
+    field flash_color_z f32
+    field light_color f32x2
+    field light_color_z f32
+    field light_type u32
+    field flash_a f32
+    field flash_b f32
+    field flash_phase f32
+    field particles u64
+    ptr profile profile
+    ptr next_profile next_profile
+    field rain f32
+    field wet_max f32
+    field wind_a f32
+    field wind_b f32
+    field particle_rate f32
+    field list u64
+    field list_count u64
+    field timer_a f32
+    field transition u32
+    field timer_b f32
+    field gust_timer u64
+    field gust_timer2 u64
+    field elapsed u64
+    field gust f32
+    field gust_target f32
+    field gust_next f32
+    field wetness f32
+    array blend f32 4 counted
+    field orientation f32x4
+  node camera
+    field time f32
+    field covered_flag u8
+  node rain_fx
+    field rain_color f32x2
+    field rain_alpha f32
+    field rain_intensity f32
+  node tint
+    field tint_color f32x2
+    field tint_alpha f32
+  node profile
+    field wet_rate f32
+    field dry_rate f32
+  node next_profile
+    field next_wet_rate f32
+    field next_dry_rate f32
+callback covered len=111 hash=d8a7d180fad2efad8220856327350591 ret rax u8
+callback rain_sound len=320 hash=e6a93a382a7dd09fa9143c1d22ab22ce
+callback wind_step len=1427 hash=0dd15b5a11ebc36706f7084f1187ea64
+callback crossfade len=186 hash=4075e922e30e3005d0150e569bbf4fbb ret xmm0 f32
+extern sound_of len=85 hash=199090d4c276449ab62c0295c6595a5c
+extern sound_restart len=816 hash=7103577f88247c77f1e30b888993ca8b
+extern particles_step len=209 hash=7771095f63a8137b2086ba5515f57a61
+extern rand len=41 hash=1b3c2f31086daa3bdb4172522b1f0ba3
+extern crt_unary len=346 hash=600b914ee10be224cd7e690c48c76db7
+extern crt_binary len=842 hash=4cf3c8728aaa6aed03de817b70a7b100

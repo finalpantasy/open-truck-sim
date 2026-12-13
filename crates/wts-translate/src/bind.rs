@@ -680,7 +680,7 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>, m: &crate::manifest::M
             }
             let (size, kind) = match (s, &mf.kind) {
                 (Seen::Scalar(z), FieldKind::Scalar(ty)) => {
-                    if type_size(ty) != Some(*z) {
+                    if elem_size(ty) != Some(*z) {
                         return Err(format!("{name}: {mname}.{} is {z} bytes in the code", mf.role));
                     }
                     (*z, FoundKind::Scalar)

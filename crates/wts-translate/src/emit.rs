@@ -62,6 +62,8 @@ pub struct Extra<'a> {
     pub refs: &'a [u64],
     pub walks: &'a [u64],
     pub consts: &'a [(u64, String)],
+    /// Read-only data the function maps for its call (address, bytes of the executable).
+    pub data: &'a [(u64, &'a [u8])],
 }
 
 struct Ctx<'a> {
@@ -267,7 +269,7 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         M::Lea if ins.memory_base() == Register::RIP => {
             let va = ins.ip_rel_memory_address();
             if !c.ex.refs.contains(&va) {
-                return Err("RIP-relative address the manifest does not name (class/const)".into());
+                return Err("RIP-relative address the manifest does not name (class/const/data)".into());
             }
             c.wr(ins, 0, width(ins, 0), &format!("{va:#x}u64"))?
         }
@@ -514,6 +516,10 @@ pub fn function(
             ArgKind::Value(_) => "None".into(),
         };
         writeln!(o, "    Arg {{ role: {:?}, reg: {}, node: {node} }},", a.role, rust_reg(a.reg)).unwrap();
+    }
+    write!(o, "], data: &[").unwrap();
+    for (va, b) in ex.data {
+        write!(o, "({va:#x}, &{b:?}), ").unwrap();
     }
     writeln!(o, "] }};\n").unwrap();
     writeln!(o, "/// Translated `{name}`: Windows x64 call on a fresh stack with `regs` as the argument and result registers.").unwrap();

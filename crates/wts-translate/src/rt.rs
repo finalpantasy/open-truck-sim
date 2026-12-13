@@ -326,6 +326,8 @@ pub struct Arg {
 pub struct Layout {
     pub nodes: &'static [Node],
     pub args: &'static [Arg],
+    /// Read-only data of the executable the code reads (address, bytes), mapped at its address for each call.
+    pub data: &'static [(u64, &'static [u8])],
 }
 
 impl Layout {
@@ -518,6 +520,9 @@ impl Call {
                 c.regs.gpr[a.reg] = node_addr(&layout.nodes[n], n);
             }
         }
+        for &(at, b) in layout.data {
+            c.full |= c.mem.map(at, b.len()).is_err() || c.mem.put(at, b).is_err();
+        }
         c
     }
 
@@ -534,6 +539,21 @@ impl Call {
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
         self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+    }
+
+    /// Set a field wider than 8 bytes (low `size` bytes of `bits`).
+    pub fn set_wide(&mut self, role: &str, bits: u128) {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
+        self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+    }
+
+    /// A field's value after the call, up to 16 bytes.
+    pub fn get_wide(&mut self, role: &str) -> u128 {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let mut b = [0u8; 16];
+        let _ = Mem::read(&mut self.mem, node_addr(&self.layout.nodes[i], i) + f.off as u64, &mut b[..f.size as usize]);
+        u128::from_le_bytes(b)
     }
 
     /// Set an `f32` value argument or field.
@@ -729,11 +749,11 @@ mod tests {
     #[test]
     fn full_call_memory_is_a_trap_not_a_panic() {
         static MANY: [Node; ARENA_REGIONS + 1] = [Node { name: "n", size: 16, fields: &[] }; ARENA_REGIONS + 1];
-        let mut c = Call::new(Layout { nodes: &MANY, args: &[] });
+        let mut c = Call::new(Layout { nodes: &MANY, args: &[], data: &[] });
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
         static ARR: [Field; 1] = [Field { role: "a", off: 0, size: 8, kind: Kind::Array { stride: 4, count: Some(8) } }];
         static ONE: [Node; 1] = [Node { name: "n", size: 16, fields: &ARR }];
-        let mut c = Call::new(Layout { nodes: &ONE, args: &[] });
+        let mut c = Call::new(Layout { nodes: &ONE, args: &[], data: &[] });
         assert!(c.array_mut("a", 4).is_ok());
         assert_eq!(c.array_mut("a", ARENA_BYTES).err(), Some(Trap::Full));
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));

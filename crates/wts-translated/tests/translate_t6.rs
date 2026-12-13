@@ -215,3 +215,65 @@ fn weather_grip_bit_exact_with_stock() {
         println!("weather_grip {case}: {} rows bit exact ({} distinct W)", input.len(), distinct.len());
     }
 }
+
+// ---- road wetness step (weather-driving 1.2) ----
+
+#[test]
+fn road_wetness_step_bit_exact_with_stock() {
+    if skip() {
+        return;
+    }
+    let base = live::WetnessCall { wetness: 0.0, rain: 0.2, wet_max: 0.49, step: 0.01, wet_rate: 0.4, dry_rate: 0.01, next_wet_rate: 0.4, next_dry_rate: 0.01, transition: 0, crossfade: 0.0 };
+    // ocv-wdrv-wet: wetness, rain, ceiling and frame length.
+    let mut wet = Vec::new();
+    for w0 in [-0.2, 0.0, 0.25, 0.49, 1.0, 1.5] {
+        for r in [0.0, 0.12, 0.2, 0.314, 0.607, 0.94, 1.0] {
+            for m in [0.0, 0.15, 0.49, 1.0] {
+                for dt in [0.0, 0.01, 0.1, 1.0, 10.0] {
+                    wet.push(live::WetnessCall { wetness: w0, rain: r, wet_max: m, step: dt, ..base });
+                }
+            }
+        }
+    }
+    // ocv-wdrv-wetxf: the climate transition states and the crossfade to the next profile.
+    let mut xf = Vec::new();
+    for state in [0, 1, 2] {
+        for f in [0.0, 0.25, 0.5, 1.0] {
+            for kw2 in [0.4, 0.8] {
+                for kd2 in [0.01, 0.05] {
+                    for r in [0.0, 0.2] {
+                        xf.push(live::WetnessCall { wetness: 0.3, rain: r, wet_max: 1.0, step: 1.0, transition: state, crossfade: f, next_wet_rate: kw2, next_dry_rate: kd2, ..base });
+                    }
+                }
+            }
+        }
+    }
+    for (case, input) in [("ocv-wdrv-wet", wet), ("ocv-wdrv-wetxf", xf)] {
+        let rows: Vec<_> = input
+            .iter()
+            .map(|v| {
+                vec![
+                    ("w0", Val::F32(v.wetness)),
+                    ("r", Val::F32(v.rain)),
+                    ("m", Val::F32(v.wet_max)),
+                    ("dt", Val::F32(v.step)),
+                    ("kw", Val::F32(v.wet_rate)),
+                    ("kd", Val::F32(v.dry_rate)),
+                    ("kw2", Val::F32(v.next_wet_rate)),
+                    ("kd2", Val::F32(v.next_dry_rate)),
+                    ("state", Val::Int(v.transition as i64)),
+                    ("xf", Val::F32(v.crossfade)),
+                ]
+            })
+            .collect();
+        let Some(out) = emulate(case, &rows) else { return };
+        let mut distinct = std::collections::BTreeSet::new();
+        for (v, o) in input.iter().zip(&out) {
+            assert!(o.error.is_none(), "{case} {v:?}: {:?}", o.error);
+            let ours = live::road_wetness_step(v).unwrap_or_else(|| panic!("{case} {v:?}: translated call stopped"));
+            assert!(exact(ours, f(o, "w")), "{case} {v:?}: ours {ours}, stock {}", o.cols["w"]);
+            distinct.insert(ours.to_bits());
+        }
+        println!("road_wetness_step {case}: {} rows bit exact ({} distinct w)", input.len(), distinct.len());
+    }
+}

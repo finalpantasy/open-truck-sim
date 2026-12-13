@@ -34,11 +34,12 @@ pub enum Fun {
     BrakeTemperature,
     AntiSlip,
     WeatherGrip,
+    RoadWetness,
 }
 
-pub const FUNS: [Fun; 14] = [
+pub const FUNS: [Fun; 15] = [
     Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
-    Fun::AntiSlip, Fun::WeatherGrip,
+    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness,
 ];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
@@ -427,6 +428,7 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::BRAKE_TEMPERATURE_STEP_LAYOUT,
         g::ANTI_SLIP_STEP_LAYOUT,
         g::WEATHER_GRIP_LAYOUT,
+        g::ROAD_WETNESS_STEP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
@@ -730,6 +732,63 @@ pub fn weather_grip(wet: f32, speed: f32, wet_grip: &[f32], wear_a: &[f32], wear
     #[cfg(not(stock_translated))]
     {
         let _ = (wet, speed, wet_grip, wear_a, wear_b);
+        None
+    }
+}
+
+/// Inputs of one road-wetness step (weather-driving 1.2), by manifest role.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WetnessCall {
+    /// Road wetness before the step, the mixed rain level and the wetness ceiling of the keyframe.
+    pub wetness: f32,
+    pub rain: f32,
+    pub wet_max: f32,
+    /// Frame length, s.
+    pub step: f32,
+    /// Wetting and drying rates of the current climate profile and of the next one, the climate transition state
+    /// (1: crossfading to the next profile) and the crossfade weight the stock routine would return.
+    pub wet_rate: f32,
+    pub dry_rate: f32,
+    pub next_wet_rate: f32,
+    pub next_dry_rate: f32,
+    pub transition: u32,
+    pub crossfade: f32,
+}
+
+/// One road-wetness step: the new wetness. The rest of the stock per-frame weather step runs on idle state (no
+/// lightning flash, list entries or sound to restart, gust timers far from expiry, the rain-sound level past its
+/// period), as in the oracle sweeps; its callbacks have no effect.
+pub fn road_wetness_step(v: &WetnessCall) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::ROAD_WETNESS_STEP_LAYOUT);
+            c.set_f32("step", v.step);
+            c.set("crossfade", v.crossfade.to_bits() as u64);
+            for (role, x) in [
+                ("wetness", v.wetness),
+                ("rain", v.rain),
+                ("wet_max", v.wet_max),
+                ("wet_rate", v.wet_rate),
+                ("dry_rate", v.dry_rate),
+                ("next_wet_rate", v.next_wet_rate),
+                ("next_dry_rate", v.next_dry_rate),
+                ("rain_level", 100.0),
+            ] {
+                c.set_f32(role, x);
+            }
+            c.set("transition", v.transition as u64);
+            for role in ["gust_timer", "gust_timer2"] {
+                c.set(role, 1_000_000_000_000);
+            }
+            c.run(|m, r| g::road_wetness_step(m, r))?;
+            Ok(f32::from_bits(c.get("wetness") as u32))
+        })();
+        settle(Fun::RoadWetness, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = v;
         None
     }
 }

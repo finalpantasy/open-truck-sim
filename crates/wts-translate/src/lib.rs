@@ -331,6 +331,7 @@ mod translate_impl {
         let mut refs: HashMap<String, Vec<u64>> = HashMap::new();
         let mut walks: HashMap<String, Vec<u64>> = HashMap::new();
         let mut link: Option<i64> = None;
+        let mut data: HashMap<String, Vec<(u64, &[u8])>> = HashMap::new();
         for f in &m.functions {
             let l = &lifted[&at[&f.name]];
             let seen = lea_refs(l);
@@ -338,6 +339,10 @@ mod translate_impl {
                 return Err(format!("{}: the code takes {} fixed addresses, the manifest names {} (class/const)", f.name, seen.len(), f.refs.len()));
             }
             for (va, (role, class)) in seen.iter().zip(&f.refs) {
+                if let Some((_, z)) = f.data.iter().find(|d| &d.0 == role && d.1 > 0) {
+                    let b = pe.const_bytes(*va, *z as usize).map_err(|e| format!("{}: data {role}: {e}", f.name))?;
+                    data.entry(f.name.clone()).or_default().push((*va, b));
+                }
                 if role_addr.insert(role.clone(), *va).is_some_and(|old| old != *va) {
                     return Err(format!("{}: {role} is another address than in an earlier function", f.name));
                 }
@@ -400,7 +405,7 @@ mod translate_impl {
             callbacks_of(l, &lifted, &calls, &at, &mut reach, 0);
             vfn_callbacks(m, f, &mut reach);
             bind_callbacks(m, &reach, &mut found);
-            let ex = emit::Extra { refs: &refs[&f.name], walks: walks.get(&f.name).map(|v| v.as_slice()).unwrap_or(&[]), consts: &consts };
+            let ex = emit::Extra { refs: &refs[&f.name], walks: walks.get(&f.name).map(|v| v.as_slice()).unwrap_or(&[]), consts: &consts, data: data.get(&f.name).map(|v| v.as_slice()).unwrap_or(&[]) };
             code += &emit::function(&pe, f, l, &calls, &found, &globals, m, &ex)?;
             let fp = fp_of(f)?;
             let lifted_n: usize = l.coverage.values().sum();

@@ -24,7 +24,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step, weather grip)"
+         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step, weather grip, road wetness)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -250,6 +250,14 @@ pub fn weather_grip(wet: f32, speed: f32, wet_grip: f32) -> f32 {
     live::weather_grip(wet, speed, &[wet_grip], &[0.0], &[0.0]).unwrap_or_else(|| tire_slip::weather_grip(wet, speed, wet_grip, 0.0))
 }
 
+/// One frame of road wetness (weather-driving 1.2) from the mixed rain level and wetness ceiling, one climate profile
+/// (no transition). Clean: `wts_world::weather::step_wetness`. The truck's wetness stays dry while the binding is
+/// open (sky-weather-complete SW-9): only the world weather state reads this.
+pub fn road_wetness_step(wet: f32, wetting: f32, drying: f32, rain: f32, max_wet: f32, dt: f32) -> f32 {
+    let v = live::WetnessCall { wetness: wet, rain, wet_max: max_wet, step: dt, wet_rate: wetting, dry_rate: drying, next_wet_rate: wetting, next_dry_rate: drying, transition: 0, crossfade: 0.0 };
+    live::road_wetness_step(&v).unwrap_or_else(|| wts_world::weather::step_wetness(wet, wetting, drying, rain, max_wet, dt))
+}
+
 /// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
 pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
     live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
@@ -380,5 +388,25 @@ mod tests {
             }
         }
         assert_eq!(trap_total(), before, "the translated weather grip stopped");
+    }
+
+    #[test]
+    fn road_wetness_switch_follows_the_build() {
+        use wts_world::weather::{step_wetness, DRYING_FACTOR, WETTING_FACTOR};
+        let before = trap_total();
+        for w in [0.0f32, 0.3, 1.0] {
+            for rain in [0.0f32, 0.314, 1.0] {
+                for dt in [0.0f32, 0.016, 1.0] {
+                    let got = road_wetness_step(w, WETTING_FACTOR, DRYING_FACTOR, rain, 0.8, dt);
+                    let clean = step_wetness(w, WETTING_FACTOR, DRYING_FACTOR, rain, 0.8, dt);
+                    if stock_live() {
+                        assert!((got - clean).abs() <= 1e-6, "{w} {rain} {dt}: translated {got}, clean {clean}");
+                    } else {
+                        assert_eq!(got.to_bits(), clean.to_bits());
+                    }
+                }
+            }
+        }
+        assert_eq!(trap_total(), before, "the translated road wetness step stopped");
     }
 }
