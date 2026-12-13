@@ -104,6 +104,24 @@ pub struct Descriptor {
     /// 48 bytes at the table of header 0x50: nav flags u32 at +0x04, position at +0x08 (SCS Blender Tools
     /// `consts.py` MPNF and `exp/pip/map_point.py`; ts-map `TsPrefab.cs`).
     pub exits: Vec<[f32; 3]>,
+    /// Every map point, file order (the prefab's shape on the UI map). Same 48-byte record: visual
+    /// flags u32 at +0x00, navigation flags u32 at +0x04, position at +0x08, six neighbour indices
+    /// u32 at +0x14, neighbour count u32 at +0x2C (SCS Blender Tools `exp/pip/map_point.py`; ts-map
+    /// `TsPrefab.cs`). A point whose count or neighbours do not fit the table gets no neighbours.
+    pub map_points: Vec<MapPoint>,
+}
+
+/// One prefab map point (see [`Descriptor::map_points`]).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct MapPoint {
+    /// Visual flags: road size in bits 8-11, road offset in bits 12-15, the rest as stored.
+    pub visual: u32,
+    /// Navigation flags: the low byte holds the control node bits.
+    pub nav: u32,
+    pub position: [f32; 3],
+    /// Neighbour point indices; the first `count` are used.
+    pub neighbours: [u32; 6],
+    pub count: u8,
 }
 
 /// Spawn point type names, as listed by ts-map.
@@ -341,6 +359,22 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         .table(b.u32(0x50)? as usize, map_point_count, 48)
         .map(|at| at.into_iter().filter(|&p| b.u32(p + 4).is_ok_and(|f| f & 0x400 != 0)).filter_map(|p| b.floats(p + 8).ok()).collect())
         .unwrap_or_default();
+    let map_points: Vec<MapPoint> = b
+        .table(b.u32(0x50)? as usize, map_point_count, 48)
+        .map(|at| {
+            at.into_iter()
+                .filter_map(|p| {
+                    let mut neighbours = [0u32; 6];
+                    for (k, n) in neighbours.iter_mut().enumerate() {
+                        *n = b.u32(p + 0x14 + 4 * k).ok()?;
+                    }
+                    let count = b.u32(p + 0x2C).ok()?;
+                    let fits = count <= 6 && neighbours[..count as usize].iter().all(|&n| n < map_point_count);
+                    Some(MapPoint { visual: b.u32(p).ok()?, nav: b.u32(p + 4).ok()?, position: b.floats(p + 8).ok()?, neighbours, count: if fits { count as u8 } else { 0 } })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Descriptor {
         version,
         semaphores,
@@ -352,5 +386,6 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         semaphore_count,
         map_point_count,
         exits,
+        map_points,
     })
 }

@@ -312,14 +312,14 @@ impl Adviser {
         items.sort_by_key(|i| (i.widget as u8, i.layer));
         let style = MapStyle::load(vfs);
         super::route::set_color(style.navigation);
-        let roads = Arc::new(RoadMap::new(vfs, graph, &style));
+        let roads = RoadMap::shared(vfs, graph, &style);
         let driven = super::driven::Driven::new(graph, style.discovered, roads.clone());
-        let (segments, sectors) = super::map::build_segments(graph, &roads, &style);
+        let (segments, sectors, quads) = super::map::build_segments(graph, &roads, &style);
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
         super::map::load_cities(vfs.clone(), game.to_path_buf(), cities.clone());
-        println!("ots play: route advisor from the game's UI files; map of {} road segments in {} sectors ({:.1} MiB on the GPU)", segments.len(), sectors.len(), std::mem::size_of_val(&segments[..]) as f64 / 1048576.0);
-        let map = MapData { sectors, total: segments.len() as u32, style, cities };
+        println!("ots play: route advisor from the game's UI files; map of {} road segments and {} prefab polygons in {} sectors ({:.1} MiB on the GPU)", segments.len(), quads.len(), sectors.len(), std::mem::size_of_val(&segments[..]) as f64 / 1048576.0);
+        let map = MapData { sectors, total: segments.len() as u32, style, quads, cities };
         let arrow = assets.mat(vfs, o, r, "/material/ui/map/player.mat");
         let tick = assets.mat(vfs, o, r, &tick_spec.material);
         let dial_color = assets.color("@@clr_txt@@").unwrap_or([236, 236, 236, 255]);
@@ -561,7 +561,8 @@ impl Adviser {
             match &item.kind {
                 Kind::Panel(color) => panel(o, rect, 4.0 * u, crate::hud_stock::panel_colour(item.id, *color, adviser_alpha)),
                 Kind::Map => {
-                    self.map.mini(o, rect, s.position, forward, self.zoom_step, u, self.arrow.as_ref());
+                    let driven = &self.driven;
+                    self.map.mini(o, rect, s.position, forward, self.zoom_step, u, self.arrow.as_ref(), driven.roads(), &|item| driven.seen(item));
                 }
                 Kind::Text(markup, own) => {
                     let mut args: [&str; 4] = [""; 4];
