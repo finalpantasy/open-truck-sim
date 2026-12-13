@@ -244,6 +244,8 @@ struct Car {
     age: f32,
     /// Kill flag (traffic-complete 10.2 step 1): removed at its next visit, at any distance.
     kill: bool,
+    /// Seconds since a draw callback last saw it (traffic-complete 10.2 step 4); starts at 1000 like a stock model.
+    unseen: f32,
     edge: u32,
     s: f32,
     speed: f32,
@@ -338,7 +340,7 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, unseen: crate::removal::UNSEEN_START, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -351,6 +353,11 @@ pub struct Stats {
     /// Removed by the kill flag of a collision younger than 0.5 s (traffic-complete 9.3 step 2).
     pub despawned_young_crash: u64,
     pub alive: u32,
+    /// Sum of the live count over steps taken at sim time 20 s or later, and the lives ended (age at removal) at that time: mean live and mean life.
+    pub live_sum: u64,
+    pub live_steps: u64,
+    pub life_sum: f64,
+    pub life_n: u64,
     pub peak_alive: u32,
     /// The start fill (traffic-complete 10.5, 27.44): placements tried and vehicles placed.
     pub fill_attempts: u32,
@@ -2012,12 +2019,25 @@ impl Sim {
                 c.path[PATH - 1] = NONE;
                 c.path_len -= 1;
             }
-            // Stock removal (spec A 7): outside every zone's keep region, 30 s predicted. Not
-            // yet: the 4 s unseen timer (no draw signal) and the trailer-end test.
-            let far = !self.zones.keeps([c.position[0], c.position[2]], [c.forward[0] * speed, c.forward[2] * speed]);
+            // Stock removal (traffic-complete 10.2 steps 4 to 7): unseen for 4 s, outside every zone's keep region (30 s
+            // predicted), and the trailer far end outside too. Occlusion is not modeled (removal.rs).
+            let cam = &self.zones.z[crate::zones::F_CAM];
+            if crate::removal::drawn(cam.position, cam.forward, [c.position[0], c.position[2]]) {
+                c.unseen = 0.0;
+            } else {
+                c.unseen += dt;
+            }
+            let v = [c.forward[0] * speed, c.forward[2] * speed];
+            let origin_kept = self.zones.keeps([c.position[0], c.position[2]], v);
+            let far_end_kept = crate::removal::far_end([c.position[0], c.position[2]], [c.forward[0], c.forward[2]], self.kinds[i].back).map(|p| self.zones.keeps(p, v));
+            let far = crate::removal::removable(c.unseen, origin_kept, far_end_kept);
             let ended = gone;
             if c.kill || far || ended || c.still > STUCK {
                 c.alive = false;
+                if self.time >= 20.0 {
+                    self.stats.life_sum += f64::from(c.age);
+                    self.stats.life_n += 1;
+                }
                 self.touching &= !(1u64 << i);
                 if c.kill {
                     self.stats.despawned_young_crash += 1;
@@ -2095,6 +2115,10 @@ impl Sim {
         self.time += f64::from(dt);
         self.stats.steps += 1;
         self.stats.alive = alive;
+        if self.time >= 20.0 {
+            self.stats.live_sum += u64::from(alive);
+            self.stats.live_steps += 1;
+        }
         self.stats.peak_alive = self.stats.peak_alive.max(alive);
         self.stats.at_red = at_red;
         self.stats.row_holding = row_holding;
@@ -2546,6 +2570,39 @@ mod tests {
         };
         assert_eq!(run(0.0), (false, 1));
         assert_eq!(run(5.0), (true, 0));
+    }
+
+    /// traffic-complete 10.2 step 4 and 10.3, example 23 (27.45): a vehicle that was drawn leaves 4 s after its last draw, not at 800 m; one
+    /// never drawn leaves at once. Rows: 30 m/s along a lane running away from the player; camera east (it is in the main view to 710 m,
+    /// then 3.0 s to 800 m, so it goes about 1.0 s later at 830 m) and camera west (never drawn: unseen 1000, goes within a step of 800 m).
+    #[test]
+    fn a_drawn_vehicle_leaves_four_seconds_after_its_last_draw_and_an_undrawn_one_at_800_m_27_45() {
+        let removal = |facing: f32| {
+            let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+            let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+            let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.cars[0] = Car { alive: true, edge: 0, s: 700.0, speed: 30.0, limit: 40.0, age: 20.0, dead_end: true, position: [1200.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            let player = Player { position: [500.0, 0.0, 2000.0], parts: [Part { forward: [facing, 0.0], ..Part::default() }, Part::default()], count: 1, ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            let (mut at, mut left, mut t) = (f64::NAN, f64::NAN, 0.0f64);
+            for _ in 0..(30 * 10) {
+                if !sim.cars[0].alive {
+                    break;
+                }
+                at = sim.cars[0].position[0] - 500.0;
+                if at > 710.0 && left.is_nan() {
+                    left = t;
+                }
+                t += 1.0 / 30.0;
+                sim.step(1.0 / 30.0, &player, &mut out);
+            }
+            assert_eq!(sim.stats.despawned_far, 1, "removed as a far vehicle (facing {facing})");
+            (at, t - left)
+        };
+        let (drawn, after) = removal(1.0);
+        assert!(drawn > 805.0 && (3.9..=4.2).contains(&after), "drawn to 710 m, removed 4 s later: {drawn} m, {after} s after leaving 710 m");
+        let (undrawn, _) = removal(-1.0);
+        assert!(undrawn < 803.0, "never drawn: removed within a step of 800 m, got {undrawn}");
     }
 
     #[test]
