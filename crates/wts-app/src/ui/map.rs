@@ -120,6 +120,8 @@ pub struct MapData {
     pub quads: Vec<MapQuad>,
     /// Filled by the loader thread; empty until it is done.
     pub cities: Arc<Mutex<Vec<City>>>,
+    /// Road shields (map overlay items), loaded on a thread ([`super::shields`]).
+    pub shields: super::shields::Shields,
 }
 
 /// `pts` moved `shift` metres to the right of its direction, into `out`.
@@ -708,6 +710,8 @@ impl MapData {
         o.added_lines(0, o.added_line_count(), &view);
         // The route band: S x K to each side of the route path, in world units (4.8).
         super::route::draw(o, &view, route_half_width(level) * cam.road_scale * cam.zoom, 2.5 * u); // freight hook (ui/route.rs): the job's route
+        // Road shields (gps-map-draw.md GPS-SH1 to SH3): the level is the mode. Their place in the layer order is unread.
+        self.shields.draw(o, &view, rect, level, u);
         if let Some(img) = arrow {
             // The arrow and its halo lie on the ground, so the tilt flattens them.
             let size = 41.0 * u;

@@ -96,7 +96,7 @@ fn decode_region(t: &Texture, x0: i32, y0: i32, x1: i32, y1: i32) -> Pic {
 }
 
 /// The picture a `.mat` file names (`source`), whole, with its texel size.
-fn load_pic(vfs: &Vfs, mat: &str) -> Option<Pic> {
+pub fn load_pic(vfs: &Vfs, mat: &str) -> Option<Pic> {
     let text = String::from_utf8_lossy(&vfs.read(mat).ok()?).into_owned();
     let source = text.split("source").nth(1)?.split('"').nth(1)?;
     let tobj = if source.starts_with('/') { source.to_string() } else { format!("{}/{source}", mat.rsplit_once('/').map_or("", |(d, _)| d)) };

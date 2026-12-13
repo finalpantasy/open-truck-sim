@@ -318,8 +318,9 @@ impl Adviser {
         o.set_lines(r, &segments).context("the map's roads")?;
         let cities = Arc::new(Mutex::new(Vec::new()));
         super::map::load_cities(vfs.clone(), game.to_path_buf(), cities.clone());
+        let shields = super::shields::Shields::load(vfs.clone(), game.to_path_buf());
         println!("ots play: route advisor from the game's UI files; map of {} road segments and {} prefab polygons in {} sectors ({:.1} MiB on the GPU)", segments.len(), quads.len(), sectors.len(), std::mem::size_of_val(&segments[..]) as f64 / 1048576.0);
-        let map = MapData { sectors, total: segments.len() as u32, style, quads, cities };
+        let map = MapData { sectors, total: segments.len() as u32, style, quads, cities, shields };
         let arrow = assets.mat(vfs, o, r, "/material/ui/map/player.mat");
         let tick = assets.mat(vfs, o, r, &tick_spec.material);
         let dial_color = assets.color("@@clr_txt@@").unwrap_or([236, 236, 236, 255]);
@@ -337,6 +338,7 @@ impl Adviser {
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
     /// Before the frame: makes the job card's cargo picture when the cargo changed (needs the renderer, which `draw` has not).
     pub fn sync_job(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        self.map.shields.sync(o, r);
         // The card is cloned only when it was set again, not every frame.
         let generation = super::route::job_generation();
         if generation == self.card.generation {
