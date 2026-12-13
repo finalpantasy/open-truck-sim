@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+pub mod guess;
 pub mod rustfmt_check;
 pub mod spec;
 
@@ -35,7 +36,7 @@ impl fmt::Display for Violation {
     }
 }
 
-fn v(rule: &'static str, path: &str, line: usize, message: impl Into<String>) -> Violation {
+pub(crate) fn v(rule: &'static str, path: &str, line: usize, message: impl Into<String>) -> Violation {
     Violation { rule, path: path.to_string(), line, message: message.into() }
 }
 
