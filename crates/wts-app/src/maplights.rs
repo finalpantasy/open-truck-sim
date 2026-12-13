@@ -161,6 +161,13 @@ pub(crate) fn floats3(s: &str) -> Option<[f32; 3]> {
     v.try_into().ok()
 }
 
+/// Whether the attenuation window runs along the lamp axis. A spot that omits the field is forward: the default is inferred from
+/// stock records (not read), spec item RD3-NIGHT-CAB-2 (render-frame.md 9.12 NC6). An omni light has no axis and stays off (the
+/// stock omni records carry no forward bit); an explicit value other than true stays off.
+fn forward_distance(v: Option<&str>, spot: bool) -> bool {
+    v.map_or(spot, |v| v.trim() == "true")
+}
+
 /// Every `light_source` and flare unit under `dir`. Vehicle lamps are crate::flares' own.
 fn light_defs(vfs: &Vfs, dir: &str, out: &mut Defs) {
     if dir.ends_with("/vehicle") {
@@ -202,7 +209,7 @@ fn light_defs(vfs: &Vfs, dir: &str, out: &mut Defs) {
             let cut = one("cut_range").unwrap_or(range / 3.0).clamp(0.5, range);
             let cos = |deg: f32| (deg.to_radians() * 0.5).cos();
             let fade = one("fade_distance").zip(one("fade_span")).map(|(d, s)| [d, s]);
-            let forward = u.get("forward_distance").is_some_and(|v| v.trim() == "true");
+            let forward = forward_distance(u.get("forward_distance"), !point);
             let triple = |k: &str| u.get(k).and_then(floats3).unwrap_or([0.0; 3]);
             out.lights.insert(
                 u.name.clone(),
@@ -474,6 +481,14 @@ mod tests {
             assert!((800.0..=1000.0).contains(&r[0]) && (39.0..=43.0).contains(&r[1]) && (44.0..=64.0).contains(&r[2]), "{r:?}");
         }
         assert_eq!(unit_triple([1.0, 2.0, 3.0]), unit_triple([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn absent_forward_distance_defaults_to_true() {
+        assert!(forward_distance(None, true));
+        assert!(!forward_distance(None, false));
+        assert!(forward_distance(Some(" true "), false));
+        assert!(!forward_distance(Some("false"), true));
     }
 
     #[test]
