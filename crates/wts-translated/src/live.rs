@@ -35,11 +35,14 @@ pub enum Fun {
     AntiSlip,
     WeatherGrip,
     RoadWetness,
+    ClutchStrength,
+    ClutchEngineSpeed,
+    ClutchCloseRate,
 }
 
-pub const FUNS: [Fun; 15] = [
+pub const FUNS: [Fun; 18] = [
     Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
-    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness,
+    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness, Fun::ClutchStrength, Fun::ClutchEngineSpeed, Fun::ClutchCloseRate,
 ];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
@@ -709,7 +712,7 @@ pub fn weather_grip(wet: f32, speed: f32, wet_grip: &[f32], wear_a: &[f32], wear
             }
             let mut c = Call::new(g::WEATHER_GRIP_LAYOUT);
             c.set("class_of", g::CLASS_EXACT_CLASS);
-            c.set("tire_of", 1);
+            c.set("object_of", 1);
             c.set("flags", u32::MAX as u64);
             c.set_f32("wet_grip", wet_grip.first().copied().unwrap_or(0.0));
             c.set_f32("wetness", wet);
@@ -789,6 +792,130 @@ pub fn road_wetness_step(v: &WetnessCall) -> Option<f32> {
     #[cfg(not(stock_translated))]
     {
         let _ = v;
+        None
+    }
+}
+
+/// What the stock clutch routines read of the powertrain (4.1, 4.3). `omega` is the engine speed in rad/s, `pedal`
+/// the stored clutch pedal copy, `pedal_value` the clutch value the strength is asked at. `kind` and `class` are
+/// the engine `type` and gearbox `class` tokens. `viscosity` is the six clutch factors of the physics data in the
+/// order manual open, manual connected, clutch open, clutch connected, converter open, converter locked.
+/// `auto_clutch` answers the driver input object's automatic-clutch test, `pedal_range` the pedal-clutch-range setting.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClutchIn {
+    pub pedal_value: f32,
+    pub step: f32,
+    pub cold_boost: f32,
+    pub omega: f32,
+    pub pedal: f32,
+    pub lockup: f32,
+    pub inhibit: bool,
+    pub gear: i32,
+    pub stall_torque_ratio: f32,
+    pub lock_gear: u32,
+    pub class: u64,
+    pub kind: u64,
+    pub torque: f32,
+    pub idle_rpm: f32,
+    pub limit_rpm: f32,
+    pub viscosity: [f32; 6],
+    pub auto_clutch: bool,
+    pub pedal_range: f32,
+}
+
+#[cfg(stock_translated)]
+fn clutch_fill(c: &mut Call, i: &ClutchIn) {
+    c.set_f32("step", i.step);
+    c.set_f32("cold_boost", i.cold_boost);
+    c.set_f32("engine_speed", i.omega);
+    c.set_f32("pedal", i.pedal);
+    c.set_f32("lockup", i.lockup);
+    c.set("lock_inhibit", u64::from(i.inhibit));
+    c.set("gear", i.gear as u32 as u64);
+    c.set_f32("stall_torque_ratio", i.stall_torque_ratio);
+    c.set("lock_gear", u64::from(i.lock_gear));
+    c.set("class", i.class);
+    c.set("kind", i.kind);
+    c.set_f32("torque", i.torque);
+    c.set_f32("idle_rpm", i.idle_rpm);
+    c.set_f32("limit_rpm", i.limit_rpm);
+    for (role, v) in ["manual_open", "manual_connected", "clutch_open", "clutch_connected", "converter_open", "converter_locked"].into_iter().zip(i.viscosity) {
+        c.set_f32(role, v);
+    }
+    c.set("automatic_clutch", u64::from(i.auto_clutch));
+    c.set_f32("pedal_range", i.pedal_range);
+}
+
+/// Clutch coupling strength `K` (4.1) and the converter lock-up state after the step (4.3): `(K, lockup)`.
+pub fn clutch_strength(i: &ClutchIn) -> Option<(f32, f32)> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::CLUTCH_STRENGTH_LAYOUT);
+            clutch_fill(&mut c, i);
+            c.set_f32("pedal_value", i.pedal_value);
+            c.run(|m, r| g::clutch_strength(m, r))?;
+            Ok((xmm0(&c), f32::from_bits(c.get("lockup") as u32)))
+        })();
+        settle(Fun::ClutchStrength, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = i;
+        None
+    }
+}
+
+/// Engine speed after one implicit update through the clutch (4.2 path B), rad/s: closure `e`, engine inertia,
+/// driven-side speed `g * w_ds` and net engine torque. The strength is asked at the same powertrain (`i.pedal_value`
+/// is not used: the routine passes its own value).
+pub fn clutch_engine_speed(i: &ClutchIn, closure: f32, inertia: f32, driven_speed: f32, net_torque: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::CLUTCH_ENGINE_SPEED_LAYOUT);
+            clutch_fill(&mut c, i);
+            c.set_f32("closure", closure);
+            c.set_f32("engine_inertia", inertia);
+            c.set_f32("driven_speed", driven_speed);
+            c.set_f32("net_torque", net_torque);
+            c.run(|m, r| g::clutch_engine_speed(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::ClutchEngineSpeed, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (i, closure, inertia, driven_speed, net_torque);
+        None
+    }
+}
+
+/// Clutch closing rate of an automatic shift (4.8), per second. `slow_close` is the controller's flag.
+#[allow(clippy::too_many_arguments)]
+pub fn clutch_close_rate(slow_close: bool, auto_clutch: bool, kind: u64, omega: f32, cold_boost: f32, idle_rpm: f32, stall_torque_ratio: f32, shift_time: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::CLUTCH_CLOSE_RATE_LAYOUT);
+            c.set("slow_close", u64::from(slow_close));
+            c.set("transmission_handle", 1);
+            c.set("object_of", 1);
+            c.set("automatic_clutch", u64::from(auto_clutch));
+            c.set("kind", kind);
+            c.set_f32("engine_speed", omega);
+            c.set_f32("cold_boost", cold_boost);
+            c.set_f32("idle_rpm", idle_rpm);
+            c.set_f32("stall_torque_ratio", stall_torque_ratio);
+            c.set_f32("shift_time", shift_time);
+            c.run(|m, r| g::clutch_close_rate(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::ClutchCloseRate, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (slow_close, auto_clutch, kind, omega, cold_boost, idle_rpm, stall_torque_ratio, shift_time);
         None
     }
 }

@@ -185,6 +185,10 @@ pub mod hle {
     pub fn tanf(x: f32) -> f32 {
         x.tan()
     }
+    /// Single-precision power `x^y` (arguments in xmm0 and xmm1): computed in double precision, rounded once.
+    pub fn powf(x: f32, y: f32) -> f32 {
+        (x as f64).powf(y as f64) as f32
+    }
     /// Single-precision `modff`: `(fraction, integer part)`, both with the sign of `x` (a whole or infinite
     /// `x` has a signed zero fraction; NaN gives NaN twice).
     pub fn modff(x: f32) -> (f32, f32) {

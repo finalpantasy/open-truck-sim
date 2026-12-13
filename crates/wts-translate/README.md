@@ -13,7 +13,7 @@ Pipeline, one function at a time:
 2. Fingerprint (`src/fingerprint.rs`): XXH3-128 over the function's bytes with RIP-relative displacements, outward
    branch and call offsets and relocated bytes zeroed, plus the length. Exactly one function must match: an
    exception-table function, or for a `leaf` entry (no unwind data) an aligned start after padding. Library
-   routines (`hle`: atanf, expf, sinf, modff), untranslated stock routines (`extern`), routines whose result the
+   routines (`hle`: atanf, expf, sinf, tanf, modff, powf), untranslated stock routines (`extern`), routines whose result the
    caller supplies (`callback`) and other listed functions (`callee`) are matched at
    the call target.
 3. Lifter (`src/lift.rs`): basic blocks; every executed instruction form must be in `SUPPORTED`, so the report's

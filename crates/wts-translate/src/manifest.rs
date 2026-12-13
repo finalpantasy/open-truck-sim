@@ -224,7 +224,7 @@ pub struct Manifest {
 /// Values an `index rdx` callback holds (element indices 0 to this minus 1; a larger index stops).
 pub const INDEXED: u32 = 16;
 
-pub const HLE_ROUTINES: &[&str] = &["atanf", "expf", "sinf", "modff", "tanf"];
+pub const HLE_ROUTINES: &[&str] = &["atanf", "expf", "sinf", "modff", "tanf", "powf"];
 
 /// Name of the layout node that holds a function's mutable globals (reserved for manifest nodes).
 pub const GLOBALS: &str = "globals";
