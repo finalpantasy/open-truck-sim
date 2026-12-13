@@ -236,6 +236,8 @@ pub struct Pose {
     /// The lane it is on and the distance along it.
     pub edge: u32,
     pub s: f32,
+    /// The driver's safety draw `s` (traffic.md 5.1), fixed at creation: the AI head-lamp number `f` (render-frame.md RA5-AI-F).
+    pub safety: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -2467,7 +2469,7 @@ impl Sim {
             self.touching = self.touching & !(1u64 << i) | u64::from(touches) << i;
         }
         for (o, c) in out.iter_mut().zip(&self.cars) {
-            *o = Pose { lead_kind: c.lead.0, lead_gap: c.lead.1, alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s };
+            *o = Pose { lead_kind: c.lead.0, lead_gap: c.lead.1, alive: c.alive, position: c.position, forward: c.forward, travelled: c.travelled, speed: c.speed, held: c.alive && c.held, row_hold: c.alive && c.row_only > 0.0, queued: c.alive && c.queued, edge: c.edge, s: c.s, safety: c.ch.s };
         }
         self.stats.queued = queued;
         self.stats.peak_queued = self.stats.peak_queued.max(queued);

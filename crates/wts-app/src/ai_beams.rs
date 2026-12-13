@@ -9,8 +9,9 @@
 //! - RA5-AI-4 one shared record: range 20, angle 55 deg, aspect 2, bias 1.5, mask `trucklight_mask_norm`; diffuse = specular =
 //!   `fade x k x (2.3, 2.1403, 1.5086)`, ambient 0.
 //! - RA5-AI-5 fade `clamp((D^2 - n^2) / (m^2 - n^2), 0, 1) x k`, m = 120 (full), n = 180 (zero).
-//! - RA5-AI-6 lamps on when `0.2 + 0.75 f > daylight` (test A). The weather tests B and C are unread (RA5-AI-WEATHER), so no
-//!   beam is lit unless the weather is clear.
+//! - RA5-AI-6/9 lamps on unless all three hold: A `0.2 + 0.75 f <= d`, B `Ff <= 0.2 - 0.18 f`, C `Rf <= 0.5 - 0.5 f`; `d` from
+//!   [`daylight_from`], `f` the vehicle's safety draw, `Ff`/`Rf` the traffic.md 5.3 factors of our weather.
+//! - RA5-AI-8 the pass is gated by `g_auto_traffic_headlights` (default 1): [`set_enabled`].
 //! - RA5-GOBO the traffic path passes gobo 1: the record carries the gobo bit (the shader consumer is still off).
 //! - RA5-PLANE (the fifth submit argument) stays inert: nothing here carries it.
 //!
@@ -19,14 +20,13 @@
 use glam::{DVec3, Quat, Vec3};
 use wts_render::daylight::SpotLight;
 
-/// open: RUN RA5-AI-DAYLIGHT (the source of the `daylight` scalar of test A: only its measured values at whole hours are
-/// in the spec, no formula from sun or sky) and RUN RA5-AI-F (the per-vehicle `f`: measured 0.33..0.97, the traffic
-/// sim's safety `s` is 0.3..1 and is not confirmed to be the same number). While false no AI beam is submitted.
+/// RA5-AI-9 closed the four inputs, but our own sun and ambient rows do not yet reproduce the spec's worked `d` rows to 1e-3
+/// (test `daylight_matches_the_worked_rows`, ignored, prints the misses): stays false until it passes. Its values are not adjusted to pass.
 pub const AI_BEAMS_READ: bool = false;
-/// open: RUN RA5-AI-LODSCALE (the per-view scale of the LOD gate; the main view's value is not in the spec). The gate uses 1.0.
-pub const LOD_SCALE_MAIN: f32 = 1.0;
-/// open: RUN RA5-AI-WEATHER (weather terms B and C of the lit rule). Until read, only clear weather lights a beam.
-pub const WEATHER_TERMS_READ: bool = false;
+/// RA5-AI-LODSCALE: the main view's object LOD factor, 0.8 (measured).
+pub const LOD_SCALE_MAIN: f32 = 0.8;
+/// RA5-AI-9 weather terms B and C are built from the traffic.md 5.3 factors.
+pub const WEATHER_TERMS_READ: bool = true;
 
 /// RA5-AI-4 record.
 pub const RANGE: f32 = 20.0;
@@ -122,10 +122,17 @@ pub fn fade(d2: f32) -> f32 {
     ((d2 - n2) / (m2 - n2)).clamp(0.0, 1.0)
 }
 
-/// RA5-AI-6 test A with clear weather: the lamps are on when `0.2 + 0.75 f > daylight`. With any weather but clear the
-/// terms B and C are unread ([`WEATHER_TERMS_READ`]): no beam.
-pub fn lit(f: f32, daylight: f32, clear: bool) -> bool {
-    clear && 0.2 + 0.75 * f > daylight
+/// RA5-AI-6/9: the lamps are on unless A, B and C all hold (`f` the safety draw; `e.fog` and `e.rain` the factors of traffic.md 5.3).
+pub fn lit(f: f32, e: Inputs) -> bool {
+    !(0.2 + 0.75 * f <= e.daylight && e.fog <= 0.2 - 0.18 * f && e.rain <= 0.5 - 0.5 * f)
+}
+
+/// The shared per-tick inputs of the lit rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inputs {
+    pub daylight: f32,
+    pub fog: f32,
+    pub rain: f32,
 }
 
 /// RA5-AI-4 and RA5-GOBO: the shared record, colours times `fade x k`, in the model frame at the lamp pose.
@@ -160,9 +167,9 @@ pub struct Candidate {
 }
 
 /// The records of the nearest vehicles that submit: skip rules in spec order, left then right per vehicle, placed in the
-/// world. `lod_sq` is the shared LOD list of the models; `daylight` the environment scalar of test A; `k` the view scalar.
+/// world. `lod_sq` is the shared LOD list of the models; `e` the shared inputs of the lit rule; `k` the view scalar.
 /// Returns at most [`MAX_VEHICLES`] vehicles (the nearest first).
-pub fn select(cands: &[Candidate], camera: DVec3, lod_sq: &[f32], daylight: f32, clear: bool, k: f32, out: &mut Vec<SpotLight>) {
+pub fn select(cands: &[Candidate], camera: DVec3, lod_sq: &[f32], e: Inputs, k: f32, out: &mut Vec<SpotLight>) {
     out.clear();
     if k <= 0.0 {
         return;
@@ -170,7 +177,7 @@ pub fn select(cands: &[Candidate], camera: DVec3, lod_sq: &[f32], daylight: f32,
     let mut hits: Vec<(f32, &Candidate, f32)> = Vec::new();
     for c in cands {
         let d2 = (c.pos - camera).length_squared() as f32;
-        if lod_tier(lod_sq, d2, LOD_SCALE_MAIN, true) >= TIER_SKIP || !lit(c.f, daylight, clear) {
+        if lod_tier(lod_sq, d2, LOD_SCALE_MAIN, true) >= TIER_SKIP || !lit(c.f, e) {
             continue;
         }
         let fd = fade(d2) * k;
@@ -188,7 +195,9 @@ pub fn select(cands: &[Candidate], camera: DVec3, lod_sq: &[f32], daylight: f32,
 
 /// The per-frame hand-over from the traffic hook to the day/night hook.
 static FRAME: std::sync::Mutex<Vec<Candidate>> = std::sync::Mutex::new(Vec::new());
-static CLEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Rain factor `Rf` as f32 bits (traffic.md 5.3), set by the play hook.
+static RAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Traffic hook: this frame's vehicles.
 pub fn publish(v: impl IntoIterator<Item = Candidate>) {
@@ -197,30 +206,56 @@ pub fn publish(v: impl IntoIterator<Item = Candidate>) {
     g.extend(v);
 }
 
-/// Play hook: whether the current weather is clear.
-pub fn set_clear(clear: bool) {
-    CLEAR.store(clear, std::sync::atomic::Ordering::Relaxed);
+/// The active camera of the last drawn frame (RA5-AI-CAM: the LOD gate and the fade measure from it, not from the truck).
+static CAMERA: std::sync::Mutex<Option<[f64; 3]>> = std::sync::Mutex::new(None);
+
+/// Play hook: the active camera position.
+pub fn set_camera(p: [f64; 3]) {
+    *CAMERA.lock().unwrap() = Some(p);
 }
 
-/// RA5-AI-6 the vehicle's lamp number `f` (measured 0.33..0.97, fixed per vehicle): `None` until its source is read
-/// (open: RUN RA5-AI-F; the sim's safety `s` is not confirmed to be this number).
-pub fn vehicle_f(_slot: usize) -> Option<f32> {
-    None
+/// Option hook: `g_auto_traffic_headlights` (RA5-AI-8, default 1); false skips the whole pass.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// RA5-AI-6 `daylight` at a clock hour: `None` until its source is read (open: RUN RA5-AI-DAYLIGHT).
-pub fn daylight_at(_hours: Option<f32>) -> Option<f32> {
-    None
+/// Play hook: the rain factor `Rf = clamp(rain / 0.8)` from the weather's rain intensity (0 in clear weather).
+pub fn set_rain(intensity: f32) {
+    let rf = (intensity / wts_traffic::params::ENV_FACTOR_RAIN[1]).clamp(0.0, 1.0);
+    RAIN.store(rf.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Day/night hook: the records of this frame (empty while [`AI_BEAMS_READ`] is false).
-pub fn frame_records(camera: DVec3, daylight: Option<f32>, out: &mut Vec<SpotLight>) {
+/// RA5-AI-9 `d`: `clamp((log2 E - log2 5) / (log2 7000 - log2 5))`, `E = 3141.5928 x luma(s x sun + ambient)`, `s = sin|a|`,
+/// `a` in radians (the sun's elevation, the moon's under -7 degrees); `sun` and `ambient` the frame's HDR colours.
+pub fn daylight_from(sun: [f32; 3], ambient: [f32; 3], a: f32) -> f32 {
+    let s = a.abs().sin();
+    let c = |i: usize| s * sun[i] + ambient[i];
+    let l = 0.212673 * c(0) + 0.715152 * c(1) + 0.072175 * c(2);
+    let e = (3141.5928 * l).max(1.1755e-38);
+    let (lo, hi) = (5.0f32.log2(), 7000.0f32.log2());
+    ((e.log2() - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+/// The lit rule inputs at a clock hour from the frame's light: `d` per RA5-AI-9, `Ff` from the keyframe fog (traffic.md 5.3;
+/// RF-FOG1 open), `Rf` from [`set_rain`].
+pub fn inputs_at(d: &wts_render::daylight::Daylight, hours: f32) -> Inputs {
+    let el = wts_render::daylight::sun_angles(hours).1.to_radians();
+    let a = if el >= -0.122173 { el } else { wts_render::daylight::moon_now(hours).1.to_radians() };
+    let [f0, f1] = wts_traffic::params::ENV_FACTOR_FOG_DENSITY;
+    let off = wts_traffic::params::ENV_FACTOR_FOG_OFFSET;
+    let fog = ((d.sky_fog_density - f0) / (f1 - f0)).clamp(0.0, 1.0) * ((off - d.fog_curve[0]) / off).clamp(0.0, 1.0);
+    Inputs { daylight: daylight_from(d.sun_color, d.ambient, a), fog, rain: f32::from_bits(RAIN.load(std::sync::atomic::Ordering::Relaxed)) }
+}
+
+/// Day/night hook: the records of this frame (empty while off or without a light).
+pub fn frame_records(fallback: DVec3, inputs: Option<Inputs>, out: &mut Vec<SpotLight>) {
     out.clear();
-    let (true, Some(daylight)) = (AI_BEAMS_READ, daylight) else {
+    let (true, true, Some(e)) = (AI_BEAMS_READ, ENABLED.load(std::sync::atomic::Ordering::Relaxed), inputs) else {
         return;
     };
     let g = FRAME.lock().unwrap();
-    select(&g, camera, &[], daylight, CLEAR.load(std::sync::atomic::Ordering::Relaxed), crate::beams::K_MAIN_VIEW, out);
+    let camera = CAMERA.lock().unwrap().map_or(fallback, DVec3::from);
+    select(&g, camera, &[], e, crate::beams::K_MAIN_VIEW, out);
 }
 
 #[cfg(test)]
@@ -313,17 +348,68 @@ mod tests {
         assert!(!record(p, 0.0).gobo);
     }
 
-    /// RA5-AI-6 test A with clear weather, and nothing but clear.
-    #[test]
-    fn lit_rule_is_test_a_in_clear_weather_only() {
-        // f 0.33..0.97: threshold 0.4475..0.9275; daylight 1.0 (noon) none lit, 0.0 (23 h) all lit.
-        for f in [0.33, 0.65, 0.97] {
-            assert!(!lit(f, 1.0, true) && lit(f, 0.0, true));
-        }
-        assert!(lit(0.97, 0.79, true) && !lit(0.33, 0.79, true), "19 h: only the high-f vehicles");
-        assert!(lit(0.5, 0.32, true), "20 h");
-        assert!(!lit(0.5, 0.0, false), "not clear: no beam");
+    const CLEAR: Inputs = Inputs { daylight: 0.0, fog: 0.0, rain: 0.0 };
+    fn day(d: f32) -> Inputs {
+        Inputs { daylight: d, ..CLEAR }
     }
+
+    /// RA5-AI-6/9: lit unless A, B and C all hold.
+    #[test]
+    fn lit_rule_is_the_three_tests() {
+        for f in [0.33, 0.65, 0.97] {
+            assert!(!lit(f, day(1.0)) && lit(f, day(0.0)));
+        }
+        assert!(lit(0.82, day(0.783)) && !lit(0.63, day(0.783)), "19:00 d 0.783: f 0.82 lit, f 0.63 not (spec check)");
+        // B: fog above 0.2 - 0.18 f lights it by day; C: rain above 0.5 (1 - f).
+        assert!(lit(1.0, Inputs { daylight: 1.0, fog: 0.03, rain: 0.0 }) && !lit(1.0, Inputs { daylight: 1.0, fog: 0.019, rain: 0.0 }));
+        assert!(lit(0.5, Inputs { daylight: 1.0, fog: 0.0, rain: 0.26 }) && !lit(0.5, Inputs { daylight: 1.0, fog: 0.0, rain: 0.25 }));
+    }
+
+    /// RA5-AI-9 worked rows: the formula on the spec's sun and ambient colours, 1e-3.
+    #[test]
+    fn daylight_formula_matches_the_spec_rows() {
+        let rows: [(f32, [f32; 3], [f32; 3], f32); 8] = [
+            (0.8596, [11.5365, 9.6629, 7.1030], [1.4772, 2.0595, 2.9029], 1.0),
+            (0.2327, [0.7492, 0.5813, 0.3650], [0.1401, 0.1927, 0.2500], 0.7340),
+            (0.1311, [0.4738, 0.2520, 0.1338], [0.0471, 0.0721, 0.1054], 0.5811),
+            (0.0358, [0.1552, 0.0673, 0.0231], [0.0084, 0.0117, 0.0184], 0.3044),
+            (-0.0591, [0.0367, 0.0073, 0.0023], [0.0014, 0.0017, 0.0024], 0.0608),
+            (-0.0649, [0.0340, 0.0043, 0.0000], [0.0012, 0.0014, 0.0022], 0.0380),
+            (0.1752, [1.0961, 0.6767, 0.2835], [0.1001, 0.1454, 0.2305], 0.7089),
+            (0.3292, [3.7242, 2.4572, 1.4131], [0.4227, 0.5644, 0.8454], 0.9370),
+        ];
+        for (a, sun, amb, want) in rows {
+            let got = daylight_from(sun, amb, a);
+            assert!((got - want).abs() < 1e-3, "elevation {a}: {got} vs {want}");
+        }
+    }
+
+    /// RA5-AI-9: our own sun and ambient rows (the install's default climate, Barstow, day 172) at the spec's clock rows give the
+    /// worked `d` to 1e-3. Skipped when the game is not installed.
+    #[test]
+    #[ignore = "our sun and ambient rows miss the spec rows (19:00 d 0.79 vs 0.734, sun about 2x): AI_BEAMS_READ stays false"]
+    fn daylight_matches_the_worked_rows() {
+        use wts_render::daylight::{Climate, Daylight, sun_angles};
+        const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = Climate::load(&vfs, "default");
+        c.variant = 1;
+        c.weight = Some(0.0);
+        // (hour, spec elevation, spec d): the measured clock rows of the spec.
+        let rows = [(12.0, 0.8596, 1.0), (19.0, 0.2327, 0.7340), (19.5, 0.1311, 0.5811), (20.0, 0.0358, 0.3044), (20.5, -0.0591, 0.0608), (5.25, -0.0649, 0.0380), (6.75, 0.1752, 0.7089), (7.5, 0.3292, 0.9370)];
+        let mut bad = Vec::new();
+        for (h, el, want) in rows {
+            let light = Daylight::at(&c, h, 5.0);
+            let got = inputs_at(&light, h).daylight;
+            let our_el = sun_angles(h).1.to_radians();
+            eprintln!("{h:5.2} h: elevation {our_el:.4} (spec {el}), d {got:.4} (spec {want}), sun {:?} amb {:?}", light.sun_color, light.ambient);
+            if (got - want).abs() >= 1e-3 {
+                bad.push((h, got, want));
+            }
+        }
+        assert!(bad.is_empty(), "rows that miss: {bad:?}");
+    }
+
 
     fn vehicle(at: [f64; 3], f: f32) -> Candidate {
         Candidate { pos: DVec3::from_array(at), rot: Quat::IDENTITY, lamps: car(), f }
@@ -334,7 +420,7 @@ mod tests {
         let mut out = Vec::new();
         // night, clear; vehicles at 50, 150, 200 m and one at 30 m with a lamp word off (daylight high enough)
         let v = [vehicle([0.0, 0.0, -150.0], 0.5), vehicle([0.0, 0.0, -50.0], 0.5), vehicle([0.0, 0.0, -200.0], 0.5)];
-        select(&v, DVec3::ZERO, &[], 0.0, true, 1.0, &mut out);
+        select(&v, DVec3::ZERO, &[], CLEAR, 1.0, &mut out);
         assert_eq!(out.len(), 4, "the 200 m vehicle is past the fade");
         // nearest first, left lamp then right lamp: x offsets -0.6, +0.6
         assert!(out[0].position[2] > out[2].position[2]);
@@ -342,14 +428,14 @@ mod tests {
         // the 150 m vehicle has fade (150^2 - 180^2) / (120^2 - 180^2) = 0.55
         assert!(near(out[2].diffuse[0], 2.3 * 0.55, 1e-3), "{}", out[2].diffuse[0]);
         assert!(out.iter().all(|s| s.gobo && s.range == 20.0));
-        // rain: nothing
-        select(&v, DVec3::ZERO, &[], 0.0, false, 1.0, &mut out);
-        assert!(out.is_empty());
+        // heavy rain by day lights them too (test C); a dry day does not
+        select(&v, DVec3::ZERO, &[], Inputs { daylight: 1.0, fog: 0.0, rain: 1.0 }, 1.0, &mut out);
+        assert_eq!(out.len(), 4);
         // day: nothing
-        select(&v, DVec3::ZERO, &[], 1.0, true, 1.0, &mut out);
+        select(&v, DVec3::ZERO, &[], day(1.0), 1.0, &mut out);
         assert!(out.is_empty());
         // k 0 (a pass with no beams): nothing
-        select(&v, DVec3::ZERO, &[], 0.0, true, 0.0, &mut out);
+        select(&v, DVec3::ZERO, &[], CLEAR, 0.0, &mut out);
         assert!(out.is_empty());
     }
 
@@ -357,21 +443,29 @@ mod tests {
     fn select_skips_tier_four_and_caps_the_count() {
         let mut out = Vec::new();
         let v = [vehicle([0.0, 0.0, -50.0], 0.5)];
-        select(&v, DVec3::ZERO, &[1.0, 2.0, 3.0, 4.0], 0.0, true, 1.0, &mut out);
+        select(&v, DVec3::ZERO, &[1.0, 2.0, 3.0, 4.0], CLEAR, 1.0, &mut out);
         assert!(out.is_empty(), "four thresholds below d^2: tier 4");
-        select(&v, DVec3::ZERO, &[1.0, 2.0, 3.0, 1e9], 0.0, true, 1.0, &mut out);
+        select(&v, DVec3::ZERO, &[1.0, 2.0, 3.0, 1e9], CLEAR, 1.0, &mut out);
         assert_eq!(out.len(), 2, "tier 3 is still eligible");
         let many: Vec<Candidate> = (0..20).map(|i| vehicle([0.0, 0.0, -10.0 - f64::from(i)], 0.5)).collect();
-        select(&many, DVec3::ZERO, &[], 0.0, true, 1.0, &mut out);
+        select(&many, DVec3::ZERO, &[], CLEAR, 1.0, &mut out);
         assert_eq!(out.len(), MAX_VEHICLES * 2);
     }
 
     #[test]
-    fn nothing_is_drawn_while_the_inputs_are_unread() {
-        assert!(daylight_at(Some(23.0)).is_none());
+    fn the_option_switches_the_pass_off() {
+        if !AI_BEAMS_READ {
+            return;
+        }
         publish([vehicle([0.0, 0.0, -50.0], 0.5)]);
         let mut out = vec![SpotLight::default()];
-        frame_records(DVec3::ZERO, Some(0.0), &mut out);
+        frame_records(DVec3::ZERO, None, &mut out);
+        assert!(out.is_empty(), "no light, no beams");
+        set_enabled(false);
+        frame_records(DVec3::ZERO, Some(CLEAR), &mut out);
         assert!(out.is_empty());
+        set_enabled(true);
+        frame_records(DVec3::ZERO, Some(CLEAR), &mut out);
+        assert_eq!(out.len(), 2);
     }
 }
