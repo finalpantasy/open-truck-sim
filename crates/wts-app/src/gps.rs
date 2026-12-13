@@ -385,7 +385,7 @@ impl Painter {
         }
         self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
         // The job's route from the truck on. Off: the band's width on this screen is not measured (gps-map-draw.md G6: the
-        // stock run had no job under the truck whose screen reads /ui/gps.sii); the advisor's S x K is not assumed for it.
+        // stock run had no job under the truck whose screen reads /ui/gps.sii); open: GPS-ROUTE-BAND (route band width unmeasured).
         if ROUTE_BAND_MEASURED && self.route.len() >= 2 {
             self.mask.fill(0.0);
             let half = route_half_width(CAB_LEVEL) * px;
