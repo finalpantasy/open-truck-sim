@@ -87,6 +87,19 @@ pub fn parse_summary(text: &str) -> Summary {
     s
 }
 
+/// Length of each spot run, seconds (the window km row is per this).
+pub const RUN_SECONDS: f64 = 300.0;
+
+/// Arguments of one spot headless run. `--heading 0` keeps the standing player where it is: without it the player snaps
+/// onto the nearest main lane and blocks it (spec 27.25 item 3: queue of 25 behind the player, window km 15.9 instead of 32).
+pub fn run_args(at: &str) -> Vec<String> {
+    let secs = format!("{RUN_SECONDS}");
+    ["run", "--at", at, "--heading", "0", "--seconds", &secs]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 fn per_km(n: u32, km: f64) -> f64 {
     f64::from(n) / km.max(1e-9)
 }
@@ -104,6 +117,9 @@ pub fn spot_rows(refs: &[&Ref], c: &Counts, s: &Summary) -> Vec<Row> {
                 "join_per_km" => (per_km(c.join, s.km), format!("{}", c.join)),
                 "route_per_km" => (per_km(c.route, s.km), format!("{}", c.route)),
                 "other_per_km" => (per_km(c.other, s.km), format!("{}", c.other)),
+                // Window km of a 300 s run: ours counts road edges with Q >= 2 only (prefab lanes are (1,1)), so it is read
+                // against stock lane objects >= 80 m (spec 27.24 items 4-5, 27.25 item 4), not stock all-lane 94 km.
+                "window_km_per_300s" => (s.km * 300.0 / RUN_SECONDS, format!("{:.1} km", s.km)),
                 "stuck" => (f64::from(s.stuck), String::new()),
                 "min_gap_m" => (s.min_gap.unwrap_or(f64::NAN), String::new()),
                 m => (f64::NAN, format!("unknown metric {m}")),
@@ -139,7 +155,7 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
             "--cpu",
             580,
             exe,
-            &["run", "--at", &at, "--seconds", "300"],
+            &run_args(&at).iter().map(String::as_str).collect::<Vec<_>>(),
             &[("OTS_TRAFFIC_LC_TRACE", "1")],
             &log,
         )?;
@@ -216,6 +232,29 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let v: Vec<_> = rows.iter().map(|x| x.verdict().name()).collect();
         // 5/80 = 0.0625 < 0.07 FAIL; route 1/80 = 0.0125 in 0.01..0.19 PASS; gap 0.66 >= 0 PASS; stuck info.
         assert_eq!(v, ["FAIL", "PASS", "PASS", "info"]);
+    }
+
+    #[test]
+    fn the_run_does_not_snap_the_player_onto_a_lane() {
+        let a = run_args("-95700,30,12500");
+        let i = a.iter().position(|x| x == "--heading").expect("--heading given");
+        assert_eq!(a[i + 1], "0");
+        assert_eq!(&a[..3], ["run", "--at", "-95700,30,12500"]);
+        assert_eq!(a.last().map(String::as_str), Some("300"));
+    }
+
+    #[test]
+    fn window_km_row_is_per_300_s_against_the_like_for_like_range() {
+        let t = "a\ts\twindow_km_per_300s\t57.2\t56.5\t57.8\tkm\tx\td\n";
+        let r = table::parse(t).unwrap();
+        let all: Vec<&Ref> = r.iter().collect();
+        let km = |k: f64| {
+            let s = Summary { km: k, ..Summary::default() };
+            spot_rows(&all, &Counts::default(), &s)[0].verdict().name()
+        };
+        // ours 31.4 km in a 300 s run is below stock's 56.5..57.8 (FAIL-low until RT-DENS-A-CENSUS); 57 is inside.
+        assert_eq!(km(31.4), "FAIL");
+        assert_eq!(km(57.0), "PASS");
     }
 
     #[test]
