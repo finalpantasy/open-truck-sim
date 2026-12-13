@@ -17,6 +17,39 @@ use crate::daylight::{Climate, Profile};
 /// world origin: `uv = (x / area_x, z / area_y) + offset`.
 pub const UV_AXES_INFERRED: &str = "u = world x / area_x + offset_u, v = world z / area_y + offset_v";
 
+/// Axis order and sign of the picture mapping, for measuring which one stock uses (`OTS_CLOUD_AXES`; the default stays `xz`).
+/// `xz`: u from world x, v from world z. `zx`: u from z, v from x. A trailing `-` negates the world term of both axes (the scroll offset keeps its sign).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Axes {
+    pub swap: bool,
+    pub neg: bool,
+}
+
+impl Axes {
+    /// `xz`, `zx`, `xz-`, `zx-`; None for anything else.
+    pub fn parse(s: &str) -> Option<Axes> {
+        let (body, neg) = match s.strip_suffix('-') {
+            Some(b) => (b, true),
+            None => (s, false),
+        };
+        match body {
+            "xz" => Some(Axes { swap: false, neg }),
+            "zx" => Some(Axes { swap: true, neg }),
+            _ => None,
+        }
+    }
+
+    /// The code the shader reads: 1 when u comes from z (the CPU applies the sign to the scale and the camera base).
+    pub fn code(self) -> u32 {
+        u32::from(self.swap)
+    }
+
+    /// The sign of the world term.
+    pub fn sign(self) -> f64 {
+        if self.neg { -1.0 } else { 1.0 }
+    }
+}
+
 /// One cloud shadow layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
@@ -86,12 +119,23 @@ pub fn sun_factor(weights: &[f32], c: &[f32]) -> f32 {
 #[derive(Debug, Default)]
 pub struct Scroll {
     keys: Vec<(Option<Arc<str>>, [f32; 2], [f32; 2])>,
+    /// `OTS_CLOUD_PHASE_S`: every offset is held at `speed / area x phase` (wrapped) instead of accumulating, so a still can be taken at the
+    /// scroll position stock had that many real seconds after its key first appeared.
+    phase: Option<f32>,
 }
 
 impl Scroll {
+    /// A scroll held at the offsets reached `seconds` after the keys first appeared (see the `phase` field).
+    pub fn at_phase(seconds: f32) -> Scroll {
+        Scroll { keys: Vec::new(), phase: Some(seconds) }
+    }
+
     /// One frame: a key not seen before is added at offset 0, then every layer in the list advances by `speed / area x dt`
     /// (`dt` in real seconds, not scaled by the game's time rate) and wraps into 0..1.
     pub fn advance(&mut self, layers: &Layers, dt: f32) {
+        if self.phase.is_some() {
+            return;
+        }
         for l in &layers.list {
             let i = match self.keys.iter().position(|k| k.0 == l.texture && k.1 == l.area) {
                 Some(i) => i,
@@ -112,6 +156,10 @@ impl Scroll {
 
     /// The offset of a layer's key (0 until the key has been advanced once).
     pub fn offset(&self, l: &Layer) -> [f32; 2] {
+        if let Some(s) = self.phase {
+            let o = |speed: f32, area: f32| if area > 1e-5 { f64::from(speed / area * s).rem_euclid(1.0) as f32 } else { 0.0 };
+            return [o(l.speed[0], l.area[0]), o(l.speed[1], l.area[1])];
+        }
         self.keys.iter().find(|k| k.0 == l.texture && k.1 == l.area).map_or([0.0; 2], |k| k.2)
     }
 }
@@ -126,19 +174,23 @@ pub struct State {
     pub area: [[f32; 2]; 2],
     /// Scroll offsets in picture fractions per layer.
     pub offset: [[f32; 2]; 2],
+    /// Axis order and sign of the mapping.
+    pub axes: Axes,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { slot: [crate::gpu_types::NO_TEXTURE; 2], weight: [0.0; 2], area: [[0.0; 2]; 2], offset: [[0.0; 2]; 2] }
+        State { slot: [crate::gpu_types::NO_TEXTURE; 2], weight: [0.0; 2], area: [[0.0; 2]; 2], offset: [[0.0; 2]; 2], axes: Axes::default() }
     }
 }
 
 /// The picture coordinate of the camera's world position for one layer, wrapped to 0..1 in f64 so the shader works in metres
 /// relative to the camera (`uv = rel / area + base`) without losing precision far from the origin.
-pub fn camera_base(cam_x: f64, cam_z: f64, area: [f32; 2], offset: [f32; 2]) -> [f32; 2] {
-    let f = |p: f64, a: f32, o: f32| if a > 0.0 { (p / f64::from(a) + f64::from(o)).rem_euclid(1.0) as f32 } else { 0.0 };
-    [f(cam_x, area[0], offset[0]), f(cam_z, area[1], offset[1])]
+pub fn camera_base(cam_x: f64, cam_z: f64, area: [f32; 2], offset: [f32; 2], axes: Axes) -> [f32; 2] {
+    let s = axes.sign();
+    let f = |p: f64, a: f32, o: f32| if a > 0.0 { (s * p / f64::from(a) + f64::from(o)).rem_euclid(1.0) as f32 } else { 0.0 };
+    let (p0, p1) = if axes.swap { (cam_z, cam_x) } else { (cam_x, cam_z) };
+    [f(p0, area[0], offset[0]), f(p1, area[1], offset[1])]
 }
 
 #[cfg(test)]
@@ -253,9 +305,50 @@ mod tests {
 
     #[test]
     fn camera_base_wraps_in_f64_far_from_the_origin() {
-        let b = camera_base(1.0e6 + 477.0, -3.0e5 - 391.0, [954.0, 782.0], [0.25, 0.5]);
+        let b = camera_base(1.0e6 + 477.0, -3.0e5 - 391.0, [954.0, 782.0], [0.25, 0.5], Axes::default());
         let want_u = ((1.0e6 + 477.0) / 954.0 + 0.25f64).rem_euclid(1.0);
         let want_v = ((-3.0e5 - 391.0) / 782.0 + 0.5f64).rem_euclid(1.0);
         assert!((f64::from(b[0]) - want_u).abs() < 1e-5 && (f64::from(b[1]) - want_v).abs() < 1e-5, "{b:?}");
+    }
+
+    #[test]
+    fn a_held_phase_gives_speed_over_area_times_seconds_and_ignores_frames() {
+        let l = layer(0.7, "cl_n05", 954.0, [5.17, 5.63]);
+        let layers = Layers { list: vec![l.clone()] };
+        let mut s = Scroll::at_phase(17.0);
+        s.advance(&layers, 3.0);
+        let o = s.offset(&l);
+        assert!((o[0] - 17.0 * 5.17 / 954.0).abs() < 1e-6 && (o[1] - 17.0 * 5.63 / (954.0 * 0.8)).abs() < 1e-6, "{o:?}");
+        // Same offsets as a free-running scroll fed the same real seconds.
+        let mut free = Scroll::default();
+        for _ in 0..17 {
+            free.advance(&layers, 1.0);
+        }
+        assert!((free.offset(&l)[0] - o[0]).abs() < 1e-5);
+        // Phase 0 is offset 0; a long phase wraps.
+        assert_eq!(Scroll::at_phase(0.0).offset(&l), [0.0; 2]);
+        assert!(Scroll::at_phase(1.0e6).offset(&l)[0] < 1.0);
+    }
+
+    #[test]
+    fn axes_parse_the_four_options_and_reject_others() {
+        assert_eq!(Axes::parse("xz"), Some(Axes::default()));
+        assert_eq!(Axes::parse("zx"), Some(Axes { swap: true, neg: false }));
+        assert_eq!(Axes::parse("xz-"), Some(Axes { swap: false, neg: true }));
+        assert_eq!(Axes::parse("zx-"), Some(Axes { swap: true, neg: true }));
+        assert_eq!(Axes::parse("xy"), None);
+        assert_eq!(Axes::parse(""), None);
+    }
+
+    #[test]
+    fn camera_base_follows_the_axes() {
+        let (x, z, a, o) = (1000.0, 250.0, [500.0f32, 250.0], [0.0f32, 0.0]);
+        let b = camera_base(x, z, a, o, Axes::default());
+        assert!((b[0] - 0.0).abs() < 1e-6 && (b[1] - 0.0).abs() < 1e-6); // 1000/500 = 2, 250/250 = 1: both wrap to 0
+        let z2 = 375.0; // 375/500 = 0.75 on the first picture axis when swapped, 1000/250 = 4 on the second
+        let b = camera_base(x, z2, a, o, Axes { swap: true, neg: false });
+        assert!((b[0] - 0.75).abs() < 1e-6 && b[1].abs() < 1e-6, "{b:?}");
+        let b = camera_base(125.0, 0.0, a, [0.1, 0.0], Axes { swap: false, neg: true });
+        assert!((b[0] - (-0.25f64 + 0.1).rem_euclid(1.0) as f32).abs() < 1e-6, "{b:?}");
     }
 }

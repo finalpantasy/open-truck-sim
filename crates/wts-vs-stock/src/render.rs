@@ -325,6 +325,57 @@ pub fn collapse(rows: Vec<Row>) -> Vec<Row> {
         .collect()
 }
 
+/// Boxes lit by the sun term, the only ones a cloud shadow darkens (the sky, headliner and window boxes do not follow it).
+pub const SUN_LIT: [&str; 3] = ["seat_roof", "seat_road_left", "chase_road"];
+
+/// The stock scroll phase of a spot: the real seconds from its cloud keys' first frame to the screenshot, the same for every stock still of
+/// the spot (their spread must stay within a second), or the reason it cannot be recovered (`refs::cloud_phase_s`).
+pub fn spot_phase(refs: &[Ref], spot: &str) -> Result<f64, String> {
+    let root = Path::new(&crate::table::root()).join("render");
+    let clock = split_spot(spot).0;
+    let mut dirs: Vec<String> = refs
+        .iter()
+        .filter(|r| r.spot == spot)
+        .flat_map(|r| r.source.split_whitespace().filter(|w| w.starts_with("entry-")).map(String::from).collect::<Vec<_>>())
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    if dirs.is_empty() {
+        return Err("no stock ref folder named for the spot".into());
+    }
+    let mut ph = Vec::new();
+    for d in &dirs {
+        let json = std::fs::read_to_string(root.join(d).join("barstow.game.json")).map_err(|e| format!("{d}: {e}"))?;
+        ph.push(crate::refs::cloud_phase_s(&json, clock)?);
+    }
+    let (lo, hi) = ph.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    if hi - lo > 1.0 {
+        return Err(format!("the stock stills of the spot disagree on the phase ({lo:.1} to {hi:.1} s)"));
+    }
+    Ok(ph.iter().sum::<f64>() / ph.len() as f64)
+}
+
+/// The largest `cloud shadow layers: N` of an ours launch log (0 when none).
+pub fn cloud_layers_in_log(log: &str) -> usize {
+    log.lines().filter_map(|l| l.trim().strip_prefix("cloud shadow layers: ")).filter_map(|n| n.trim().parse().ok()).max().unwrap_or(0)
+}
+
+/// Rows whose stock still has a cloud scroll phase nobody recorded: the sun-lit boxes of a spot with cloud layers become info, with the reason.
+/// `unknown` is (spot, reason) for those spots.
+pub fn demote_cloud(rows: &mut [Row], unknown: &[(String, String)]) {
+    for r in rows.iter_mut() {
+        let metric = r.r.metric.as_str();
+        if !SUN_LIT.contains(&metric) {
+            continue;
+        }
+        if let Some((_, why)) = unknown.iter().find(|u| u.0 == r.r.spot) {
+            r.r.lo = None;
+            r.r.hi = None;
+            r.detail += &format!("; info only: cloud shadow phase of the stock still unknown ({why})");
+        }
+    }
+}
+
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
     for d in stock_ref_dirs(refs) {
         let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
@@ -352,6 +403,7 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
             let (dir, exe, tag) = (dir.to_path_buf(), exe.to_path_buf(), name(spot, *k));
             let time = clock_arg(spot);
             let key = split_spot(spot).1.to_string();
+            let phase = spot_phase(refs, spot).ok().map(|p| format!("{p:.2}"));
             let variant = key
                 .split(',')
                 .next()
@@ -389,6 +441,9 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
                 let mut env = vec![("OTS_SKY_VARIANT", variant.as_str())];
                 if !key.is_empty() {
                     env.push(("OTS_SKY_KF", key.as_str()));
+                }
+                if let Some(p) = phase.as_deref() {
+                    env.push(("OTS_CLOUD_PHASE_S", p));
                 }
                 heavy(
                     &format!("vs-stock-render-{tag}"),
@@ -442,7 +497,17 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
         .filter(|r| spots.contains(&r.spot))
         .cloned()
         .collect();
-    Ok(collapse(rows(&run_refs, &got)))
+    let mut rs = rows(&run_refs, &got);
+    let unknown: Vec<(String, String)> = spots
+        .iter()
+        .filter_map(|s| {
+            let why = spot_phase(refs, s).err()?;
+            let log = std::fs::read_to_string(dir.join(format!("{}.log", name(s, 0)))).unwrap_or_default();
+            (cloud_layers_in_log(&log) > 0).then(|| (s.clone(), why))
+        })
+        .collect();
+    demote_cloud(&mut rs, &unknown);
+    Ok(collapse(rs))
 }
 
 #[cfg(test)]
@@ -463,6 +528,26 @@ mod tests {
             stock_launch_ok("r_setup_done=1\n", &auto).is_err(),
             "auto-setup value in the config"
         );
+    }
+
+    #[test]
+    fn unknown_cloud_phase_makes_only_the_sun_lit_rows_of_a_clouded_spot_info() {
+        let t = "r\t1300@16:6,17:5\tseat_roof\t39.3\t31.5\t47.2\tluma\tx\td\nr\t1300@16:6,17:5\tseat_sky\t203.7\t162.9\t244.4\tluma\tx\td\nr\t1300@16:1,17:2\tseat_roof\t50.2\t40.1\t60.2\tluma\tx\td\n";
+        let refs = crate::table::parse(t).unwrap();
+        let got: Vec<Got> = refs.iter().map(|r| (r.spot.clone(), r.metric.clone(), vec![100.0], [1.0; 3])).collect();
+        let mut rs = rows(&refs, &got);
+        assert!(rs.iter().all(|r| r.verdict().name() == "FAIL"));
+        demote_cloud(&mut rs, &[("1300@16:6,17:5".into(), "launch pair".into())]);
+        assert_eq!(rs[0].verdict().name(), "info");
+        assert!(rs[0].detail.contains("launch pair"), "{}", rs[0].detail);
+        assert_eq!(rs[1].verdict().name(), "FAIL", "the sky box does not follow cloud shadows");
+        assert_eq!(rs[2].verdict().name(), "FAIL", "a spot without cloud layers stays judged");
+    }
+
+    #[test]
+    fn cloud_layer_count_is_read_from_the_ours_log() {
+        assert_eq!(cloud_layers_in_log("x\ncloud shadow layers: 0\ncloud shadow layers: 2\ny\n"), 2);
+        assert_eq!(cloud_layers_in_log("nothing here"), 0);
     }
 
     #[test]
