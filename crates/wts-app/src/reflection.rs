@@ -31,7 +31,7 @@ const MEASURED_TRUCK: &str = "kenworth.w900";
 const MEASURED_CENTRE: glam::Vec3 = glam::Vec3::new(0.0, 3.50, 4.19);
 
 /// Where the cube sits in `truck`'s frame. Only the measured truck has an offset read from stock; for every other truck its origin
-/// is unread (spec 7.1), so there is no reflection and no stand-in.
+/// is unread (spec 7.1), so there is no reflection and nothing in its place.
 pub(crate) fn cube_centre(truck: &str) -> Option<glam::Vec3> {
     (truck == MEASURED_TRUCK).then_some(MEASURED_CENTRE)
 }

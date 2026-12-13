@@ -85,7 +85,7 @@ impl Beams {
 }
 
 /// Whether the head light beams are drawn. Off: how `accessory_head_lights_data` (bias, attenuation, ambient, refracted cone, sign
-/// range) becomes the spot record is unread (spec render-frame.md RA4-L2); the file colour is no stand-in for it.
+/// range) becomes the spot record is unread (spec render-frame.md RA4-L2); the file colour is not a substitute.
 const BEAMS_READ: bool = false;
 
 pub struct DayNight {
