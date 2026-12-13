@@ -1559,7 +1559,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 let linked = |n: &Node| [n.backward_item_uid, n.forward_item_uid].into_iter().find(|u| *u != 0 && *u != uid).and_then(|u| rail_links.get(&u));
                 let (prev, next) = (linked(a), linked(b));
                 let look_offset = |token: u64| defs.road_looks.get(&token.to_string()).and_then(|l| l.get("road_offset")).and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
-                if let (false, Some(n)) = (placed.is_empty(), rr::piece_count(r.length, item_flags, r.road_flags)) {
+                if let (false, true, Some(n)) = (placed.is_empty(), rr::heights_usable(r.right_road_height.0, r.left_road_height.0), rr::piece_count(r.length, item_flags, r.road_flags)) {
                     let ramp = rr::ramp_applies(prev.is_some(), r.road_look.0, prev.map_or(0, |p| p.look), offset, prev.map_or(0.0, |p| look_offset(p.look)), n);
                     if !ramp || rr::RAMP_READ {
                         let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);

@@ -5,12 +5,14 @@
 //! model token and a signed offset in hundredths of a metre. Each placement is cut into pieces (row 4), each piece
 //! takes a `start`, middle or `end` part (row 6), middle parts follow the unit's `variation_scheme` (row 7), and a
 //! piece is straight between the road frames at its two boundaries (row 8). The lateral origin is the look's
-//! `road_offset` plus the slot offset (row 9).
+//! `road_offset` plus the slot offset (row 9), measured along the frame's local +X axis, which is the road's rolled right
+//! axis (the placer takes the frame axis by rotating the +X unit vector [code]); group A (slots 8 to 10 and the B0 copy) is
+//! the +E side, so it stands on the right.
 //!
 //! Left off, one constant each (the unread part stays a stub that places nothing):
 //! - [`RAMP_READ`]: the look-change ramp of the lateral origin (row 10).
 //! - [`EDGE_READ`]: the edge cases of row 11, an item with no piece and the "length too short for a whole model" path.
-//! - [`PER_METRE_READ`]: which road flag is the second flags word's bit 1 of rows 4 and 5 (row 11): per-metre items.
+//! - [`HEIGHT_SIDE_READ`]: which side the first of the engine's two per-side vertical words belongs to (row 10).
 
 use glam::DVec3;
 use wts_formats::model::Model;
@@ -29,10 +31,20 @@ pub const RAMP_READ: bool = false;
 /// (the length test of the second path is not read). While false, an item with N = 0 places no railing and the
 /// second path is not applied.
 pub const EDGE_READ: bool = false;
+/// Rows 4 and 5, second flags word bit 1 [code]: the railing placer tests bit 1 of the road item's word at the same place as
+/// the second flags word's bits 24 and 25 (row 2) and divides the piece count by 5; the R1 oracle table (roadroll-segcount.tsv)
+/// names that word `f70` and the per-metre flag is its bit 1, per-5 m is bit 24 of the item header word `f34`. Read, so on.
+pub const PER_METRE_READ: bool = true;
 
-/// Row 11, last sentence: which road item flag is the second flags word's bit 1 that rows 4 and 5 test. open: RUN A3-RAIL-EDGE.
-/// While false, an item with the per-metre flag places no railing, so no piece count rests on the unread identity.
-pub const PER_METRE_READ: bool = false;
+/// Which stored road height (`right_road_height`, `left_road_height`) is the engine's first and second per-side vertical word
+/// (row 10 names the words, A first, but nothing read ties the first word to the right side). open: RUN A3-RAIL-HEIGHT
+/// (memwatch `item` on a road whose two heights differ). While false, an item whose two heights differ places no railing.
+pub const HEIGHT_SIDE_READ: bool = false;
+
+/// Whether the item's two side heights allow a railing without choosing a side for them ([`HEIGHT_SIDE_READ`]).
+pub fn heights_usable(right_cm: i32, left_cm: i32) -> bool {
+    HEIGHT_SIDE_READ || right_cm == left_cm
+}
 
 /// The second flags word (`road_flags`) bit 1 of rows 4 and 5.
 pub const ROAD_FLAG_FIVE: u32 = 1 << 1;
@@ -157,7 +169,7 @@ pub fn cap_off(own: &Placement, neighbour: Option<&[Placement]>) -> bool {
 
 /// Row 4: the piece count N. `u` is the road's piece count (roads-complete R1.2, single-precision length multiply). Of the
 /// R1.2 flags only the two whose word is named are used: per-5 m is item flag bit 24 (A3-1), per-metre is the second flags
-/// word bit 1 (rows 4 and 5; its identity with the R1 per-metre flag is [`PER_METRE_READ`]). The item header's own bit 1 is set
+/// word bit 1 (rows 4 and 5, [`PER_METRE_READ`]). The item header's own bit 1 is set
 /// on nearly every stock road and is not that flag. An item with no piece gives `None` ([`EDGE_READ`]).
 pub fn piece_count(length: f32, item_flags: u32, road_flags: u32) -> Option<u32> {
     count(length, item_flags, road_flags, PER_METRE_READ, EDGE_READ)
@@ -432,13 +444,21 @@ mod tests {
         assert_eq!(size_suffix(0, ROAD_FLAG_FIVE), "5m");
     }
 
-    /// Row 11: an item with no piece, or the unread per-metre identity, places nothing.
+    /// Row 11: an item with no piece places nothing.
     #[test]
     fn rail_edge_cases_place_nothing() {
         assert_eq!(piece_count(2.0, 0, 0), None);
         assert_eq!(count(3.0, 0, ROAD_FLAG_FIVE, true, false), None, "N = 0 (u under 5)");
         assert_eq!(count(3.0, 0, ROAD_FLAG_FIVE, true, true), None);
-        assert_eq!(piece_count(50.0, 0, ROAD_FLAG_FIVE), None, "per-metre identity open");
+        assert_eq!(piece_count(50.0, 0, ROAD_FLAG_FIVE), Some(10), "ceil(50) / 5");
+    }
+
+    /// Row 10: two different side heights place nothing while the word-to-side tie is unread.
+    #[test]
+    fn rail_unread_height_side_places_nothing() {
+        assert!(heights_usable(0, 0));
+        assert!(heights_usable(150, 150));
+        assert!(!heights_usable(150, 0));
     }
 
     /// Row 10: the ramp test of the preparation; where it holds the item places nothing.
