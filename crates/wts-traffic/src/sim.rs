@@ -60,6 +60,12 @@ const SPAWN_BRAKE: f32 = 2.5;
 const STOP_MARGIN: f32 = 0.5;
 /// Spawn candidates: lanes starting within this of the player, meters (the forward remove distance and a margin).
 const REACH: f64 = crate::params::REMOVE_DISTANCE_FORWARD as f64 + 150.0;
+/// Reach of the second source (traffic-complete 2.2 item 5g): 800 m + 30 s x 50 km/h = 1216.7 m, plus the lane.
+const SECOND_REACH: f64 = 1250.0;
+/// Marks a second-source point in `rule_points` (the candidate index in the low bits).
+const SECOND: u32 = 1 << 31;
+/// The virtual vehicle of the second source drives at 50 km/h (spec 2.2 item 5g).
+const SECOND_SPEED: f32 = 13.888889;
 /// The zones' update cycle, seconds (spec A 0).
 const ZONE_CYCLE: f32 = 0.1;
 /// The traffic density setting `g_traffic` (stock default 1).
@@ -973,7 +979,7 @@ impl Sim {
         self.candidates.clear();
         self.cand_rules.clear();
         let g = &*self.graph;
-        let reach = REACH;
+        let reach = SECOND_REACH;
         for (si, sector) in g.sectors.iter().enumerate() {
             let (x0, z0) = (f64::from(sector.x) * wts_nav::SECTOR_SIZE, f64::from(sector.z) * wts_nav::SECTOR_SIZE);
             if x0 > p[0] + reach || x0 + wts_nav::SECTOR_SIZE < p[0] - reach || z0 > p[1] + reach || z0 + wts_nav::SECTOR_SIZE < p[1] - reach {
@@ -986,7 +992,7 @@ impl Sim {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
-                if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < reach && self.candidates.len() < CANDIDATES {
+                if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < if self.prev_at[edge as usize] == self.prev_at[edge as usize + 1] { reach } else { REACH } && self.candidates.len() < CANDIDATES {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
                     // 3.3 to 3.6: lane rules, area records (query order), overlap pass and merge per vehicle type.
@@ -1059,7 +1065,8 @@ impl Sim {
     /// attempt runs (6.1, then the spawn check of [`Sim::try_spawn_at_s`]).
     fn attempt_point(&mut self, player: &Player, r: usize, rule: &crate::density::Rule, group: usize, point: usize, index: u8, global: usize) -> crate::timers::Attempt {
         use crate::timers::Attempt;
-        let Some(&ci) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
+        let Some(&raw) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
+        let (ci, second) = (raw & !SECOND, raw & SECOND != 0);
         let edge = self.candidates[ci as usize];
         let (_, n) = self.slots[edge as usize];
         let want = n.clamp(1, 8).saturating_sub(index).max(1);
@@ -1078,7 +1085,7 @@ impl Sim {
             return Attempt::ModelNotReady;
         };
         let edge = self.candidates[lane];
-        let s = self.spawn_spot(edge);
+        let s = if second { 0.0 } else { self.spawn_spot(edge) };
         // 6.1 step 5: a spawn is already pending here.
         if self.pending.pending_at(edge, s, r) {
             return Attempt::Fail;
@@ -1205,6 +1212,17 @@ impl Sim {
         self.zones.accepts_list(back, [p[0], p[2]], [dir[0], dir[2]])
     }
 
+    /// 2.2 item 5g second source: a lane with no previous lane starts at an unlinked item end; its start node is a point when any zone's
+    /// keep test (10.3) keeps a 50 km/h vehicle there driving along the lane. No spawn_min, no cone (27.37).
+    fn second_point_exists(&self, ci: usize) -> bool {
+        let edge = self.candidates[ci];
+        if self.prev_at[edge as usize] != self.prev_at[edge as usize + 1] {
+            return false;
+        }
+        let (p, dir) = at(&self.graph, edge, 0.0);
+        self.zones.keeps([p[0], p[2]], [dir[0] * SECOND_SPEED, dir[2] * SECOND_SPEED])
+    }
+
     /// The list a candidate's item is gathered into: `Some(false)` the front list (tested first), `Some(true)` the back list
     /// (items of the front list leave it), `None` neither: the item bound (margin included) misses both volumes.
     fn list_of(&self, ci: usize) -> Option<bool> {
@@ -1231,13 +1249,15 @@ impl Sim {
         if self.timers.is_empty() {
             return;
         }
-        let exists: Vec<bool> = (0..self.candidates.len()).map(|ci| self.slots[self.candidates[ci] as usize].0 == 1 && self.point_exists(ci)).collect();
+        let exists: Vec<[bool; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_exists(ci), self.second_point_exists(ci)] } else { [false; 2] }).collect();
         for (r, t) in self.timers.iter_mut().enumerate() {
             let bit = 1u32 << r;
             let mut groups: [Vec<u32>; 3] = Default::default();
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
-                if mask & bit != 0 && exists[ci] {
-                    groups[(usize::from(self.slots[c as usize].1.clamp(1, 8)) - 1).min(2)].push(ci as u32);
+                if mask & bit != 0 {
+                    for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
+                        groups[(usize::from(self.slots[c as usize].1.clamp(1, 8)) - 1).min(2)].push(ci as u32 | if k == 1 { SECOND } else { 0 });
+                    }
                 }
             }
             if !force && self.rule_points[r] == groups {
@@ -1248,9 +1268,11 @@ impl Sim {
                 g.clear();
             }
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
-                if mask & bit != 0 && exists[ci] {
-                    let group = t.add_point(self.slots[c as usize].1.clamp(1, 8));
-                    self.rule_points[r][group - 1].push(ci as u32);
+                if mask & bit != 0 {
+                    for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
+                        let group = t.add_point(self.slots[c as usize].1.clamp(1, 8));
+                        self.rule_points[r][group - 1].push(ci as u32 | if k == 1 { SECOND } else { 0 });
+                    }
                 }
             }
         }
@@ -2129,7 +2151,8 @@ mod tests {
         for _ in 0..(30 * 40) {
             sim.step(1.0 / 30.0, &player, &mut out);
         }
-        assert_eq!(sim.timers[0].group_points(1), 1);
+        // the lane is isolated: its middle (first source) and its unlinked start (second source, 27.37) are two points
+        assert_eq!(sim.timers[0].group_points(1), 2);
         assert!(sim.type_spawns[0].1 > 0, "the rule never spawned");
     }
 
@@ -3256,6 +3279,27 @@ mod tests {
         assert!(!sim.point_exists(0));
     }
 
+    /// Second source (traffic-complete 2.2 item 5g, 27.37): an unlinked lane start is a point of its own at the node, accepted when
+    /// any zone keeps a 50 km/h vehicle there driving along the lane; no spawn_min, no cone. Rows: a 60 m lane starting 600 m behind
+    /// the player running away is in no list (the back pair refuses it) yet has a second-source point; 900 m behind running away
+    /// has none (past 800 m it must approach); 900 m behind running toward the player has one (30 s approach); a lane that has a
+    /// previous lane has none.
+    #[test]
+    fn an_unlinked_lane_start_is_a_second_source_point_27_37() {
+        let (sim, _) = gather_sim([1000.0, 2600.0], [1000.0, 2660.0]);
+        assert_eq!(sim.list_of(0), None, "600 m behind: in no list");
+        assert!(!sim.point_exists(0));
+        assert!(sim.second_point_exists(0), "unlinked start inside 800 m: kept");
+        let (sim, _) = gather_sim([1000.0, 2900.0], [1000.0, 2960.0]);
+        assert!(!sim.second_point_exists(0), "900 m away, driving away: dropped");
+        let (sim, _) = gather_sim([1000.0, 2900.0], [1000.0, 2840.0]);
+        assert!(sim.second_point_exists(0), "900 m away, driving toward the player: 30 s approach brings it inside 800 m");
+        let (mut sim, _) = gather_sim([1000.0, 2600.0], [1000.0, 2660.0]);
+        sim.prev_at = vec![0, 1];
+        sim.prev = vec![0];
+        assert!(!sim.second_point_exists(0), "linked start: no second-source point");
+    }
+
     /// The 1 s rebuild follows the heading: the lane 150 m behind has a point; after the player turns around it is 150 m ahead,
     /// in the front list inside 600 m and off the back volume: the point goes within 1 s, with no refresh by distance.
     #[test]
@@ -3270,12 +3314,13 @@ mod tests {
         let mut out = [Pose::default(); MAX_VEHICLES];
         player.parts[0].forward = [0.0, -1.0];
         sim.step(0.1, &player, &mut out);
-        assert_eq!(sim.rule_points[0][0].len(), 1, "behind: a point");
+        assert_eq!(sim.rule_points[0][0].len(), 2, "behind: the gather point and the unlinked-start point (27.37)");
         player.parts[0].forward = [0.0, 1.0];
         for _ in 0..12 {
             sim.step(0.1, &player, &mut out);
         }
-        assert!(sim.rule_points[0].iter().all(|g| g.is_empty()), "turned around: the lane is ahead, inside the cone, no point");
+        assert_eq!(sim.rule_points[0][0].len(), 1, "turned around: the lane is ahead, inside the cone: only the unlinked-start point stays (27.37)");
+        assert!(sim.rule_points[0][0][0] & SECOND != 0);
     }
     #[test]
     fn the_birth_trace_prints_one_line_per_spawn_with_the_spec_fields_27_24() {
