@@ -362,17 +362,29 @@ vec3 sky_fogged(vec3 c, float r, float up, vec3 fog) {
     return fog + sky_fog_t(r, up) * (c - fog);
 }
 
+// Fog distance of the `bottom` part towards sine of elevation `s` (<= 0): the interpolated model-space length of its vertex rows (spec
+// render-frame.md 9.11 B2; the same rows are `BOTTOM_RADIUS_ROWS` in sky.rs, pole first).
+float sky_bottom_radius(float s) {
+    const float S[11] = float[11](-1.0, -0.9911, -0.8044, -0.4813, -0.2928, -0.2298, -0.1793, -0.1585, -0.0933, -0.0324, -0.0005);
+    const float R[11] = float[11](10.101, 10.137, 12.225, 19.251, 27.826, 31.671, 33.408, 33.7, 33.775, 33.822, 33.836);
+    if (s <= S[0]) return R[0];
+    for (int i = 1; i < 11; ++i) {
+        if (s <= S[i]) return mix(R[i - 1], R[i], (s - S[i - 1]) / (S[i] - S[i - 1]));
+    }
+    return R[10];
+}
+
 // The skybox parts below the horizon (`bottom`, then `bottom_ring`, both of material eut2.sky.bottom
 // with diffuse 1): colour = sky_bottom_color x diffuse x 2 x vertex colour, alpha = vertex alpha,
 // blended over what is behind. Rows are the vertex rows of the stock mesh by sine of the elevation
 // (`s` = dir.y); the same numbers are `BOTTOM_ALPHA_ROWS` and `RING_COLOUR_ROWS` in sky.rs.
-// Fogged by the radius of the bottom part (33.8, the largest of its 10.1-33.8 rows; the per-row radius is an open reader question).
+// Fogged by the radius of the part: `bottom` by its interpolated vertex length (`sky_bottom_radius`), `bottom_ring` still by 33.8 (its rows are not read).
 vec3 sky_bottom_layer(vec3 behind, float s, vec3 fog) {
     if (s >= 0.0) return behind;
     float a = s > -0.032 ? mix(0.0, 133.0 / 255.0, s / -0.032) : mix(133.0 / 255.0, 1.0, clamp((s + 0.032) / (-0.093 + 0.032), 0.0, 1.0));
     float ring = (128.0 / 255.0) * clamp((s + 0.293) / (0.293 - 0.230), 0.0, 1.0);
     vec3 base = F.sky_bot.rgb * 2.0;
-    vec3 c = mix(behind, sky_fogged(base * (128.0 / 255.0), 33.8, s, fog), a);
+    vec3 c = mix(behind, sky_fogged(base * (128.0 / 255.0), sky_bottom_radius(s), s, fog), a);
     return mix(c, sky_fogged(base * ring, 33.8, s, fog), a);
 }
 
