@@ -505,6 +505,8 @@ pub struct Sim {
     world_rules: Vec<(String, [f64; 3])>,
     /// Rules whose vehicle type a road lane asks for (traffic-complete 3.1), bit r for rule r.
     road_asked: u32,
+    /// Per edge: the rules whose vehicle type the lane's access word admits (27.29, 27.30); `road_asked` for lanes without one.
+    edge_asked: Vec<u32>,
     /// Per Traffic Area of the signal set: its density rules and urban flag.
     area_masks: Vec<(u32, bool)>,
     /// Lane flag bit 20 (traffic-complete 27.13) per edge: 0 not read yet, 1 rural, 2 urban. Read once per edge, at its start.
@@ -762,7 +764,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -785,11 +787,11 @@ impl Sim {
 
     /// The rules a lane spot keeps (traffic-complete 3.3 to 3.6.1): the areas found by the octagon query become records in
     /// signal-set order (ours for the spatial index order, C-P1-6), then [`crate::gather::gather`].
-    fn gather_at(&self, p: [f64; 2], lane: u32) -> u32 {
+    fn gather_at(&self, p: [f64; 2], lane: u32, asked: u32) -> u32 {
         let ranged = self.ranged_mask();
         let hits: Vec<crate::gather::AreaHit> = self.signals.areas.iter().zip(&self.area_masks).filter(|(a, m)| m.0 != 0 && crate::gather::octagon_meets(p, a.bounds, crate::gather::AREA_QUERY) && (a.covers(p) || ranged & m.0 != 0)).map(|(a, m)| crate::gather::AreaHit { rules: m.0, inside: a.covers(p), bbox: [a.bounds[0] as f32, a.bounds[1] as f32, a.bounds[2] as f32, a.bounds[3] as f32] }).collect();
         // traffic-complete 3.1: only the types the lane asks for get a rule, area rules included.
-        crate::gather::gather(lane, &self.type_masks, &self.rule_flags, &hits) & self.road_asked
+        crate::gather::gather(lane, &self.type_masks, &self.rule_flags, &hits) & asked
     }
 
     fn ranged_mask(&self) -> u32 {
@@ -907,9 +909,12 @@ impl Sim {
         // the types in rule order (< 32 of them); whether a Traffic Area's own access rules change the set is open (C-P1-11).
         let road_access = names.iter().enumerate().filter(|(_, (n, _))| !crate::density::NO_ROAD_TYPES.contains(&n.as_str())).fold(0u64, |m, (t, _)| m | 1 << t);
         let asked = crate::attempt::types_asked(road_access).iter().fold(0u32, |m, &t| m | self.type_masks.get(usize::from(t)).copied().unwrap_or(0));
-        for (r, e) in self.edge_rules.iter_mut().zip(g.edges.iter()) {
+        // 27.29 and 27.30: a road lane admits the vehicle types its lane type's access word holds (rules of other types get no point there).
+        let word_mask: Vec<Option<u32>> = g.names.iter().map(|n| density.lane_access.get(n.strip_prefix("traffic_lane.").unwrap_or(n)).map(|&w| density.rules.iter().enumerate().filter(|(_, r)| density.type_bits.get(&r.vtype).is_some_and(|&b| wts_world::access_word::AccessDefs::admits(w, b))).fold(0u32, |m, (i, _)| m | 1 << i))).collect();
+        self.edge_asked = g.edges.iter().map(|e| if e.kind == kind::ROAD && e.lane_type != u16::MAX { word_mask.get(usize::from(e.lane_type)).copied().flatten().unwrap_or(asked) } else { asked }).collect();
+        for ((r, e), a) in self.edge_rules.iter_mut().zip(g.edges.iter()).zip(&self.edge_asked) {
             if e.kind == kind::ROAD {
-                *r &= asked;
+                *r &= *a;
             }
         }
         self.road_asked = asked;
@@ -1013,7 +1018,7 @@ impl Sim {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
                     // 3.3 to 3.6: lane rules, area records (query order), overlap pass and merge per vehicle type.
-                    let rules = if self.density.is_some() { self.gather_at([x0 + f64::from(first[0]), z0 + f64::from(first[2])], lane) } else { 0 };
+                    let rules = if self.density.is_some() { self.gather_at([x0 + f64::from(first[0]), z0 + f64::from(first[2])], lane, self.edge_asked.get(edge as usize).copied().unwrap_or(self.road_asked)) } else { 0 };
                     self.cand_rules.push(rules);
                 }
             }
@@ -1318,7 +1323,7 @@ impl Sim {
             let item = set.items.len();
             for l in &lanes {
                 let first = l.pts[0];
-                let rules = if self.density.is_some() { self.gather_at(first, self.edge_rules.get(l.edge as usize).copied().unwrap_or(0)) } else { 0 };
+                let rules = if self.density.is_some() { self.gather_at(first, self.edge_rules.get(l.edge as usize).copied().unwrap_or(0), self.road_asked) } else { 0 };
                 set.lane_rules.insert(l.edge, rules);
             }
             set.items.push(PrefabItem { nodes, bound: bound.unwrap_or([0.0; 8]) });
@@ -3408,6 +3413,26 @@ mod tests {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
+    }
+
+    /// 27.29 / 27.30 wiring: a road lane carries only the rules of the vehicle types its lane type's access word admits. Word
+    /// with the car bit only: the truck_light rule gets no entry on the lane; with both bits: both.
+    #[test]
+    fn a_lane_carries_only_the_rules_its_access_word_admits_27_30() {
+        let run = |word: u64| {
+            let mut sim = Sim::new(Arc::new(one_lane([1000.0, 2180.0], [1000.0, 2120.0])), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let rule = |vtype: &str| crate::density::Rule { name: vtype.into(), truck: false, vtype: vtype.into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+            let mut density = Density::default();
+            density.rules.extend([rule("car"), rule("truck_light")]);
+            density.by_lane.insert("lane.a".into(), vec![0, 1]);
+            density.lane_access.insert("lane.a".into(), word);
+            density.type_bits.extend([("car".to_string(), 0usize), ("truck_light".to_string(), 3usize)]);
+            sim.set_density(density);
+            sim.edge_rules[0]
+        };
+        assert_eq!(run(0b0001), 0b01, "car bit only");
+        assert_eq!(run(0b1001), 0b11, "car and truck_light bits");
+        assert_eq!(run(0), 0, "no_vehicles");
     }
 
     /// Prefab lanes are candidates (2.2 other lane items, 2.3, 27.38). Rows, player at (1000, 2000) heading 0: a 60 m prefab lane
