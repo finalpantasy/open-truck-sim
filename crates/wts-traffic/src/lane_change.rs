@@ -642,6 +642,9 @@ pub struct GateIn {
     pub route_own: bool,
     /// The vehicle has a route-next lane on the same road: the gate then needs only the score and the restriction bit (oracle ocv-lc2 dirRN).
     pub route_next: bool,
+    /// The vehicle holds a route-next lane on the same road and it is NOT the target lane: the gate fails (oracle rows of 27.31, lc12_rule1_rows:
+    /// a record on the own road item pointing at another lane blocks the plan-bit move, toward the oncoming view too).
+    pub route_next_other: bool,
 }
 
 /// Gate(dir) (24.5). The caller computes `score` with forced = 0, p5 = 2.0, p6 = 2.0.
@@ -661,6 +664,9 @@ pub fn gate(rs: &Restrict, g: &GateIn) -> bool {
         return false;
     }
     if !(g.score > 0.1 || (!g.state_bit29 && g.speed >= 2.0)) {
+        return false;
+    }
+    if g.route_next_other {
         return false;
     }
     if g.route_next {
@@ -717,13 +723,15 @@ pub fn direction_why(d: &DirIn, gate: &mut dyn FnMut(i32) -> bool) -> (i32, u8) 
     let rs = &d.restrict;
     if d.lane_flags & ONCOMING == 0 {
         // 25.5 rule 2 a to c. When a holds but its gate fails, b and c are skipped (the "else if" chain) and the route rules run: stated reading.
-        if rs.bit(40) && (rs.bit(38) || rs.bit(41)) {
-            if gate(-1) {
-                return (-1, WHY_JOIN);
-            }
-        } else if rs.bit(39) && (rs.bit(38) || rs.bit(41)) && gate(1) {
+        // Oracle rows (27.31, lc12_plan_rows): a rule whose gate fails does NOT end the chain; the next rule is tried (bits 38 + 39 + 40 with
+        // bit 44 set: a's gate(-1) fails on bit 44 and b still returns +1).
+        if rs.bit(40) && (rs.bit(38) || rs.bit(41)) && gate(-1) {
+            return (-1, WHY_JOIN);
+        }
+        if rs.bit(39) && (rs.bit(38) || rs.bit(41)) && gate(1) {
             return (1, WHY_JOIN);
-        } else if rs.bit(43) && rs.bit(45) && gate(-1) {
+        }
+        if rs.bit(43) && rs.bit(45) && gate(-1) {
             return (-1, WHY_PAIR);
         }
         if d.route_lane_applies {
@@ -980,6 +988,88 @@ pub fn join_bits(p: u8, q: u8, join: bool, merge: Option<(u32, u32)>) -> Restric
     Restrict(w)
 }
 
+/// Item parameter p of a junction slot item: 0.5 on all 37 live items of the snapshot (27.34 item 2).
+pub const SLOT_PARAM: f32 = 0.5;
+
+/// Registration horizon of a slot item, 2p + 3 m (27.34 item 2): a vehicle registers on the item when its path distance to the item start
+/// is below it.
+/// traffic-complete 27.34
+pub fn slot_register_horizon(p: f32) -> f32 {
+    2.0 * p + 3.0
+}
+
+/// A vehicle at path distance `d` from a slot item's start is registered on it (d below the horizon; a vehicle inside, d <= 0, stays).
+/// traffic-complete 27.34
+pub fn slot_registered(d: f32, p: f32) -> bool {
+    d < slot_register_horizon(p)
+}
+
+/// The registration method accepts every call; the entry state is "approaching" when d > 0, else "inside" (27.34 item 3).
+/// traffic-complete 27.34
+pub fn slot_entry_approaching(d: f32) -> bool {
+    d > 0.0
+}
+
+/// One conflict-slot plan event as the plan-word handler sees it (25.4 J1 to J7, corrected by 27.31 item 2).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlotEvent {
+    /// Participants registered on the event's conflict object.
+    pub participants: u32,
+    /// The event is the first contested slot event on the plan list (no earlier contested slot event).
+    pub first_contested: bool,
+    /// Object mode (0 to 6).
+    pub mode: u32,
+    /// Signed distance to the event start (> 0 ahead).
+    pub d: f32,
+    /// The participants that answer yes to "contested": own, other.
+    pub own_yes: bool,
+    pub other_yes: bool,
+    /// Lane nibbles (P, Q) of the own lane and of the other participant's lane.
+    pub own: (u32, u32),
+    pub other: (u32, u32),
+    /// Turn word of the plan entry: bit 0 straight, bits 1 and 2 the turn kinds.
+    pub turn_word: u32,
+    /// Vehicles registered on the other participant's slot that still approach its start (RT-JOIN-FLAG).
+    pub other_count: u32,
+    /// The other participant's slot item answers "active".
+    pub other_active: bool,
+    pub speed: f32,
+}
+
+/// J4 to J6 of one conflict-slot event: bits 43 to 45 (straight), 39, 40, 30, 20, 46 (turning). Runs only when the own lane has Q >= 2, the
+/// object has exactly two participants, this is the first contested slot event of the plan list, the other participant is active, the
+/// mode is 4 or 5 and d > 0 (27.31 item 2).
+/// traffic-complete 25.4, 27.31
+pub fn slot_junction(w: Restrict, e: &SlotEvent) -> Restrict {
+    let (p, q) = e.own;
+    if q >= 2 && e.participants == 2 && e.own_yes && e.other_yes && e.first_contested && e.other_active && matches!(e.mode, 4 | 5) && e.d > 0.0 {
+        let straight = e.turn_word & 6 == 0;
+        if let Some(n) = junction_event(w, straight, e.turn_word & 1 != 0, e.other_count > 0, e.other.0, e.other.1, p, q, e.mode, e.speed) {
+            return n;
+        }
+    }
+    w
+}
+
+/// The plan-word effect of one conflict-slot event: J2 (bit 41), J4/J5 (bits 43 to 45), J6 (bits 39, 40, 30, 20, 46) and J7.
+/// 27.31 item 2: J5 sets bits only when this is the first contested slot event and the object has exactly two participants.
+/// traffic-complete 25.4, 27.31
+pub fn slot_event(w: Restrict, e: &SlotEvent) -> Restrict {
+    let mut w = w;
+    let yes = if e.participants >= 2 { u32::from(e.own_yes) + u32::from(e.other_yes) + (e.participants - 2) } else { u32::from(e.own_yes) };
+    if e.d > 0.0 && matches!(e.mode, 4 | 5) && yes >= 2 {
+        w.0 |= 1 << 41;
+    }
+    w = slot_junction(w, e);
+    if e.d < 0.0 {
+        w.0 &= !(1 << 20);
+        if w.bit(39) || w.bit(40) {
+            w.0 &= !((1 << 39) | (1 << 40));
+        }
+    }
+    w
+}
+
 // ---- overtake start and the same-direction overtake task (traffic-complete 27.5, traffic.md 9, 12.2, 18.14.1) ----
 
 /// Full held-up timer, lerp(1, 4, patience) seconds (12.2).
@@ -1008,6 +1098,39 @@ pub fn overtake_speed_factor(v_desired: f32, v_lead: f32) -> f32 {
     (0.2 * (v_desired - v_lead)).clamp(0.0, 1.0)
 }
 
+/// Inputs of the held-up task's pull-out gate (task state 2, 27.31 item 3).
+#[derive(Clone, Copy, Debug)]
+pub struct PullOutIn {
+    /// The leader is the vehicle's own route-record object (second branch, child type 2).
+    pub same_object: bool,
+    /// Drain rate of the leader record (18.14.1); the gate needs > 0.
+    pub lead_rate: f32,
+    pub plan_bit0: bool,
+    pub plan_bit29: bool,
+    /// Leader side word: the direction the child lane change takes; 0 = none.
+    pub lead_side: i32,
+    /// Vehicle type scalar; the gate needs < 0.
+    pub type_scalar: f32,
+    /// Own lane number P (1 = leftmost); the other-object branch needs P >= 2.
+    pub lane_p: u32,
+    /// Lane-change score (forced 0) toward the leader side, and the own score of the same-object branch.
+    pub score: f32,
+    pub same_object_score: f32,
+}
+
+/// The child lane-change task the pull-out gate creates: (type, direction), or None. There is no test of leader speed, distance,
+/// lane flag bit 20 or lane count (27.31 item 3).
+/// traffic-complete 27.31
+pub fn pullout_child(i: &PullOutIn) -> Option<(u8, i32)> {
+    if !(i.lead_rate > 0.0 && !i.plan_bit0 && !i.plan_bit29 && i.lead_side != 0 && i.type_scalar < 0.0) {
+        return None;
+    }
+    if i.same_object {
+        return (i.same_object_score >= 0.0).then_some((2, 0));
+    }
+    (i.lane_p >= 2 && i.score >= 0.0).then_some((1, i.lead_side))
+}
+
 /// States of the overtake task on a same-direction left lane (traffic.md 9); the timers are seconds left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Overtake {
@@ -1025,6 +1148,9 @@ pub struct OvertakeIn {
     /// check(left) x speed factor.
     pub score: f32,
     pub safety: f32,
+    /// The stock pull-out gate (`pullout_child`, 27.31 item 3) lets the lane-change child start. It replaces the old "score >= safety"
+    /// test of the Signal state: stock has no test of leader speed or distance there, only the gate's own conditions.
+    pub pull_gate: bool,
     pub speed: f32,
     /// Time to close the gap to the leader, when it closes.
     pub close: Option<f32>,
@@ -1072,7 +1198,7 @@ impl Overtake {
                 if t <= 0.0 {
                     return OvertakeOut::End;
                 }
-                if i.score >= i.safety {
+                if i.pull_gate {
                     *self = Overtake::PullOut(6.0);
                     return OvertakeOut::PullOut;
                 }
@@ -1153,13 +1279,13 @@ mod tests {
 
     #[test]
     fn overtake_task_waits_signals_pulls_out_passes_and_returns_9() {
-        let base = OvertakeIn { dt: 0.1, score: 1.0, safety: 0.5, speed: 10.0, close: Some(5.0), ..OvertakeIn::default() };
+        let base = OvertakeIn { dt: 0.1, score: 1.0, safety: 0.5, pull_gate: true, speed: 10.0, close: Some(5.0), ..OvertakeIn::default() };
         let mut t = Overtake::Wait;
         assert_eq!(t.tick(&base), OvertakeOut::Keep);
         assert_eq!(t, Overtake::Wait, "gap closes in more than 3 s");
         assert_eq!(t.tick(&OvertakeIn { close: Some(2.0), ..base }), OvertakeOut::Keep);
         assert_eq!(t, Overtake::Signal(5.0));
-        assert_eq!(t.tick(&OvertakeIn { score: 0.2, ..base }), OvertakeOut::Keep, "score below safety");
+        assert_eq!(t.tick(&OvertakeIn { pull_gate: false, ..base }), OvertakeOut::Keep, "pull-out gate closed");
         assert_eq!(t.tick(&base), OvertakeOut::PullOut);
         assert_eq!(t.tick(&OvertakeIn { child_running: true, ..base }), OvertakeOut::Keep);
         assert_eq!(t.tick(&OvertakeIn { on_left: true, ..base }), OvertakeOut::Keep);
@@ -1171,9 +1297,9 @@ mod tests {
         let mut s = Overtake::Signal(1.0);
         // 27.29: a stopped leader (speed 0) does not end the signal state; only the timer does.
         let sig = OvertakeIn { safety: 0.5, speed: 2.0, dt: 0.1, ..base };
-        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..sig }), OvertakeOut::Keep, "stopped leader, score under safety: still signalling");
+        assert_eq!(s.tick(&OvertakeIn { pull_gate: false, ..sig }), OvertakeOut::Keep, "stopped leader, gate closed: still signalling");
         let mut s = Overtake::Signal(0.05);
-        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..sig }), OvertakeOut::End, "signal timer expired");
+        assert_eq!(s.tick(&OvertakeIn { pull_gate: false, ..sig }), OvertakeOut::End, "signal timer expired");
         let mut w = Overtake::Wait;
         w.tick(&OvertakeIn { close: Some(1.0), speed: 3.0, ..base });
         assert_eq!(w, Overtake::Signal(10.0));
@@ -1502,7 +1628,7 @@ mod tests {
     #[test]
     fn gate_rules() {
         // traffic-complete 24.5
-        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: true, target_usable: true, own_usable: true, near_end: false, route_target: false, route_own: true, route_next: false };
+        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: true, target_usable: true, own_usable: true, near_end: false, route_target: false, route_own: true, route_next: false, route_next_other: false };
         assert!(gate(&rs(), &g));
         assert!(!gate(&bits(&[45]), &g));
         assert!(gate(&bits(&[44]), &g));
@@ -1682,15 +1808,11 @@ mod plan_bit_tests {
                 // (gate for -1, gate for +1); route rules disabled so the fall-through answer is 0
                 let d = DirIn { state_low5: false, state_bit8: false, lane_flags: 0, restrict: w, route_lane_applies: false, route_next: None, record_any: false, speed: 0.0, age: 0.0, pref_nibbles_differ: false, route_no_obstruction: false, state_free: true };
                 let got = direction(&d, &mut |dir| if dir < 0 { gm } else { gp });
-                let want = if has(40) && (has(38) || has(41)) {
-                    if gm { -1 } else { 0 }
-                } else if has(39) && (has(38) || has(41)) && gp {
-                    1
-                } else if has(43) && has(45) && gm && !(has(40) && (has(38) || has(41))) && !(has(39) && (has(38) || has(41)) && gp) {
-                    -1
-                } else {
-                    0
-                };
+                // Oracle rows (27.31): each rule is tried in turn; a failed gate does not end the chain.
+                let a = has(40) && (has(38) || has(41)) && gm;
+                let b = has(39) && (has(38) || has(41)) && gp;
+                let c = has(43) && has(45) && gm;
+                let want = if a { -1 } else if b { 1 } else if c { -1 } else { 0 };
                 assert_eq!(got, want, "bits {list:?} gate -1 {gm} gate +1 {gp}");
             }
             assert_eq!(w.forced_route_task(), (has(38) && (has(39) || has(40))) || (has(43) && has(45)));
@@ -1751,7 +1873,7 @@ mod plan_bit_tests {
 
     #[test]
     fn a_missing_lane_fails_the_gate_in_both_directions_24_5() {
-        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: false, target_usable: true, own_usable: true, near_end: false, route_target: true, route_own: true, route_next: false };
+        let g = GateIn { dir: 1, score: 0.5, state_bit29: false, speed: 10.0, lane_found: false, target_usable: true, own_usable: true, near_end: false, route_target: true, route_own: true, route_next: false, route_next_other: false };
         assert!(!gate(&Restrict(0), &g));
         assert!(!gate(&Restrict(0), &GateIn { dir: -1, ..g }));
         assert!(gate(&Restrict(0), &GateIn { lane_found: true, ..g }));
