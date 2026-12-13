@@ -456,10 +456,9 @@ vec3 sky_radiance(vec3 dir, float disc) {
         vec3 fogc = fog_color(dir);
         vec3 dome = sky_fogged(tex_col * F.starmap_col.rgb, 35.7, dir.y, fogc);
         vec3 layer = sky_fogged(tex_col * F.sky_col.rgb, 34.0, dir.y, fogc);
-        // STUB (G12-SKY-MASK-DAY): the mask was measured at 23:00 only; by day the dome is black in the data and stock shows a blue zenith, so the mask
-        // fades in with night_weight (0 until the sun is 4 degrees down, 1 at 10) instead of darkening the day sky.
-        layer_alpha = mix(1.0, layer_alpha, uintBitsToFloat(F.sky_tex3.w));
-        vec3 sky = mix(dome, layer, layer_alpha);
+        // Spec FOb/FOe: the layer composites premultiplied, `out = layer + (1 - alpha) x behind`. The layer colour is not scaled by the mask; the mask
+        // dims only what is behind it (dome, star points, moon). By day the dome is black, so the layer shows whole and no day stub is needed.
+        vec3 sky = layer + (1.0 - layer_alpha) * dome;
         // Blend smoothly to fog below the sky dome bottom (-1 deg) for reflections/seams.
         if (dir.y < 0.015) {
             sky = mix(fog_color(dir), sky, smoothstep(-0.02, 0.015, dir.y));
@@ -468,7 +467,7 @@ vec3 sky_radiance(vec3 dir, float disc) {
         if (F.sky_tex.z != 0xFFFFFFFFu && F.sky_bot.w > 0.0 && dir.y > 0.0) {
             float vs = clamp(polar / PI, 0.001, 0.999);
             vec3 st = max(textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.z)], samp), vec2(u, vs), 0.0).rgb - vec3(0.0165), vec3(0.0));
-            sky += st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05)) * (1.0 - rain);
+            sky += (1.0 - layer_alpha) * st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05)) * (1.0 - rain);
         } else if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
             vec3 g = dir * 190.0, cell = floor(g);
             float h = sky_hash(cell.xy + cell.z * 37.0);
@@ -479,7 +478,7 @@ vec3 sky_radiance(vec3 dir, float disc) {
         sky += F.sun_halo.rgb * (pow(sd, 24.0) * 0.10) * clear_sun;
         if (F.sun.w > 0.0 && dot(F.moon_col.rgb, vec3(1.0)) > 0.0) {
             float md = max(dot(dir, F.moon_dir.xyz), 0.0);
-            sky += (F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0)) * (1.0 - rain);
+            sky += (F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0)) * (1.0 - rain) * (1.0 - layer_alpha);
         }
         if (rain > 0.001) {
             sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
