@@ -259,6 +259,24 @@ pub fn clear_pick(count: usize, raw: u32) -> usize {
     wts_world::weather::pick_sky_entry(&vec![1; n], n, raw).unwrap_or(0)
 }
 
+/// The climate whose keyframe files `climate` uses: itself when it ships `nice.sii`, else the profile's `copy` source (stock: only
+/// `default` ships files; hot, arid, arid_hot and desert copy it, spec climate-env.md 11.1). `None` for a name with neither.
+pub fn keyframe_source(vfs: &Vfs, climate: &str) -> Option<String> {
+    let mut name = climate.to_string();
+    for _ in 0..4 {
+        if vfs.contains(&format!("def/climate/{name}/nice.sii")) {
+            return Some(name);
+        }
+        let unit = units(vfs, "def/climate.sii").into_iter().find(|u| u.kind == "climate_profile" && u.name == format!("climate.{name}"))?;
+        let next = unit.get("copy")?.trim().trim_matches('"').trim_start_matches("climate.").to_string();
+        if next.is_empty() {
+            return None;
+        }
+        name = next;
+    }
+    None
+}
+
 /// The seed tests, shots and parity runs use when `OTS_SKY_SEED` and `OTS_SKY_VARIANT` are not set: it draws entry 0 (the entry the
 /// still pictures were taken with). The app draws a fresh seed per session (`Climate::draw_clear`), as stock draws per weather period.
 pub const CLEAR_SEED: u32 = 0;
@@ -267,11 +285,14 @@ impl Climate {
     /// Reads `def/climate/<climate>/nice.sii` and picks its clear-weather entry.
     /// Empty when the file is not there.
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
-        let mut c = Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"));
+        // A profile that `copy`s another takes that profile's keyframes (spec climate-env.md 11.1).
+        let src = keyframe_source(vfs, climate);
+        let src = src.as_deref().unwrap_or(climate);
+        let mut c = Self::load_file(vfs, &format!("def/climate/{src}/nice.sii"));
         c.variant = clear_variant(vfs, climate);
         c.kf_entries = pinned_keyframes(c.profiles.len(), c.variant);
         c.clear_count = clear_count(vfs, climate);
-        let bad = Self::load_file(vfs, &format!("def/climate/{climate}/bad.sii"));
+        let bad = Self::load_file(vfs, &format!("def/climate/{src}/bad.sii"));
         c.bad = (!bad.profiles.is_empty()).then(|| Box::new(bad));
         c.sky_age = std::env::var("OTS_SKY_AGE").ok().and_then(|v| v.parse::<f32>().ok());
         c.weight = std::env::var("OTS_SKY_W").ok().and_then(|v| v.parse::<f32>().ok()).map(|w| w.clamp(0.0, 1.0));
@@ -1183,6 +1204,21 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 43);
+    }
+
+    #[test]
+    fn copy_profiles_use_the_default_keyframes() {
+        const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        if let Some(u) = units(&vfs, "def/climate.sii").iter().find(|u| u.name == "climate.desert") {
+            eprintln!("desert attributes: {:?}", u.attributes.iter().map(|a| a.0.as_str()).collect::<Vec<_>>());
+        }
+        assert_eq!(keyframe_source(&vfs, "default").as_deref(), Some("default"));
+        for n in ["desert", "arid", "arid_hot", "hot"] {
+            assert_eq!(keyframe_source(&vfs, n).as_deref(), Some("default"), "{n}");
+            assert_eq!(Climate::load(&vfs, n).profiles.len(), Climate::load(&vfs, "default").profiles.len(), "{n}");
+        }
+        assert_eq!(keyframe_source(&vfs, "nowhere"), None);
     }
 
     #[test]

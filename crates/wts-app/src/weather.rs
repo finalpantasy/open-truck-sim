@@ -230,7 +230,7 @@ impl Dynamics {
     }
 
     fn factor() -> f32 {
-        wts_world::weather::climate_bad_weather_factor("default")
+        wts_world::weather::climate_bad_weather_factor(&crate::climate_place::current())
     }
 
     fn raw(&mut self) -> u32 {

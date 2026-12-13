@@ -98,7 +98,6 @@ pub struct DayNight {
     beams: Option<Beams>,
     pub headlights: bool,
     shown: Option<f32>,
-    sky_init: bool,
     sky_cache: SkyCache,
     /// Set by `prepare`: sky pictures are read on jobs from then on.
     sky_jobs: Option<wts_jobs::Jobs>,
@@ -108,6 +107,7 @@ pub struct DayNight {
     night: bool,
     lamps: crate::maplights::MapLights,
     cloud: crate::cloud_hook::CloudShadows,
+    place: crate::climate_place::Place,
 }
 
 impl DayNight {
@@ -147,7 +147,6 @@ impl DayNight {
             beams,
             headlights,
             shown: None,
-            sky_init: false,
             sky_cache: SkyCache::new(2048),
             sky_jobs: None,
             sky_loading: Vec::with_capacity(4),
@@ -155,7 +154,34 @@ impl DayNight {
             night: false,
             lamps: crate::maplights::MapLights::new(),
             cloud: Default::default(),
+            place: Default::default(),
         })
+    }
+
+    /// Once per frame: the climate of the 4000 m sector under the camera (spec RA4-C2), looked up every 60 s and at once after
+    /// a load or a teleport. A name the install has no keyframes for keeps the current climate.
+    pub fn climate_place(&mut self, map: &str, x: f64, z: f64, dt: f32) {
+        let vfs = Arc::clone(&self.vfs);
+        let Some(name) = self.place.frame(&vfs, map, x, z, dt, |n| wts_render::daylight::keyframe_source(&vfs, n).is_some()) else { return };
+        let mut c = Climate::load(&vfs, &name);
+        if c.is_empty() {
+            return;
+        }
+        if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
+            c.start_chain(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), self.place_seed());
+        }
+        println!("climate: {name}");
+        self.climate = c;
+        self.shown = None;
+    }
+
+    fn place_seed(&self) -> u32 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() ^ (d.as_secs() as u32).wrapping_mul(0x9E37_79B9))
+    }
+
+    /// A teleport: the next climate lookup is immediate.
+    pub fn note_teleport(&mut self) {
+        self.place.note_teleport();
     }
 
     /// The clock's hour (always running or stopped at one: stock has no clock-less state, spec RA4-C1).
@@ -245,14 +271,12 @@ impl DayNight {
         if let Some(raw) = crate::weather::take_sky_redraw() {
             if self.climate.redraw(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), raw) {
                 self.shown = None;
-                self.sky_init = false;
             }
         }
         // G12-SKY-KF-CHAIN (spec render-frame.md FHd): the entries are drawn again when the hour crosses 12:00.
         if let Some(h) = self.clock.as_ref().map(|c| c.hours) {
             if self.climate.note_half(h) {
                 self.shown = None;
-                self.sky_init = false;
             }
             self.climate.note_clock_hours(h);
         }

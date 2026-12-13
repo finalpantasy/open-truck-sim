@@ -1374,6 +1374,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                     city = Some(i);
                     settle = Some((p, h, false, Instant::now()));
                     teleports += 1;
+                    day.note_teleport();
                     break;
                 }
             }
@@ -1569,6 +1570,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         f.renderer.set_dash_colors(*truck_model::DASH_COLORS.lock().unwrap()); // dash backlight slot colours
         day.headlights = app.lights;
         if let Some(rate) = crate::career_hook::clock_rate(pause_menu.is_some() || crate::controls::paused()) { day.set_running_rate(rate); } // career hook: the game clock (firstjob-complete C 2.9)
+        day.climate_place(&c.map, pos.x, pos.z, dt as f32); // climate hook (climate_place.rs): the sector's climate token
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         crate::meter_hook::frame(f.renderer.sun_elevation(), view_mode == View::Interior, |c| f.renderer.set_meter_centre_c(c)); // G12 hook
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
