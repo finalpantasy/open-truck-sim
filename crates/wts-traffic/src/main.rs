@@ -436,7 +436,7 @@ fn main() -> Result<()> {
             let edge: u32 = args.first().context("lane EDGE")?.parse()?;
             let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
             let e = graph.edges.get(edge as usize).context("no such lane")?;
-            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore);
+            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}, start unlinked {}, end unlinked {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore, e.start_unlinked(), e.end_unlinked());
             for k in 0..e.point_count as usize {
                 let p = graph.point(edge, k);
                 println!("  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);

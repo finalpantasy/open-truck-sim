@@ -1027,7 +1027,7 @@ impl Sim {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
-                if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < if self.prev_at[edge as usize] == self.prev_at[edge as usize + 1] { reach } else { REACH } && self.candidates.len() < CANDIDATES {
+                if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < if e.start_unlinked() { reach } else { REACH } && self.candidates.len() < CANDIDATES {
                     self.candidates.push(edge);
                     let lane = self.edge_rules.get(edge as usize).copied().unwrap_or(0);
                     // 3.3 to 3.6: lane rules, area records (query order), overlap pass and merge per vehicle type.
@@ -1302,11 +1302,11 @@ impl Sim {
         self.zones.accepts_list(back, [p[0], p[2]], [dir[0], dir[2]])
     }
 
-    /// 2.2 item 5g second source: a lane with no previous lane starts at an unlinked item end; its start node is a point when any zone's
+    /// 2.2 item 5g second source: a lane whose start node has no item beyond (the node-link flag, 27.45); its start node is a point when any zone's
     /// keep test (10.3) keeps a 50 km/h vehicle there driving along the lane. No spawn_min, no cone (27.37).
     fn second_point_exists(&self, ci: usize) -> bool {
         let edge = self.candidates[ci];
-        if self.prev_at[edge as usize] != self.prev_at[edge as usize + 1] {
+        if !self.graph.edges[edge as usize].start_unlinked() {
             return false;
         }
         let (p, dir) = at(&self.graph, edge, 0.0);
@@ -1348,7 +1348,7 @@ impl Sim {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
-                let unlinked = self.prev_at[edge as usize] == self.prev_at[edge as usize + 1];
+                let unlinked = e.start_unlinked();
                 if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < if unlinked { SECOND_REACH } else { REACH } {
                     by_item.entry(e.item).or_default().push(edge);
                 }
@@ -1361,7 +1361,7 @@ impl Sim {
                 .iter()
                 .map(|&e| {
                     let o = g.origin(g.edges[e as usize].sector);
-                    pp::PLane { edge: e, pts: g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect(), unlinked_start: self.prev_at[e as usize] == self.prev_at[e as usize + 1] }
+                    pp::PLane { edge: e, pts: g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect(), unlinked_start: g.edges[e as usize].start_unlinked() }
                 })
                 .collect();
             let nodes = pp::nodes_of(&lanes);
@@ -2341,7 +2341,7 @@ mod tests {
     fn density_rule_spawns_through_the_timer_and_its_points() {
         // traffic-complete 6.5 (the spawn check runs inside every attempt); traffic-complete 6 (the attempt); traffic-complete 5 (timers); traffic-complete 5.1 to 5.3: one road side (one point, group 1) carries the rule; its timer ticks every 0.1 s
         // and each expiry spawns at most one vehicle of the rule's type.
-        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [wts_nav::nlink::START_UNLINKED, 0] };
         let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
         let car = Kind::sized(2.3, 2.3, 1.0, false);
         let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![car; 16], 16, None);
@@ -3410,7 +3410,7 @@ mod tests {
 
     fn one_lane_flags(a: [f32; 2], b: [f32; 2], flags: u16) -> Graph {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [wts_nav::nlink::START_UNLINKED, 0] };
         Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
     }
 
@@ -3522,9 +3522,9 @@ mod tests {
         assert!(!sim.point_exists(0));
     }
 
-    fn prefab_lane(a: [f32; 2], b: [f32; 2]) -> Graph {
+    fn prefab_lane(a: [f32; 2], b: [f32; 2], links: u8) -> Graph {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [links, 0] };
         Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
     }
 
@@ -3554,8 +3554,8 @@ mod tests {
     /// east is in no list and, being linked (it has a previous lane), makes no second-source point either.
     #[test]
     fn prefab_lanes_make_points_27_38() {
-        let setup = |a: [f32; 2], b: [f32; 2]| {
-            let mut sim = Sim::new(Arc::new(prefab_lane(a, b)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let setup = |a: [f32; 2], b: [f32; 2], links: u8| {
+            let mut sim = Sim::new(Arc::new(prefab_lane(a, b, links)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
             let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
             let mut density = Density::default();
             density.rules.push(rule);
@@ -3570,21 +3570,39 @@ mod tests {
             sim.refresh_candidates(&player);
             sim
         };
-        let sim = setup([1000.0, 1240.0], [1000.0, 1300.0]);
+        let sim = setup([1000.0, 1240.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert_eq!(sim.prefab.points.len(), 1, "one node, one direction");
         let e = sim.prefab_exists();
         assert!(e[0][0], "first source: front list, 700 m ahead");
         assert!(e[0][1], "second source: unlinked start inside 800 m");
         assert_eq!(sim.rule_points[0][0].len(), 2, "both registered, flagged PREFAB: {:?}", sim.rule_points[0]);
         assert!(sim.rule_points[0][0].iter().all(|k| k & PREFAB != 0));
-        let sim = setup([1000.0, 1286.0], [1000.0, 1300.0]);
+        let sim = setup([1000.0, 1286.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert!(sim.prefab.points.is_empty(), "14 m lane: nothing more than 15 m past the node");
-        let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0]);
+        let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], wts_nav::nlink::START_UNLINKED);
         assert!(!sim.prefab_exists()[0][0], "300 m east: in no list");
-        sim.prev_at = vec![0, 1];
-        sim.prev = vec![0];
+        let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], 0);
         sim.build_prefab([1000.0, 2000.0]);
         assert!(!sim.prefab_exists()[0][1], "linked start: no second-source point");
+    }
+
+    /// RT-LINK (spec 27.45 item 4): "unlinked" is the item's node flag (`Edge::start_unlinked`), not lane geometry. A lane with no previous
+    /// lane whose start node has an item beyond (flag clear: stock 205031 and 205107 at the ring) makes no second-source point and
+    /// gets only the ordinary reach; the same lane with the flag set makes one.
+    #[test]
+    fn a_lane_start_with_an_item_beyond_is_no_second_source_point_even_with_no_previous_lane_27_45() {
+        let (a, b) = ([1000.0f32, 2600.0], [1000.0f32, 2660.0]);
+        let mut linked = one_lane(a, b);
+        linked.edges = linked.edges.iter().map(|e| wts_nav::Edge { reserved: [0, 0], ..e.clone() }).collect::<Vec<_>>().into();
+        let truck = ([1000.0, 2000.0], [0.0, -1.0]);
+        let player = Player { position: [1000.0, 0.0, 2000.0], parts: [Part { forward: [0.0, -1.0], ..Part::default() }, Part::default()], ..Player::default() };
+        let mut sim = Sim::new(Arc::new(linked), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.zones.update(truck, truck, 0.1);
+        sim.refresh_candidates(&player);
+        assert_eq!(sim.candidates.len(), 1, "600 m behind is inside the ordinary reach");
+        assert!(!sim.second_point_exists(0), "node flag clear: linked, no second source");
+        let (sim, _) = gather_sim(a, b);
+        assert!(sim.second_point_exists(0), "node flag set: unlinked, second source");
     }
 
     /// Second source (traffic-complete 2.2 item 5g, 27.37): an unlinked lane start is a point of its own at the node, accepted when
@@ -3602,10 +3620,6 @@ mod tests {
         assert!(!sim.second_point_exists(0), "900 m away, driving away: dropped");
         let (sim, _) = gather_sim([1000.0, 2900.0], [1000.0, 2840.0]);
         assert!(sim.second_point_exists(0), "900 m away, driving toward the player: 30 s approach brings it inside 800 m");
-        let (mut sim, _) = gather_sim([1000.0, 2600.0], [1000.0, 2660.0]);
-        sim.prev_at = vec![0, 1];
-        sim.prev = vec![0];
-        assert!(!sim.second_point_exists(0), "linked start: no second-source point");
     }
 
     /// RT-SPAWN-1213 (traffic-complete 27.43 B, 27.44): stock's spot-2 births sit on the START of lanes whose items are hidden
