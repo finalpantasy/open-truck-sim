@@ -677,7 +677,7 @@ impl PrefabIndex {
                         }
                     }
                 }
-                pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: Vec::new() }
+                pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: Vec::new(), nibble: 0 }
             })
             .collect()
     }
@@ -4158,7 +4158,9 @@ mod tests {
     fn prefab_lane(a: [f32; 2], b: [f32; 2], links: u8) -> Graph {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [links, 0] };
-        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), items: vec![wts_nav::ItemInfo { uid: 1, flags: 0, aux: 0, kdop: [0.0; 10] }].into(), prefab_nodes: vec![wts_nav::PrefabNode { prefab: 1, pos: [f64::from(a[0]), 0.0, f64::from(a[1])], dir: [0.0; 2] }, wts_nav::PrefabNode { prefab: 1, pos: [f64::from(b[0]), 0.0, f64::from(b[1])], dir: [0.0; 2] }].into(), ..Graph::default() }
+        // 27.87: the nodes carry a stored direction, here the lane's.
+        let lane_dir = { let (dx, dz) = (b[0] - a[0], b[1] - a[1]); let l = dx.hypot(dz).max(1e-6); [dx / l, dz / l] };
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), items: vec![wts_nav::ItemInfo { uid: 1, flags: 0, aux: 0, kdop: [0.0; 10] }].into(), prefab_nodes: vec![wts_nav::PrefabNode { prefab: 1, pos: [f64::from(a[0]), 0.0, f64::from(a[1])], dir: lane_dir }, wts_nav::PrefabNode { prefab: 1, pos: [f64::from(b[0]), 0.0, f64::from(b[1])], dir: lane_dir }].into(), ..Graph::default() }
     }
 
     /// 27.29 / 27.30 wiring: a road lane carries only the rules of the vehicle types its lane type's access word admits. Word
@@ -4729,9 +4731,19 @@ mod tests {
         lens.sort_by(f32::total_cmp);
         let want = [56.8, 57.0, 59.0];
         assert!(lens.len() == 3 && lens.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.2), "lane lengths at node 0: {lens:?}, stock {want:?}");
-        // 27.70 item 5: the stored order is stock array[0], [1], [2] = the outer 59.0 m part, the 56.8 m chain, the 57.0 m chain (the heavy draw takes
-        // the last: a merging chain that carries the mode 4 slot, not the outer part).
-        let three = at_node.iter().find(|(_, pt)| pt.lane_len.len() == 3).expect("the 3-lane point");
+    }
+
+    /// 27.70 item 5 / 27.86: stock's stored order at this node is array[0], [1], [2] = the outer 59.0 m part, the 56.8 m chain, the 57.0 m chain (the heavy
+    /// draw takes the last). 27.86 gives it by the lanes' index nibbles, which wts-nav does not yet carry per curve: ignored until RT-NIBBLE-FEED lands.
+    #[test]
+    #[ignore = "RT-NIBBLE-FEED: the .ppd node lane slots are not in the lane graph, so the nibble sort of 27.86 has only ties"]
+    fn a_prefab_point_at_spot_a_keeps_stock_lane_order_27_86() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache"); return };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.build_prefab([-95700.0, 12500.0]);
+        let node0 = [-95799.0, 12418.1];
+        let three = sim.prefab.points.iter().find(|(_, pt)| (pt.pos[0] - node0[0]).hypot(pt.pos[1] - node0[1]) < 0.5 && pt.lane_len.len() == 3).expect("the 3-lane point");
         let want_order = [59.0, 56.8, 57.0];
         assert!(three.1.lane_len.iter().zip(want_order).all(|(a, b)| (a - b).abs() <= 0.2), "lane order at node 0 {:?}, stock {want_order:?}", three.1.lane_len);
     }

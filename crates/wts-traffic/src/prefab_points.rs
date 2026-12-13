@@ -3,17 +3,21 @@
 //! chords cross a cross-line through the node, perpendicular to the point direction (27.62), then the 15 m / same-item
 //! successor / 30 m filter. The node set is the item's own map nodes (wts-nav `prefab_nodes`, 27.55).
 
-/// Search radius around a node for the lane that gives the point its direction (our stand-in: wts-nav keeps no node direction).
-pub const NODE_SEARCH: f64 = 10.0;
 /// The length that must remain past the point (2.3 item 2) and the length a successor needs to replace a short lane (2.3 item 3).
 pub const MIN_REMAIN: f64 = 15.0;
 pub const SUCCESSOR_MIN: f64 = 30.0;
-/// Half-length of the cross-line (27.62 item 2). INFERRED (about 27 m from stock rows, not read from code).
+/// Half-length of the cross-line (27.85 item 1, read from code).
 pub const CROSS_HALF: f64 = 27.0;
 /// Both the chord and the cross-line extend this fraction past their ends (27.62 item 2).
 pub const END_TOLERANCE: f64 = 0.06;
 /// A lane qualifies only within this height difference of the node (27.62 item 2).
 pub const HEIGHT_TOL: f64 = 4.0;
+/// 27.85 item 3: a chord whose raw cross product with the 54 m line is below this is near parallel.
+const PARALLEL_MIN: f64 = 0.06;
+/// 27.85 items 5 to 7: hits kept, the squared bundle gap (4.6 m), the 15 degree direction cosine.
+const MAX_HITS: usize = 6;
+const BUNDLE_GAP2: f64 = 21.16;
+const SAME_DIR_DOT: f64 = 0.9659258;
 
 #[derive(Clone)]
 /// One lane of a prefab item: its polyline (world x, z), its edge and whether nothing leads into it.
@@ -28,6 +32,8 @@ pub struct PLane {
     pub unlinked_start: bool,
     /// The item's other lanes that the last curve leads into (head curve, whole length): the same-item successors of 2.3 item 3.
     pub succ: Vec<(u32, f32)>,
+    /// Index nibble of the lane's flag word (27.86 items 1, 3): points sort stably by it. 0 until wts-nav carries the node lane slots (open RT-NIBBLE-FEED).
+    pub nibble: u8,
 }
 
 /// A point of one node and one direction. `lanes` are (edge, distance along the lane) ascending by the order given.
@@ -111,76 +117,140 @@ pub fn choose_node(nodes: &[[f64; 2]], owner: [f64; 2], remove_max: f64) -> usiz
     best
 }
 
-/// Where a lane's chords cross the cross-line through node `n` perpendicular to direction `d` (27.62 item 2): the distance along
-/// the lane and the SIGNED lateral key u of the nearest qualifying crossing (a + t e = n + u perp, perp = (-dz, dx)). A chord qualifies when its direction has a positive dot
-/// with `d` and its height at the crossing is within `HEIGHT_TOL` of the node.
-fn crossing(l: &PLane, n: [f64; 3], d: [f64; 2]) -> Option<(f64, f64)> {
-    let perp = [-d[1], d[0]];
-    let mut s = 0.0;
-    let mut best: Option<(f64, f64)> = None;
-    for (i, w) in l.pts.windows(2).enumerate() {
-        let (a, b) = (w[0], w[1]);
-        let len = seg_len(a, b);
-        let e = [b[0] - a[0], b[1] - a[1]];
-        // a + t e = n + u perp
-        let det = -e[0] * perp[1] + e[1] * perp[0];
-        if len > 1e-9 && det.abs() > 1e-9 * len {
-            let r = [n[0] - a[0], n[2] - a[1]];
-            let t = (-r[0] * perp[1] + r[1] * perp[0]) / det;
-            let u = (e[0] * r[1] - e[1] * r[0]) / det;
-            let dot = (e[0] * d[0] + e[1] * d[1]) / len;
-            let y = l.ys[i] + t.clamp(0.0, 1.0) * (l.ys[i + 1] - l.ys[i]);
-            if (-END_TOLERANCE..=1.0 + END_TOLERANCE).contains(&t)
-                && u.abs() <= CROSS_HALF * (1.0 + END_TOLERANCE)
-                && dot > 0.0
-                && (y - n[1]).abs() <= HEIGHT_TOL
-                && best.is_none_or(|b| u.abs() < b.1.abs())
-            {
-                best = Some((s + t.clamp(0.0, 1.0) * len, u));
-            }
-        }
-        s += len;
-    }
-    best
+/// One taken curve of a lane at a point (27.85 items 3 to 5): the offset along the lane, the projected point, the curve direction there.
+#[derive(Clone, Copy)]
+struct Hit {
+    lane: usize,
+    offset: f64,
+    at: [f64; 2],
+    dir: [f64; 2],
+    d2: f64,
 }
 
-/// The points of every node (27.62): direction `d` and `-d`, where `d` is the node's own direction (`node_dirs`, 27.74 item 3), or with none (zero) the tangent of the chord nearest the node within 10 m
-/// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by the signed lateral key ascending (INFERRED, below), then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
-/// `nodes` are (x, y, z).
+/// The vertex index range of each curve of a lane (27.56): a curve runs from the vertex at its start distance to the vertex at the next one's.
+fn curve_ranges(l: &PLane) -> Vec<(usize, usize)> {
+    let mut cum = vec![0.0];
+    for w in l.pts.windows(2) {
+        cum.push(cum.last().unwrap() + seg_len(w[0], w[1]));
+    }
+    let vertex_at = |s: f64| (0..cum.len()).min_by(|&a, &b| (cum[a] - s).abs().total_cmp(&(cum[b] - s).abs())).unwrap_or(0);
+    let mut starts: Vec<usize> = if l.parts.is_empty() { vec![0] } else { l.parts.iter().map(|p| vertex_at(p.1)).collect() };
+    starts.push(l.pts.len() - 1);
+    starts.windows(2).filter(|w| w[1] > w[0]).map(|w| (w[0], w[1])).collect()
+}
+
+/// 27.85 items 3 and 4: the first curve of the lane whose start-to-end chord crosses the cross-line (point `n` +- 27 m along `perp`), within 4 m
+/// of the point's height and running with `d`; the hit is the crossing projected onto the curve.
+fn first_hit(lane: usize, l: &PLane, n: [f64; 3], d: [f64; 2], perp: [f64; 2]) -> Option<Hit> {
+    let a = [n[0] - CROSS_HALF * perp[0], n[2] - CROSS_HALF * perp[1]];
+    let lv = [2.0 * CROSS_HALF * perp[0], 2.0 * CROSS_HALF * perp[1]];
+    let part_len: f64 = l.pts.windows(2).map(|w| seg_len(w[0], w[1])).sum();
+    let mut cum = vec![0.0];
+    for w in l.pts.windows(2) {
+        cum.push(cum.last().unwrap() + seg_len(w[0], w[1]));
+    }
+    for (i0, i1) in curve_ranges(l) {
+        let (p0, p1) = (l.pts[i0], l.pts[i1]);
+        let cv = [p1[0] - p0[0], p1[1] - p0[1]];
+        let cross = lv[0] * cv[1] - lv[1] * cv[0];
+        if cross.abs() < PARALLEL_MIN {
+            continue;
+        }
+        let r = [p0[0] - a[0], p0[1] - a[1]];
+        let t1 = (r[0] * cv[1] - r[1] * cv[0]) / cross;
+        let t2 = (r[0] * lv[1] - r[1] * lv[0]) / cross;
+        if !(-END_TOLERANCE..=1.0 + END_TOLERANCE).contains(&t1) || !(-END_TOLERANCE..=1.0 + END_TOLERANCE).contains(&t2) {
+            continue;
+        }
+        let t1 = t1.max(0.0);
+        let x = [a[0] + t1 * lv[0], a[1] + t1 * lv[1]];
+        // nearest point of the curve's polyline to the crossing
+        let mut best: Option<(f64, usize, f64)> = None;
+        for i in i0..i1 {
+            let (u, v) = (l.pts[i], l.pts[i + 1]);
+            let e = [v[0] - u[0], v[1] - u[1]];
+            let len2 = e[0] * e[0] + e[1] * e[1];
+            let t = if len2 < 1e-12 { 0.0 } else { (((x[0] - u[0]) * e[0] + (x[1] - u[1]) * e[1]) / len2).clamp(0.0, 1.0) };
+            let q = [u[0] + t * e[0], u[1] + t * e[1]];
+            let dist2 = (q[0] - x[0]).powi(2) + (q[1] - x[1]).powi(2);
+            if best.is_none_or(|b| dist2 < b.0) {
+                best = Some((dist2, i, t));
+            }
+        }
+        let Some((_, i, t)) = best else { continue };
+        let (u, v) = (l.pts[i], l.pts[i + 1]);
+        let e = [v[0] - u[0], v[1] - u[1]];
+        let len = e[0].hypot(e[1]);
+        if len < 1e-9 {
+            continue;
+        }
+        let dir = [e[0] / len, e[1] / len];
+        let y = l.ys[i] + t * (l.ys[i + 1] - l.ys[i]);
+        if (y - n[1]).abs() > HEIGHT_TOL || dir[0] * d[0] + dir[1] * d[1] <= 0.0 {
+            continue;
+        }
+        let at = [u[0] + t * e[0], u[1] + t * e[1]];
+        let offset = (cum[i] + t * len).clamp(0.0, part_len);
+        let d2 = (at[0] - n[0]).powi(2) + (at[1] - n[2]).powi(2);
+        return Some(Hit { lane, offset, at, dir, d2 });
+    }
+    None
+}
+
+/// 27.85 items 5 to 7: the lookup output of one point, side 0 then side 1, nearest first within a side. Lane index and offset along that lane.
+fn lanes_at(lanes: &[PLane], n3: [f64; 3], d: [f64; 2]) -> Vec<(usize, f64)> {
+    let perp = [-d[1], d[0]];
+    let n = [n3[0], n3[2]];
+    let mut hits: Vec<Hit> = lanes.iter().enumerate().filter_map(|(i, l)| first_hit(i, l, n3, d, perp)).collect();
+    hits.sort_by(|a, b| a.d2.total_cmp(&b.d2));
+    hits.truncate(MAX_HITS);
+    let start = [-CROSS_HALF * perp[0], -CROSS_HALF * perp[1]];
+    let side = |h: &Hit| usize::from(start[0] * (h.at[0] - n[0]) + start[1] * (h.at[1] - n[1]) <= 0.0);
+    if let Some(&near) = hits.first() {
+        let ns = side(&near);
+        let clear = hits.iter().find(|h| side(h) != ns && h.dir[0] * near.dir[0] + h.dir[1] * near.dir[1] < SAME_DIR_DOT).map(|h| side(h));
+        if let Some(c) = clear {
+            hits.retain(|h| side(h) != c);
+        }
+    }
+    let mut out = Vec::new();
+    for s in 0..2 {
+        let mut first: Option<Hit> = None;
+        let mut prev: Option<Hit> = None;
+        for h in hits.iter().filter(|h| side(h) == s) {
+            if let (Some(f), Some(p)) = (first, prev) {
+                let dist2 = (h.at[0] - p.at[0]).powi(2) + (h.at[1] - p.at[1]).powi(2);
+                let turned = h.dir[0] * f.dir[0] + h.dir[1] * f.dir[1] < SAME_DIR_DOT;
+                                if dist2 > BUNDLE_GAP2 || (turned && dist2 > 1.0) {
+                    break;
+                }
+            }
+            first.get_or_insert(*h);
+            prev = Some(*h);
+            out.push((h.lane, h.offset));
+        }
+    }
+    out
+}
+
+/// The points of every node (27.85, 27.86, 27.87): direction `d` and `-d`, where `d` is the map node's stored direction (`node_dirs`); a node with none
+/// (zero) makes no point (27.87 item 3). A point's lanes are the 27.85 lookup output, sorted stably by the lane's index nibble (27.86), then filtered by
+/// the length left past the crossing (2.3 items 2, 3). `nodes` are (x, y, z).
 pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]], node_dirs: &[[f64; 2]]) -> Vec<PPoint> {
     let mut out = Vec::new();
     for (ni, &n3) in nodes.iter().enumerate() {
         let n = [n3[0], n3[2]];
-        let own = node_dirs.get(ni).copied().filter(|d| d[0].hypot(d[1]) > 0.5).map(|d| { let l = d[0].hypot(d[1]); [d[0] / l, d[1] / l] });
-        let mut reference: Option<(f64, [f64; 2])> = None;
-        for l in lanes.iter().filter(|_| own.is_none()) {
-            for w in l.pts.windows(2) {
-                let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
-                let len = e[0].hypot(e[1]);
-                if len < 1e-9 {
-                    continue;
-                }
-                let t = (((n[0] - w[0][0]) * e[0] + (n[1] - w[0][1]) * e[1]) / (len * len)).clamp(0.0, 1.0);
-                let dist = (w[0][0] + t * e[0] - n[0]).hypot(w[0][1] + t * e[1] - n[1]);
-                if dist <= NODE_SEARCH && reference.is_none_or(|r| dist < r.0) {
-                    reference = Some((dist, [e[0] / len, e[1] / len]));
-                }
-            }
-        }
-        let Some(d0) = own.or(reference.map(|r| r.1)) else { continue };
+        let Some(d0) = node_dirs.get(ni).copied().filter(|d| d[0].hypot(d[1]) > 0.5).map(|d| {
+            let l = d[0].hypot(d[1]);
+            [d[0] / l, d[1] / l]
+        }) else {
+            continue;
+        };
         for d in [d0, [-d0[0], -d0[1]]] {
-            // Order of the point's lanes: the SIGNED lateral key ascending (27.70 item 5), not nearest first. INFERRED: 27.70 leaves the sign and the
-            // last chain open; stock has array[0] = the outer 59.0 m part (own crossing offset 0.029 against 0.0005 / 0.0008, no slot, 0 danger
-            // of 38 attempts) and array[1], array[2] = the 56.8 and 57.0 m merging chains (slots on curves 0 and 1; danger 5 of 86, 4 of 332),
-            // the heavy draw (index 0 = last entry) on array[2]. At the real item the keys are outer -6.75, 56.8 chain -2.25, 57.0 chain +2.25
-            // (perp = (-dz, dx)). A monotone key gives only two orders, ascending [outer, 56.8, 57.0] and descending [57.0, 56.8, outer]; the
-            // descending one puts the slot-free outer part on the heavy draw and contradicts the danger counts, so ascending is the only
-            // one that fits. Nearest first (the old key) ties both chains at 2.25 and left the outer part last. The 56.8 chain being array[1]
-            // follows from the key too, and agrees with the part allocation order read in stock (57.0, 56.8, 59.0, reversed in the array).
-            let mut hits: Vec<(f64, usize, f64)> = lanes.iter().enumerate().filter_map(|(i, l)| crossing(l, n3, d).map(|(s, u)| (u, i, s))).collect();
-            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut hits = lanes_at(lanes, n3, d);
+            hits.sort_by_key(|&(i, _)| lanes[i].nibble);
             let (mut kept, mut lens, mut unlinked) = (Vec::new(), Vec::new(), false);
-            for (_, i, s) in hits {
+            for (i, s) in hits {
                 let l = &lanes[i];
                 let total: f64 = l.pts.windows(2).map(|w| seg_len(w[0], w[1])).sum();
                 let rest = total - s;
@@ -214,7 +284,7 @@ mod tests {
     use super::*;
 
     fn lane(edge: u32, pts: &[[f64; 2]], unlinked: bool, succ: &[(u32, f32)]) -> PLane {
-        PLane { edge, parts: Vec::new(), pts: pts.to_vec(), ys: vec![0.0; pts.len()], unlinked_start: unlinked, succ: succ.to_vec() }
+        PLane { edge, parts: Vec::new(), pts: pts.to_vec(), ys: vec![0.0; pts.len()], unlinked_start: unlinked, succ: succ.to_vec(), nibble: 0 }
     }
     fn edges(p: &PPoint) -> Vec<u32> {
         p.lanes.iter().map(|l| l.0).collect()
@@ -242,7 +312,7 @@ mod tests {
             lane(3, &[[3.0, 3.2], [3.0, 17.2]], false, &[]),
             lane(4, &[[-3.0, 3.2], [-3.0, 17.4]], false, &[]),
         ];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(pts.len(), 1, "nothing runs -z");
         assert_eq!(edges(&pts[0]), vec![1], "k = 1: the 30 m lane only");
         assert!(pts[0].dir[1] > 0.0 && pts[0].unlinked);
@@ -261,18 +331,16 @@ mod tests {
             lane(4, &[[-7.0, 52.0], [-7.0, -60.0]], false, &[]),
             high,
         ];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(pts.len(), 2);
         let p = toward(&pts, 1.0);
-        assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out), signed key ascending: x = 3.5 has key -3.5 (27.70 item 5)");
+        assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out), side 0 (+x) first, then the point's own side (27.85 item 7)");
         assert_eq!(p.lanes[0].1, 5.0, "offset: the crossing is 5 m along the lane");
         assert_eq!(edges(toward(&pts, -1.0)), vec![4]);
     }
 
-    /// 27.70 item 5 (RT-US12-LANE-ORDER), us_12 (298267) node 0 at the stock point order: the outer 59.0 m part first, then the 56.8 and 57.0 m
-    /// merging chains (stock array[0], [1], [2]; the heavy draw takes the LAST). Lateral keys of the real item at the cross-line, with the
-    /// direction (0, 1), a lane at +x has a negative key (key u of a + t e = n + u (-dz, dx)): outer -6.75, 56.8 chain -2.25, 57.0 chain +2.25. The order is the SIGNED
-    /// key ascending, not nearest first: nearest-first gives the two chains (equal distance 2.25, ties by lane index) and the outer part last.
+    /// us_12 (298267) node 0: three lanes at the cross-line (outer +6.75, chains +2.25 and -2.25). The 27.85 order is side 0 nearest first, then side 1;
+    /// stock's array order (outer part first) comes from the lane nibbles (27.86), not yet fed (open RT-NIBBLE-FEED).
     #[test]
     fn the_outer_part_comes_first_and_a_merging_chain_last_in_a_prefab_points_lane_array_27_70() {
         let lanes = vec![
@@ -280,22 +348,90 @@ mod tests {
             lane(47, &[[-2.25, -5.0], [-2.25, 52.0]], false, &[]),
             lane(49, &[[6.75, -5.0], [6.75, 54.0]], false, &[]),
         ];
-        let p = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        let p = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         let p = toward(&p, 1.0);
-        assert_eq!(edges(p), vec![49, 46, 47], "outer part, 56.8 chain, 57.0 chain: stock array[0..3]");
-        assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![59, 57, 57]);
+        assert_eq!(edges(p), vec![46, 49, 47], "27.85 order (side 0 nearest first, then side 1), no nibble yet: not the old lateral key order");
+        assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![57, 59, 57]);
     }
 
     /// 27.74 item 3 (RT-X-DIRECTION): the point direction is the map node's own direction, not the tangent of the nearest chord. A short stub
     /// along x lies on the node; the node faces +z, so the cross-line runs along x and the 57 m lane 20 m to the side (running +z) is on it.
     #[test]
-    fn the_node_own_direction_sets_the_cross_line_27_74() {
+    fn the_node_own_direction_sets_the_cross_line_27_87() {
         let lanes = vec![lane(1, &[[20.0, -5.0], [20.0, 52.0]], false, &[]), lane(2, &[[-1.0, 0.0], [1.0, 0.0]], false, &[])];
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(edges(toward(&pts, 1.0)), vec![1]);
         assert_eq!(pts.iter().filter(|p| p.dir[1] > 0.0).count(), 1);
-        let chord = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
-        assert!(chord.iter().all(|p| p.dir[1].abs() < 0.5), "no node direction: the chord tangent (along x) is the fallback");
+    }
+
+    /// 27.87 item 3: a node with no stored direction makes no point (no chord-tangent stand-in).
+    #[test]
+    fn a_node_with_no_stored_direction_makes_no_point_27_87() {
+        let lanes = vec![lane(1, &[[0.0, -5.0], [0.0, 52.0]], false, &[])];
+        assert!(points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]).is_empty());
+        assert!(points_of(&lanes, &[[0.0, 0.0, 0.0]], &[]).is_empty());
+    }
+
+    /// 27.85 item 1: the cross-line is 27 m each side; a lane 32 m off (27 m plus the 0.06 end slack) is not on it, one 26 m off is.
+    #[test]
+    fn the_cross_line_is_27_m_each_side_27_85() {
+        let lanes = vec![lane(1, &[[26.0, -5.0], [26.0, 52.0]], false, &[]), lane(2, &[[-32.0, -5.0], [-32.0, 52.0]], false, &[])];
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(edges(toward(&pts, 1.0)), vec![1]);
+    }
+
+    /// 27.85 item 5: at most 6 hits, the nearest ones.
+    #[test]
+    fn at_most_six_hits_the_nearest_27_85() {
+        let lanes: Vec<PLane> = (0..8).map(|i| lane(i, &[[i as f64 * 3.0, -5.0], [i as f64 * 3.0, 52.0]], false, &[])).collect();
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(toward(&pts, 1.0).lanes.len(), 6);
+        assert!(!edges(toward(&pts, 1.0)).contains(&7));
+    }
+
+    /// 27.85 item 7: a hit more than 4.6 m past the previous kept one ends its side.
+    #[test]
+    fn a_gap_over_4_6_m_ends_the_side_27_85() {
+        let lanes = vec![
+            lane(1, &[[0.0, -5.0], [0.0, 52.0]], false, &[]),
+            lane(2, &[[4.5, -5.0], [4.5, 52.0]], false, &[]),
+            lane(3, &[[9.2, -5.0], [9.2, 52.0]], false, &[]),
+        ];
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(edges(toward(&pts, 1.0)), vec![2, 1], "side 0 (+x): lane 2, then lane 3 is 4.7 m on and ends it; lane 1 on the point is side 1");
+    }
+
+    /// 27.85 item 6: the far side is cleared when its first hit runs 15 degrees or more off the nearest hit's direction.
+    #[test]
+    fn a_far_side_hit_turned_15_degrees_clears_that_side_27_85() {
+        let lanes = vec![
+            lane(1, &[[2.0, -5.0], [2.0, 52.0]], false, &[]),
+            lane(2, &[[-2.0, -5.0], [-22.0, 52.0]], false, &[]),
+        ];
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(edges(toward(&pts, 1.0)), vec![1]);
+    }
+
+    /// 27.85 items 3 and 4: curves are tested by their own chord; the crossing on the second curve of a lane gives the offset along the whole part.
+    #[test]
+    fn a_later_curve_of_a_part_holds_the_crossing_27_85() {
+        let mut l = lane(1, &[[0.0, -10.0], [0.0, -2.0], [0.0, 10.0], [0.0, 40.0]], false, &[]);
+        l.parts = vec![(1, 0.0), (2, 8.0)];
+        let pts = points_of(&[l], &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(toward(&pts, 1.0).lanes, vec![(2, 2.0)]);
+        assert_eq!(toward(&pts, 1.0).lane_len, vec![50.0]);
+    }
+
+    /// 27.86: kept lanes sort stably by the lane's index nibble, ties keep the 27.85 order.
+    #[test]
+    fn lanes_sort_by_index_nibble_ties_keep_lookup_order_27_86() {
+        let mut a = lane(1, &[[0.0, -5.0], [0.0, 52.0]], false, &[]);
+        let mut b = lane(2, &[[3.0, -5.0], [3.0, 52.0]], false, &[]);
+        let mut c = lane(3, &[[-3.0, -5.0], [-3.0, 52.0]], false, &[]);
+        let d = lane(4, &[[6.0, -5.0], [6.0, 52.0]], false, &[]);
+        (a.nibble, b.nibble, c.nibble) = (2, 3, 1);
+        let pts = points_of(&[a, b, c, d], &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(edges(toward(&pts, 1.0)), vec![4, 3, 1, 2], "lookup order [2, 4, 1, 3] sorted by nibble: 4 (0), 3 (1), 1 (2), 2 (3)");
     }
 
     /// 27.62 item 3 on 298261: 14.0 m lane (15 m or less past the point) with one same-item successor stays (14 + 20 > 15), the
@@ -303,17 +439,17 @@ mod tests {
     #[test]
     fn a_short_lane_stays_with_one_successor_and_goes_with_two_short_ones_27_62() {
         let lanes = vec![lane(1, &[[0.0, 0.0], [0.0, 14.0]], false, &[(7, 20.0)]), lane(2, &[[2.0, -1.0], [2.0, 2.2]], false, &[(5, 12.0), (6, 9.0)])];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(edges(toward(&pts, 1.0)), vec![1], "k = 1");
         let lone = vec![lane(1, &[[0.0, 0.0], [0.0, 14.0]], false, &[])];
-        assert!(points_of(&lone, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]).iter().all(|p| p.dir[1] < 0.0 || p.lanes.is_empty()), "14 m, no successor: no point");
+        assert!(points_of(&lone, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]).iter().all(|p| p.dir[1] < 0.0 || p.lanes.is_empty()), "14 m, no successor: no point");
     }
 
     /// 27.76 item 5 (27.62 item 3): with several successors the short lane is dropped and the last one of 30 m or more takes its slot.
     #[test]
     fn several_successors_replace_a_short_lane_when_they_are_30_m_or_more_27_62() {
         let lanes = vec![lane(1, &[[0.0, -1.0], [0.0, 3.0]], false, &[(5, 40.0), (6, 29.0), (7, 31.0)])];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         let p = toward(&pts, 1.0);
         assert_eq!(p.lanes, vec![(7, 0.0)]);
         assert_eq!(p.lane_len, vec![31.0]);
