@@ -154,30 +154,24 @@ pub fn rows_with(refs: &[Ref], x: &[f32], rate: u32, plateau: Option<(f64, f64)>
         .collect()
 }
 
+/// The 10-speed box of the stock capture unit (RQ-DRV-W900-BOX, spec sound-rules.md RP-2): the player's default W900 keeps its 18-speed; only this lane stands ours in for the captured unit.
+pub const STOCK_BOX: &str = "10_speed_retarder";
+
+/// The `ots` command line of the sound lane, capturing to `wav`.
+pub fn ots_args(wav: &str) -> Vec<String> {
+    ["play", "--at", AT, "--trailer", "--transmission", STOCK_BOX, "--view", "1", "--seconds", SECONDS, "--hidden", "--mute", "--vsync", "--sound-wav", wav].map(String::from).to_vec()
+}
+
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
     let wav = dir.join("ours.wav");
     let wav_s = wav.to_string_lossy().replace('\\', "/");
-    let args = [
-        "play",
-        "--at",
-        AT,
-        "--trailer",
-        "--view",
-        "1",
-        "--seconds",
-        SECONDS,
-        "--hidden",
-        "--mute",
-        "--vsync",
-        "--sound-wav",
-        &wav_s,
-    ];
+    let args = ots_args(&wav_s);
     heavy(
         "vs-stock-sound",
         "--gpu",
         580,
         exe,
-        &args,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
         &[("OTS_KEYS", KEYS)],
         &dir.join("ots.log"),
     )?;
@@ -216,6 +210,13 @@ mod tests {
         include_str!("../testdata/plateau-2.csv"),
         include_str!("../testdata/plateau-3.csv"),
     ];
+
+    #[test]
+    fn the_sound_run_selects_the_stock_units_10_speed_box() {
+        let a = ots_args("x.wav");
+        let i = a.iter().position(|s| s == "--transmission").expect("--transmission");
+        assert_eq!(a[i + 1], "10_speed_retarder");
+    }
 
     #[test]
     fn plateau_starts_after_the_shift_dip_whatever_its_jitter() {
