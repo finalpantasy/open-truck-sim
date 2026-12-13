@@ -101,7 +101,7 @@ pub(super) struct TrailerDraw {
     spin: [f32; MAX_WHEELS],
     /// How far behind the truck's origin the trailer's tail is, metres.
     pub reach: f32,
-    /// The trailer's length from the kingpin to its tail, metres (the chase camera's trailer term).
+    /// A + B of the chase camera's trailer term, metres: the trailer's collision length along z (chase-camera N7); 0 without a collision box.
     pub length: f32,
 }
 
@@ -430,7 +430,7 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, spec: &TrailerSpec, choice: &TrailerC
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let mut chunk = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.draws.len()).sum());
-    let mut out = TrailerDraw { lamps: lamp_parts, chunk: None, fixed: Vec::new(), wheels: Vec::new(), spin: [0.0; MAX_WHEELS], reach: fifth_wheel_z + spec.body_max[2] - spec.kingpin[2], length: spec.body_max[2] - spec.kingpin[2] };
+    let mut out = TrailerDraw { lamps: lamp_parts, chunk: None, fixed: Vec::new(), wheels: Vec::new(), spin: [0.0; MAX_WHEELS], reach: fifth_wheel_z + spec.body_max[2] - spec.kingpin[2], length: spec.collision_z.map_or(0.0, |(front, rear)| rear - front) };
     for (n, &center) in wheel_at.iter().enumerate() {
         out.wheels.push(WheelDraw { parts: Vec::new(), center, steered: false, rest: rest_compression.get(n).copied().unwrap_or(0.0) });
     }

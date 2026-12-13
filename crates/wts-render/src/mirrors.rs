@@ -14,7 +14,7 @@
 //! the end is left out). Sun shadows come from the camera's cascades, so only
 //! what those cover is shadowed in a mirror.
 //!
-//! A view whose glass is outside the camera's frustum is not drawn that frame.
+//! A view whose glass is outside the camera's frustum is not drawn that frame unless the app forces it (the requested mirrors of the seat view, R32).
 //! Nothing here allocates per frame: the sheet is made on the first call with
 //! a view and kept.
 
@@ -40,7 +40,7 @@ pub(crate) const EXTRA_CMDS: u64 = MAX_MIRRORS as u64 * MIRROR_PASSES as u64 * M
 /// 5 mirror triangle counts, padding.
 pub(crate) const COUNTS_BYTES: u64 = 192;
 /// The picture sheet at scale 1, pixels. Env `WTS_MIRROR_SCALE` (0.25 to 4) scales both sides.
-const SHEET: (u32, u32) = (768, 896);
+pub const SHEET: (u32, u32) = (512, 768);
 
 /// One mirror view for the coming frames.
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +60,8 @@ pub struct MirrorView {
     pub face_radius: f32,
     /// A driver_side-angle mirror (glass materials with bit 0 of `Material::k[1]` set).
     pub driver_side: bool,
+    /// The round lower glass (bit 1 of the glass kind): it takes only its own view, not the main glass's.
+    pub small: bool,
     /// The glass's mesh UV to this view's picture (0..1 across, y down): xy scale, zw offset.
     pub uv: [f32; 4],
     /// This view's part of the picture sheet, 0..1: x, y, width, height.
@@ -118,6 +120,13 @@ fn frustum_planes(vp: Mat4) -> [Vec4; 5] {
     let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
     let plane = |p: Vec4| p / p.truncate().length();
     [plane(r3 + r0), plane(r3 - r0), plane(r3 + r1), plane(r3 - r1), plane(r3 - r2)]
+}
+
+/// The glass kind a view serves, as `Material::k` carries it: bit 0 the driver's side, bit 1 the round lower glass. A glass takes the
+/// nearest view of its own kind only: with the side bit alone the lower part of a main glass was nearer the lower glass's view and
+/// showed that view's picture through the main glass's texture coordinates (a cut across the mirror).
+pub fn face_kind(driver_side: bool, small: bool) -> u32 {
+    u32::from(driver_side) | (u32::from(small) << 1)
 }
 
 impl Mirrors {
@@ -314,7 +323,7 @@ impl Renderer {
             let px = m.pixels(v);
             f.mirror_eye[v] = [e.x, e.y, e.z, px.extent.height as f32 / (t - b)];
             let c = (DVec3::from_array(mv.face) - eye).as_vec3();
-            f.mirror_face[v] = [c.x, c.y, c.z, f32::from(u8::from(mv.driver_side))];
+            f.mirror_face[v] = [c.x, c.y, c.z, face_kind(mv.driver_side, mv.small) as f32];
             let (w, h) = (m.size.0 as f32, m.size.1 as f32);
             let (x0, y0, pw, ph) = (px.offset.x as f32 / w, px.offset.y as f32 / h, px.extent.width as f32 / w, px.extent.height as f32 / h);
             f.mirror_uv[v] = [mv.uv[0] * pw, mv.uv[1] * ph, mv.uv[2] * pw + x0, mv.uv[3] * ph + y0];
@@ -337,5 +346,18 @@ impl Renderer {
             m.stats.worst_bucket = m.stats.worst_bucket.max(c);
         }
         m.stats.triangles += counts[first + buckets..first + buckets + MAX_MIRRORS].iter().map(|&t| u64::from(t)).sum::<u64>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::face_kind;
+
+    /// A main glass must not take the round lower glass's view (the cut across the lower part of the main mirror).
+    #[test]
+    fn glass_kinds_keep_main_and_round_apart() {
+        let kinds = [face_kind(false, false), face_kind(true, false), face_kind(false, true), face_kind(true, true)];
+        assert_eq!(kinds, [0, 1, 2, 3], "the order of Material::k: far, close, far_s, close_s");
+        assert!(kinds.iter().all(|k| (*k as f32) < 50.0), "below the cube mark of cull.comp");
     }
 }

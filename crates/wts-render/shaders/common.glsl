@@ -108,7 +108,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 mirror_inv_vp[5];
     vec4 mirror_planes[25]; // five per view, as `planes`
     vec4 mirror_eye[5];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
-    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
+    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: glass kind (bit 0 the driver side, bit 1 the round lower glass; 99 the cube)
     vec4 mirror_uv[5];      // mesh UV to the picture sheet: xy scale, zw offset
     vec4 mirror_rect[5];    // the view's part of the sheet, half a texel in: min xy, max zw
     uvec4 flare_n;      // x: flares drawn this frame
@@ -237,14 +237,14 @@ bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
 
 // Cloud shadow factor on the sun term (spec render-frame.md FPg): per layer 1 + W (c - 1), c the picture's red at world(x, z) / area + scroll
 // (F.cloud_uv holds 1 / area and the camera's wrapped coordinate; `rel` is the position relative to the main camera). Two layers: the smaller.
-// The axis order and signs are INFERRED (src/cloud_shadow.rs UV_AXES_INFERRED): u from world x, v from world z, unless OTS_CLOUD_AXES says otherwise
-// (F.cloud_info.z = 1 swaps them; the sign is in the sign of F.cloud_uv.xy).
+// The frame is the read one (spec FPj-1, FPj-7): u along world +x, v along (0, 0.1736, -0.9848) (height counts), both over the picture size,
+// the offset already subtracted in F.cloud_uv.zw.
 float cloud_shadow_factor(vec3 rel) {
     float f = 1.0;
     for (uint i = 0u; i < 2u; i++) {
         uint slot = F.cloud_info[i];
         if (slot == 0xFFFFFFFFu) continue;
-        vec2 uv = (F.cloud_info.z == 1u ? rel.zx : rel.xz) * F.cloud_uv[i].xy + F.cloud_uv[i].zw;
+        vec2 uv = vec2(rel.x, dot(rel, vec3(0.0, 0.17364818, -0.98480775))) * F.cloud_uv[i].xy + F.cloud_uv[i].zw;
         float c = textureLod(sampler2D(textures[nonuniformEXT(slot)], samp), uv, 0.0).r;
         f = min(f, clamp(1.0 + F.cloud_w[i] * (c - 1.0), 0.0, 1.0));
     }
@@ -469,48 +469,18 @@ vec3 sky_radiance(vec3 dir, float disc) {
             float vs = clamp(polar / PI, 0.001, 0.999);
             vec3 st = max(textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.z)], samp), vec2(u, vs), 0.0).rgb - vec3(0.0165), vec3(0.0));
             sky += (1.0 - layer_alpha) * st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05)) * (1.0 - rain);
-        } else if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
-            vec3 g = dir * 190.0, cell = floor(g);
-            float h = sky_hash(cell.xy + cell.z * 37.0);
-            float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
-            sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
         }
-        sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc * F.sky_col.w) * clear_sun;
         sky += F.sun_halo.rgb * (pow(sd, 24.0) * 0.10) * clear_sun;
         if (F.sun.w > 0.0 && dot(F.moon_col.rgb, vec3(1.0)) > 0.0) {
             float md = max(dot(dir, F.moon_dir.xyz), 0.0);
             sky += (F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0)) * (1.0 - rain) * (1.0 - layer_alpha);
         }
-        if (rain > 0.001) {
-            sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
-        }
         return sky_bottom_layer(sky, dir.y, fog_color(dir));
     }
 
-    vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
-    // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
-    // for the game's sky and star textures (docs/day-night.md).
-    sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
-    if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
-        vec3 g = dir * 190.0, cell = floor(g);
-        float h = sky_hash(cell.xy + cell.z * 37.0);
-        float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
-        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
-    }
-    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06) * clear_sun;
-    if (dir.y > 0.01) {
-        // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
-        vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
-        float v = sky_fbm(at);
-        float cover = mix(smoothstep(0.50, 0.66, v), smoothstep(0.20, 0.62, v), rain);
-        // Thick middles are brighter than thin edges; one noise lookup serves both.
-        float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
-        vec3 cloud_clear = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
-        vec3 cloud_rain = max(F.sky_amb.rgb * 0.90, F.fog.rgb * 1.15) * (0.78 + 0.22 * lit);
-        vec3 cloud = mix(cloud_clear, cloud_rain, rain);
-        sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
-    }
-    return sky;
+    // No sky picture: the fog colour only. The sun disc and glow, the hashed stars, the rain mix and the cloud sheet that stood here were
+    // not stock values (spec render-frame.md RA4-Q1, Q2: unread, off).
+    return fog_color(dir);
 }
 
 // What a shiny surface sees towards `dir`: the sky above the horizon and a flat sunlit
@@ -521,30 +491,6 @@ vec3 env_radiance(vec3 dir) {
     vec3 ground = vec3(0.13, 0.12, 0.11) * (F.sun_color.rgb * max(F.sun.y, 0.0) + F.sky_amb.rgb);
     ground = mix(fog_color(dir), ground, clamp(-dir.y * 8.0, 0.0, 1.0));
     return mix(sky, ground, smoothstep(-0.01, 0.01, -dir.y));
-}
-
-// What a vehicle's shiny surface sees towards `dir` (materials with ENV_VEHICLE). The stock
-// game renders a cube map of the scene around the truck; this stands in for it and is ours:
-// the sky, a band of far scenery over the horizon (darker than the haze, as hills, trees and
-// buildings are), and the road surface below. A flat chrome face that looks at the horizon
-// then shows scenery, not haze, and a rounded one shows the sky over a dark ground.
-// `soft` is a blurred map (the game's `fuzzy`, `soft` and `brushed` cubes): no cloud shapes
-// and a wide change from sky to ground.
-vec3 env_vehicle(vec3 dir, bool soft) {
-    vec3 up = normalize(vec3(dir.x, max(dir.y, 0.0), dir.z));
-    vec3 light = F.sun_color.rgb * max(F.sun.y, 0.0) + F.sky_amb.rgb;
-    vec3 sky;
-    if (soft) {
-        sky = fog_color(up) + F.sky_top.rgb * smoothstep(0.0, 0.6, up.y);
-        sky = mix(sky, F.sun_color.rgb * 0.47 + F.sky_amb.rgb * 0.6, 0.25 * smoothstep(0.0, 0.3, up.y));
-    } else {
-        sky = sky_radiance(up, 0.0);
-    }
-    vec3 scenery = mix(vec3(0.045, 0.043, 0.036) * light, fog_color(up), 0.3);
-    vec3 ground = vec3(0.07, 0.068, 0.064) * light;
-    float w = soft ? 0.30 : 0.02;
-    sky = mix(sky, scenery, 0.85 * (1.0 - smoothstep(soft ? 0.05 : 0.035, soft ? 0.35 : 0.09, dir.y)));
-    return mix(sky, ground, smoothstep(-w, w, -dir.y - (soft ? 0.0 : 0.02)));
 }
 
 // Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's

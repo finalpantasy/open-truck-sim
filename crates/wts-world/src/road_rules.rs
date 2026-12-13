@@ -58,7 +58,7 @@ pub fn base_count(len: f32, item_flags: u32, short_ok: bool) -> u32 {
 
 /// Template copies on an item (R1.3): `max(1, u div repeat)` with `u = ceil(len * 0.06666667)` in single precision.
 /// L = 45 m gives u = 4, not 3.
-// The constant 0.06666667 (1/15) is inferred from the 928-row table, not read in code.
+// The constant 0.06666667 (1/15, single precision) is read from the code (roads-complete A3-1), not fitted.
 pub fn template_copies(len: f32, repeat: u32) -> u32 {
     let u = (len * 0.066_666_67_f32).ceil() as u32;
     (u / repeat.max(1)).max(1)

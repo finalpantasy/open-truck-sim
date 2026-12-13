@@ -70,6 +70,7 @@ mod damage_hook; // collision damage on the live truck (damage-complete DC-01, D
 mod truck_lights;
 mod lamp_wiring; // specs/lamp-wiring.md settled rules
 mod cloud_hook;
+mod climate_place;
 mod daynight;
 mod meter_hook; // G12 metering c per frame
 mod diag; // session log and panic report (docs/diagnostics.md)

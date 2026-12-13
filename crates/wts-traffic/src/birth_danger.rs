@@ -9,16 +9,19 @@
 
 use super::*;
 use crate::attempt::{Danger, danger_window, in_window};
-use crate::lane_change as lc;
 
 /// How far ahead of the new vehicle's front the walk looks: the widest window (mode 4 with a live entry, 6.9).
 const REACH_AHEAD: f32 = 50.0;
+
+/// 27.91 item 3 (TF7, open RT-BORN-SLOTPOS), owner decision 2026-12-13: unread features stay off. The slot's position along the lane at birth is unread,
+/// so the danger refusal is off and a birth is never refused for a conflict object.
+const SLOT_POSITION_READ: bool = false;
 
 impl Sim {
     /// True when a junction conflict object's slot lies in the danger window of a body spanning [rear, front] on `edge`
     /// (positions along `edge` from its start) or on the lanes that continue from it. Without conflict objects: false.
     pub(super) fn conflict_danger(&self, edge: u32, rear: f32, front: f32) -> bool {
-        let Some(map) = self.conflicts.as_deref() else { return false };
+        let Some(map) = self.conflicts.as_deref().filter(|_| SLOT_POSITION_READ) else { return false };
         let g = &*self.graph;
         let mut stack = [(0u32, 0f32); 32];
         let (mut n, mut visits) = (1usize, 0);
@@ -98,9 +101,16 @@ mod tests {
         sim.try_spawn_at_s(&player, 0, Some(s), Some(false), None) == Spawn::Created
     }
 
+    /// 27.91 item 3: while the slot position is unread no birth is refused for a conflict object.
+    #[test]
+    fn no_birth_is_refused_for_a_conflict_object_while_unread_27_91() {
+        assert!(born(3, None, 986.0) && born(4, Some(990.5), 940.0));
+    }
+
     /// traffic-complete 6.9 rows (car: front 2.3 m, rear 2.3 m; slot at 995 m on both merging lanes). The other vehicle stands on
     /// lane 1 at 990.5 m, 2.2 m from the slot start (registered, 27.34: below the 4 m horizon), so the object has a live entry.
     #[test]
+    #[ignore = "27.91 item 3 (RT-BORN-SLOTPOS): the birth danger refusal is OFF until the slot position is read"]
     fn a_birth_is_refused_inside_the_conflict_objects_danger_window_6_9() {
         let rows: [(u8, Option<f32>, f32, bool, &str); 12] = [
             (3, None, 960.0, true, "mode 3, no entry: 5 m ahead of the front (967.3) is short of the slot"),

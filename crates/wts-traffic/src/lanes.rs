@@ -7,7 +7,9 @@
 
 use wts_nav::{Graph, eflag, kind};
 
-/// `(k, n)` per edge, 1-based; `(1, 1)` for anything that is not a road lane.
+/// `(k, n)` per edge, 1-based; `(1, 1)` for anything that is not a road lane. OPEN RT-NIBBLE-FEED: the stock lane word of a prefab curve carries
+/// its own index nibble (27.86 item 3, from the .ppd node lane slots), which the lane graph does not yet hold; until it does, `(1, 1)` is a filler,
+/// not a read value, and a road-only check must not rely on it (lane_wire `item_lane_nibbles` walks back to a road lane for that reason).
 pub fn lane_slots(g: &Graph) -> Vec<(u8, u8)> {
     let mut out = vec![(1u8, 1u8); g.edges.len()];
     let dir = |e: u32| {

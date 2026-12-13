@@ -43,7 +43,7 @@
 //! dark asphalt, not the model's first look).
 //!
 //! Edge overrides (roads-complete R5.6) replace the outer edge on their copies; variant overrides are in build.rs.
-//! Approximated:
+//! Not built (unread):
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
 //! is only built where the node has a corner model. A corner with a variant
@@ -160,10 +160,15 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             continue;
         }
         let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
-        // Ground of each side, for the edges' ground stand-in pieces (see `build::StandIn`).
+        // Sources of the edge slots' transition material (terrain-complete 10 [code]): the right side's first material, the
+        // left side's first material, the centre material.
         let ground = match map.data.get(&item.header.uid) {
-            Some(DataPayload::Road(d)) => [crate::build::inner_ground(defs, &d.right.terrain), crate::build::inner_ground(defs, &d.left.terrain)],
-            _ => [None, None],
+            Some(DataPayload::Road(d)) => [
+                crate::build::first_ground(defs, &d.right.terrain),
+                crate::build::first_ground(defs, &d.left.terrain),
+                (d.center_material.0 != 0).then(|| crate::terrain::keyed(&[crate::build::terrain_mat_tinted(defs, &d.center_material.to_string())], &[d.center_material_color]).swap_remove(0)),
+            ],
+            _ => [None, None, None],
         };
         // R4.8a: per slot w0 = this item's edge def width, w1 = the same slot of the next road item (node 1 forward link).
         let widths = edge_widths(edge_defs, &roads_by_uid, b.forward_item_uid, item.header.uid, tokens);
@@ -181,7 +186,7 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
     let models = load_models(vfs, jobs, paths);
     let get = |p: Option<&str>| p.and_then(|p| models.get(p)).and_then(Option::as_ref);
     let built: Vec<(Built, usize, Vec<String>)> = jobs.map(&roads, 4, &|(r, a, b, look, tokens, ground, uid, over, widths, iflags)| {
-        let is = |m: &str| crate::build::is_stand_in(vfs, m);
+        let is = |m: &str| crate::build::is_trans_piece(vfs, m);
         let mut built = Built::new(crate::build::MeshClass::Sidewalk, dpos(a));
         built.item = *uid; // 15.1: a road edge is the road item's ground
         let mut missing = Vec::new();
@@ -192,32 +197,33 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
         // The last field names the edge-override list that replaces this part (R5.6): the right list the right
         // template's outer edge; the left list the left template's outer edge, or with no left template the right
         // template's inner edge.
-        let mut places: Vec<(Token, Side, f32, Option<usize>, (f64, f64))> = Vec::new();
+        let mut places: Vec<(Token, Side, f32, Option<usize>, (f64, f64), usize)> = Vec::new();
         let has_left = get(look.get("template_left")).and_then(|t| x_range(vfs, t, r.left_template_look.0, r.left_template_variant.0, offset));
         if let Some((lo, hi)) = get(look.get("template_right")).and_then(|t| x_range(vfs, t, r.right_template_look.0, r.right_template_variant.0, offset)) {
-            places.push((tokens[0], Side::Right, hi, Some(0), widths[0]));
-            places.push((tokens[1], Side::Left, -lo, if has_left.is_none() { Some(1) } else { None }, widths[1]));
+            places.push((tokens[0], Side::Right, hi, Some(0), widths[0], 0));
+            // Slot 1: the left side's ground when slot 3 has no model, else the centre material.
+            places.push((tokens[1], Side::Left, -lo, if has_left.is_none() { Some(1) } else { None }, widths[1], if has_left.is_none() { 1 } else { 2 }));
         }
         // The left template is laid turned half round: its +x is the world's -x.
         if let Some((lo, hi)) = has_left {
-            places.push((tokens[2], Side::Left, hi, Some(1), widths[2]));
-            places.push((tokens[3], Side::Right, -lo, None, widths[3]));
+            places.push((tokens[2], Side::Left, hi, Some(1), widths[2], 1));
+            places.push((tokens[3], Side::Right, -lo, None, widths[3], 2));
         }
         // Edges copy with the template (R4.4: one placer, N copies of the template's unit).
         let unit = COPY_LENGTH * look.get("template_repeat").and_then(|s| s.trim().parse::<f32>().ok()).filter(|r| *r >= 1.0).unwrap_or(1.0);
         let copies = crate::build::copy_count(length, unit) as u32;
-        let mut passes: Vec<(Token, Side, f32, crate::build::Pass, Option<Token>, (f64, f64))> = Vec::new();
-        for (t, side, at, list, w) in places {
+        let mut passes: Vec<(Token, Side, f32, crate::build::Pass, Option<Token>, (f64, f64), usize)> = Vec::new();
+        for (t, side, at, list, w, src) in places {
             let entries: Vec<(i16, u16)> = list.map_or_else(Vec::new, |l| over[l].iter().map(|o| (o.0, o.1)).collect());
             for (pass, which) in crate::build::edge_passes(&entries, copies) {
                 match (which, list) {
-                    (None, _) => passes.push((t, side, at, pass, None, w)),
-                    (Some(i), Some(l)) => passes.push((over[l][i].2, side, at, pass, Some(over[l][i].3), (0.0, 0.0))), // ROAD-R48b: override copies get no morph yet
+                    (None, _) => passes.push((t, side, at, pass, None, w, src)),
+                    (Some(i), Some(l)) => passes.push((over[l][i].2, side, at, pass, Some(over[l][i].3), (0.0, 0.0), src)), // ROAD-R48b: override copies get no morph yet
                     _ => {}
                 }
             }
         }
-        for (t, side, at, pass, entry_look, w) in passes {
+        for (t, side, at, pass, entry_look, w, src) in passes {
             if t.0 == 0 {
                 continue;
             }
@@ -242,8 +248,8 @@ fn road_edges(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, edge_defs: &BTreeMap<Str
             // An override entry's own look applies when the def names none (R5.6).
             let own = u.get("look").map(token).or(entry_look.filter(|l| l.0 != 0).map(|l| l.0));
             let look = own.unwrap_or_else(|| if m.desc.looks.contains(&surface) { surface } else { 0 });
-            let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-            bend_edge(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, unit, pass.as_sel(), w, &mut built);
+            let piece_ground = crate::build::PieceGround { is: &is, ground: Some(ground[src].as_deref().unwrap_or(crate::build::NOTFOUND)), only: false };
+            bend_edge(a, b, length, m, look, variant.map_or(0, token), side, at, piece_ground, unit, pass.as_sel(), w, &mut built);
             count += 1;
         }
         (built, count, missing)
@@ -293,10 +299,10 @@ pub(crate) fn morph_x(x: f64, w: f64, a: bool, p: bool, e: f64) -> f64 {
 /// w(t) = (w1/w0 - 1) x (3t^2 - 2t^3) + 1 on the item-wide t of each vertex (R4.3 lateral, R4.8 morph).
 /// `width` = (w0, w1); (0, 0) or equal widths give w = 1 and the same vertices as the plain bend.
 #[allow(clippy::too_many_arguments)]
-fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: crate::build::StandIn<'_>, unit: f32, sel: crate::build::CopySel<'_>, width: (f64, f64), out: &mut Built) {
+fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, piece_ground: crate::build::PieceGround<'_>, unit: f32, sel: crate::build::CopySel<'_>, width: (f64, f64), out: &mut Built) {
     use crate::legacy_road::build_order::{Slot, copy_t, lateral, mirror_dir, width_morph};
     if !(width.0 > 0.0 && width.1 > 0.0 && width.0 != width.1) {
-        return crate::build::bend_template_sel(a, b, length, template, look, variant, &[], side, offset, stand_in, unit, sel, out);
+        return crate::build::bend_template_sel(a, b, length, template, look, variant, &[], side, offset, piece_ground, unit, sel, out);
     }
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
@@ -309,8 +315,8 @@ fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, varia
     let slot = if side == Side::Left { Slot::LeftTemplate } else { Slot::RightTemplate };
     for piece in shown {
         let Some(mat) = mats.get(piece.material) else { continue };
-        let ground = stand_in.ground.filter(|_| (stand_in.is)(mat));
-        if stand_in.only && ground.is_none() {
+        let ground = piece_ground.ground.filter(|_| (piece_ground.is)(mat));
+        if piece_ground.only && ground.is_none() {
             continue;
         }
         let batch = out.batches.entry(ground.map_or_else(|| mat.clone(), str::to_string)).or_default();
@@ -374,29 +380,6 @@ fn arms(desc: &wts_formats::ppd::Descriptor, model: Option<&Model>, variant: u64
         .collect()
 }
 
-/// `n + 1` points and travel directions along the circular arc from `p0`
-/// (heading `f0`) to `p1` (heading `f1`); a straight line when the headings
-/// agree. The arc is a cubic Bezier with the standard circle handle length
-/// (4/3) tan(theta/4) R.
-fn arc_points(p0: DVec3, f0: DVec3, p1: DVec3, f1: DVec3, n: usize) -> Vec<(DVec3, DVec3)> {
-    let flat = |v: DVec3| DVec3::new(v.x, 0.0, v.z).try_normalize().unwrap_or(DVec3::NEG_Z);
-    let (h0, h1) = (flat(f0), flat(f1));
-    let theta = h0.dot(h1).clamp(-1.0, 1.0).acos();
-    let chord = p0.distance(p1);
-    let h = if theta < 0.05 { chord / 3.0 } else { (4.0 / 3.0) * (theta / 4.0).tan() * chord / (2.0 * (theta / 2.0).sin()) };
-    let (c1, c2) = (p0 + h0 * h, p1 - h1 * h);
-    let n = n.max(1);
-    (0..=n)
-        .map(|i| {
-            let t = i as f64 / n as f64;
-            let u = 1.0 - t;
-            let p = p0 * (u * u * u) + c1 * (3.0 * u * u * t) + c2 * (3.0 * u * t * t) + p1 * (t * t * t);
-            let d = (c1 - p0) * (3.0 * u * u) + (c2 - c1) * (6.0 * u * t) + (p1 - c2) * (3.0 * t * t);
-            (p, d.try_normalize().unwrap_or(h0))
-        })
-        .collect()
-}
-
 /// Smoothed vertex normals of a node's ground grid (spec terrain-edges 2 and its section 3 answer): central
 /// differences over the node's own grid, one-sided at the edges, the previous vertex's normal (or up) where a
 /// difference is degenerate, then the stored `normals` of the item over the listed vertices. Stock gives the
@@ -432,54 +415,6 @@ fn grid_normals(pts: &[DVec3], along: usize, across: usize, quads: &QuadInfo, st
         }
     }
     nrm
-}
-
-/// The ground right of a corner: a grid whose rows follow `arc` and whose
-/// columns run `width .. width + size` to the right of it, flat. Vertices the
-/// author moved (`quads.offsets`, world axes relative to the item's first node,
-/// `node`) replace the computed ones; in stock data they pull the outer row of
-/// a kerb corner into its centre, so the strip becomes a fan that fills the
-/// whole corner. Material per cell as for road terrain.
-fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, quads: &QuadInfo, node: DVec3, mats: &[String], out: &mut Built) {
-    let (Some(first), true) = (mats.first(), arc.len() >= 2) else { return };
-    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
-    let along = arc.len() - 1;
-    // Columns step out by the node's terrain profile, as on road strips and outline ground, so
-    // this grid's end rows meet the neighbouring strip's vertices. Until 2026-12-06 the columns
-    // were spaced evenly, which left sliver holes along those rows (Barstow `2o01a`).
-    let cross: Vec<(f64, f64)> = match sec.profile.map(|p| p.vertices(size as f32)) {
-        Some(v) if qx == 0 || v.len() == qx + 1 => v.into_iter().map(|(d, _)| (f64::from(d), f64::from(crate::terrain::height(sec.profile, sec.coef, d, size as f32)))).collect(),
-        _ => {
-            let n = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
-            (0..=n).map(|c| (size * c as f64 / n as f64, 0.0)).collect()
-        }
-    };
-    let across = cross.len() - 1;
-    let mut pts = Vec::with_capacity((along + 1) * (across + 1));
-    for (r, (p, d)) in arc.iter().enumerate() {
-        let right = right_of(*d);
-        for c in 0..=across {
-            let mut w = *p + right * (width + cross[c].0) + DVec3::Y * cross[c].1;
-            if along == qy
-                && let Some(o) = crate::terrain::quad_offset(quads, r as u16, c as u16)
-            {
-                let moved = node + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
-                // A fan's far point can lie well over 50 m out; only a broken record lands further.
-                if moved.distance(w) < MOVED_LIMIT {
-                    w = moved;
-                }
-            }
-            if c > 0 {
-                w.y -= crate::build::GROUND_DROP;
-            }
-            pts.push(w);
-        }
-    }
-    // One value per vertex on some grids, one per cell on others (Barstow `2o01a`: 6x6 with 36
-    // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
-    // drew its first material: yellow dirt where the map paints sand with scrub.
-    let nrm = grid_normals(&pts, along, across, quads, along == qy);
-    paint_cells(&pts, &nrm, along, across, quads, along == qy, mats, first, out);
 }
 
 /// Lays the cells of a prefab ground grid into `out`, each with its stored quad word's material key and corner
@@ -558,46 +493,12 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
                     w = moved;
                 }
             }
-            if c > 0 {
-                w.y -= crate::build::GROUND_DROP;
-            }
             pts.push(w);
         }
     }
     let nrm = grid_normals(&pts, along, across, quads, stored);
     // One value per vertex on painted grids, one per cell otherwise.
     paint_cells(&pts, &nrm, along, across, quads, stored, mats, first, out);
-}
-
-/// Width of a corner model at its first node: how far its shown pieces reach
-/// to the right within half a metre of the node.
-fn corner_width(m: &Model, variant: u64, at: DVec3) -> f64 {
-    let v = m.variant_index(variant);
-    let w = m
-        .pieces
-        .iter()
-        .filter(|p| m.shows(v, p.part))
-        .flat_map(|p| &p.positions)
-        .filter(|p| (f64::from(p[2]) - at.z).abs() < 0.5)
-        .map(|p| f64::from(p[0]) - at.x)
-        .fold(0.0, f64::max);
-    if w > 0.1 { w } else { 2.3 }
-}
-
-/// Row-end slide of a corner node's ground (spec terrain-edges.md section 6): the largest model x over the
-/// shown parts whose name starts with `_`, `vis` or `tran`; 0 when no part matches.
-fn corner_extension(m: &Model, variant: u64) -> f64 {
-    let v = m.variant_index(variant);
-    m.pieces
-        .iter()
-        .filter(|p| m.shows(v, p.part))
-        .filter(|p| {
-            let name = Token(m.part_names.get(p.part).copied().unwrap_or(0)).to_string();
-            name.starts_with('_') || name.starts_with("vis") || name.starts_with("tran")
-        })
-        .flat_map(|p| &p.positions)
-        .map(|p| f64::from(p[0]))
-        .fold(0.0, f64::max)
 }
 
 /// `corner0`, `corner1`, ...: a prefab definition's lists of the corner models
@@ -711,6 +612,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            if profile.is_none() {
+                return;
+            }
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
             outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
@@ -797,9 +701,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // node's of the prefab (an unpainted grid lists one material that is not its ground).
             let painted = |q: &wts_formats::map::common::QuadInfo| if q.size_x > 0 && q.size_y > 0 { crate::build::inner_ground(defs, q) } else { None };
             let swap_ground = w.data.quads.get(i).and_then(painted).or_else(|| w.data.quads.iter().find_map(painted))
-                // None painted: the prefab's own stand-in pieces take a listed material the same way (standin.rs).
+                // None painted: the prefab's own transition pieces take a listed material the same way (trans_piece.rs).
                 .or_else(|| w.data.quads.iter().filter(|q| !q.materials.is_empty()).find_map(|q| crate::build::inner_ground(defs, q)));
-            let hide = match swap_ground.and_then(|g| crate::standin::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
+            let hide = match swap_ground.and_then(|g| crate::trans_piece::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
                 Some((ground, hide)) => {
                     out.builds.push(ground);
                     hide
@@ -823,21 +727,12 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             if size <= 0.1 {
                 continue;
             }
-            let width = models.get(cpmd).and_then(Option::as_ref).map_or(2.3, |m| corner_width(m, c.variant.0, cp0));
-            let (p0, p1) = (at + rot * (origin_l + qy * cp0), at + rot * (origin_l + qy * cp1));
-            let (f0, f1) = (rot * (qy * cd0), -(rot * end_dir));
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
-            // Rows: the stored grid's when it has one (moved vertices index it),
-            // else about one per 4 m of arc.
-            let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };
-            if std::env::var_os("WTS_PROBE_CORNERS").is_some() {
-                eprintln!(
-                    "corner {} node {k} model {} | arc {:.1} {:.1} -> {:.1} {:.1} headings {:.2} {:.2} -> {:.2} {:.2} | width {width:.1} size {size:.1} slide {s:.1} far {} | grid {}x{} values {} moved {}",
-                    w.p.head.model, c.model, p0.x, p0.z, p1.x, p1.z, f0.x, f0.z, f1.x, f1.z, far.is_some(), quads.size_x, quads.size_y, quads.quads.len(), quads.offsets.len()
-                );
-            }
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            if profile.is_none() {
+                continue;
+            }
             // Spec item-collision-and-curves 8 (overnight answer): a node with a corner model starts its ground's first
             // column on the corner descriptor's own node-0 terrain outline for the shown variant, placed with the corner's
             // transform, row k on point k; the prefab's outline is not used. Taken when the stored grid has one row per
@@ -858,33 +753,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 }
                 continue;
             }
-            let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
-            // The grid starts on the arc itself, under the corner model: the road strip next to it
-            // starts its columns at the same point and both store the same fan vertex. Starting
-            // past the model (as until 2026-12-06) left a sliver hole along the shared row.
-            let mut arc = arc_points(p0, f0, p1, f1, rows);
-            // End rows slide by (0, 0, -E) in the row's frame; E is one value per corner (spec terrain-edges.md 6).
-            // The height offset H is not applied: no corner model carries the `maxx_h` locator, so a missing locator is
-            // treated as no offset (inferred, the spec's default of -1000 m is not what stock shows).
-            let e = models.get(cpmd).and_then(Option::as_ref).map_or(0.0, |m| corner_extension(m, c.variant.0));
-            if e > 0.0 && arc.len() >= 2 {
-                // Direction (spec leaves it open for the last row; no stock still shows the 2o056 patch, so this is the
-                // reading that fits the spec's purpose, "the quad overlaps into the neighbouring item"): the first row
-                // slides back out of the corner (the head-on neighbour's frame is flipped, -z of it points back along
-                // `-f0`), the last row slides on past the corner's end (its own frame, along `end_dir = -f1`).
-                let n = arc.len();
-                arc[0].0 -= f0 * e;
-                arc[n - 1].0 -= f1 * e;
-            }
-            corner_ground(&arc, 0.0, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
-            if !built.is_empty() {
-                // Counted from the arc, as a road counts from its edge: the corner model lies on the first metres.
-                if let Some(t) = w.data.node_terrain.get(i) {
-                    out.strips.push((out.builds.len(), crate::detail::Strip::along(&arc.iter().map(|(p, d)| (*p, right_of(*d))).collect::<Vec<_>>(), 0.0, [t.detail_vegetation_min, t.detail_vegetation_max])));
-                }
-                out.builds.push(built);
-                out.corner_strips += 1;
-            }
+            // No node-0 outline list that fits the stored grid: the node keeps the master outline's ground (terrain-edges 6, roads-complete A3-11);
+            // no arc is generated, and the row-end slide E does not apply to a corner with a descriptor.
+            outline(i, k, out);
         }
     }
     tag_since(out, &mut since, 0);
@@ -959,46 +830,6 @@ mod tests {
         assert!(outline_away(&near, 0, DVec3::Y).distance(DVec3::Z) < 1e-9);
         let far = [DVec3::new(20.4, 0.0, -112.1), DVec3::new(-19.1, 0.0, -112.1), DVec3::new(-22.7, 0.0, -111.9)];
         assert!(outline_away(&far, 1, DVec3::Y).z < -0.99);
-    }
-
-    #[test]
-    fn quarter_arc_stays_on_its_circle() {
-        // Heading north from the origin, turning right onto east, radius 16.8 about (16.8, 0, 0).
-        let r = 16.8;
-        let pts = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(r, 0.0, -r), DVec3::X, 8);
-        assert!(pts.len() >= 7);
-        let centre = DVec3::new(r, 0.0, 0.0);
-        for (p, d) in &pts {
-            assert!((p.distance(centre) - r).abs() < 0.01, "{p:?}");
-            // The heading is perpendicular to the radius (within a few tenths of a degree).
-            assert!(d.dot(*p - centre).abs() < 0.05 * r);
-        }
-        // Straight case: evenly spaced along the line.
-        let line = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(0.0, 0.0, -30.0), DVec3::NEG_Z, 3);
-        assert_eq!(line.len(), 4);
-        assert!(line[1].0.distance(DVec3::new(0.0, 0.0, -10.0)) < 1e-9);
-    }
-
-    #[test]
-    fn moved_outer_row_makes_a_fan() {
-        use wts_formats::map::common::{Float3, QuadVector};
-        // Two cells along a straight 8 m arc, one across; every outer vertex
-        // moved to one point 3 m right of the node, as stock kerb corners do.
-        let arc = arc_points(DVec3::ZERO, DVec3::NEG_Z, DVec3::new(0.0, 0.0, -8.0), DVec3::NEG_Z, 2);
-        let offsets = (0..=2).map(|r| QuadVector { x: r, y: 1, value: Float3 { x: 3.0, y: 0.0, z: -4.0 } }).collect();
-        let quads = QuadInfo { size_x: 1, size_y: 2, offsets, ..Default::default() };
-        let mut out = Built::new(crate::build::MeshClass::Sidewalk, DVec3::ZERO);
-        corner_ground(&arc, 1.0, 5.0, Section { profile: None, coef: 1.0, from: None }, &quads, DVec3::ZERO, &["m".to_string()], &mut out);
-        let b = &out.batches["m"];
-        assert_eq!(b.idx.len(), 12);
-        // Inner vertices 1 m right of the arc, outer ones all on the moved point.
-        assert!(b.pos.iter().any(|p| (p[0] - 1.0).abs() < 1e-5 && p[2].abs() < 1e-5));
-        assert!(b.pos.iter().filter(|p| (p[0] - 3.0).abs() < 1e-5 && (p[2] + 4.0).abs() < 1e-5).count() >= 4);
-        // Every triangle faces up.
-        for t in b.idx.chunks_exact(3) {
-            let [a, b2, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(b.pos[i as usize]));
-            assert!((b2 - a).cross(c - a).y >= -1e-6, "{t:?}");
-        }
     }
 
     #[test]

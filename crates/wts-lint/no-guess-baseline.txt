@@ -8,14 +8,8 @@ crates/wts-app/src/beacon_rules.rs:/// Light-word bit set by the beacon switch (
 crates/wts-app/src/beacon_rules.rs:/// The lit test itself is the blink flag (inferred; BC-13 / GAP6B-2 open).
 crates/wts-app/src/brakes.rs:/// The engine brake level 0 or 1 (key held): the third brake source of the brake lamp (lamp-wiring 3, `[inferred]`).
 crates/wts-app/src/career_hook.rs:// No skills screen in ots yet; Branding opens on top of it in stock ([inferred], spec 9.7 step 2).
-crates/wts-app/src/chase_cam.rs://! Inferred, not read (spec sections 3 and 12): the trailer term's two inputs. The spec has
-crates/wts-app/src/chase_cam.rs:/// Spec's A + B: the trailer's length from the kingpin to its tail, metres (inferred).
-crates/wts-app/src/cloud_hook.rs:/// passes the stock still's elapsed time); `OTS_CLOUD_AXES=xz|zx|xz-|zx-` picks the picture mapping (INFERRED default `xz`, spec FPc).
-crates/wts-app/src/effect_flags.rs:f!("add_env", Missing, "adds an environment reflection from `texture_reflection`, weighted by `env_factor`, specular and a Fresnel term", "vehicles: procedural sky stand-in `env_vehicle` (no cube map); world models: reflection off, `texture_reflection` not bound", "world reflection; the reflection cube map", "BT eut2/dif_spec_add_env, std_passes/add_env.py (3.4, 4.4)"),
 crates/wts-app/src/effect_md.rs:o.push_str(&format!("\n## {who}\n\nMaterials per effect, from the model loader's own line (`truck model: material effects`, `trailer model: material effects`). Vehicles are always near the camera. They run through `truck_model.rs`: glass, `truckpaint`, `lamp` and `add.env` have their own kinds there, with the vehicle environment stand-in instead of the cube map.\n\n"));
 crates/wts-app/src/gfx_rules.rs:// D3 per-pixel blur mix (linear ramp is [inferred] only) and D7 r_dof_start/transition/filter_size
-crates/wts-app/src/gfx_rules.rs:/// H6 [inferred, not verified]: the Brightness Setup screen sends s = 25 + v/2 for its 0..100 slider value v,
-crates/wts-app/src/gfx_rules.rs:/// T3: shader variant per tuning row. Mapping inferred from row labels (spec marks it open for a code proof).
 crates/wts-app/src/lamp_hook.rs:/// Third brake level (`vb2`, `[inferred]` the engine brake level; lights with no option).
 crates/wts-app/src/maplights.rs:/// Whether the attenuation window runs along the lamp axis. A spot that omits the field is forward: the default is inferred from
 crates/wts-app/src/play.rs:mod truck_shape; // the truck as the frame loop moves it, and the stand-in boxes (truck_shape.rs)
@@ -54,25 +48,9 @@ crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.flash, "interior/s
 crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.high_beam, "interior/stick_high_beam"); // [inferred] high beam toggle
 crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.lights, "interior/stick_lights"); // [inferred] light switch step
 crates/wts-drive/src/mass.rs://! model origin come from the chassis model, so nothing here is tuned to them.
-crates/wts-drive/src/trailer.rs:// read the length; 1.5 times the axle span (`[inferred]`,
 crates/wts-drive/src/trailer.rs://! (2.4, `[inferred]`) says an own solver "can use" one constraint pass per
-crates/wts-drive/src/truck.rs:// (`[inferred]`, section 9 row 15): the error is the
 crates/wts-drive/src/truck.rs:// both measured in `accel`, where the spec (4.8) had "no throttle cut" as `[inferred]`.
-crates/wts-drive/src/truck.rs:/// Adaptive-shift setting `Q`. 4.6 `[inferred]` identity; 0 (off) is ours.
-crates/wts-drive/src/truck.rs:/// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
-crates/wts-drive/src/truck.rs:/// Engine brake level 0..1 (3.8; position over position count, `[inferred]`).
-crates/wts-drive/src/truck.rs:/// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
-crates/wts-drive/src/truck.rs:/// Rate limit `R` of wheel steering, steering units a second. 7.4 `[inferred]`: unlimited.
-crates/wts-drive/src/truck.rs:/// Retarder level 0..1 (3.9; level over level count, `[inferred]`). Zero without a retarder.
-crates/wts-drive/src/truck.rs:/// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
-crates/wts-drive/src/truck.rs:/// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
-crates/wts-drive/src/truck.rs:/// `g_abs`. 5.7, section 9 row 22 `[inferred]`: on.
-crates/wts-drive/src/truck.rs:/// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
-crates/wts-drive/src/truck.rs:/// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
-crates/wts-drive/src/truck.rs:/// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4, section 9 row 19 `[inferred]`: 0..1, default 0.5.
-crates/wts-drive/src/truck.rs:/// `g_truck_stability`. 6.7, section 9 row 19 `[inferred]`: default 0.5.
 crates/wts-drive/src/truck.rs:/// the spec's: `[code]` seen in the game, `[inferred]` not confirmed; "ours"
-crates/wts-drive/src/wheels.rs:// Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
 crates/wts-economy/src/access.rs:/// The flags after the first delivery (`[inferred]` in the spec: where stock sets the bit).
 crates/wts-formats/src/defs.rs:/// order is inferred from the game's error text). `state` is the country of the nearest city.
 crates/wts-freight/src/dynamic_cargo.rs:/// all at 0 when unloading; the 1.0 s finish delay applies to both directions (inferred, DC-O7).
@@ -81,28 +59,18 @@ crates/wts-freight/src/gps_locate.rs://! our map data are listed in `docs/proces
 crates/wts-freight/src/route.rs:// 3.4 [inferred]: a trailer outside any company yard is a bare position (50 m box); not in the stock job flow.
 crates/wts-freight/src/route.rs:/// A bare position, 50 m box (3.4 [inferred]: a trailer outside any yard).
 crates/wts-input/src/ffb.rs:/// A stand-in `SteeringFeel`: the rim is pushed back towards the centre in
-crates/wts-render/src/cloud_shadow.rs:/// Picture-to-world mapping of a layer: INFERRED (spec FPc leaves the axis order, signs and origin unread; they do not change
-crates/wts-render/src/cloud_shadow.rs:pub const UV_AXES_INFERRED: &str = "u = world x / area_x + offset_u, v = world z / area_y + offset_v";
 crates/wts-render/src/daylight.rs:// No stand-in fill: the stock light pass adds only the records' own rows (spec render-frame.md 9.8c G1).
 crates/wts-render/src/daylight.rs:// Stand-ins sized against the exposure so they show the same at any hour of the night:
 crates/wts-render/src/daylight.rs:// The sky has no night stand-in (spec render-frame.md 9.9 S2/S5): the textured sky is drawn from the keyframe colours (common.glsl).
-crates/wts-render/src/daylight.rs:/// (it crosses the meridian later), which is how the spec words it; the picture has not been checked against it `[inferred]`.
-crates/wts-render/src/daylight.rs:/// How much the picture's own lamp stand-ins (map and vehicle lamp pools, headlight beams, the lamp fill) are scaled for the exposure the
-crates/wts-render/src/daylight.rs:/// frame really uses. Those stand-ins were fitted in screen terms at the fixed night exposure [`NIGHT_EXPOSURE`]; the stock metering
-crates/wts-render/src/daylight.rs:/// many times brighter. Like the sky stand-ins (`sky_top`, stars) and the glow terms, they are divided by the exposure used: `(NIGHT_EXPOSURE /
 crates/wts-render/src/daylight.rs:/// point opposite the sun (a stand-in for the moon).
 crates/wts-render/src/dynamic.rs:/// Replaces the object's chunk offset (written from its stand-in sector)
-crates/wts-render/src/lib.rs:// The lamp stand-ins in the units of the frame's real exposure (daylight::night_unit): exactly 1 by day.
 crates/wts-render/src/shared.rs:// The moving object is at the camera, whatever its stand-in sector says.
-crates/wts-render/src/ssao.rs://! 16 samples a side and no temporal filter (the stock table; the temporal flag at 3 is inferred). `WTS_SSAO=0`
 crates/wts-rules/src/ferry.rs:/// Speed below which the prompt may start (m/s; the unit is inferred in the spec).
 crates/wts-traffic-real/src/merge.rs:/// free. Chosen; deterministic stand-in for a politeness-scaled probability (no rng here).
 crates/wts-traffic/src/attempt.rs:/// traffic-complete 6.2 [code, inferred]; with P = 0 this is the count model's R_eff = 1 / (1 / R + 1.05).
 crates/wts-traffic/src/birth_danger.rs:// [inferred] (27.57 item 4, [OPEN] RT-BORN-SLOTPOS): the slot stands at its start along the lane; the distance field was not re-read.
 crates/wts-traffic/src/calm.rs:/// vehicle's once-only mark; the return value is its new mark. INFERRED (open): the mark is set by a start only,
-crates/wts-traffic/src/conflict.rs:// INFERRED: a class above 6 does not occur in stock data; it ranks lowest.
 crates/wts-traffic/src/conflict.rs://! exact arguments of the two motion queries. Each is marked `INFERRED` below.
-crates/wts-traffic/src/conflict.rs:/// INFERRED (open, 22.7): records of one item with the same sibling count (flag bits 4 to 7, at least 2) whose
 crates/wts-traffic/src/conflict.rs:/// Meters covered in `secs` seconds. INFERRED: constant acceleration toward the goal speed, then the goal speed.
 crates/wts-traffic/src/conflict.rs:/// hitch float it adds when chained. OROW-1 (open): the meaning of the hitch beyond its use here is inferred.
 crates/wts-traffic/src/lane_rules.rs:/// Flagged stop or terminal [meaning inferred in the spec].
@@ -112,12 +80,7 @@ crates/wts-traffic/src/lateral.rs://! [inferred] in the spec) and the gap term `
 crates/wts-traffic/src/life.rs:/// Crash-calm trigger test at a junction slot. traffic-complete 9.2 [code; the wait-time meaning is inferred]: slot state 0, 1,
 crates/wts-traffic/src/oracle_rows.rs:/// lane_urban -> lane-flag bit 20; own_lane_oncoming -> ONCOMING; left_lane `oncoming_view_assumed` -> the left lookup finds the oncoming lane (leftmost lane, 27.31 addendum; valid only where stock has one); state_bits -> bit 0 = state_low5 (any of bits 0 to 4), bit 8 = state_bit8.
 crates/wts-traffic/src/oracle_rows.rs:lane_found: if dir < 0 { p > 1 || row.s("left_lane") == "oncoming_view_assumed" } else { p < q },
-crates/wts-traffic/src/prefab_points.rs:// Order of the point's lanes: the SIGNED lateral key ascending (27.70 item 5), not nearest first. INFERRED: 27.70 leaves the sign and the
-crates/wts-traffic/src/prefab_points.rs:/// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by the signed lateral key ascending (INFERRED, below), then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
-crates/wts-traffic/src/prefab_points.rs:/// Half-length of the cross-line (27.62 item 2). INFERRED (about 27 m from stock rows, not read from code).
-crates/wts-traffic/src/prefab_points.rs:/// Search radius around a node for the lane that gives the point its direction (our stand-in: wts-nav keeps no node direction).
 crates/wts-traffic/src/route.rs:/// The best path so far of one extend call (27.2): its score, tie value and the road item it ends on (our stand-in for the end node,
-crates/wts-traffic/src/signals.rs:// A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
 crates/wts-traffic/src/sim.rs:/// no lane of this spawn query. Ours has no rule queue object; its stand-in is the set of standing vehicles held at a red or a
 crates/wts-traffic/src/sim.rs:/// right-of-way slot (STUB, inferred: the queue rule and its offset key are the spec's, the group is ours). Ahead: (1) the other
 crates/wts-traffic/src/sim.rs:/// start (declared stand-in for the per-position test), once per edge, then cached.
@@ -127,72 +90,14 @@ crates/wts-ui/src/stubs.rs://! Stand-ins for data other lanes will provide. Stru
 crates/wts-vs-stock/src/refs.rs:// 23:00 [INFERRED, spec FNc]: the R-BAR recipe sets the clock twice, so the second set draws the setting list, the pair after
 crates/wts-vs-stock/src/refs.rs:/// - 23:00: the drawn pair is the setting list the second clock set draws (INFERRED, spec FNc): phase = screenshot stamp - second set stamp.
 crates/wts-vs-stock/src/refs.rs:/// At 23:00 the pair after "to" (the setting list the second clock set draws, INFERRED, spec FNc). None when the launch has no such line (older refs).
-crates/wts-world/src/build.rs:// Ground stand-in pieces leave the model and are built as ground (standin.rs).
-crates/wts-world/src/build.rs:// Ground stand-in pieces take the ground of their side (the other side's when theirs has none).
-crates/wts-world/src/build.rs:// Inner edges of the two carriageways, for the ground between them (standin.rs).
-crates/wts-world/src/build.rs:// Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
 crates/wts-world/src/build.rs:/// Bend only the stand-in pieces (the rest is kept as a recipe elsewhere).
-crates/wts-world/src/build.rs:/// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
 crates/wts-world/src/build.rs:/// Tells a stand-in material from its `.mat` path.
 crates/wts-world/src/build.rs:/// The ground material to draw stand-in pieces with; `None` leaves them as they are.
 crates/wts-world/src/build.rs:/// The ground stand-in pieces of road templates and road edges. Their material
 crates/wts-world/src/build.rs:/// True when the material at `mat` samples the ground stand-in texture. Read
-crates/wts-world/src/build.rs:bend_template_recipe_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, memo, CopySel::ALL, out);
-crates/wts-world/src/build.rs:bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
-crates/wts-world/src/build.rs:builds.append(&mut stand_in_builds);
-crates/wts-world/src/build.rs:crate::standin::median_ground(a, b, length, inner, &mat, &mut side_terrain);
-crates/wts-world/src/build.rs:if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
-crates/wts-world/src/build.rs:if stand_in.ground_for(mat).is_some() {
-crates/wts-world/src/build.rs:if stand_in.only && ground.is_none() {
-crates/wts-world/src/build.rs:impl<'a> StandIn<'a> {
-crates/wts-world/src/build.rs:inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
-crates/wts-world/src/build.rs:inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
-crates/wts-world/src/build.rs:let ground = stand_in.ground_for(mat);
-crates/wts-world/src/build.rs:let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot, flags: *flags }) {
-crates/wts-world/src/build.rs:let is = |m: &str| is_stand_in(vfs, m);
-crates/wts-world/src/build.rs:let mut stand_in_builds: Vec<Built> = Vec::new();
-crates/wts-world/src/build.rs:let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
-crates/wts-world/src/build.rs:pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, sel: CopySel<'_>, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, sel: CopySel<'_>, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
-crates/wts-world/src/build.rs:pub(crate) struct StandIn<'a> {
-crates/wts-world/src/build.rs:stand_in_builds.push(built);
 crates/wts-world/src/collide.rs:/// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
-crates/wts-world/src/content.rs:/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
-crates/wts-world/src/content.rs:/// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
 crates/wts-world/src/curve_coll.rs://! `center1_c`) fits this pairing; the engine's own name test was not read [inferred].
-crates/wts-world/src/lib.rs:mod standin;
 crates/wts-world/src/prefab_corner.rs://! pitch = asin(dir.y), roll 0, so local x stays horizontal. Placement and the ground stand-in share this one transform.
-crates/wts-world/src/road_posts.rs:/// one-bit-per-slot order is [inferred] from "one per slot position").
-crates/wts-world/src/road_rules.rs:// The constant 0.06666667 (1/15) is inferred from the 928-row table, not read in code.
-crates/wts-world/src/sidewalk.rs:// Ground of each side, for the edges' ground stand-in pieces (see `build::StandIn`).
-crates/wts-world/src/sidewalk.rs:// None painted: the prefab's own stand-in pieces take a listed material the same way (standin.rs).
 crates/wts-world/src/sidewalk.rs:// The corner model's ground stand-in pieces take this node's ground, or any painted
 crates/wts-world/src/sidewalk.rs:// corner has a non-empty terrain list for its shown variant; else the road-edge rule below stays. The ground stand-in shares it.
-crates/wts-world/src/sidewalk.rs:// treated as no offset (inferred, the spec's default of -1000 m is not what stock shows).
-crates/wts-world/src/sidewalk.rs:bend_edge(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, unit, pass.as_sel(), w, &mut built);
-crates/wts-world/src/sidewalk.rs:fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: crate::build::StandIn<'_>, unit: f32, sel: crate::build::CopySel<'_>, width: (f64, f64), out: &mut Built) {
-crates/wts-world/src/sidewalk.rs:if stand_in.only && ground.is_none() {
-crates/wts-world/src/sidewalk.rs:let ground = stand_in.ground.filter(|_| (stand_in.is)(mat));
-crates/wts-world/src/sidewalk.rs:let hide = match swap_ground.and_then(|g| crate::standin::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
-crates/wts-world/src/sidewalk.rs:let is = |m: &str| crate::build::is_stand_in(vfs, m);
-crates/wts-world/src/sidewalk.rs:let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-crates/wts-world/src/sidewalk.rs:return crate::build::bend_template_sel(a, b, length, template, look, variant, &[], side, offset, stand_in, unit, sel, out);
-crates/wts-world/src/standin.rs://! Ground stand-in pieces of prefab models.
-crates/wts-world/src/standin.rs://! green texture (see [`crate::build::StandIn`] for the same pieces in road templates). The game
-crates/wts-world/src/standin.rs:/// The model at `pmd` when one of its materials is a stand-in, read once for the run.
-crates/wts-world/src/standin.rs:/// The stand-in pieces of a placed prefab as a ground mesh, and the model's material numbers
-crates/wts-world/src/standin.rs:/// The stand-in pieces of a prefab's kerb corner model as a ground mesh of `material`, and the
-crates/wts-world/src/standin.rs:<file standin.rs>
-crates/wts-world/src/standin.rs:eprintln!("stand-in {} at {:.0} {:.0}: materials {stand:?}, grounds {:?}", w.pmd, w.at.x, w.at.z, grounds.iter().map(|g| g.1.as_str()).collect::<Vec<_>>());
-crates/wts-world/src/standin.rs:if std::env::var_os("WTS_STANDIN_DEBUG").is_some() {
-crates/wts-world/src/standin.rs:let m = Model::load(vfs, pmd).ok().filter(|m| m.desc.materials.iter().flatten().any(|mat| is_stand_in(vfs, mat))).map(Arc::new);
-crates/wts-world/src/standin.rs:let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
-crates/wts-world/src/standin.rs:let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
-crates/wts-world/src/standin.rs:use crate::build::{Built, MeshClass, ONLY_PARTS, ground_uv, inner_ground, is_stand_in};
-crates/wts-world/src/terrain.rs://! summed, so `height[0]` is the road-edge vertex. (Inferred from the two
-crates/wts-world/src/terrain.rs:/// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
 crates/wts-world/src/tollgate.rs://! its open question OQ1). Stand-ins, open: the gate's own hookup circle (3.0 m, G1) lives in prefab and model
-crates/wts-world/src/vegetation.rs:/// source 2 in `roadside-vegetation.md`, marked inferred there).

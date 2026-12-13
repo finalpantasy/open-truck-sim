@@ -1,21 +1,8 @@
 //! Exposure that follows the picture, as the stock game's does.
 //!
-//! What the game's files say (`def/climate/<climate>/nice.sii`, every `sun_profile`): the
-//! exposure scale stays between `min_scale` and `max_scale`, the scale is multiplied by
-//! `target_gray`, and it follows the picture at `bright_adaptation_speed` (0.902) when the
-//! picture gets brighter and `dark_adaptation_speed` (0.376) when it gets darker. At 1:00 pm
-//! that is an exposure between 0.110 and 0.218; one fixed value in the middle (0.165) left the
-//! bright desert and concrete spots of the parity set a third to two thirds of a stop too
-//! bright (docs/parity-set.md, "Exposure pass").
-//!
-//! What the files do not say is how the game measures the picture. Ours: a grid of 64 by 36
-//! pixels of the finished frame is copied to the CPU with the frame's own commands (no extra
-//! pass, no wait: it is read after the frame's fence), the tone curve is undone on each
-//! pixel's luminance, and the level is the mean of the logarithms (a geometric mean, which a
-//! few white pixels do not pull up). The exposure aims at `KEY * level^-STRENGTH` inside the
-//! file's bounds; both numbers are fitted once, to the ten parity spots whose stock picture is
-//! a clear day.
-//! The speeds are taken as shares per second.
+//! The exposure is the stock one (spec exposure.md X1-X7, render-frame.md 9.8c G2, G6, G6a, RA4-E1): the adapted scale
+//! times the mixed keyframe `target_gray`. `spec` below meters a grid of 64 by 32 pixels of the finished frame (copied to
+//! the CPU with the frame's own commands, read after the frame's fence) with the tone curve undone on each pixel.
 
 use ash::vk;
 
@@ -26,23 +13,12 @@ pub const GRID: (u32, u32) = (64, 32);
 /// Metered rows of the frame: the histogram rectangle is the top 160 rows of the quarter-size 320x180 frame
 /// (spec render-frame.md 9.8c G6, measured in 15 frames); the bottom 20 rows are never read.
 pub const RECT_ROWS: (u32, u32) = (160, 180);
-/// The exposure at a scene level of 1 and how strongly it follows the level (1 would hold
-/// the shown level still, 0 is a fixed exposure): exposure = KEY * level^-STRENGTH. Both are
-/// a least-squares fit in log space to the ten clear-day parity spots: the exposure each spot
-/// needed to measure as bright as its stock picture, against the level the meter read there
-/// (docs/parity-set.md, "Exposure pass"). A full-strength meter (0.60 / level, the first try)
-/// ran into the upper bound at ten spots and scored worse than the fixed 0.165.
-pub const KEY: f32 = 0.175;
-pub const STRENGTH: f32 = 0.46;
-
 pub struct Meter {
     pub buf: Buf,
     pub regions: Vec<vk::BufferImageCopy>,
     to_lin: [f32; 256],
-    /// Natural logarithm of the level the exposure follows (adapted), and of the last frame's.
-    ln_level: Option<f32>,
+    /// Natural logarithm of the last frame's level.
     ln_seen: f32,
-    last: std::time::Instant,
     /// Jump to each frame's level (stills).
     pub snap: bool,
     /// The stock metering of the exposure spec (`Spec`): last target scale and adapted scale.
@@ -61,8 +37,6 @@ pub struct Meter {
 /// S = log2(1 / mean), with no stop clamp (the old 2^-11..2^3 pair were histogram bin outputs, 9.8c G2); the adapted scale approaches the target with a time constant of about 23 s (measured,
 /// brightening direction only; taken for both). The tone curve is fed adapted * SPEC_SCALE.
 pub mod spec {
-    /// Measured approach time constant, seconds.
-    pub const TAU: f32 = 23.0;
     /// The tone-map constant `tonemap_params[0].x` of the day capture: E = adapted * 0.2645.
     pub const SCALE: f32 = 0.2645;
 
@@ -125,12 +99,11 @@ impl Meter {
             })
             .collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false, spec_target: 1.0, spec_adapted: None, w_flat, w_cube, centre_c: 0.0 }
+        Meter { buf, regions, to_lin, ln_seen: 0.0, snap: false, spec_target: 1.0, spec_adapted: None, w_flat, w_cube, centre_c: 0.0 }
     }
 
-    /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
-    /// `speeds`: shares per second when the picture gets brighter and darker.
-    pub fn read(&mut self, exposure: f32, speeds: [f32; 2], curve: &crate::tone::ToneCurve) {
+    /// Reads the grid of the frame that was drawn with `exposure`.
+    pub fn read(&mut self, exposure: f32, curve: &crate::tone::ToneCurve) {
         let n = (GRID.0 * GRID.1) as usize;
         let c = self.centre_c;
         let (mut sum, mut wsum) = (0.0f32, 0.0f32);
@@ -144,8 +117,6 @@ impl Meter {
         }
         let seen = sum / wsum.max(1e-6);
         self.ln_seen = seen;
-        let dt = self.last.elapsed().as_secs_f32().min(0.25);
-        self.last = std::time::Instant::now();
         let mapped = self.buf.mapped();
         let to_lin = &self.to_lin;
         let (w_flat, w_cube) = (&self.w_flat, &self.w_cube);
@@ -154,20 +125,8 @@ impl Meter {
             let shown = 0.2126 * to_lin[px[0] as usize] + 0.7152 * to_lin[px[1] as usize] + 0.0722 * to_lin[px[2] as usize];
             (untone(shown, curve) / exposure.max(1e-6), w_flat[i] + c * (w_cube[i] - w_flat[i]))
         }));
-        self.spec_adapted = Some(match self.spec_adapted {
-            Some(a) if !self.snap => {
-                let w = (-dt / spec::TAU).exp();
-                (self.spec_target.ln() + w * (a.ln() - self.spec_target.ln())).exp()
-            }
-            _ => self.spec_target,
-        });
-        self.ln_level = Some(match self.ln_level {
-            Some(l) if !self.snap => {
-                let speed = if seen > l { speeds[0] } else { speeds[1] };
-                l + (seen - l) * (1.0 - (-speed.max(0.0) * dt).exp())
-            }
-            _ => seen,
-        });
+        // The blend with the previous frame is `Renderer::adapt_exposure` (rows X1-X4); without a keyframe the target stands (G6a).
+        self.spec_adapted = Some(self.spec_target);
     }
 
     /// The scene-linear level of the last frame (geometric mean of the grid's luminance).
@@ -183,11 +142,6 @@ impl Meter {
     /// Stock metering (module `spec`): last target scale, and the exposure it gives (adapted * SCALE).
     pub fn spec(&self) -> (f32, Option<f32>) {
         (self.spec_target, self.spec_adapted.map(|a| a * spec::SCALE))
-    }
-
-    /// The exposure for the next frame inside `lo`..`hi`; `None` before the first reading.
-    pub fn exposure(&self, lo: f32, hi: f32) -> Option<f32> {
-        self.ln_level.map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
     }
 }
 

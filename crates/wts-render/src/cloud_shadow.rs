@@ -12,43 +12,13 @@ use std::sync::Arc;
 
 use crate::daylight::{Climate, Profile};
 
-/// Picture-to-world mapping of a layer: INFERRED (spec FPc leaves the axis order, signs and origin unread; they do not change
-/// the statistics of `c`). Ours: u runs along world x and v along world z (the horizontal plane), both positive, origin at the
-/// world origin: `uv = (x / area_x, z / area_y) + offset`.
-pub const UV_AXES_INFERRED: &str = "u = world x / area_x + offset_u, v = world z / area_y + offset_v";
-
-/// Axis order and sign of the picture mapping, for measuring which one stock uses (`OTS_CLOUD_AXES`; the default stays `xz`).
-/// `xz`: u from world x, v from world z. `zx`: u from z, v from x. A trailing `-` negates the world term of both axes (the scroll offset keeps its sign).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Axes {
-    pub swap: bool,
-    pub neg: bool,
-}
-
-impl Axes {
-    /// `xz`, `zx`, `xz-`, `zx-`; None for anything else.
-    pub fn parse(s: &str) -> Option<Axes> {
-        let (body, neg) = match s.strip_suffix('-') {
-            Some(b) => (b, true),
-            None => (s, false),
-        };
-        match body {
-            "xz" => Some(Axes { swap: false, neg }),
-            "zx" => Some(Axes { swap: true, neg }),
-            _ => None,
-        }
-    }
-
-    /// The code the shader reads: 1 when u comes from z (the CPU applies the sign to the scale and the camera base).
-    pub fn code(self) -> u32 {
-        u32::from(self.swap)
-    }
-
-    /// The sign of the world term.
-    pub fn sign(self) -> f64 {
-        if self.neg { -1.0 } else { 1.0 }
-    }
-}
+/// The layer frame (spec render-frame.md FPj-1, FPj-7, read from code and measured): the environment orientation is `Qy(h) x Qx(-80 deg)`,
+/// `h = 0` for a map origin latitude above 0 (both stock maps). A = q (1,0,0) = world +x and B = q (0,1,0) = (0, cos 80, -sin 80),
+/// world axes, not the camera's. The picture coordinate is `u = frac(p.A / area_x - offset_u)`, `v = frac(p.B / area_y - offset_v)`
+/// for the absolute world position `p` (height included), the lattice pinned to the world origin and the offset subtracted.
+pub const AXIS_A: [f64; 3] = [1.0, 0.0, 0.0];
+/// See [`AXIS_A`]: cos 80 deg, -sin 80 deg.
+pub const AXIS_B: [f64; 3] = [0.0, 0.173_648_177_666_930_36, -0.984_807_753_012_208];
 
 /// One cloud shadow layer.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +85,15 @@ pub fn sun_factor(weights: &[f32], c: &[f32]) -> f32 {
     weights.iter().zip(c).map(|(&w, &c)| layer_factor(w, c)).fold(1.0, f32::min)
 }
 
+/// Offset change per second of one layer, picture fractions (FPj-3): the wind velocity `(speed_x, 0, speed_y)` in world (x, z) dotted
+/// with each axis over its picture size. With h = 0: du = speed_x / area_x, dv = -0.9848 speed_y / area_y.
+pub fn scroll_step(l: &Layer) -> [f32; 2] {
+    let v = [f64::from(l.speed[0]), 0.0, f64::from(l.speed[1])];
+    let dot = |a: [f64; 3]| a[0] * v[0] + a[1] * v[1] + a[2] * v[2];
+    let q = |d: f64, area: f32| if area > 1e-5 { (d / f64::from(area)) as f32 } else { 0.0 };
+    [q(dot(AXIS_A), l.area[0]), q(dot(AXIS_B), l.area[1])]
+}
+
 /// The scroll offsets, in picture fractions, keyed by (picture, area) (FPd).
 #[derive(Debug, Default)]
 pub struct Scroll {
@@ -147,8 +126,9 @@ impl Scroll {
             let off = &mut self.keys[i].2;
             // A degenerate area does not move (the stock rule: min(area) <= 1e-5).
             if l.area[0].min(l.area[1]) > 1e-5 {
+                let d = scroll_step(l);
                 for k in 0..2 {
-                    off[k] = (off[k] + l.speed[k] / l.area[k] * dt).rem_euclid(1.0);
+                    off[k] = (off[k] + d[k] * dt).rem_euclid(1.0);
                 }
             }
         }
@@ -157,8 +137,9 @@ impl Scroll {
     /// The offset of a layer's key (0 until the key has been advanced once).
     pub fn offset(&self, l: &Layer) -> [f32; 2] {
         if let Some(s) = self.phase {
-            let o = |speed: f32, area: f32| if area > 1e-5 { f64::from(speed / area * s).rem_euclid(1.0) as f32 } else { 0.0 };
-            return [o(l.speed[0], l.area[0]), o(l.speed[1], l.area[1])];
+            let d = scroll_step(l);
+            let o = |rate: f32, area: f32| if area > 1e-5 { f64::from(rate * s).rem_euclid(1.0) as f32 } else { 0.0 };
+            return [o(d[0], l.area[0]), o(d[1], l.area[1])];
         }
         self.keys.iter().find(|k| k.0 == l.texture && k.1 == l.area).map_or([0.0; 2], |k| k.2)
     }
@@ -174,23 +155,21 @@ pub struct State {
     pub area: [[f32; 2]; 2],
     /// Scroll offsets in picture fractions per layer.
     pub offset: [[f32; 2]; 2],
-    /// Axis order and sign of the mapping.
-    pub axes: Axes,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { slot: [crate::gpu_types::NO_TEXTURE; 2], weight: [0.0; 2], area: [[0.0; 2]; 2], offset: [[0.0; 2]; 2], axes: Axes::default() }
+        State { slot: [crate::gpu_types::NO_TEXTURE; 2], weight: [0.0; 2], area: [[0.0; 2]; 2], offset: [[0.0; 2]; 2] }
     }
 }
 
-/// The picture coordinate of the camera's world position for one layer, wrapped to 0..1 in f64 so the shader works in metres
-/// relative to the camera (`uv = rel / area + base`) without losing precision far from the origin.
-pub fn camera_base(cam_x: f64, cam_z: f64, area: [f32; 2], offset: [f32; 2], axes: Axes) -> [f32; 2] {
-    let s = axes.sign();
-    let f = |p: f64, a: f32, o: f32| if a > 0.0 { (s * p / f64::from(a) + f64::from(o)).rem_euclid(1.0) as f32 } else { 0.0 };
-    let (p0, p1) = if axes.swap { (cam_z, cam_x) } else { (cam_x, cam_z) };
-    [f(p0, area[0], offset[0]), f(p1, area[1], offset[1])]
+/// The picture coordinate of the camera's absolute world position for one layer, wrapped to 0..1 in f64 so the shader works in metres
+/// relative to the camera (`uv = (rel.A / area_x, rel.B / area_y) + base`) without losing precision far from the origin:
+/// `base = frac(cam.A / area - offset)` (FPj-4, FPj-7).
+pub fn camera_base(cam: [f64; 3], area: [f32; 2], offset: [f32; 2]) -> [f32; 2] {
+    let dot = |a: [f64; 3]| a[0] * cam[0] + a[1] * cam[1] + a[2] * cam[2];
+    let f = |p: f64, a: f32, o: f32| if a > 0.0 { (p / f64::from(a) - f64::from(o)).rem_euclid(1.0) as f32 } else { 0.0 };
+    [f(dot(AXIS_A), area[0], offset[0]), f(dot(AXIS_B), area[1], offset[1])]
 }
 
 #[cfg(test)]
@@ -266,7 +245,8 @@ mod tests {
         assert_eq!(s.offset(&l), [0.0; 2]);
         s.advance(&layers, 1.0);
         let o = s.offset(&l);
-        assert!((o[0] - 5.17 / 954.0).abs() < 1e-7 && (o[1] - 5.63 / (954.0 * 0.8)).abs() < 1e-7);
+        let dv = (-0.984_807_75 * 5.63 / (954.0f64 * 0.8)).rem_euclid(1.0) as f32;
+        assert!((o[0] - 5.17 / 954.0).abs() < 1e-7 && (o[1] - dv).abs() < 1e-6, "{o:?} {dv}");
         s.advance(&layers, 2.0);
         assert!((s.offset(&l)[0] - 3.0 * 5.17 / 954.0).abs() < 1e-6);
     }
@@ -276,9 +256,10 @@ mod tests {
         let l = layer(0.7, "t", 100.0, [-10.0, 10.0]);
         let layers = Layers { list: vec![l.clone()] };
         let mut s = Scroll::default();
-        s.advance(&layers, 15.0); // u: -1.5 -> 0.5; v: 10/80 x 15 = 1.875 -> 0.875
+        s.advance(&layers, 15.0); // u: -1.5 -> 0.5; v: -0.9848 x 10 / 80 x 15 = -1.8465 -> 0.1535
         let o = s.offset(&l);
-        assert!((o[0] - 0.5).abs() < 1e-5 && (o[1] - 0.875).abs() < 1e-5, "{o:?}");
+        let dv = (-0.984_807_75f64 * 10.0 / 80.0 * 15.0).rem_euclid(1.0) as f32;
+        assert!((o[0] - 0.5).abs() < 1e-5 && (o[1] - dv).abs() < 1e-5, "{o:?}");
     }
 
     #[test]
@@ -305,9 +286,9 @@ mod tests {
 
     #[test]
     fn camera_base_wraps_in_f64_far_from_the_origin() {
-        let b = camera_base(1.0e6 + 477.0, -3.0e5 - 391.0, [954.0, 782.0], [0.25, 0.5], Axes::default());
-        let want_u = ((1.0e6 + 477.0) / 954.0 + 0.25f64).rem_euclid(1.0);
-        let want_v = ((-3.0e5 - 391.0) / 782.0 + 0.5f64).rem_euclid(1.0);
+        let b = camera_base([1.0e6 + 477.0, 0.0, -3.0e5 - 391.0], [954.0, 782.0], [0.25, 0.5]);
+        let want_u = ((1.0e6 + 477.0) / 954.0 - 0.25f64).rem_euclid(1.0);
+        let want_v = ((3.0e5 + 391.0) * 0.984_807_753_012_208 / 782.0 - 0.5f64).rem_euclid(1.0);
         assert!((f64::from(b[0]) - want_u).abs() < 1e-5 && (f64::from(b[1]) - want_v).abs() < 1e-5, "{b:?}");
     }
 
@@ -318,7 +299,8 @@ mod tests {
         let mut s = Scroll::at_phase(17.0);
         s.advance(&layers, 3.0);
         let o = s.offset(&l);
-        assert!((o[0] - 17.0 * 5.17 / 954.0).abs() < 1e-6 && (o[1] - 17.0 * 5.63 / (954.0 * 0.8)).abs() < 1e-6, "{o:?}");
+        let dv = (-0.984_807_75f64 * 17.0 * 5.63 / (954.0 * 0.8)).rem_euclid(1.0) as f32;
+        assert!((o[0] - 17.0 * 5.17 / 954.0).abs() < 1e-6 && (o[1] - dv).abs() < 1e-5, "{o:?}");
         // Same offsets as a free-running scroll fed the same real seconds.
         let mut free = Scroll::default();
         for _ in 0..17 {
@@ -330,25 +312,41 @@ mod tests {
         assert!(Scroll::at_phase(1.0e6).offset(&l)[0] < 1.0);
     }
 
+    /// Spec FPj-7 (measured in two stock captures): the picture rows are world +x and (0, 0.1735, -0.9848), areas 954.5 and 782.2, and the
+    /// offset enters with a minus sign (FPj-4); the picture coordinate uses the camera's height (one metre up is 0.174 m along v).
     #[test]
-    fn axes_parse_the_four_options_and_reject_others() {
-        assert_eq!(Axes::parse("xz"), Some(Axes::default()));
-        assert_eq!(Axes::parse("zx"), Some(Axes { swap: true, neg: false }));
-        assert_eq!(Axes::parse("xz-"), Some(Axes { swap: false, neg: true }));
-        assert_eq!(Axes::parse("zx-"), Some(Axes { swap: true, neg: true }));
-        assert_eq!(Axes::parse("xy"), None);
-        assert_eq!(Axes::parse(""), None);
+    fn the_picture_frame_is_the_measured_one() {
+        assert_eq!(AXIS_A, [1.0, 0.0, 0.0]);
+        assert!((AXIS_B[1] - 0.1735).abs() < 1e-3 && (AXIS_B[2] + 0.9848).abs() < 1e-3 && AXIS_B[0] == 0.0);
+        let n: f64 = AXIS_B.iter().map(|c| c * c).sum();
+        assert!((n - 1.0).abs() < 1e-12);
+        let area = [954.5f32, 782.2];
+        // 100 m up moves v by 17.36 m / 782.2; 100 m north (-z) moves it by 98.48 m / 782.2; x does not touch v.
+        let b0 = camera_base([0.0, 0.0, 0.0], area, [0.0; 2]);
+        let up = camera_base([0.0, 100.0, 0.0], area, [0.0; 2]);
+        let north = camera_base([0.0, 0.0, -100.0], area, [0.0; 2]);
+        let east = camera_base([100.0, 0.0, 0.0], area, [0.0; 2]);
+        assert!((up[1] - b0[1] - 17.364_818 / 782.2).abs() < 1e-5 && (up[0] - b0[0]).abs() < 1e-6);
+        assert!((north[1] - b0[1] - 98.480_775 / 782.2).abs() < 1e-5);
+        assert!((east[0] - b0[0] - 100.0 / 954.5).abs() < 1e-5 && (east[1] - b0[1]).abs() < 1e-6);
+        // The offset is subtracted: an offset of 0.25 moves the base back by a quarter picture.
+        let o = camera_base([0.0, 0.0, 0.0], area, [0.25, 0.25]);
+        assert!((o[0] - 0.75).abs() < 1e-6 && (o[1] - 0.75).abs() < 1e-6, "{o:?}");
     }
 
+    /// FPj-3, FPj-7: a picture feature drifts downwind, along (+speed_x, +speed_y) in world (x, z). A feature at picture coordinate `u0` sits
+    /// where `p.A / area_x - offset_u = u0`, so its world position changes with the offset: dp.A = area_x x d_offset_u.
     #[test]
-    fn camera_base_follows_the_axes() {
-        let (x, z, a, o) = (1000.0, 250.0, [500.0f32, 250.0], [0.0f32, 0.0]);
-        let b = camera_base(x, z, a, o, Axes::default());
-        assert!((b[0] - 0.0).abs() < 1e-6 && (b[1] - 0.0).abs() < 1e-6); // 1000/500 = 2, 250/250 = 1: both wrap to 0
-        let z2 = 375.0; // 375/500 = 0.75 on the first picture axis when swapped, 1000/250 = 4 on the second
-        let b = camera_base(x, z2, a, o, Axes { swap: true, neg: false });
-        assert!((b[0] - 0.75).abs() < 1e-6 && b[1].abs() < 1e-6, "{b:?}");
-        let b = camera_base(125.0, 0.0, a, [0.1, 0.0], Axes { swap: false, neg: true });
-        assert!((b[0] - (-0.25f64 + 0.1).rem_euclid(1.0) as f32).abs() < 1e-6, "{b:?}");
+    fn the_picture_scrolls_downwind() {
+        let l = Layer { weight: 0.7, texture: None, area: [954.5, 782.2], speed: [3.0, 4.0] };
+        let mut s = Scroll::default();
+        s.advance(&Layers { list: vec![l.clone()] }, 1.0);
+        let o = s.offset(&l);
+        let signed = |v: f32| f64::from(if v > 0.5 { v - 1.0 } else { v }); // the offset wraps into 0..1
+        let (dx, db) = (signed(o[0]) * 954.5, signed(o[1]) * 782.2);
+        assert!((dx - 3.0).abs() < 1e-3, "x moves along +speed_x: {dx}");
+        // The feature's B coordinate moved by speed.B = -0.9848 x speed_y: along world +z for positive speed_y.
+        assert!((db - -0.984_807_75 * 4.0).abs() < 1e-3, "{db}");
+        assert!(AXIS_B[2] < 0.0 && db < 0.0, "a negative B step is a positive z step");
     }
 }

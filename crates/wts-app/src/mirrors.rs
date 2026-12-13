@@ -150,12 +150,13 @@ struct Fit {
     face: Vec3,
     radius: f32,
     driver_side: bool,
+    small: bool,
     uv: [f32; 4],
     rect: [f32; 4],
 }
 
-/// Height of the main glass's part of the sheet, 0..1: 512 of 896 pixels (wts-render `SHEET`).
-const MAIN_H: f32 = 512.0 / 896.0;
+/// Height of the main glass's part of the sheet, 0..1: its target 256 x 512 over the sheet's 256 x 768 column (R31, wts-render `SHEET`).
+const MAIN_H: f32 = 512.0 / 768.0;
 
 /// The nine mirror camera slots, in the game's order (cameras-mirrors-complete.md R24): close (driver main), close small,
 /// far (passenger main), far small, side, front, front2 (hood), parking back, parking 360.
@@ -341,6 +342,27 @@ pub(super) fn pair_slot(slot: usize, left_hand_traffic: bool) -> usize {
     }
 }
 
+/// How a view is drawn (R32, R33): `Forced` every frame whether or not its glass is on screen (a requested mirror), `Culled` only while
+/// its glass is in the camera's picture (the live glass the owner asked for beyond the request: chase view, slot 3), `Off` when
+/// `r_mirror_group` does not let the pass build the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Draw {
+    Forced,
+    Culled,
+    Off,
+}
+
+/// The draw mode of slot `slot` (R32, R33, R31 eligibility): the seat view forces the requested slots 0, 1, 2 that the group allows.
+pub(super) fn draw_mode(seated: bool, slot: usize, group: u32) -> Draw {
+    if !group_slots(group, false).contains(&slot) {
+        Draw::Off
+    } else if requested_slots(seated, [false, false]).contains(&slot) {
+        Draw::Forced
+    } else {
+        Draw::Culled
+    }
+}
+
 /// Which slots `r_mirror_group` lets the pass build, ascending (R31 per-mirror pass order [code], RUN CM-5 for what each
 /// group draws): 0 none; any nonzero 0 and 2, plus 7 and 8 when `parking_switch`; 2 or more adds 4, 5, 6; 3 adds 1 and 3.
 #[allow(dead_code)]
@@ -436,7 +458,7 @@ fn from_locator(g: &Glass, (at, rot): (Vec3, Quat), fov: (f32, f32), rect: [f32;
         fov.0,
         fov.1,
     );
-    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: NEAR_M, face, radius, driver_side: g.driver_side, uv: [sx, sy, ox, oy], rect })
+    Some(Fit { eye: at, forward, right, up, tan: [-th, th, -tv, tv], near: NEAR_M, face, radius, driver_side: g.driver_side, small: g.small, uv: [sx, sy, ox, oy], rect })
 }
 
 /// Least squares `t = a * x + b`.
@@ -523,7 +545,7 @@ fn fit(g: &Glass, eye: Vec3, rect: [f32; 4]) -> Option<Fit> {
         (face - v).dot(forward),
         worst,
     );
-    Some(Fit { eye: v, forward, right, up, tan: [l, r, bt, tp], near, face, radius, driver_side: g.driver_side, uv: [ax / (r - l), -ay / (tp - bt), (bx - l) / (r - l), (tp - by) / (tp - bt)], rect })
+    Some(Fit { eye: v, forward, right, up, tan: [l, r, bt, tp], near, face, radius, driver_side: g.driver_side, small: g.small, uv: [ax / (r - l), -ay / (tp - bt), (bx - l) / (r - l), (tp - by) / (tp - bt)], rect })
 }
 
 /// The mirror views of one truck: a set for the driver's seat and one for the outside views.
@@ -540,12 +562,13 @@ pub(super) struct Mirrors {
     frames: u64,
     /// Where the vehicle reflection cube is drawn from, chassis frame: (0, 3.5, 4.19) m, centre line, 3.5 m up,
     /// 4.19 m behind the model origin (behaviour spec of the stock game, measured on the Peterbilt 389).
-    cube_at: Vec3,
+    /// Where the reflection cube sits in the truck's frame; none for a truck whose offset is unread (no reflection).
+    cube_at: Option<Vec3>,
 }
 
 impl Mirrors {
     /// `eye` is the driver's eye in the chassis frame.
-    pub(super) fn new(found: &Found, eye: Vec3) -> Option<Mirrors> {
+    pub(super) fn new(found: &Found, eye: Vec3, cube_at: Option<Vec3>) -> Option<Mirrors> {
         let glass = &found.glass;
         if !enabled() || glass.is_empty() {
             return None;
@@ -580,7 +603,7 @@ impl Mirrors {
         let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(VIEW_DISTANCE_M);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
-        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, 3.5, 4.19) })
+        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at })
     }
 
     /// Before each frame: the views at the truck's pose, and which truck parts each view draws.
@@ -588,8 +611,11 @@ impl Mirrors {
     pub(super) fn frame(&self, renderer: &mut Renderer, pos: DVec3, rot: Quat, seated: bool, outside: &[(usize, Vec3, Mat3)], inside: &[(usize, Vec3, Mat3)]) {
         wts_trace::span!("mirrors");
         let _part = crate::spikes::Part::new("mirrors");
-        let fits = &self.sets[usize::from(!seated)];
-        let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
+        let group = options::R_MIRROR_GROUP;
+        let slot_of = |f: &Fit| 2 * usize::from(!f.driver_side) + usize::from(f.small);
+        let fits: Vec<Fit> = self.sets[usize::from(!seated)].iter().copied().filter(|f| draw_mode(seated, slot_of(f), group) != Draw::Off).collect();
+        let fits = &fits;
+        let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, small: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
         let mut views = [blank; MAX_MIRRORS];
         for (v, f) in views.iter_mut().zip(fits) {
             *v = MirrorView {
@@ -602,6 +628,7 @@ impl Mirrors {
                 face: (pos + (rot * f.face).as_dvec3()).to_array(),
                 face_radius: f.radius,
                 driver_side: f.driver_side,
+                small: f.small,
                 uv: f.uv,
                 rect: f.rect,
             };
@@ -615,8 +642,10 @@ impl Mirrors {
         let (left, right) = (main(0.0), main(0.5));
         let up = crate::hud_mirror::publish(seated, [left.map(|v| fits[v].rect), right.map(|v| fits[v].rect)]);
         let mask = left.filter(|_| up[0]).map_or(0, |v| 1u32 << v) | right.filter(|_| up[1]).map_or(0, |v| 1u32 << v);
+        let requested = fits.iter().enumerate().filter(|(_, f)| draw_mode(seated, slot_of(f), group) == Draw::Forced).fold(0u32, |m, (v, _)| m | 1 << v);
+        let mask = if seated { mask | requested } else { mask };
         renderer.force_mirror_views(if self.blind { 0 } else { mask });
-        if let Err(e) = renderer.set_vehicle_cube(Some((pos + (rot * self.cube_at).as_dvec3()).to_array())) {
+        if let Err(e) = renderer.set_vehicle_cube(self.cube_at.map(|c| (pos + (rot * c).as_dvec3()).to_array())) {
             eprintln!("vehicle cube: {e:#}");
         }
         // Seen 3: the camera and the mirrors, not the vehicle cube (wts-render cull.comp).
@@ -860,6 +889,28 @@ mod tests {
         assert_eq!(group_slots(1, true), [0, 2, 7, 8]);
         assert_eq!(group_slots(2, false), [0, 2, 4, 5, 6]);
         assert_eq!(group_slots(options::R_MIRROR_GROUP, true), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    // cameras-mirrors-complete R31
+    fn the_sheet_holds_the_stock_targets() {
+        let (w, h) = wts_render::mirrors::SHEET;
+        assert_eq!((w as f32 * 0.5) as u32, SLOT_TARGET[0].0, "a column is the main target's width");
+        assert_eq!((h as f32 * MAIN_H).round() as u32, SLOT_TARGET[0].1, "main glass 256 x 512");
+        assert_eq!(h - SLOT_TARGET[0].1, SLOT_TARGET[1].1, "round glass 256 x 256 below it");
+        assert_eq!(SLOT_TARGET[1].0, w / 2);
+    }
+
+    #[test]
+    // cameras-mirrors-complete R32, R33, R31 eligibility
+    fn seat_forces_slots_0_1_2_and_slot_3_needs_group_3() {
+        let g = options::R_MIRROR_GROUP;
+        assert_eq!([0, 1, 2].map(|s| draw_mode(true, s, g)), [Draw::Forced; 3], "no off-screen skipping for the requested mirrors");
+        assert_eq!(draw_mode(true, 3, g), Draw::Culled, "slot 3 is not requested; live glass only");
+        assert_eq!(draw_mode(true, 3, 2), Draw::Off);
+        assert_eq!(draw_mode(true, 1, 2), Draw::Off);
+        assert_eq!(draw_mode(true, 0, 0), Draw::Off);
+        assert_eq!(draw_mode(false, 0, g), Draw::Culled, "chase view keeps the live glass");
     }
 
     #[test]

@@ -33,17 +33,10 @@
 //! ```
 //!
 //! `height[]` and `step[]` are paired lists (usually 16 entries, 6..38 seen).
-//! `step[i]` is the width in metres of the i-th quad column counted from the
-//! road edge outward; `height[i]` is the height, in metres above the road
-//! edge, of the INNER edge of that column, i.e. at distance `step[0..i]`
-//! summed, so `height[0]` is the road-edge vertex. (Inferred from the two
-//! profiles whose names say their shape: "down straight" falls a steady 0.2 m
-//! per metre and "down dam" a steady 0.7 with one flat berm only under this
-//! pairing; with the height at the outer edge neither is straight. Seen on
-//! the map: with the outer pairing the bank of a highway in sector -24,-16
-//! lay 5 m too high 30 m out and covered half of a ramp the game shows clear.
-//! Heights reach -680..395 m. 123 of 130 profiles start at 0; for the other
-//! seven the edge vertex is taken at `height[0]` too, which is not checked.)
+//! Terrain-edges TE-P1 and TE-R1 [code, oracle]: column 0 is the row's start point itself and `height[0]` is never
+//! used; column j >= 1 sits at the sum of `step[0..j-1]` from the road edge with height `coef x height[j]`. The last
+//! column is clamped to the terrain size, its height interpolated linearly between the two columns it falls between
+//! (a profile that does not start at 0 does not lift column 0). Heights reach -680..395 m.
 //! The profile heights are
 //! multiplied by the road's per-side `*_profile_coef` / `TerrainSide.profile_coef`.
 //!
@@ -65,12 +58,9 @@
 //! a road running +z), at height equal to the node's, and the left side of a
 //! road running +z has +x values.
 //!
-//! # Approximated
+//! # Missing profile
 //!
-//! - Heights between vertices are linear; the game's row interpolation is
-//!   not known.
-//! - A missing profile gives height 0 (flat), as the game's default `profile0`
-//!   is flat.
+//! A profile token that does not resolve builds no ground on that side (the lookup-failure path is unread, roads-complete A3-10).
 
 use wts_formats::sii::Unit;
 use wts_formats::map::common::QuadInfo;
@@ -101,21 +91,28 @@ impl Profile {
         Some(Profile { name: unit.get("name").unwrap_or_default().to_string(), steps, heights })
     }
 
-    /// Cross-section vertices for a strip of `size_m`: `(distance from the
-    /// road edge, unscaled height)`, starting at the road edge with `heights[0]`. The last vertex
-    /// is clamped to `size_m`. The vertex count is the quad grid's
-    /// `size_x + 1`.
+    /// Cross-section vertices for a strip of `size_m`: `(distance from the road edge, unscaled height)`. Column 0 is the
+    /// row's start point (distance 0, height 0; `heights[0]` is never used, TE-R1). Column j sits at the sum of
+    /// `steps[..j]` with `heights[j]`; the column that passes `size_m` is clamped to it with a height interpolated
+    /// linearly between the two heights it falls between. The vertex count is the quad grid's `size_x + 1`.
     pub fn vertices(&self, size_m: f32) -> Vec<(f32, f32)> {
-        let mut out = vec![(0.0, self.heights.first().copied().unwrap_or(0.0))];
+        let mut out = vec![(0.0, 0.0)];
         if size_m <= 0.0 || self.steps.is_empty() {
             return out;
         }
+        let n = self.steps.len();
         let mut reach = 0.0f32;
         // The game's grid is capped at 63 columns (see rw-edit); no stock profile gets near it.
-        for i in 0..64 {
-            reach += self.steps[i.min(self.steps.len() - 1)];
-            let h = self.heights[(i + 1).min(self.heights.len() - 1)];
-            out.push((reach.min(size_m), h));
+        for j in 0..64 {
+            let step = self.steps[j.min(n - 1)];
+            let (h0, h1) = (self.heights[j.min(n - 1)], self.heights[(j + 1).min(n - 1)]);
+            let next = reach + step;
+            if next > size_m + 1e-4 {
+                out.push((size_m, h0 + (h1 - h0) * (1.0 - (next - size_m) / step)));
+                break;
+            }
+            out.push((next.min(size_m), h1));
+            reach = next;
             if reach >= size_m - 1e-4 {
                 break;
             }
@@ -244,7 +241,7 @@ impl QuadWord {
 /// Key: A's `.mat` when no corner takes B or A = B, B's when all four do, else the generated two-layer pair
 /// `A+B` (`wts_render::scene::ground_pair`), per format-unknowns answers (b). Vertex colour: rgb = palette entry 0 (the same for all four corners),
 /// linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
-/// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
+/// colour); alpha 255 where the corner takes B, else 0 (terrain-complete 6.3 [code]; the forced 255 of alpha-opacity and decal-over slots is not built yet).
 /// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
 pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
     let w = QuadWord(q);
@@ -861,6 +858,25 @@ terrain_profile : terrain.profile12
         assert_eq!(p.columns(0.0), 0);
     }
 
+    /// TE-R1 vectors, `scarp small hill near` at coef 1 (unscaled heights 0, 0.05, -0.3, 0.1, 1.0; steps 1, 1, 1, 2, 6).
+    #[test]
+    fn te_r1_columns_clamp_with_a_linear_height() {
+        let p = Profile { name: "scarp".into(), steps: vec![1.0, 1.0, 1.0, 2.0, 6.0], heights: vec![0.0, 0.05, -0.3, 0.1, 1.0] };
+        let close = |v: Vec<(f32, f32)>, want: &[(f32, f32)]| {
+            assert_eq!(v.len(), want.len(), "{v:?}");
+            for (a, b) in v.iter().zip(want) {
+                assert!((a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5, "{v:?} vs {want:?}");
+            }
+        };
+        close(p.vertices(4.2), &[(0.0, 0.0), (1.0, 0.05), (2.0, -0.3), (3.0, 0.1), (4.2, 0.64)]);
+        // T = 2.5: the third column is clamped, height -0.3 + 0.4 x 0.5 = -0.1.
+        close(p.vertices(2.5), &[(0.0, 0.0), (1.0, 0.05), (2.0, -0.3), (2.5, -0.1)]);
+        // A profile starting above 0 still starts its row at 0.
+        let up = Profile { name: "up".into(), steps: vec![1.0, 1.0], heights: vec![3.0, 4.0] };
+        assert_eq!(up.vertices(2.0)[0], (0.0, 0.0));
+        assert_eq!(up.vertices(0.0), vec![(0.0, 0.0)]);
+    }
+
     #[test]
     fn height_edges_and_scale() {
         let p = Profile::parse(&unit(HILLS)).unwrap();
@@ -889,8 +905,8 @@ terrain_profile : terrain.profile12
         }
         // The last column is clamped to the size: 50 m holds the height of its outer vertex.
         assert_eq!(height(Some(&p), 1.0, 50.0, 50.0), 60.0);
-        // The road-edge vertex carries the first height.
-        assert_eq!(height(Some(&p), 1.0, 0.0, 50.0), 15.0);
+        // Column 0 is the row's start point: a profile that does not start at 0 does not lift it (TE-R1 rule 2).
+        assert_eq!(height(Some(&p), 1.0, 0.0, 50.0), 0.0);
         assert_eq!(p.columns(50.0), 3);
     }
 
