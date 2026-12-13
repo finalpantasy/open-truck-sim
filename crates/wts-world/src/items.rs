@@ -22,8 +22,6 @@
 //!   no text.
 //! - FarModel: model `i` at the item's node `i + 1` (node 0 is the item's own centre).
 //!
-//! Approximated: heights offsets, stretch coefficient, fixed steps beyond the
-//! spacing rule above, terrain under curves, board text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -230,6 +228,11 @@ struct Piece {
 /// joined). `part_len` is a part's extent along the curve, `None` when the model has no such part (no piece).
 /// `fallback` is the part a pass that adds no length lays: the first model part longer than 0.01 m (21.5).
 /// `keep` says whether the start and the end piece keep their length (`no_stretch_start` / `no_stretch_end`).
+/// A part's length for the layout: its extent along Z times the sub-curve's `stretch_coef` (item-collision-and-curves 2.1 item 1 [code]).
+fn part_length(extent: Option<(f32, f32)>, stretch: f64) -> f64 {
+    extent.map_or(0.0, |(lo, hi)| f64::from(hi - lo) * stretch)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lay(len: f64, start: Option<u64>, end: Option<u64>, groups: &[(Vec<u64>, f32)], seed: u32, part_len: &dyn Fn(u64) -> Option<f64>, fallback: Option<u64>, no_stretch: bool, keep: (bool, bool)) -> Vec<Piece> {
     let named = |p: Option<u64>| p.and_then(|p| part_len(p).map(|l| (p, l)));
@@ -411,7 +414,9 @@ fn bend_curve(
     };
     // A part's length is its extent along Z (spec world-content-2 21.2 step 5); None when the model has no
     // part of that name.
-    let part_len = |part: u64| model.part_names.contains(&part).then(|| part_extent(part).map_or(0.0, |(lo, hi)| f64::from(hi - lo)));
+    // The stored length is multiplied by the sub-curve's `stretch_coef` before the layout (item-collision-and-curves 2.1 item 1 [code]).
+    let stretch = f64::from(sub.stretch_coef);
+    let part_len = |part: u64| model.part_names.contains(&part).then(|| part_length(part_extent(part), stretch));
     // The part a pass that adds no length lays: the first model part, in part order, longer than 0.01 m (21.5).
     let fallback = model.part_names.iter().copied().find(|p| part_len(*p).is_some_and(|l| l > 0.01));
     let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
@@ -1470,6 +1475,13 @@ pub mod item_rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_length_is_the_extent_times_stretch_coef() {
+        assert_eq!(part_length(Some((-2.0, 6.0)), 1.0), 8.0);
+        assert_eq!(part_length(Some((-2.0, 6.0)), 1.5), 12.0);
+        assert_eq!(part_length(None, 1.5), 0.0);
+    }
 
     #[test]
     fn sign_body_follows_spec_22_4() {

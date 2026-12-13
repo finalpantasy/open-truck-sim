@@ -20,8 +20,8 @@
 //! - the first vegetation sphere that holds a point decides: kind 1 removes it;
 //! - the scale type indexes the nine (min, max) pairs of the spec.
 //!
-//! Placeholders and approximations:
-//! - the side index is left 0, right 1 (spec section 8.2): right seeds `i = 1`, so the first
+//! Settled rules:
+//! - the side index is left 0, right 1 (vegetation-complete R1a [code]): right seeds `i = 1`, so the first
 //!   slot of a right side seeds 222111 and the second 222444 at item seed 0;
 //! - hi-poly or sprite is decided once, here, at build time: the reference is the 3D midpoint
 //!   of the column-0 edge vertices of the row and the next row (one point per row, any
@@ -29,8 +29,8 @@
 //!   model, any other the sprite. Item flag bit 13 turns the rule off for the item (all
 //!   sprite); a cell word `0x4000_0000` turns it off for that cell and `0x6000_0000` forces
 //!   it on again. Sphere kind 2 forces the sprite, kind 3 the hi model. Item flag bits 29
-//!   and 6 are collider booleans, not hi-poly bits. (Whether stock then fades by camera
-//!   distance inside a batch is not recovered.) A model without a sprite keeps its hi model;
+//!   and 6 are collider booleans, not hi-poly bits. (The camera-distance fade is the leaves
+//!   dither of R61/R65, [`LeavesFade`], and the tuft rules R48-R56 in `detail.rs`.) A model without a sprite keeps its hi model;
 //! - a set with a distribution map (`.dmd`, 128x128 bytes, 44-byte header) picks the model
 //!   from the map at the point (section 8.1): byte 0 drops the point and draws no random
 //!   numbers, otherwise model `min((byte + 1) >> 5, count - 1)` and the occurrence weights
@@ -615,8 +615,8 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
 
 
 /// One `vegetation[]` line of a vegetation-only curve model: `name : vegetmodel.<id> | a : b | c : d | e : f | g : h`
-/// (spacing along the curve, sideways offset, scale, rotation in degrees; the meaning is read from the spec's
-/// source 2 in `roadside-vegetation.md`, marked inferred there).
+/// (vegetation-complete R41-R47 [code, oracle]: spacing along the curve times `stretch_coef`, rescaled by `L / (L - remaining)`;
+/// sideways offset along the left-of-travel axis; scale times the sub-curve scale; rotation in degrees on the base yaw + 90).
 struct CurvePlant {
     name: String,
     model: String,
@@ -803,38 +803,23 @@ pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Pla
     scatter_in(vfs, defs, map, area.into(), MAX_PLACEMENTS)
 }
 
-/// Leaves fade band, metres (spec vegetation-complete R65, `leaves_lod_start` / `leaves_lod_end` of game_data.sii): the
-/// dither factor is 0 at 240 m and 1 at 300 m; vertices are culled 8 m outside the band (232 and 308 m).
-pub const LEAVES_FADE_START: f64 = 240.0;
-pub const LEAVES_FADE_END: f64 = 300.0;
-
-/// Dither factor of a fading leaf vertex at `dist` metres (vegetation-complete R61: `sat(dist x lod.x + lod.y)`, lod.x = 1/60, lod.y = -4).
-// V-19: leaves_data fade values.
-pub fn leaves_fade(dist: f64) -> f64 {
-    LeavesFade::default().factor(dist)
-}
-
-/// Class-0 leaves fade band read from `def/game_data.sii` (`leaves_lod_start` and `leaves_lod_end`, x of each vector);
-/// the constants above are the fallback.
+/// Leaves fade band of one class, read from `def/game_data.sii` (`leaves_lod_start` and `leaves_lod_end`, vectors whose
+/// component `class` is the band: class 0 trees (240..300 m), class 1 grass, roadside-vegetation A3-3 [data]). The dither
+/// factor is 0 at `start` and 1 at `end` (vegetation-complete R61: `sat(dist x lod.x + lod.y)`, R65).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LeavesFade {
     pub start: f64,
     pub end: f64,
 }
 
-impl Default for LeavesFade {
-    fn default() -> Self {
-        Self { start: LEAVES_FADE_START, end: LEAVES_FADE_END }
-    }
-}
-
 impl LeavesFade {
-    pub fn load(vfs: &Vfs) -> Self {
-        let mut out = Self::default();
+    /// The band of `class` (0 trees, 1 grass), or `None` when the data do not give it.
+    pub fn load(vfs: &Vfs, class: usize) -> Option<Self> {
+        let mut out = None;
         for u in wts_formats::defs::units(vfs, "def/game_data.sii") {
-            let x = |k: &str| u.get(k).and_then(|v| v.trim().trim_start_matches('(').split(',').next().and_then(|n| n.trim().parse::<f64>().ok()));
+            let x = |k: &str| u.get(k).and_then(|v| v.trim().trim_start_matches('(').trim_end_matches(')').split(',').nth(class).and_then(|n| n.trim().parse::<f64>().ok()));
             if let (Some(s), Some(e)) = (x("leaves_lod_start"), x("leaves_lod_end")) {
-                out = Self { start: s, end: e };
+                out = Some(Self { start: s, end: e });
             }
         }
         out
@@ -1746,10 +1731,11 @@ mod tests {
     // V-19: leaves fade band values.
     #[test]
     fn leaves_fade_band_is_240_to_300() {
-        assert_eq!(leaves_fade(240.0), 0.0);
-        assert_eq!(leaves_fade(300.0), 1.0);
-        assert!((leaves_fade(270.0) - 0.5).abs() < 1e-12);
-        assert_eq!(leaves_fade(100.0), 0.0);
+        let band = LeavesFade { start: 240.0, end: 300.0 };
+        assert_eq!(band.factor(240.0), 0.0);
+        assert_eq!(band.factor(300.0), 1.0);
+        assert!((band.factor(270.0) - 0.5).abs() < 1e-12);
+        assert_eq!(band.factor(100.0), 0.0);
         assert!((LeavesFade { start: 100.0, end: 200.0 }.factor(150.0) - 0.5).abs() < 1e-12);
     }
 

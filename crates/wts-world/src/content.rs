@@ -309,7 +309,7 @@ impl Registry {
                 ),
                 "condition_data_operator_not" => Cond::Not(u.get("operand").unwrap_or("").trim().to_string()),
                 "condition_data_area" => Cond::Area(u.all("local_area").map(|s| s.trim().to_string()).collect()),
-                "condition_data_probability" => Cond::Prob(u.get("probability").and_then(|p| p.trim().parse().ok()).unwrap_or(0.0)),
+                "condition_data_probability" => Cond::Prob(u.get("probability").and_then(|p| p.trim().parse().ok()).unwrap_or(100.0)),
                 _ => continue,
             };
             conds.insert(short(&u.name).to_string(), c);
@@ -472,21 +472,27 @@ impl Registry {
         out
     }
 
-    fn holds(&self, cond: &str, area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
+    fn holds(&self, cond: &str, area: &[String], stream: &mut slot_rules::Stream) -> bool {
         match self.conds.get(cond) {
-            Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
-            Some(Cond::Not(inner)) => !self.holds(inner, area, roll),
+            Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE <= b),
+            Some(Cond::Not(inner)) => !self.holds(inner, area, stream),
             Some(Cond::Area(names)) => names.iter().any(|n| area.iter().any(|a| a == n)),
-            Some(Cond::Prob(p)) => roll(cond) * 100.0 < *p,
+            Some(Cond::Prob(p)) => slot_rules::probability_passes(stream, *p),
             None => false,
         }
     }
 
     /// Whether a parked vehicle with these condition lines stands there (a line is terms joined by `&`).
-    /// Each probability unit rolls on its own (`roll` takes the unit name), so a slot with two matching lines fills with
-    /// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
-    fn shown(&self, conditions: &[String], area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
-        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, roll)))
+    /// Every line is evaluated in order, `&` stops at the first failing unit (so a probability unit after it draws
+    /// nothing), the units draw from the slot's seeded stream, and one more draw picks among the passing lines
+    /// (`world-content-2.md` 24.1 item 6 and 24.2 [code, oracle]; a slot with two passing lines of 0.9 and 0.1 fills
+    /// 0.91 of the time). A unit with no lines is not read by this rule and stays shown.
+    fn shown(&self, conditions: &[String], area: &[String], stream: &mut slot_rules::Stream) -> bool {
+        if conditions.is_empty() {
+            return true;
+        }
+        let passing = conditions.iter().filter(|line| line.split('&').all(|t| self.holds(t.trim(), area, stream))).count();
+        slot_rules::pick_line(passing, if passing > 0 { stream.next_u32() } else { 0 }).is_some()
     }
 }
 
@@ -565,7 +571,8 @@ impl Placer<'_> {
             }
             Some(Hook::Parked { allowed, conditions }) => {
                 let tags = zone_tags(&self.zones, position.x, position.z);
-                if !self.reg.shown(conditions, &tags, &|unit| chance(p, 100 + xxhash_rust::xxh3::xxh3_64(unit.as_bytes()) % 1000)) {
+                let mut stream = slot_rules::Stream::seeded(slot_rules::position_seed(p, [0, 0]));
+                if !self.reg.shown(conditions, &tags, &mut stream) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
                 if allowed.is_empty() {
@@ -890,6 +897,26 @@ pub mod slot_rules {
         }
     }
 
+    /// C2 step 4: the slot's seed. Each coordinate times 100 truncated to an integer, mixed with the 96-bit subtract/xor/shift
+    /// round (Jenkins `lookup2` mix, a = x, b = y, c = z, result c), xored with the two stored 16-bit words (sign-extended,
+    /// the high one shifted left 16). Checked against all 1,083 oracle rows of `world-hook-seed` (modes 0, 5, 6, 9, 10).
+    /// The session word of state bytes 6 to 9 and the words of a model locator are unread: callers pass `[0, 0]` and no session word.
+    pub fn position_seed(p: [f64; 3], words: [i16; 2]) -> u32 {
+        let t = |v: f64| ((v as f32) * 100.0_f32) as i32 as u32;
+        let (mut a, mut b, mut c) = (t(p[0]), t(p[1]), t(p[2]));
+        a = a.wrapping_sub(b).wrapping_sub(c) ^ (c >> 13);
+        b = b.wrapping_sub(c).wrapping_sub(a) ^ (a << 8);
+        c = c.wrapping_sub(a).wrapping_sub(b) ^ (b >> 13);
+        a = a.wrapping_sub(b).wrapping_sub(c) ^ (c >> 12);
+        b = b.wrapping_sub(c).wrapping_sub(a) ^ (a << 16);
+        c = c.wrapping_sub(a).wrapping_sub(b) ^ (b >> 5);
+        a = a.wrapping_sub(b).wrapping_sub(c) ^ (c >> 3);
+        b = b.wrapping_sub(c).wrapping_sub(a) ^ (a << 10);
+        c = c.wrapping_sub(a).wrapping_sub(b) ^ (b >> 15);
+        let _ = (a, b);
+        c ^ (i32::from(words[0]) as u32) ^ ((i32::from(words[1]) as u32) << 16)
+    }
+
     /// C3 probability unit: `r = (s3' mod 2^24) x 100 / 2^24`, pass iff `r < p`; `p <= 0` never, `p >= 100`
     /// always (default 100). The stream advances in every case.
     pub fn probability_passes(stream: &mut Stream, p: f32) -> bool {
@@ -969,6 +996,16 @@ pub mod slot_rules {
             assert_eq!(Stream::seeded(7).words(), [7, 7, 7, 0x387]);
             assert_eq!(Stream::seeded(0).words()[0], 0x2e35_d5ff);
             assert_eq!(Stream::seeded(0).words()[1], 0x33fc_90be, "s1 derives from the replaced seed");
+        }
+
+        #[test]
+        fn c2_position_seed_matches_oracle_rows() {
+            // `world-hook-seed` rows (mode 0): x y z w0 w1 -> seed.
+            assert_eq!(position_seed([-98570.0, 0.0, 9995.0], [0, 0]), 0xbd1a_0a3e);
+            assert_eq!(position_seed([-98700.0, 12.5, 10031.0], [0, 0]), 0xecfd_36fc);
+            assert_eq!(position_seed([0.0, 0.0, 0.0], [1, 0]), 1);
+            assert_eq!(position_seed([0.0, 0.0, 0.0], [0, 1]), 0x1_0000);
+            assert_eq!(position_seed([0.0, 0.0, 0.0], [-1, 0]), 0xffff_ffff);
         }
 
         #[test]

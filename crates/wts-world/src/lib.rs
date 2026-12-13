@@ -32,7 +32,7 @@ pub mod trajectory;
 pub mod sector;
 pub mod tollgate;
 pub mod sidewalk;
-mod standin;
+mod trans_piece;
 mod veg_lattice_table;
 mod veg_pool;
 pub mod signs;

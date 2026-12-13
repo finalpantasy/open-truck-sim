@@ -127,72 +127,15 @@ crates/wts-ui/src/stubs.rs://! Stand-ins for data other lanes will provide. Stru
 crates/wts-vs-stock/src/refs.rs:// 23:00 [INFERRED, spec FNc]: the R-BAR recipe sets the clock twice, so the second set draws the setting list, the pair after
 crates/wts-vs-stock/src/refs.rs:/// - 23:00: the drawn pair is the setting list the second clock set draws (INFERRED, spec FNc): phase = screenshot stamp - second set stamp.
 crates/wts-vs-stock/src/refs.rs:/// At 23:00 the pair after "to" (the setting list the second clock set draws, INFERRED, spec FNc). None when the launch has no such line (older refs).
-crates/wts-world/src/build.rs:// Ground stand-in pieces leave the model and are built as ground (standin.rs).
-crates/wts-world/src/build.rs:// Ground stand-in pieces take the ground of their side (the other side's when theirs has none).
-crates/wts-world/src/build.rs:// Inner edges of the two carriageways, for the ground between them (standin.rs).
-crates/wts-world/src/build.rs:// Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
 crates/wts-world/src/build.rs:/// Bend only the stand-in pieces (the rest is kept as a recipe elsewhere).
-crates/wts-world/src/build.rs:/// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
 crates/wts-world/src/build.rs:/// Tells a stand-in material from its `.mat` path.
 crates/wts-world/src/build.rs:/// The ground material to draw stand-in pieces with; `None` leaves them as they are.
 crates/wts-world/src/build.rs:/// The ground stand-in pieces of road templates and road edges. Their material
 crates/wts-world/src/build.rs:/// True when the material at `mat` samples the ground stand-in texture. Read
-crates/wts-world/src/build.rs:bend_template_recipe_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, memo, CopySel::ALL, out);
-crates/wts-world/src/build.rs:bend_template_sel(a, b, length, template, look, variant, add, side, offset, stand_in, unit, CopySel::ALL, out);
-crates/wts-world/src/build.rs:builds.append(&mut stand_in_builds);
-crates/wts-world/src/build.rs:crate::standin::median_ground(a, b, length, inner, &mat, &mut side_terrain);
-crates/wts-world/src/build.rs:if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
-crates/wts-world/src/build.rs:if stand_in.ground_for(mat).is_some() {
-crates/wts-world/src/build.rs:if stand_in.only && ground.is_none() {
-crates/wts-world/src/build.rs:impl<'a> StandIn<'a> {
-crates/wts-world/src/build.rs:inner[0] = crate::standin::template_inner(t, r.right_template_variant.0, offset);
-crates/wts-world/src/build.rs:inner[1] = crate::standin::template_inner(t, r.left_template_variant.0, offset);
-crates/wts-world/src/build.rs:let ground = stand_in.ground_for(mat);
-crates/wts-world/src/build.rs:let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot, flags: *flags }) {
-crates/wts-world/src/build.rs:let is = |m: &str| is_stand_in(vfs, m);
-crates/wts-world/src/build.rs:let mut stand_in_builds: Vec<Built> = Vec::new();
-crates/wts-world/src/build.rs:let stand = |i: usize| StandIn { is: &is, ground: side_ground[i].as_deref().or(side_ground[1 - i].as_deref()), only: true };
-crates/wts-world/src/build.rs:pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, sel: CopySel<'_>, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn bend_template_sel(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, sel: CopySel<'_>, out: &mut Built) {
-crates/wts-world/src/build.rs:pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
-crates/wts-world/src/build.rs:pub(crate) struct StandIn<'a> {
-crates/wts-world/src/build.rs:stand_in_builds.push(built);
 crates/wts-world/src/collide.rs:/// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 crates/wts-world/src/content.rs:/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
-crates/wts-world/src/content.rs:/// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
 crates/wts-world/src/curve_coll.rs://! `center1_c`) fits this pairing; the engine's own name test was not read [inferred].
-crates/wts-world/src/lib.rs:mod standin;
 crates/wts-world/src/prefab_corner.rs://! pitch = asin(dir.y), roll 0, so local x stays horizontal. Placement and the ground stand-in share this one transform.
-crates/wts-world/src/road_posts.rs:/// one-bit-per-slot order is [inferred] from "one per slot position").
-crates/wts-world/src/road_rules.rs:// The constant 0.06666667 (1/15) is inferred from the 928-row table, not read in code.
-crates/wts-world/src/sidewalk.rs:// Ground of each side, for the edges' ground stand-in pieces (see `build::StandIn`).
-crates/wts-world/src/sidewalk.rs:// None painted: the prefab's own stand-in pieces take a listed material the same way (standin.rs).
 crates/wts-world/src/sidewalk.rs:// The corner model's ground stand-in pieces take this node's ground, or any painted
 crates/wts-world/src/sidewalk.rs:// corner has a non-empty terrain list for its shown variant; else the road-edge rule below stays. The ground stand-in shares it.
-crates/wts-world/src/sidewalk.rs:// treated as no offset (inferred, the spec's default of -1000 m is not what stock shows).
-crates/wts-world/src/sidewalk.rs:bend_edge(a, b, length, m, look, variant.map_or(0, token), side, at, stand_in, unit, pass.as_sel(), w, &mut built);
-crates/wts-world/src/sidewalk.rs:fn bend_edge(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, side: Side, offset: f32, stand_in: crate::build::StandIn<'_>, unit: f32, sel: crate::build::CopySel<'_>, width: (f64, f64), out: &mut Built) {
-crates/wts-world/src/sidewalk.rs:if stand_in.only && ground.is_none() {
-crates/wts-world/src/sidewalk.rs:let ground = stand_in.ground.filter(|_| (stand_in.is)(mat));
-crates/wts-world/src/sidewalk.rs:let hide = match swap_ground.and_then(|g| crate::standin::corner_model_ground(vfs, cpmd, c.look.0, c.variant.0, &g, pos, q)) {
-crates/wts-world/src/sidewalk.rs:let is = |m: &str| crate::build::is_stand_in(vfs, m);
-crates/wts-world/src/sidewalk.rs:let stand_in = crate::build::StandIn { is: &is, ground: ground[i].as_deref().or(ground[1 - i].as_deref()), only: false };
-crates/wts-world/src/sidewalk.rs:return crate::build::bend_template_sel(a, b, length, template, look, variant, &[], side, offset, stand_in, unit, sel, out);
-crates/wts-world/src/standin.rs://! Ground stand-in pieces of prefab models.
-crates/wts-world/src/standin.rs://! green texture (see [`crate::build::StandIn`] for the same pieces in road templates). The game
-crates/wts-world/src/standin.rs:/// The model at `pmd` when one of its materials is a stand-in, read once for the run.
-crates/wts-world/src/standin.rs:/// The stand-in pieces of a placed prefab as a ground mesh, and the model's material numbers
-crates/wts-world/src/standin.rs:/// The stand-in pieces of a prefab's kerb corner model as a ground mesh of `material`, and the
-crates/wts-world/src/standin.rs:<file standin.rs>
-crates/wts-world/src/standin.rs:eprintln!("stand-in {} at {:.0} {:.0}: materials {stand:?}, grounds {:?}", w.pmd, w.at.x, w.at.z, grounds.iter().map(|g| g.1.as_str()).collect::<Vec<_>>());
-crates/wts-world/src/standin.rs:if std::env::var_os("WTS_STANDIN_DEBUG").is_some() {
-crates/wts-world/src/standin.rs:let m = Model::load(vfs, pmd).ok().filter(|m| m.desc.materials.iter().flatten().any(|mat| is_stand_in(vfs, mat))).map(Arc::new);
-crates/wts-world/src/standin.rs:let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
-crates/wts-world/src/standin.rs:let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
-crates/wts-world/src/standin.rs:use crate::build::{Built, MeshClass, ONLY_PARTS, ground_uv, inner_ground, is_stand_in};
-crates/wts-world/src/terrain.rs://! summed, so `height[0]` is the road-edge vertex. (Inferred from the two
-crates/wts-world/src/terrain.rs:/// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
 crates/wts-world/src/tollgate.rs://! its open question OQ1). Stand-ins, open: the gate's own hookup circle (3.0 m, G1) lives in prefab and model
-crates/wts-world/src/vegetation.rs:/// source 2 in `roadside-vegetation.md`, marked inferred there).
