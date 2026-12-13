@@ -33,6 +33,16 @@ impl Driven {
         Driven { seen: vec![0; items.div_ceil(64)], segs: Vec::with_capacity(512), pts: Vec::with_capacity(256), scratch: Vec::with_capacity(256), color, roads, full: false }
     }
 
+    /// What the map is built from.
+    pub fn roads(&self) -> &super::map::RoadMap {
+        &self.roads
+    }
+
+    /// The truck has been on map item `item`.
+    pub fn seen(&self, item: u32) -> bool {
+        self.seen.get((item / 64) as usize).is_some_and(|w| w >> (item % 64) & 1 != 0)
+    }
+
     /// The truck is on lane `edge`: paints the lane's item if it is new.
     pub fn visit(&mut self, o: &mut Overlay, graph: &Graph, edge: u32) {
         let Some(e) = graph.edges.get(edge as usize) else { return };
@@ -53,6 +63,11 @@ impl Driven {
         self.segs.clear();
         for i in lo..=hi {
             super::map::item_segments(graph, &self.roads, i, self.color, &mut self.segs, &mut self.pts, &mut self.scratch);
+        }
+        // A prefab is drawn from its map points (map.rs prefab_segments); its polygons take the
+        // discovered colours through [`Driven::seen`].
+        if e.kind == wts_nav::kind::PREFAB {
+            super::map::prefab_segments(graph, &self.roads, e.item, self.color, &mut self.segs);
         }
         self.full = !o.add_lines(&self.segs);
     }

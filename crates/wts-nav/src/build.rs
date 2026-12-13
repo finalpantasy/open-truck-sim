@@ -391,6 +391,8 @@ struct PEdge {
     lat: f32,
     /// Item curve length (see [`Graph::curve_len`]); 0 for the lane length.
     curve_len: f32,
+    /// [`crate::mflag`] bits of the lane's item.
+    mflags: u8,
 }
 
 #[derive(Default)]
@@ -409,10 +411,16 @@ struct Chunk {
     length_error: (f64, usize),
     /// Prefab exit points placed in world space.
     exits: Vec<crate::Exit>,
+    /// Prefab map-point strokes and polygons (`first` indexes this chunk's `map_poly_pts`).
+    map_lines: Vec<crate::MapLine>,
+    map_polys: Vec<crate::MapPoly>,
+    map_poly_pts: Vec<[f64; 2]>,
 }
 
 struct Ctx<'a> {
     node_index: &'a HashMap<u64, u32>,
+    /// Road item uid to the graph index of its look (the map's auto-size rule, gps-map-draw.md P2).
+    road_look: &'a HashMap<u64, u16>,
     nodes: &'a [RawNode],
     looks: &'a HashMap<u64, Look>,
     prefabs: &'a HashMap<u64, PrefabDef>,
@@ -428,7 +436,7 @@ fn push_edge(out: &mut Chunk, pts: &[P3], mut e: PEdge) {
 }
 
 fn blank(kind: u8, item: u32) -> PEdge {
-    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0, curve_len: 0.0 }
+    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0, curve_len: 0.0, mflags: 0 }
 }
 
 fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
@@ -579,6 +587,23 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
     let world = |v: [f32; 3]| add(at, qrot(rot, v.map(f64::from)));
     // job-offers-answers.md 11.9: exits map back to world as placement + q * p, no mirroring.
     out.exits.extend(def.desc.exits.iter().map(|&v| crate::Exit { prefab: p.uid, pos: world(v) }));
+    // The prefab's UI-map shape, placed like its exits (gps-map-draw.md P1).
+    let road_looks_at = |nav: u32| -> [u16; 2] {
+        // P2: the item node the point's control node bit names; a value that is not one bit names node 0.
+        let bit = nav & 0xFF;
+        let slot = if bit.is_power_of_two() && bit < 0x80 && (bit.trailing_zeros() as usize) < n { (bit.trailing_zeros() as usize + n - origin_used) % n } else { 0 };
+        let mut looks = [crate::NO_MAP_LOOK; 2];
+        if let Some(rn) = p.nodes.get(slot).and_then(|u| ctx.node_index.get(u)).map(|&i| &ctx.nodes[i as usize]) {
+            for (k, other) in [rn.fwd, rn.back].into_iter().enumerate() {
+                if other != p.uid {
+                    looks[k] = ctx.road_look.get(&other).copied().unwrap_or(crate::NO_MAP_LOOK);
+                }
+            }
+        }
+        looks
+    };
+    let item_flags = p.hflags;
+    crate::mapshape::build(&def.desc.map_points, item, item_flags, &|v| { let w = world(v); [w[0], w[2]] }, &road_looks_at, &mut out.map_lines, &mut out.map_polys, &mut out.map_poly_pts);
     if def.desc.curves.is_empty() {
         return;
     }
@@ -766,7 +791,8 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     // Items: roads, then prefabs, then ferries.
     let item_total = raw.roads.len() + raw.prefabs.len();
     let ranges: Vec<Range<usize>> = (0..item_total).step_by(1024).map(|s| s..(s + 1024).min(item_total)).collect();
-    let ctx = Ctx { node_index: &node_index, nodes: &nodes, looks: &defs.looks, prefabs: &defs.prefabs, lane_ok: &defs.lane_ok };
+    let road_look: HashMap<u64, u16> = raw.roads.iter().filter_map(|r| defs.looks.get(&r.look).map(|l| (r.uid, l.index))).collect();
+    let ctx = Ctx { node_index: &node_index, road_look: &road_look, nodes: &nodes, looks: &defs.looks, prefabs: &defs.prefabs, lane_ok: &defs.lane_ok };
     let chunks = {
         wts_trace::zone!("nav lanes");
         jobs.map(&ranges, 1, &|range| {
@@ -811,6 +837,8 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     };
     let mut length_error = (0.0, 0usize);
     let mut exits: Vec<crate::Exit> = Vec::new();
+    // Chunks are in item order, so these stay sorted by item.
+    let (mut map_lines, mut map_polys, mut map_poly_pts): (Vec<crate::MapLine>, Vec<crate::MapPoly>, Vec<[f64; 2]>) = (Vec::new(), Vec::new(), Vec::new());
     for c in chunks {
         let (e0, p0) = (edges.len() as u32, pts.len() as u32);
         edges.extend(c.edges.into_iter().map(|mut e| {
@@ -825,6 +853,14 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             if hidden {
                 e.flags |= eflag::HIDDEN;
             }
+            // gps-map-draw.md R1: what the UI map reads of the item's header flags.
+            let hf = if road { raw.roads[e.item as usize].hflags } else { raw.prefabs.get(e.item as usize - raw.roads.len()).map_or(0, |p| p.hflags) };
+            e.mflags = if road {
+                (if hf >> 16 & 1 != 0 { crate::mflag::ROAD_SECRET } else { 0 }) | if hf >> 25 & 1 != 0 { crate::mflag::UI_HIDDEN } else { 0 }
+            } else {
+                (if hf >> 5 & 1 != 0 { crate::mflag::PREFAB_SECRET } else { 0 }) | if hf >> 17 & 1 != 0 { crate::mflag::UI_HIDDEN } else { 0 }
+            };
+
             // Spec route-advisor.md 1.5: an item is slow-time (time compression 3) when its node 0 has flag bit 25.
             let node0 = if road { Some(raw.roads[e.item as usize].n0) } else { raw.prefabs.get(e.item as usize - raw.roads.len()).and_then(|p| p.nodes.first().copied()) };
             if node0.and_then(|u| node_index.get(&u)).is_some_and(|&i| slow_time(nodes[i as usize].flags)) {
@@ -862,6 +898,13 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         length_error.0 += c.length_error.0;
         length_error.1 += c.length_error.1;
         exits.extend(c.exits);
+        let first = map_poly_pts.len() as u32;
+        map_lines.extend(c.map_lines);
+        map_polys.extend(c.map_polys.into_iter().map(|mut q| {
+            q.first += first;
+            q
+        }));
+        map_poly_pts.extend(c.map_poly_pts);
     }
     exits.sort_by_key(|x| x.prefab);
     counts.curve_length_error = length_error.0 / length_error.1.max(1) as f64;
@@ -971,6 +1014,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index, &node_links);
     graph.snap_nodes = snap_pos.into();
     graph.exits = exits.into();
+    graph.map_lines = map_lines.into();
+    graph.map_polys = map_polys.into();
+    graph.map_poly_pts = map_poly_pts.into();
     // 27.55: the item's own map nodes (file order), found by uid, sorted by prefab uid (stable).
     let mut prefab_nodes: Vec<crate::PrefabNode> = raw.prefabs.iter().flat_map(|p| p.nodes.iter().filter_map(|u| node_index.get(u)).map(|&i| { let n = &nodes[i as usize]; let f = qrot(q64(n.rot), FORWARD); let l = f[0].hypot(f[2]).max(1e-9); crate::PrefabNode { prefab: p.uid, pos: n.pos, dir: [(f[0] / l) as f32, (f[2] / l) as f32] } })).collect();
     prefab_nodes.sort_by_key(|n| n.prefab);
@@ -1291,7 +1337,7 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
             semaphore: e.semaphore,
             truck_kph: truck,
             country: e.country,
-            reserved: [node_links[old as usize], 0],
+            reserved: [node_links[old as usize], e.mflags],
         });
         let s = g.sectors.to_mut().last_mut().expect("sector pushed");
         s.edge_count += 1;
