@@ -67,6 +67,8 @@ const SECOND: u32 = 1 << 31;
 const PREFAB: u32 = 1 << 30;
 /// The virtual vehicle of the second source drives at 50 km/h (spec 2.2 item 5g).
 const SECOND_SPEED: f32 = 13.888889;
+/// 2.3 item 2 (27.59): a road lane needs more than this many meters past its point.
+const LANE_PAST_POINT_MIN: f32 = 15.0;
 /// The zones' update cycle, seconds (spec A 0).
 const ZONE_CYCLE: f32 = 0.1;
 /// The traffic density setting `g_traffic` (stock default 1).
@@ -1044,7 +1046,7 @@ impl Sim {
             debug_assert!(g.edges[sector.edge_start as usize].sector == si as u32 || sector.edge_count == 0);
             for edge in sector.edge_start..sector.edge_start + sector.edge_count {
                 let e = &g.edges[edge as usize];
-                if e.kind != kind::ROAD || e.flags & eflag::NOT_ROAD_LANE != 0 || e.length < 12.0 || e.point_count < 2 {
+                if e.kind != kind::ROAD || e.flags & eflag::NOT_ROAD_LANE != 0 || e.point_count < 2 {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
@@ -1259,7 +1261,7 @@ impl Sim {
     /// A random spot on the lane, 2 m from either end (ours).
     fn draw_spot(&mut self, edge: u32) -> f32 {
         let length = self.graph.edges[edge as usize].length;
-        2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0)
+        2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0).max(0.0)
     }
 
     /// 6.4 on each 0.1 s tick: every record tries its spot again, outside its rule's timer and spending no token, under
@@ -1329,8 +1331,20 @@ impl Sim {
     fn point_exists(&self, ci: usize) -> bool {
         let Some(back) = self.list_of(ci) else { return false };
         let edge = self.candidates[ci];
-        let (p, dir) = at(&self.graph, edge, self.spawn_spot(edge, back));
+        let spot = self.spawn_spot(edge, back);
+        if self.road_lane_too_short(edge, spot) {
+            return false;
+        }
+        let (p, dir) = at(&self.graph, edge, spot);
         self.zones.accepts_list(back, [p[0], p[2]], [dir[0], dir[2]])
+    }
+
+    /// 2.3 items 2 and 3 (27.59 item 1): a road lane is kept at its point only when more than 15 m of it lie past the point; a road item
+    /// has no same-item successor, so nothing rescues a shorter lane and the point is thrown away ("this traffic item is too short").
+    /// Prefab lanes are parts and keep their own chain rule (27.57). Ours measures the lane from the point toward its end.
+    fn road_lane_too_short(&self, edge: u32, spot: f32) -> bool {
+        let e = &self.graph.edges[edge as usize];
+        e.kind == kind::ROAD && e.length - spot <= LANE_PAST_POINT_MIN
     }
 
     /// 2.2 item 5g second source: a lane whose start node has no item beyond (the node-link flag, 27.45); its start node is a point when any zone's
@@ -1343,6 +1357,9 @@ impl Sim {
         }
         // A road item gives a free-end point only when its flag words allow it (27.50 item 7; the lane exists, so its list is not empty).
         if e.kind == kind::ROAD && self.graph.items.get(e.item as usize).is_some_and(|it| !crate::road_end::point_allowed(it.aux, it.flags, 1, 1)) {
+            return false;
+        }
+        if self.road_lane_too_short(edge, 0.0) {
             return false;
         }
         let (p, dir) = at(&self.graph, edge, 0.0);
@@ -1579,6 +1596,54 @@ impl Sim {
         }
     }
 
+    /// 6.6 follow flag (27.59 item 2): vehicles waiting in the group rules around the lane count as occupants, though they stand on
+    /// no lane of this spawn query. Ours has no rule queue object; its stand-in is the set of standing vehicles held at a red or a
+    /// right-of-way slot (STUB, inferred: the queue rule and its offset key are the spec's, the group is ours). Ahead: (1) the other
+    /// lanes that continue into this lane's only next lane, at distance (lane end - s) + max(distance to their end - the waiting
+    /// vehicle's front, 0); (2) a prefab lane with nothing found yet and a start shared with sibling lanes: the vehicles waiting
+    /// on its previous lane (the sibling start rule). Behind: when the lane has several previous lanes (the plain walk back stops at
+    /// a merge) the vehicles waiting on all of them, at their own distance back from the lane start. Within range of the point.
+    fn occupants_waiting(&self, first: u32, last: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
+        let waiting = |lane: u32, out: &mut Vec<crate::spawn_check::Occupant>| {
+            let len = self.graph.edges[lane as usize].length;
+            out.extend(self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == lane && c.speed < 0.5 && (c.held || c.row_only > 0.0)).map(|(i, c)| {
+                let k = &self.kinds[i];
+                crate::spawn_check::Occupant { pos: len - c.s - k.front, front: k.front, back: k.back, speed: c.speed, margin: k.safe_distance }
+            }));
+        };
+        let mut queue: Vec<crate::spawn_check::Occupant> = Vec::new();
+        let mut nexts = self.graph.successors(last).iter().filter(|&&l| link::kind(l) == link::CONTINUE);
+        if let (Some(&n), None) = (nexts.next(), nexts.next()) {
+            let n = link::edge(n);
+            for &sib in &self.prev[self.prev_at[n as usize] as usize..self.prev_at[n as usize + 1] as usize] {
+                if sib != last {
+                    waiting(sib, &mut queue);
+                }
+            }
+        }
+        if queue.is_empty() && crate::spawn_check::nearest_ahead(occ, (s - back).max(0.0), front + back + crate::spawn_check::QUERY_EXTRA).is_none() && self.graph.edges[first as usize].kind == kind::PREFAB {
+            let list = &self.prev[self.prev_at[first as usize] as usize..self.prev_at[first as usize + 1] as usize];
+            if let [p] = list {
+                let siblings = self.graph.successors(*p).iter().filter(|&&l| link::kind(l) == link::CONTINUE).count();
+                if siblings > 1 {
+                    waiting(*p, &mut queue);
+                }
+            }
+        }
+        crate::spawn_check::add_waiting(occ, &queue, length, s, front, back);
+        // Behind (states 3 to 5): the vehicles waiting at the rule the lane starts from. The plain walk back stops at a merge (two or more
+        // previous lanes); the queue of the group does not.
+        let list = &self.prev[self.prev_at[first as usize] as usize..self.prev_at[first as usize + 1] as usize];
+        if list.len() > 1 {
+            for &p in list {
+                let mut at_p = Vec::new();
+                waiting(p, &mut at_p);
+                // `waiting` keys by distance to the lane end; behind the point the origin is that far back from the lane start.
+                occ.extend(at_p.iter().map(|o| crate::spawn_check::Occupant { pos: -(o.pos + o.front), ..*o }));
+            }
+        }
+    }
+
     /// Replaces `out` with the occupants of `edge` (the buffer is reused, so the spawn path does not allocate).
     fn occupants_into(&self, edge: u32, out: &mut Vec<crate::spawn_check::Occupant>) {
         out.clear();
@@ -1616,9 +1681,11 @@ impl Sim {
                 }
                 self.occupants_next(parts[parts.len() - 1].0, length, s, kind.front, kind.back, &mut occ, &mut tmp);
                 self.occupants_behind(edge, length, s, kind.front, kind.back, &mut occ, &mut tmp);
+                self.occupants_waiting(edge, parts[parts.len() - 1].0, length, s, kind.front, kind.back, &mut occ);
             } else {
                 self.occupants_into(edge, &mut occ);
                 self.occupants_through_next(edge, length, s, kind.front, kind.back, &mut occ, &mut tmp);
+                self.occupants_waiting(edge, edge, length, s, kind.front, kind.back, &mut occ);
             }
             let space = crate::spawn_check::free_space(length, s, kind.front, kind.back, k_safety, kind.safe_distance, true, &occ);
             let ahead = space.and_then(|s| crate::spawn_check::nearest_ahead(&occ, s, kind.front + kind.back + crate::spawn_check::QUERY_EXTRA)).map(|o| o.speed);
@@ -2439,7 +2506,7 @@ mod tests {
         density.rules.push(rule);
         density.by_lane.insert("lane.a".into(), vec![0]);
         sim.set_density(density);
-        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let player = Player { position: [700.0, 0.0, 2000.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
         for _ in 0..(30 * 40) {
             sim.step(1.0 / 30.0, &player, &mut out);
@@ -2592,6 +2659,64 @@ mod tests {
         assert!(seen_through(chain_graph(50.0, &fork), 0, 40.0, 1, 3.0).is_empty(), "two next lanes: none searched");
     }
 
+    /// RT-A-NEAR-POINTS (traffic-complete 6.6 follow flag, 27.59 item 2): the free-space query also sees vehicles waiting in the group
+    /// rules ahead and at a prefab's sibling start rule, at (lane end - s) + max(key, 0), key = distance before the rule minus the
+    /// waiting vehicle's front. Fixture: lanes 0 and 1 (50 m) continue into lane 2; a spawn on lane 0 at s = 40 (10 m to the end).
+    /// Rows: a standing held vehicle on lane 1 at s = 45 (5 m before the rule, front 2.3): key 2.7, occupant at 52.7; a moving one,
+    /// an unheld standing one, and a lane that is not a sibling (fork: lane 0 continues into two): none. Prefab: lane 0 continues
+    /// into lanes 1 and 2, spawn on lane 1 at s = 40, a held vehicle on lane 0 at s = 48 (2 m before): key 0, occupant at 50; a road
+    /// lane in the same shape sees none from the sibling rule; with a vehicle already ahead on the lane the sibling rule adds none.
+    #[test]
+    fn waiting_vehicles_of_group_rules_are_occupants_6_6_27_59() {
+        let seen = |g: Graph, edge: u32, cars: &[(u32, f32, f32, bool, bool)], ahead: Option<f32>| {
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            for (i, &(e, s, v, held, row)) in cars.iter().enumerate() {
+                sim.cars[i] = Car { alive: true, edge: e, s, speed: v, held, row_only: if row { 1.0 } else { 0.0 }, ..NO_CAR };
+            }
+            let mut occ: Vec<crate::spawn_check::Occupant> = ahead.map(|p| crate::spawn_check::Occupant { pos: p, front: 2.3, back: 2.3, speed: 5.0, margin: 1.0 }).into_iter().collect();
+            let n = occ.len();
+            sim.occupants_waiting(edge, edge, 50.0, 40.0, 2.3, 2.3, &mut occ);
+            occ.split_off(n)
+        };
+        let cont = |e: u32| e;
+        let merge = || chain_graph(50.0, &[vec![cont(2)], vec![cont(2)], vec![]]);
+        let q = seen(merge(), 0, &[(1, 45.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a held vehicle on the sibling lane");
+        assert!((q[0].pos - 52.7).abs() < 1e-3, "pos {}", q[0].pos);
+        assert_eq!(seen(merge(), 0, &[(1, 45.0, 0.0, false, true)], None).len(), 1, "held by a right-of-way slot also waits");
+        assert!(seen(merge(), 0, &[(1, 45.0, 3.0, true, false)], None).is_empty(), "moving: not waiting");
+        assert!(seen(merge(), 0, &[(1, 45.0, 0.0, false, false)], None).is_empty(), "standing but held by nothing");
+        assert!(seen(merge(), 0, &[(2, 5.0, 0.0, true, false)], None).is_empty(), "on the next lane: the next-lane query's, not the queue's");
+        let fork = chain_graph(50.0, &[vec![cont(1), cont(2)], vec![], vec![]]);
+        assert!(seen(fork, 0, &[(1, 45.0, 0.0, true, false)], None).is_empty(), "two next lanes: no group");
+        let q = seen(merge(), 0, &[(1, 5.0, 0.0, true, false)], None);
+        assert!((q[0].pos - 50.0 - 42.7).abs() < 1e-3, "45 m before the rule: key 42.7, pos {}", q[0].pos);
+        assert!(seen(merge(), 0, &[(1, 45.0, 0.0, true, false)], Some(48.0)).len() == 1, "the nearest occupant still wins in the query");
+        // Prefab sibling start rule.
+        let prefab = |road: bool| {
+            let mut g = chain_graph(50.0, &[vec![cont(1), cont(2)], vec![], vec![]]);
+            if !road {
+                let mut e = g.edges.to_vec();
+                e.iter_mut().for_each(|e| e.kind = kind::PREFAB);
+                g.edges = e.into();
+            }
+            g
+        };
+        let q = seen(prefab(false), 1, &[(0, 48.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a vehicle waiting at the sibling start rule");
+        assert!((q[0].pos - 50.0).abs() < 1e-3, "key below 0 counts as 0: pos {}", q[0].pos);
+        assert!(seen(prefab(true), 1, &[(0, 48.0, 0.0, true, false)], None).is_empty(), "a road lane has no sibling start rule");
+        assert!(seen(prefab(false), 1, &[(0, 48.0, 0.0, true, false)], Some(45.0)).is_empty(), "the base search found a vehicle: the sibling rule is not asked");
+        // Behind: lanes 0 and 1 merge into lane 2 (the plain walk back stops at a merge); a spawn on lane 2 at s = 5 sees the vehicle
+        // waiting on lane 0 at s = 45 (5 m before the rule) 5 m behind the lane start (origin at -5), and not a moving one.
+        let q = seen(merge(), 2, &[(0, 45.0, 0.0, true, false)], None);
+        assert_eq!(q.len(), 1, "a vehicle waiting on one of the merging lanes is behind the point");
+        assert!((q[0].pos + 5.0).abs() < 1e-3, "pos {}", q[0].pos);
+        assert!(seen(merge(), 2, &[(0, 45.0, 4.0, true, false)], None).is_empty());
+        let single = chain_graph(50.0, &[vec![cont(1)], vec![]]);
+        assert!(seen(single, 1, &[(0, 45.0, 0.0, true, false)], None).is_empty(), "one previous lane: the plain walk back has it already");
+    }
+
     fn density_sim(vtype: &str) -> Sim {
         let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() };
@@ -2610,7 +2735,7 @@ mod tests {
         // traffic-complete 6.2: the first expiry prepares a vehicle and ends "model not ready" (timer 1.0 s, no spawn); the
         // entry is ready a frame or two later, and the next expiry spawns it.
         let mut sim = density_sim("car");
-        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let player = Player { position: [700.0, 0.0, 2000.0], ..Player::default() };
         let mut out = [Pose::default(); MAX_VEHICLES];
         let (mut prepared_at, mut spawned_at) = (None, None);
         for k in 0..(30 * 20) {
@@ -3661,6 +3786,19 @@ mod tests {
         assert_eq!(sim.list_of(0), Some(false), "front list first");
         assert!(sim.zones.accepts_list(true, [1060.0, 2000.0], [0.0, -1.0]), "the back pair alone would accept");
         assert!(!sim.point_exists(0));
+    }
+
+    /// RT-A-NEAR-POINTS (traffic-complete 27.59 item 1, 2.3 items 2 and 3): a road lane is kept at its point only when more than
+    /// 15 m of it lie past the point; a road has no same-item successor to rescue it. Rows: item 189926 (29.3 m, point at the middle,
+    /// 14.65 m past it) has no point; item 190030 (59.7 m) has one; the 15 m edge is exclusive (30 m: 15.0 past, none; 30.2 m: one).
+    #[test]
+    fn a_road_lane_with_15_m_or_less_past_its_point_has_no_point_27_59() {
+        let rows = [(29.3f32, false, "189926"), (59.7, true, "190030"), (30.0, false, "30.0 m: exactly 15 past"), (30.2, true, "30.2 m: 15.1 past")];
+        for (len, want, what) in rows {
+            let (sim, _) = gather_sim([1000.0, 2180.0], [1000.0, 2180.0 - len]);
+            assert_eq!(sim.list_of(0), Some(true), "{what}: gathered by the back volume");
+            assert_eq!(sim.point_exists(0), want, "{what}");
+        }
     }
 
     fn prefab_lane(a: [f32; 2], b: [f32; 2], links: u8) -> Graph {

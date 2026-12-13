@@ -61,6 +61,14 @@ pub fn add_next_lane(occ: &mut Vec<Occupant>, next: &[Occupant], length: f32, s:
     }
 }
 
+/// 6.6 follow flag (27.59 item 2): vehicles waiting in the group rules ahead join the occupants at (ln - s) + max(key, 0) from the
+/// point; `queue` positions are the keys (distance before the rule minus the waiting vehicle's front). Kept when the key is inside
+/// the range left past the lane end, R' = R - (ln - s); the nearest occupant still wins in the queries.
+pub fn add_waiting(occ: &mut Vec<Occupant>, queue: &[Occupant], ln: f32, s: f32, a: f32, b: f32) {
+    let left = a + b + QUERY_EXTRA - (ln - s);
+    occ.extend(queue.iter().filter(|o| o.pos.max(0.0) < left).map(|o| Occupant { pos: ln + o.pos.max(0.0), ..*o }));
+}
+
 /// 6.6 queries "nothing on this lane": behind, the search goes on into the lane's only previous lane (and on, while nothing is
 /// found and range is left), its occupants shifted back by `shift` (the summed length of the lanes between). Added only when no
 /// occupant is behind yet, so a stopped vehicle whose body still overhangs from the previous lane limits the spawn (22.12).
