@@ -4,7 +4,7 @@
 //! centred on the item's node, with no spacing, snapping, declutter or depth scaling. This file holds the rules that decide
 //! whether an item is considered and how big its icon is; `map.rs` draws them on the mini-map.
 //!
-//! Open, named and not guessed:
+//! Open (each named, none filled in):
 //! - RUN GPS-SHIELD-ORDER: which of two overlapping shields lies on top (the item traversal order across sectors, G-SH1).
 //!   Shields are drawn in [`wts_nav::build::map_overlays`] order, the order the map files store them. That is the data
 //!   order, not a rule of the game.
