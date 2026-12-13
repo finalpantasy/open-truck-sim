@@ -312,8 +312,10 @@ pub struct Frame {
     pub cloud_uv: [[f32; 4]; 2],
 }
 
-/// Head-light records (two lamps, each with its refracted twin; matches common.glsl).
-pub const MAX_SPOTS: usize = 4;
+/// Head-light records: the player truck four (two lamps, each with a refracted twin), then AI traffic (matches common.glsl).
+pub const MAX_SPOTS: usize = 16;
+/// The records the player truck owns (the first of `MAX_SPOTS`); AI traffic beams follow, two per vehicle.
+pub const PLAYER_SPOTS: usize = 4;
 
 /// Mirror views drawn per frame at most (matches common.glsl).
 pub const MAX_MIRRORS: usize = 5;
@@ -368,8 +370,8 @@ mod tests {
                 + 16
                 + 64 * MAX_LAMPS
                 + 16 * 14
-                // `+ 16 * 28`: head-light records grew from 8 rows to 36 (RA5: projection rows, three colour rows, mask slot).
-                + 16 * 28
+                // `+ 16 * (9 * MAX_SPOTS - 8)`: head-light records, 9 rows each (was 8 rows before RA5) (RA5: projection rows, three colour rows, mask slot).
+                + 16 * (9 * MAX_SPOTS - 8)
                 + 16 * 10
                 + 16
                 + 64 * MAX_FLARES

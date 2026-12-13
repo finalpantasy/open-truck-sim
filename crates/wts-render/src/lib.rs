@@ -4228,10 +4228,20 @@ impl Renderer {
         self.glass_drop_n = n as u32;
     }
 
-    /// Sets the head-light records (at most `MAX_SPOTS`; a range of 0 is off).
+    /// Sets the player truck's head-light records (at most `PLAYER_SPOTS`; a range of 0 is off). The AI records are untouched.
     pub fn set_spot_lights(&mut self, lights: &[daylight::SpotLight]) {
-        self.spots = Default::default();
-        for (s, l) in self.spots.iter_mut().zip(lights) {
+        let p = gpu_types::PLAYER_SPOTS;
+        self.spots[..p].fill(Default::default());
+        for (s, l) in self.spots[..p].iter_mut().zip(lights) {
+            *s = *l;
+        }
+    }
+
+    /// Sets the AI traffic head-light records (at most `MAX_SPOTS - PLAYER_SPOTS`; RA5-AI). The player's records are untouched.
+    pub fn set_ai_spot_lights(&mut self, lights: &[daylight::SpotLight]) {
+        let p = gpu_types::PLAYER_SPOTS;
+        self.spots[p..].fill(Default::default());
+        for (s, l) in self.spots[p..].iter_mut().zip(lights) {
             *s = *l;
         }
     }

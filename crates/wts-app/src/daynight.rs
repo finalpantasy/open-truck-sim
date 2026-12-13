@@ -33,6 +33,8 @@ pub struct DayNight {
     clock: Option<Clock>,
     rate: f32,
     beams: Option<crate::beams::HeadUnit>,
+    /// This frame's AI traffic beam records (kept to reuse the allocation).
+    ai_records: Vec<SpotLight>,
     /// Mask texture slots by path (loaded on the first frame with a truck; `NO_TEXTURE` when a mask would not load).
     beam_masks: Vec<(String, u32)>,
     pub headlights: bool,
@@ -84,6 +86,7 @@ impl DayNight {
             clock: Some(Clock { hours: hours.unwrap_or(CLOCK_START_HOURS), rate: if rate_arg.is_some() { rate } else { 0.0 } }),
             rate,
             beams,
+            ai_records: Vec::new(),
             beam_masks: Vec::new(),
             headlights,
             shown: None,
@@ -303,6 +306,18 @@ impl DayNight {
         }
         self.beams = unit;
         r.set_spot_lights(&lights);
+        // AI traffic beams (render-frame.md RA5-AI): nothing until the lit rule inputs are read (ai_beams.rs).
+        self.ai_records.clear();
+        if let Some((pos, _)) = truck {
+            crate::ai_beams::frame_records(pos, crate::ai_beams::daylight_at(self.clock.as_ref().map(|c| c.hours)), &mut self.ai_records);
+        }
+        if !self.ai_records.is_empty() {
+            let slot = self.beam_mask(r, crate::ai_beams::MASK);
+            for l in &mut self.ai_records {
+                l.mask = slot;
+            }
+        }
+        r.set_ai_spot_lights(&self.ai_records);
     }
 }
 

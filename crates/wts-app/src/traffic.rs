@@ -141,6 +141,8 @@ pub(super) struct TrafficDraw {
     graph: Arc<Graph>,
     map: String,
     slots: Vec<Vec<PartInst>>,
+    /// Per pool slot: the chassis's `light_h_0` / `light_h_1` locators (RA5-AI-3), when it has both.
+    lamps: Vec<Option<crate::ai_beams::Lamps>>,
     lens_first: [usize; 3],
     lens_used: [usize; 3],
     poses: [Pose; MAX_VEHICLES],
@@ -338,6 +340,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     }
     let mut placed: Vec<Placed> = Vec::new();
     let mut slots: Vec<Vec<PartInst>> = Vec::new();
+    let mut lamps: Vec<Option<crate::ai_beams::Lamps>> = Vec::new();
     let mut kinds: Vec<Kind> = Vec::new();
     let mut paint_rng = 0x5EED_0F_1A_17u64;
     for slot in 0..MAX_VEHICLES {
@@ -367,6 +370,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
             placed.push(Placed { mesh: model as u32, draws: draws_of(model, if left { "left" } else { "right" }, "default") });
         }
         slots.push(parts);
+        lamps.push(crate::ai_beams::lamps_from_locators(models[c.chassis].locators.iter().map(|l| (l.name.as_str(), l.position, l.rotation))));
         let body = &models[c.chassis].mesh;
         // Models look along -Z: the front bumper is the smallest z.
         let k = Kind::sized((-body.min[2]).max(1.0), body.max[2].max(1.0), body.max[0].max(-body.min[0]).clamp(0.7, 1.4), c.def.truck).with_def(&c.def);
@@ -461,6 +465,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         graph,
         map: map.to_string(),
         slots,
+        lamps,
         lens_first,
         lens_used: [0; 3],
         poses: [Pose::default(); MAX_VEHICLES],
@@ -555,6 +560,18 @@ impl TrafficDraw {
             }
         }
         self.seen_most = self.seen_most.max(alive);
+        // AI head-light beams (render-frame.md RA5-AI): the vehicles with both lamp locators and a lamp number `f`; nothing is
+        // published while `f` is unread (ai_beams.rs).
+        if crate::ai_beams::AI_BEAMS_READ {
+            let at_slot = |i: usize| -> Option<crate::ai_beams::Candidate> {
+                let pose = self.poses.get(i).filter(|p| p.alive)?;
+                let fwd = Vec3::from_array(pose.forward).try_normalize().unwrap_or(Vec3::NEG_Z);
+                let x = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+                let rot = Quat::from_mat3(&Mat3::from_cols(x, (-fwd).cross(x), -fwd));
+                Some(crate::ai_beams::Candidate { pos: DVec3::from_array(pose.position), rot, lamps: (*self.lamps.get(i)?)?, f: crate::ai_beams::vehicle_f(i)? })
+            };
+            crate::ai_beams::publish((0..self.poses.len()).filter_map(at_slot));
+        }
 
         // ---- a new set of signals, read by a job once the player nears the edge of this one
         if let Some((set, conflicts)) = self.incoming.lock().unwrap().take() {
