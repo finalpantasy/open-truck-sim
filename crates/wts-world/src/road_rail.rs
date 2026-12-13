@@ -9,10 +9,9 @@
 //! axis (the placer takes the frame axis by rotating the +X unit vector [code]); group A (slots 8 to 10 and the B0 copy) is
 //! the +E side, so it stands on the right.
 //!
-//! Left off, one constant each (the unread part stays a stub that places nothing):
-//! - [`RAMP_READ`]: the look-change ramp of the lateral origin (row 10).
-//! - [`EDGE_READ`]: the edge cases of row 11, an item with no piece and the "length too short for a whole model" path.
-//! - [`HEIGHT_SIDE_READ`]: which side the first of the engine's two per-side vertical words belongs to (row 10).
+//! Rows 10, 11 and 15 are read (spec "A3-RAIL ramp mode, heights, edge"): the look-change ramp ([`Ramp`], eased when the road
+//! look has a template, else stepped), the per-side vertical words (A = `right_road_height`, B = `left_road_height`) and
+//! an item with no piece (N = 0), which places nothing.
 
 use glam::DVec3;
 use wts_formats::model::Model;
@@ -22,29 +21,10 @@ use crate::build::{Batch, Built};
 use crate::road_rules::{base_count, FLAG_PER_5M, FLAG_PER_METRE};
 use crate::veg_pool::Mt19937;
 
-/// Row 10 (ramp of the lateral origin and the vertical value where the road look changes). open: RUN A3-RAIL-RAMP2
-/// (which of the two ramp modes the placer uses is a flag byte of the builder's segment data, not read).
-/// While false, an item where the ramp would apply places no railing.
-pub const RAMP_READ: bool = false;
-
-/// Row 11 (N = 0, and the "insufficient item length to fit whole railing model" path). open: RUN A3-RAIL-EDGE
-/// (the length test of the second path is not read). While false, an item with N = 0 places no railing and the
-/// second path is not applied.
-pub const EDGE_READ: bool = false;
 /// Rows 4 and 5, second flags word bit 1 [code]: the railing placer tests bit 1 of the road item's word at the same place as
 /// the second flags word's bits 24 and 25 (row 2) and divides the piece count by 5; the R1 oracle table (roadroll-segcount.tsv)
 /// names that word `f70` and the per-metre flag is its bit 1, per-5 m is bit 24 of the item header word `f34`. Read, so on.
 pub const PER_METRE_READ: bool = true;
-
-/// Which stored road height (`right_road_height`, `left_road_height`) is the engine's first and second per-side vertical word
-/// (row 10 names the words, A first, but nothing read ties the first word to the right side). open: RUN A3-RAIL-HEIGHT
-/// (memwatch `item` on a road whose two heights differ). While false, an item whose two heights differ places no railing.
-pub const HEIGHT_SIDE_READ: bool = false;
-
-/// Whether the item's two side heights allow a railing without choosing a side for them ([`HEIGHT_SIDE_READ`]).
-pub fn heights_usable(right_cm: i32, left_cm: i32) -> bool {
-    HEIGHT_SIDE_READ || right_cm == left_cm
-}
 
 /// The second flags word (`road_flags`) bit 1 of rows 4 and 5.
 pub const ROAD_FLAG_FIVE: u32 = 1 << 1;
@@ -141,6 +121,8 @@ pub struct Link {
     pub item_flags: u32,
     pub road_flags: u32,
     pub look: u64,
+    /// The item's two per-side vertical values in metres: A = `right_road_height`, B = `left_road_height` (row 15).
+    pub heights: [f64; 2],
 }
 
 impl Link {
@@ -170,12 +152,12 @@ pub fn cap_off(own: &Placement, neighbour: Option<&[Placement]>) -> bool {
 /// Row 4: the piece count N. `u` is the road's piece count (roads-complete R1.2, single-precision length multiply). Of the
 /// R1.2 flags only the two whose word is named are used: per-5 m is item flag bit 24 (A3-1), per-metre is the second flags
 /// word bit 1 (rows 4 and 5, [`PER_METRE_READ`]). The item header's own bit 1 is set
-/// on nearly every stock road and is not that flag. An item with no piece gives `None` ([`EDGE_READ`]).
+/// on nearly every stock road and is not that flag. An item with no piece (N = 0, row 11) gives `None`.
 pub fn piece_count(length: f32, item_flags: u32, road_flags: u32) -> Option<u32> {
-    count(length, item_flags, road_flags, PER_METRE_READ, EDGE_READ)
+    count(length, item_flags, road_flags, PER_METRE_READ)
 }
 
-fn count(length: f32, item_flags: u32, road_flags: u32, per_metre_read: bool, edge_read: bool) -> Option<u32> {
+fn count(length: f32, item_flags: u32, road_flags: u32, per_metre_read: bool) -> Option<u32> {
     let per_metre = road_flags & ROAD_FLAG_FIVE != 0;
     if per_metre && !per_metre_read {
         return None;
@@ -184,9 +166,6 @@ fn count(length: f32, item_flags: u32, road_flags: u32, per_metre_read: bool, ed
     // The look's short-road byte is not read here (no short road is allowed): a length under 3.75 m gives 0.
     let u = base_count(length, flags, false);
     let n = if per_metre { u / 5 } else { u };
-    if n == 0 && !edge_read {
-        return None;
-    }
     (n > 0).then_some(n)
 }
 
@@ -286,8 +265,13 @@ pub fn vertex_t(z: f32, zmin: f32, extent: f32) -> f32 {
 /// Row 8 and 9: a vertex is the blend of its start and end boundary points by `t_v`; each boundary point is the road frame
 /// point plus `lateral` along the rolled right axis plus `up` metres of height (the side's vertical value and the model's y).
 pub fn blend(f0: &(DVec3, DVec3, DVec3, DVec3), f1: &(DVec3, DVec3, DVec3, DVec3), lateral: f64, up: f64, t_v: f64) -> DVec3 {
-    let at = |f: &(DVec3, DVec3, DVec3, DVec3)| f.0 + f.1 * lateral + DVec3::Y * up;
-    let (p0, p1) = (at(f0), at(f1));
+    blend_ends(f0, f1, (lateral, up), (lateral, up), t_v)
+}
+
+/// [`blend`] with a lateral and a height of its own at each boundary (the ramp of row 10).
+pub fn blend_ends(f0: &(DVec3, DVec3, DVec3, DVec3), f1: &(DVec3, DVec3, DVec3, DVec3), a: (f64, f64), b: (f64, f64), t_v: f64) -> DVec3 {
+    let at = |f: &(DVec3, DVec3, DVec3, DVec3), (lateral, up): (f64, f64)| f.0 + f.1 * lateral + DVec3::Y * up;
+    let (p0, p1) = (at(f0, a), at(f1, b));
     p0 + (p1 - p0) * t_v
 }
 
@@ -309,6 +293,48 @@ pub struct Rail<'a> {
     pub e: f64,
     /// The vertical value of the side the railing stands on, metres.
     pub height: f64,
+    /// The look-change ramp (row 10), when it applies to this item.
+    pub ramp: Option<Ramp>,
+}
+
+/// Row 10: the previous road item's lateral origin and side vertical values, and the mode (eased when the road look has a
+/// `template_left` or `template_right`, else stepped).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ramp {
+    pub eased: bool,
+    pub e_prev: f64,
+    /// The previous item's vertical values in metres, [A, B].
+    pub v_prev: [f64; 2],
+}
+
+/// Row 10: the lateral origin E at boundary `k` (0..=n) going from `prev` to `e`. Eased: prev + s^2 (3 - 2s) (e - prev),
+/// s = k / n. Stepped: prev up to k = 2, then one step of (e - prev) / (n - 3) per boundary from k = 3; exactly `e` at k = n.
+pub fn ramp_e(eased: bool, prev: f64, e: f64, k: u32, n: u32) -> f64 {
+    if k >= n {
+        return e;
+    }
+    if eased {
+        let s = f64::from(k) / f64::from(n);
+        prev + s * s * (3.0 - 2.0 * s) * (e - prev)
+    } else if k < 3 {
+        prev
+    } else {
+        prev + f64::from(k - 2) * (e - prev) / f64::from(n - 3)
+    }
+}
+
+/// Row 10: the vertical value at boundary `k` going from `prev` to `v`. Eased as [`ramp_e`]; stepped adds (v - prev) / n per
+/// boundary from k = 1; exactly `v` at k = n.
+pub fn ramp_v(eased: bool, prev: f64, v: f64, k: u32, n: u32) -> f64 {
+    if k >= n {
+        return v;
+    }
+    if eased {
+        let s = f64::from(k) / f64::from(n);
+        prev + s * s * (3.0 - 2.0 * s) * (v - prev)
+    } else {
+        prev + f64::from(k) * (v - prev) / f64::from(n)
+    }
 }
 
 /// Builds one placement's railing into `out` as plain batches (`layer` gives the streams a material reads besides
@@ -326,7 +352,14 @@ pub fn build(curve: &CurveRec, p: &Placement, rail: &Rail<'_>, start_cap: bool, 
     let mut mid = middles.into_iter();
     let t = boundaries(n);
     let frames: Vec<_> = t.iter().map(|t| curve.frame_road(*t)).collect();
-    let origin = p.origin(rail.e);
+    // Row 10: per boundary lateral origin and height, ramped from the previous item's where the ramp applies.
+    let side = usize::from(!p.on_a);
+    let at_boundary: Vec<(f64, f64)> = (0..=n)
+        .map(|k| match rail.ramp {
+            Some(r) => (p.origin(ramp_e(r.eased, r.e_prev, rail.e, k, n)), ramp_v(r.eased, r.v_prev[side], rail.height, k, n)),
+            None => (p.origin(rail.e), rail.height),
+        })
+        .collect();
     for (k, kind) in kinds.iter().enumerate() {
         let part = match kind {
             Kind::Start => format!("start{}", rail.suffix),
@@ -342,8 +375,9 @@ pub fn build(curve: &CurveRec, p: &Placement, rail: &Rail<'_>, start_cap: bool, 
             let base = batch.pos.len() as u32;
             for (i, v) in piece.positions.iter().enumerate() {
                 let t_v = f64::from(vertex_t(v[2], zmin, extent));
-                let lateral = p.x_sign * f64::from(v[0]) + origin;
-                let w = blend(f0, f1, lateral, rail.height + f64::from(v[1]), t_v);
+                let x = p.x_sign * f64::from(v[0]);
+                let (b0, b1) = (at_boundary[k], at_boundary[k + 1]);
+                let w = blend_ends(f0, f1, (x + b0.0, b0.1 + f64::from(v[1])), (x + b1.0, b1.1 + f64::from(v[1])), t_v);
                 let rel = w - out.anchor;
                 batch.pos.push([rel.x as f32, rel.y as f32, rel.z as f32]);
                 let n0 = piece.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
@@ -375,7 +409,7 @@ pub fn build(curve: &CurveRec, p: &Placement, rail: &Rail<'_>, start_cap: bool, 
 }
 
 /// Row 10: the look-change ramp applies when the previous item is a road, the two looks differ, both lateral origins E are
-/// above 0 and N > 3 (the engine's preparation test; how the ramp is applied is [`RAMP_READ`]).
+/// above 0 and N > 3 (the engine's preparation test; applied by [`ramp_e`] and [`ramp_v`]).
 pub fn ramp_applies(prev_is_road: bool, look: u64, prev_look: u64, e: f32, e_prev: f32, n: u32) -> bool {
     prev_is_road && look != prev_look && e > 0.0 && e_prev > 0.0 && n > 3
 }
@@ -440,7 +474,7 @@ mod tests {
         assert_eq!(piece_count(104.998, FLAG_PER_5M, 0), Some(21));
         assert_eq!(size_suffix(FLAG_PER_5M, 0), "5m");
         // 100 m with the second flags bit 1: u = ceil(100) = 100, N = floor(100 / 5) = 20, 5 m names (rule, flag read open).
-        assert_eq!(count(100.0, 0, ROAD_FLAG_FIVE, true, false), Some(20));
+        assert_eq!(count(100.0, 0, ROAD_FLAG_FIVE, true), Some(20));
         assert_eq!(size_suffix(0, ROAD_FLAG_FIVE), "5m");
     }
 
@@ -448,20 +482,57 @@ mod tests {
     #[test]
     fn rail_edge_cases_place_nothing() {
         assert_eq!(piece_count(2.0, 0, 0), None);
-        assert_eq!(count(3.0, 0, ROAD_FLAG_FIVE, true, false), None, "N = 0 (u under 5)");
-        assert_eq!(count(3.0, 0, ROAD_FLAG_FIVE, true, true), None);
+        assert_eq!(count(3.0, 0, ROAD_FLAG_FIVE, true), None, "N = 0 (u under 5)");
         assert_eq!(piece_count(50.0, 0, ROAD_FLAG_FIVE), Some(10), "ceil(50) / 5");
     }
 
-    /// Row 10: two different side heights place nothing while the word-to-side tie is unread.
+    /// Row 10: the stepped lateral origin keeps E_prev for k <= 2, climbs by (E - E_prev) / (N - 3) from k = 3 and lands on E at k = N.
     #[test]
-    fn rail_unread_height_side_places_nothing() {
-        assert!(heights_usable(0, 0));
-        assert!(heights_usable(150, 150));
-        assert!(!heights_usable(150, 0));
+    fn rail_ramp_stepped_e() {
+        let (prev, e, n) = (5.25, 2.0, 7);
+        let v: Vec<f64> = (0..=n).map(|k| ramp_e(false, prev, e, k, n)).collect();
+        assert_eq!(&v[..3], &[prev; 3]);
+        let step = (e - prev) / 4.0;
+        for k in 3..n {
+            assert!((v[k as usize] - (prev + f64::from(k - 2) * step)).abs() < 1e-12, "k {k}");
+        }
+        assert!((v[(n - 1) as usize] - e).abs() < 1e-12, "the last step reaches E one boundary early");
+        assert_eq!(v[n as usize], e);
     }
 
-    /// Row 10: the ramp test of the preparation; where it holds the item places nothing.
+    /// Row 10: the eased lateral origin is E_prev + s^2 (3 - 2s) (E - E_prev), exactly E at k = N.
+    #[test]
+    fn rail_ramp_eased_e() {
+        assert_eq!(ramp_e(true, 5.25, 2.0, 0, 8), 5.25);
+        assert!((ramp_e(true, 5.25, 2.0, 4, 8) - 3.625).abs() < 1e-12, "s = 0.5 gives the midpoint");
+        let s: f64 = 0.25;
+        assert!((ramp_e(true, 0.0, 1.0, 2, 8) - s * s * (3.0 - 2.0 * s)).abs() < 1e-12);
+        assert_eq!(ramp_e(true, 5.25, 2.0, 8, 8), 2.0);
+    }
+
+    /// Row 10: the vertical ramp, stepped (v - v_prev) / N per boundary from k = 1, eased smoothstep, both exactly v at k = N.
+    #[test]
+    fn rail_ramp_vertical() {
+        assert_eq!(ramp_v(false, 0.0, 2.0, 0, 4), 0.0);
+        assert!((ramp_v(false, 0.0, 2.0, 1, 4) - 0.5).abs() < 1e-12);
+        assert!((ramp_v(false, 0.0, 2.0, 3, 4) - 1.5).abs() < 1e-12);
+        assert_eq!(ramp_v(false, 0.0, 2.0, 4, 4), 2.0);
+        assert!((ramp_v(true, 0.0, 2.0, 2, 4) - 1.0).abs() < 1e-12);
+        assert_eq!(ramp_v(true, 0.0, 2.0, 4, 4), 2.0);
+    }
+
+    /// Row 15: group A takes `right_road_height`, group B `left_road_height` (side index 0 = A).
+    #[test]
+    fn rail_height_words_are_right_then_left() {
+        let r = Ramp { eased: false, e_prev: 2.0, v_prev: [1.5, 0.0] };
+        let p = placements(&slots(), 0, 0);
+        let a = p.iter().find(|x| x.on_a).unwrap();
+        let b = p.iter().find(|x| !x.on_a).unwrap();
+        assert_eq!(r.v_prev[usize::from(!a.on_a)], 1.5);
+        assert_eq!(r.v_prev[usize::from(!b.on_a)], 0.0);
+    }
+
+    /// Row 10: the ramp test of the preparation; the ramp itself is [`ramp_e`] and [`ramp_v`].
     #[test]
     fn rail_ramp_cases_are_detected() {
         assert!(ramp_applies(true, 1, 2, 2.0, 5.25, 4));

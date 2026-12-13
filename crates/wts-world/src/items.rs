@@ -7,7 +7,7 @@
 //! `def/world/building_scheme`, `building_model`, `curve_model`, `sign` and
 //! `far_model` (unit fields as listed in the game's own def files).
 //!
-//! What is built (Buildings items and `fixed_step` curve pieces are off until their rules are read, see the flags below):
+//! What is built (`fixed_step` curve pieces are off until read, see the flags below; Buildings items are laid by `bld_place.rs`):
 //! - Buildings: the scheme's model (first of `models[]`, picked per copy by the
 //!   item's random seed when several) is set on the Hermite curve between the two
 //!   nodes, upright, its `-Z` axis along the curve, as many copies as fit (the
@@ -26,14 +26,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Off until the rule is read from the game (owner 2026-12-13: an unread value leaves the feature off).
-/// Buildings items and their railing layout have no spec (roads-complete A3-6, RUN A3-BLD).
-const BUILDINGS_ITEMS: bool = false;
 /// Curve pieces with a `fixed_step`: the scale by the layout factor is unread (world-content-2 21.4 item 7, WC2-LAYOUT).
 const FIXED_STEP_PIECES: bool = false;
 /// The height offsets blended inside one bent piece (roads-complete A3-5, RUN A3-HOFS).
 const PIECE_HEIGHT_OFFSETS: bool = false;
 
-use glam::{DQuat, DVec3, Vec3};
+use glam::{DVec3, Vec3};
 use wts_formats::defs::WorldDefs;
 use wts_formats::map::items::{CurveMulti, Subcurve};
 use wts_formats::map::kdop::node_position;
@@ -45,7 +43,7 @@ use wts_jobs::Jobs;
 use std::sync::Arc;
 
 use crate::bent::{BendParams, CurveRec, KIND_CURVE, PieceMemo, SourcePiece};
-use crate::build::{Body, Built, Instance, ModelWant, ONLY_PARTS, SIGN_DEFAULT_MASS, Region, Sizes, basis, dpos, dquat, hermite};
+use crate::build::{Body, Built, Instance, ModelWant, ONLY_PARTS, SIGN_DEFAULT_MASS, Region, Sizes, basis, dpos, dquat};
 use crate::map::Loaded;
 use crate::veg_pool::Mt19937;
 
@@ -79,25 +77,6 @@ fn sign_body(flags: u32, dynamic: Option<&str>, mass: Option<&str>) -> Body {
 
 /// Cell size for merging bent curve meshes (metres).
 const CELL: f64 = 256.0;
-
-fn rng(seed: u32, k: u32) -> f32 {
-    let mut x = u64::from(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(k).wrapping_mul(0xD1B5_4A32_D192_ED03);
-    x ^= x >> 29;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 32;
-    (x & 0xFF_FFFF) as f32 / 16_777_216.0
-}
-
-fn arc_length(a: &Node, b: &Node) -> f64 {
-    let mut prev = hermite(a, b, 0.0).0;
-    let mut len = 0.0;
-    for i in 1..=24 {
-        let p = hermite(a, b, f64::from(i) / 24.0).0;
-        len += p.distance(prev);
-        prev = p;
-    }
-    len
-}
 
 /// Splits `"name | a,b : 1.0 | c : 2.0"` into the name and (parts, weight) groups.
 fn parse_variation(s: &str) -> (String, Vec<(Vec<u64>, f32)>) {
@@ -573,85 +552,15 @@ fn bend_curve(
     }
 }
 
-/// A railing building model (`railing_model: true` in `def/world/building_model*.sii`).
-///
-/// Read from the game's model files (`railing_survey` example: ETS2 has 940
-/// building models, 909 of them railings; ATS 505 and 433): the parts are named
-/// `start`, `center` and `end`, each with a twin whose name carries `col`
-/// (`startcol`, `center_coll`, `colend`). The twins are plain boxes with a
-/// placeholder material: stand-ins for collision, not for drawing. In 491 of
-/// the ETS2 models (142 in ATS) the three parts follow one another along Z (a 45 m file holding three 15 m
-/// pieces); drawn whole, such a model overshoots a short row by two pieces.
-/// Our own rule for those, since no public page describes it: a row is as many
-/// pieces as fit its length, `start` first, `end` last, `center` between, each
-/// stretched along the row to fill its share.
-struct Railing {
-    /// Parts drawn when the model is set down whole: all but the collision stand-ins.
-    drawn: Vec<u64>,
-    /// `start`, `center`, `end` with their Z ranges, when they follow one another.
-    apart: Option<[(u64, f32, f32); 3]>,
-}
-
-impl Railing {
-    fn of(m: &Model) -> Railing {
-        let text: Vec<String> = m.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
-        let drawn = (0..text.len()).filter(|&i| !text[i].contains("col") && m.shows(0, i)).map(|i| m.part_names[i]).collect();
-        let range = |name: &str| {
-            let i = text.iter().position(|t| t == name)?;
-            let (lo, hi) = m.pieces.iter().filter(|p| p.part == i).flat_map(|p| &p.positions).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
-            (hi - lo > 0.05).then_some((m.part_names[i], lo, hi))
-        };
-        let apart = (|| {
-            let three = [range("start")?, range("center")?, range("end")?];
-            let short = three.iter().map(|r| r.2 - r.1).fold(f32::MAX, f32::min);
-            let over = |a: (u64, f32, f32), b: (u64, f32, f32)| a.2.min(b.2) - a.1.max(b.1);
-            (over(three[0], three[1]) < 0.1 * short && over(three[1], three[2]) < 0.1 * short && over(three[0], three[2]) < 0.1 * short).then_some(three)
-        })();
-        Railing { drawn, apart }
-    }
-}
-
-/// Lays a railing model whose parts follow one another along the row from `a`
-/// to `b` (see [`Railing`]). Each piece is rigid, upright, the model's X origin
-/// on the row, and its `+Z` along the row at the middle of its share. `+Z`,
-/// unlike the whole models above, on two findings: `start` lies at the low Z
-/// end in 456 of the 491 ETS2 models with parts apart, and with `-Z` the 12 m
-/// deep end piece of a Stockholm retaining wall (25909, -48498) stood across
-/// the carriageway it runs beside.
-fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64, f32, f32); 3], wants: &mut Vec<ModelWant>) {
-    let piece = f64::from(parts[1].2 - parts[1].1);
-    let n = ((len / piece).round() as usize).clamp(1, 2000);
-    let share = len / n as f64;
-    for k in 0..n {
-        let (name, lo, hi) = match k {
-            _ if n == 1 => parts[1],
-            0 => parts[0],
-            k if k + 1 == n => parts[2],
-            _ => parts[1],
-        };
-        let (p, d) = hermite(a, b, ((k as f64 + 0.5) * share / len).clamp(0.0, 1.0));
-        let rot = DQuat::from_rotation_y(d.x.atan2(d.z));
-        let stretch = (share / f64::from(hi - lo)).clamp(0.25, 4.0);
-        let pos = p - rot * DVec3::new(0.0, 0.0, f64::from(lo + hi) * 0.5 * stretch);
-        wants.push(ModelWant { grey: 0, item: 0,
-            pmd: pmd.to_string(),
-            look,
-            variant: ONLY_PARTS,
-            parts: vec![name],
-            tints: Vec::new(),
-            hide: Vec::new(), body: Body::Static,
-            instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::new(1.0, 1.0, stretch as f32)) },
-        });
-    }
-}
-
 /// Collects every building, curve, sign and far model of `area`.
-pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region, memo: &PieceMemo) -> Items {
+pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, _sizes: Sizes<'_>, defs: &WorldDefs, map: &Loaded, area: Region, memo: &PieceMemo) -> Items {
     wts_trace::zone!("world items");
     let debug = std::env::var_os("WTS_ITEMS_DEBUG").is_some();
     let mut out = Items::default();
     // Pass 1: what each item wants.
     struct Bld<'a> {
+        uid: u64,
+        flags: u32,
         b: &'a wts_formats::map::items::Buildings,
         a: &'a Node,
         c: &'a Node,
@@ -664,15 +573,18 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         flags: u32,
     }
     let mut buildings: Vec<Bld<'_>> = Vec::new();
+    // The scheme of every Buildings item: the item linked at a node decides a railing row's caps.
+    let mut bld_scheme: HashMap<u64, u64> = HashMap::new();
     let mut curves: Vec<Crv<'_>> = Vec::new();
     let mut single_curves = Vec::new();
     let mut sign_builds: Vec<Built> = Vec::new();
     for item in &map.items {
         match &item.data {
             ItemData::Buildings(b) => {
+                bld_scheme.insert(item.header.uid, b.scheme.0);
                 let (Some(a), Some(c)) = (map.node(b.node_uids[0]), map.node(b.node_uids[1])) else { continue };
-                if BUILDINGS_ITEMS && area.holds_curve(node_position(a), node_position(c)) {
-                    buildings.push(Bld { b, a, c });
+                if area.holds_curve(node_position(a), node_position(c)) {
+                    buildings.push(Bld { uid: item.header.uid, flags: item.header.flags, b, a, c });
                 }
             }
             ItemData::Curve(c) => match &**c {
@@ -802,93 +714,56 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
             *out.counts.entry("RoadPost").or_default() += posts;
         }
     }
-    // Buildings: models need their size, so cook them (the cache serves the world pass again).
-    let bld_models: Vec<Vec<(String, u64)>> = buildings
-        .iter()
-        .map(|x| {
-            let Some(s) = defs.building_schemes.get(&x.b.scheme.to_string()) else { return Vec::new() };
-            // `player_limiter` schemes (invisible wall, dead end, direction
-            // blocker) only stop the player; their models are editor markers.
-            if s.get("player_limiter") == Some("true") {
-                return Vec::new();
-            }
-            s.all("models")
-                .filter_map(|m| defs.building_models.get(m.split_once('.').map_or(m, |p| p.1)))
-                .filter_map(|u| u.get("model_desc").map(|p| (p.to_string(), u.get("look_name").map_or(0, wts_formats::token))))
-                .collect()
-        })
-        .collect();
-    // Railing models: which parts are drawn and whether they are laid one after another.
-    let railing_paths: Vec<String> = buildings
-        .iter()
-        .filter_map(|x| defs.building_schemes.get(&x.b.scheme.to_string()))
-        .flat_map(|s| s.all("models"))
-        .filter_map(|m| defs.building_models.get(m.split_once('.').map_or(m, |p| p.1)))
-        .filter(|u| u.get("railing_model") == Some("true"))
-        .filter_map(|u| u.get("model_desc").map(str::to_string))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let railings: HashMap<&str, Railing> = railing_paths.iter().map(String::as_str).zip(jobs.map(&railing_paths, 4, &|p| Model::load(vfs, p).ok().map(|m| Railing::of(&m)))).filter_map(|(p, r)| Some((p, r?))).collect();
-    let paths: Vec<String> = bld_models.iter().flatten().map(|m| m.0.clone()).collect::<HashSet<_>>().into_iter().collect();
-    let sizes: HashMap<String, Option<([f32; 3], [f32; 3])>> =
-        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| sizes(p))).collect();
-    for (x, models) in buildings.iter().zip(&bld_models) {
-        if models.is_empty() {
-            if defs.building_schemes.contains_key(&x.b.scheme.to_string()) {
-                continue; // invisible wall, dead end and the like
-            }
+    // Buildings (roads-complete A3-15 and A3-BLD-PLACE): each item lays its copies along its own curve into one mesh. Schemes with
+    // a `use_perlin` or vegetation model (rows 10 and 11, unread) and `player_limiter` markers build nothing.
+    let units_of = |scheme: u64| -> Option<Vec<crate::bld_place::Unit>> {
+        let s = defs.building_schemes.get(&scheme.to_string())?;
+        if s.get("player_limiter") == Some("true") {
+            return Some(Vec::new());
+        }
+        s.all("models")
+            .map(|m| {
+                let u = defs.building_models.get(m.split_once('.').map_or(m, |p| p.1))?;
+                Some(crate::bld_place::Unit::from_fields(|k| u.get(k).map(str::to_string), |k| u.get(k).is_some()))
+            })
+            .collect()
+    };
+    let schemes: Vec<Option<Vec<crate::bld_place::Unit>>> = buildings.iter().map(|x| units_of(x.b.scheme.0)).collect();
+    let paths: Vec<String> = schemes.iter().flatten().flatten().filter(|u| u.buildable()).map(|u| u.model_desc.clone()).collect::<HashSet<_>>().into_iter().collect();
+    let loaded: HashMap<&str, Model> = paths.iter().map(String::as_str).zip(jobs.map(&paths, 1, &|p| Model::load(vfs, p).ok())).filter_map(|(p, m)| Some((p, m?))).collect();
+    let geoms: HashMap<&str, crate::bld_place::Geom> = loaded.iter().map(|(p, m)| (*p, crate::bld_place::Geom::of(m))).collect();
+    for (x, units) in buildings.iter().zip(&schemes) {
+        let Some(units) = units else {
             out.missing.insert(format!("building scheme {}", x.b.scheme));
             continue;
+        };
+        if units.is_empty() || units.iter().any(|u| !u.buildable()) {
+            continue; // invisible wall and dead end markers, and the two unread paths
         }
-        if debug {
-            eprintln!("building scheme {} models {:?} len {:.1}", x.b.scheme, models, arc_length(x.a, x.c));
-        }
-        let len = arc_length(x.a, x.c);
-        // Smallest model decides the grid; a mix of models alternates by seed.
-        let mut at = 0.0;
-        let mut k = 0u32;
-        let mut guard = 0;
-        let mut placed = false;
-        while at < len - 0.05 && guard < 2000 {
-            guard += 1;
-            let (pmd, look) = &models[(rng(x.b.random_seed, k) * models.len() as f32) as usize % models.len()];
-            k += 1;
-            let Some(Some((min, max))) = sizes.get(pmd) else {
-                out.missing.insert(format!("model {pmd}"));
-                break;
-            };
-            let railing = railings.get(pmd.as_str());
-            if let Some(parts) = railing.and_then(|r| r.apart.as_ref()) {
-                lay_railing(x.a, x.c, len, pmd, *look, parts, &mut out.wants);
-                placed = true;
-                break;
-            }
-            let m_len = f64::from(max[2] - min[2]).max(0.5);
-            let remaining = len - at;
-            if remaining < m_len * 0.5 && placed {
-                break;
-            }
-            let c = at + m_len * 0.5;
-            let (p, d) = hermite(x.a, x.c, (c / len).clamp(0.0, 1.0));
-            let yaw = (-d.x).atan2(-d.z);
-            let rot = DQuat::from_rotation_y(yaw);
-            let centre = DVec3::new(f64::from(min[0] + max[0]) * 0.5, 0.0, f64::from(min[2] + max[2]) * 0.5);
-            let pos = p - rot * centre;
-            out.wants.push(ModelWant { grey: 0, item: 0,
-                pmd: pmd.clone(),
-                look: *look,
-                // A railing model is drawn without its collision stand-ins.
-                variant: if railing.is_some() { ONLY_PARTS } else { 0 },
-                parts: railing.map_or(Vec::new(), |r| r.drawn.clone()),
-                tints: Vec::new(),
-                hide: Vec::new(), body: Body::Static,
-                instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
-            });
-            placed = true;
-            at += m_len;
-        }
-        if placed {
+        let Some(models) = units.iter().map(|u| loaded.get(u.model_desc.as_str())).collect::<Option<Vec<&Model>>>() else {
+            out.missing.insert(format!("model {}", units[0].model_desc));
+            continue;
+        };
+        let item_geoms: Vec<crate::bld_place::Geom> = units.iter().map(|u| geoms[u.model_desc.as_str()].clone()).collect();
+        // A railing row has caps unless the item linked at that node is a Buildings item of the same scheme.
+        let linked_same = |n: &Node| [n.backward_item_uid, n.forward_item_uid].into_iter().any(|u| u != 0 && u != x.uid && bld_scheme.get(&u) == Some(&x.b.scheme.0));
+        let it = crate::bld_place::Item {
+            uid: x.uid,
+            scheme_models: units,
+            geoms: &item_geoms,
+            models: &models,
+            nodes: [x.a, x.c],
+            length: x.b.length,
+            random_seed: x.b.random_seed,
+            stretch_coef: x.b.stretch_coef,
+            height_offsets: &x.b.height_offsets,
+            look: x.b.look.0,
+            no_accessories: x.flags & 1 != 0,
+            start_cap: !linked_same(x.a),
+            end_cap: !linked_same(x.c),
+        };
+        if let Some(built) = crate::bld_place::build(&it, &|m| crate::build::layer_streams(vfs, m)) {
+            out.builds.push(built);
             *out.counts.entry("Buildings").or_default() += 1;
         }
     }
@@ -985,7 +860,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     }
     let mut cells: Vec<_> = cells.into_iter().collect();
     cells.sort_by_key(|c| c.0);
-    out.builds = cells.into_iter().map(|c| c.1).collect();
+    out.builds.extend(cells.into_iter().map(|c| c.1));
     out.builds.extend(sign_builds);
     out
 }
@@ -1497,9 +1372,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unread_curve_and_building_rules_stay_off() {
+    fn unread_curve_rules_stay_off() {
         // Owner 2026-12-13: unread rules leave the feature off (roads-complete A3-5, A3-6, WC2-LAYOUT).
-        assert!(!BUILDINGS_ITEMS && !FIXED_STEP_PIECES && !PIECE_HEIGHT_OFFSETS);
+        assert!(!FIXED_STEP_PIECES && !PIECE_HEIGHT_OFFSETS);
     }
 
     #[test]
