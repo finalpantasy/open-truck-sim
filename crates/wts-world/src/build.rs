@@ -1549,7 +1549,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 }
             }
             // Road railings (roads-complete A3-RAIL rows 1 to 15). Where the look changes from the previous road item the lateral origin and
-            // the side heights ramp (row 10); an item with no piece (N = 0, row 11) places nothing.
+            // the side heights ramp (row 10, off: road_rail::RAMP_READ); an item with no piece (N = 0, row 11) places nothing.
             {
                 use crate::road_rail as rr;
                 let uid = road_item_ids.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
@@ -1564,7 +1564,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     // Row 10: eased when the road look has a template_left or template_right, else stepped.
                     let has_template = |k: &str| defs.road_looks.get(&r.road_look.0.to_string()).and_then(|l| l.get(k)).is_some_and(|v| !v.trim().is_empty() && v.trim() != "null");
                     let ramp_in = prev.filter(|_| ramp).map(|p| rr::Ramp { eased: has_template("template_left") || has_template("template_right"), e_prev: f64::from(look_offset(p.look)), v_prev: p.heights });
-                    {
+                    if !ramp || rr::RAMP_READ {
                         let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);
                         let (prev_slots, next_slots) = (prev.map(|l| l.placements()), next.map(|l| l.placements()));
                         let suffix = rr::size_suffix(item_flags, r.road_flags);

@@ -9,9 +9,9 @@
 //! axis (the placer takes the frame axis by rotating the +X unit vector [code]); group A (slots 8 to 10 and the B0 copy) is
 //! the +E side, so it stands on the right.
 //!
-//! Rows 10, 11 and 15 are read (spec "A3-RAIL ramp mode, heights, edge"): the look-change ramp ([`Ramp`], eased when the road
-//! look has a template, else stepped), the per-side vertical words (A = `right_road_height`, B = `left_road_height`) and
-//! an item with no piece (N = 0), which places nothing.
+//! Rows 11 and 15 are read (spec "A3-RAIL ramp mode, heights, edge"): the per-side vertical words (A = `right_road_height`,
+//! B = `left_road_height`) and an item with no piece (N = 0), which places nothing. The look-change ramp (row 10, [`Ramp`]) stays
+//! off behind [`RAMP_READ`].
 
 use glam::DVec3;
 use wts_formats::model::Model;
@@ -20,6 +20,11 @@ use crate::bent::CurveRec;
 use crate::build::{Batch, Built};
 use crate::road_rules::{base_count, FLAG_PER_5M, FLAG_PER_METRE};
 use crate::veg_pool::Mt19937;
+
+/// Row 10 (the look-change ramp). open: RUN A3-RAIL-RAMP3 = two gaps: (1) whether the vertical ramp runs under the same
+/// condition as the lateral one, (2) how the stepped mode's k maps to piece boundaries. While false, an item where the ramp
+/// would apply places no railing.
+pub const RAMP_READ: bool = false;
 
 /// Rows 4 and 5, second flags word bit 1 [code]: the railing placer tests bit 1 of the road item's word at the same place as
 /// the second flags word's bits 24 and 25 (row 2) and divides the piece count by 5; the R1 oracle table (roadroll-segcount.tsv)
