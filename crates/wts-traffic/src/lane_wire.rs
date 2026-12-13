@@ -247,7 +247,7 @@ impl Sim {
             return Eval { found: true, target: None, score: lc::score(&own, &Target { flags: 1 << 21, speed: 0.0 }, &Request { dir, forced, p5, p6 }, None, None, &checks), leader: None };
         }
         let lanes = self.lane_limits(t, self.kinds[i].truck).unwrap_or(c.lanes);
-        let target = Target { flags: 0, speed: lane_speed(&lanes, None, self.kinds[i].max_speed, c.ch.p) };
+        let target = Target { flags: 0, speed: lane_speed(&lanes, c.posted, self.kinds[i].max_speed, c.ch.p) };
         let (f, l) = self.lc_neighbors(i, t, &own);
         let score = lc::score(&own, &target, &Request { dir, forced, p5, p6 }, f.as_ref(), l.as_ref(), &checks);
         Eval { found: true, target: Some(t), score, leader: l.map(|n| (n.gap - (own.front + own.rear), n.a, n.v)) }
@@ -604,7 +604,7 @@ impl Sim {
             return;
         };
         let (k, kl) = (self.kinds[i], self.kinds[j]);
-        let v_desired = lane_speed(&c.lanes, None, k.max_speed, c.ch.p);
+        let v_desired = lane_speed(&c.lanes, c.posted, k.max_speed, c.ch.p);
         // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
         let e = self.lc_eval(i, -1, false, 2.0, 2.0);
         let score = if e.target.is_some() { e.score * lc::overtake_speed_factor(v_desired, l.speed) } else { -1.0 };
@@ -721,7 +721,7 @@ impl Sim {
     }
 
     /// Moves vehicle `i` onto lane edge `t` and starts the lateral blend (24.6).
-    fn lc_switch(&mut self, i: usize, t: u32) {
+    pub(super) fn lc_switch(&mut self, i: usize, t: u32) {
         let g = self.graph.clone();
         let g = &*g;
         let c = self.cars[i];
