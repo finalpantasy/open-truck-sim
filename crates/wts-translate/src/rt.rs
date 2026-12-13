@@ -224,6 +224,8 @@ pub enum Kind {
     Ptr(usize),
     /// A pointer to elements `stride` bytes apart; `count` is the offset of the element count when it has one.
     Array { stride: u32, count: Option<u32> },
+    /// A vtable slot holding the token of a manifest callback or function ([`callback_token`], [`fn_token`]).
+    Fn(u64),
 }
 
 /// One field: role from the manifest, offset and size found from the lifted code.
@@ -275,6 +277,20 @@ pub const GLOBALS_ADDR: u64 = 0x00e0_0000;
 /// Fixed address of the node `callbacks` (one 8-byte slot per manifest callback, holding the result its call
 /// returns).
 pub const CALLBACKS_ADDR: u64 = 0x00d0_0000;
+
+/// Values a [`Call`] stores in vtable slots (`vfn` fields): a virtual call reading one runs that callback or translated
+/// function (any other value stops with `Trap::Unmodelled`). Placed where no mapped object or code lies.
+pub const FN_TOKEN_BASE: u64 = 0x0000_7ffd_0000_0000;
+
+/// Token of manifest callback `i`.
+pub const fn callback_token(i: usize) -> u64 {
+    FN_TOKEN_BASE + i as u64
+}
+
+/// Token of manifest function `i`.
+pub const fn fn_token(i: usize) -> u64 {
+    FN_TOKEN_BASE + 0x1000 + i as u64
+}
 
 /// Address of node `i` of a layout: the fixed address of `globals` and `callbacks`, else by index.
 pub fn node_addr(n: &Node, i: usize) -> u64 {
@@ -424,6 +440,9 @@ impl Call {
                 if let Kind::Ptr(k) = f.kind {
                     let at = node_addr(n, i) + f.off as u64;
                     c.full |= c.mem.put(at, &node_addr(&layout.nodes[k], k).to_le_bytes()).is_err();
+                }
+                if let Kind::Fn(t) = f.kind {
+                    c.full |= c.mem.put(node_addr(n, i) + f.off as u64, &t.to_le_bytes()).is_err();
                 }
             }
         }

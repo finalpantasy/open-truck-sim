@@ -389,22 +389,23 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         M::Call if ins.code() == Code::Call_rel32_64 => match c.calls.get(&ins.near_branch_target()) {
             Some(Target::Hle(r)) if r == "modff" => "{ let (fr, i) = hle::modff(lo_f32(x[0])); f.wr32(g[2], i.to_bits())?; x[0] = fr.to_bits() as u128; }".to_string(),
             Some(Target::Hle(r)) => format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));"),
-            Some(Target::Callback(i)) => {
-                let at = crate::rt::CALLBACKS_ADDR + *i as u64 * 8;
-                match c.m.callbacks[*i].ret.as_ref().map(|r| (r.0, crate::manifest::type_size(&r.1).unwrap())) {
-                    None => String::new(),
-                    Some((0, z)) => format!("g[0] = f.rd{}({at:#x})? as u64;", z * 8),
-                    Some((_, z)) => format!("x[0] = f.rd{}({at:#x})? as u128;", z * 8),
-                }
-            }
-            Some(Target::Fn(name)) => format!(
-                "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
-            ),
+            Some(Target::Callback(i)) => callback_call(c.m, *i),
+            Some(Target::Fn(name)) => fn_call(name),
             Some(Target::Extern) => "return Err(Trap::Unmodelled);".into(),
             None => return Err("call to a routine the manifest does not list".into()),
         },
-        // A virtual call: the slot is read (a fault stays a fault); no vtable role resolves it yet, so it stops.
-        M::Call if ins.code() == Code::Call_rm64 => format!("{{ let _t = {}; return Err(Trap::Unmodelled); }}", c.load(ins, 64, false)?),
+        // A virtual call: the slot value is the token a `vfn` field placed (runs that callback or function); any other
+        // value stops.
+        M::Call if ins.code() == Code::Call_rm64 => {
+            let mut arms = String::new();
+            for i in 0..c.m.callbacks.len() {
+                write!(arms, "{:#x} => {{ {} }} ", crate::rt::callback_token(i), callback_call(c.m, i)).unwrap();
+            }
+            for (i, g) in c.m.functions.iter().enumerate() {
+                write!(arms, "{:#x} => {} ", crate::rt::fn_token(i), fn_call(&g.name)).unwrap();
+            }
+            format!("match {} {{ {arms}_ => return Err(Trap::Unmodelled) }}", c.load(ins, 64, false)?)
+        }
         M::Ret if ins.code() == Code::Retnq => "{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); if v != ra { return Err(Trap::BadReturn); } \
                   regs.gpr = g; regs.xmm = x; return Ok(()); }"
             .to_string(),
@@ -441,6 +442,7 @@ pub fn function(
                 FoundKind::Scalar => "Kind::Scalar".to_string(),
                 FoundKind::Ptr(i) => format!("Kind::Ptr({i})"),
                 FoundKind::Array { stride, count } => format!("Kind::Array {{ stride: {stride}, count: {count:?} }}"),
+                FoundKind::Fn(t) => format!("Kind::Fn({:#x})", fn_target_token(m, t)?),
             };
             writeln!(o, "        Field {{ role: {:?}, off: {}, size: {}, kind: {kind} }},", fl.role, fl.off, fl.size).unwrap();
         }
@@ -492,4 +494,29 @@ pub fn function(
     }
     writeln!(o, "            _ => unreachable!(),\n        }}\n    }}\n}}\n").unwrap();
     Ok(o)
+}
+
+/// A call to manifest callback `i`: its result from the node `callbacks` (nothing without a result).
+fn callback_call(m: &crate::manifest::Manifest, i: usize) -> String {
+    let at = crate::rt::CALLBACKS_ADDR + i as u64 * 8;
+    match m.callbacks[i].ret.as_ref().map(|r| (r.0, crate::manifest::type_size(&r.1).unwrap())) {
+        None => String::new(),
+        Some((0, z)) => format!("g[0] = f.rd{}({at:#x})? as u64;", z * 8),
+        Some((_, z)) => format!("x[0] = f.rd{}({at:#x})? as u128;", z * 8),
+    }
+}
+
+/// A call into translated function `name` (its return address pushed on the shared stack).
+fn fn_call(name: &str) -> String {
+    format!(
+        "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
+    )
+}
+
+/// The token a `vfn` field naming `target` holds (see `rt::callback_token`, `rt::fn_token`).
+fn fn_target_token(m: &crate::manifest::Manifest, target: &str) -> Result<u64, String> {
+    if let Some(i) = m.callbacks.iter().position(|c| c.name == target) {
+        return Ok(crate::rt::callback_token(i));
+    }
+    m.functions.iter().position(|f| f.name == target).map(crate::rt::fn_token).ok_or_else(|| format!("vfn target {target} is not in the manifest"))
 }

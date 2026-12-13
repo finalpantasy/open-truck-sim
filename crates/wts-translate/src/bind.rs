@@ -99,6 +99,8 @@ pub enum FoundKind {
     Ptr(usize),
     /// Pointer to elements; `count` is the offset of the element count when the code reads it.
     Array { stride: u32, count: Option<u32> },
+    /// A vtable slot naming the manifest callback or function a virtual call through it runs.
+    Fn(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -622,6 +624,7 @@ fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, Strin
                     }
                     (*z, FoundKind::Scalar)
                 }
+                (Seen::Scalar(8), FieldKind::Fn(t)) => (8, FoundKind::Fn(t.clone())),
                 (Seen::Child(c), FieldKind::Ptr(child)) => {
                     if g.is_array(*c) {
                         return Err(format!("{name}: {mname}.{} is an array in the code", mf.role));

@@ -309,6 +309,12 @@ fn translate_t5_forms_callbacks_and_modff() {
     let mut m = mem();
     assert_eq!(run(st::call_virtual, &mut m, &[(RCX, P)], &[]).err(), Some(Trap::Unmodelled), "unresolved virtual call stops");
     assert!(matches!(run(st::call_virtual, &mut m, &[(RCX, 0x9_0000_0000)], &[]).err(), Some(Trap::Fault { .. })), "its slot read faults first");
+    // A slot holding a callback token (what a `vfn` field gets) runs that callback.
+    m.map(wts_translate::rt::CALLBACKS_ADDR, 16);
+    m.put(wts_translate::rt::CALLBACKS_ADDR, &4.25f32.to_le_bytes());
+    m.put(P + 0x28, &wts_translate::rt::callback_token(0).to_le_bytes());
+    let r = run(st::call_virtual, &mut m, &[(RCX, P)], &[]).unwrap();
+    assert_eq!(lo(r.xmm[0]), 4.25, "virtual call resolved through the token");
     let mut c = wts_translate::rt::Call::new(st::CALL_CALLBACK_LAYOUT);
     c.set_f32("cb_value", 3.5);
     c.run(|m, g| st::call_callback(m, g)).unwrap();

@@ -13,7 +13,8 @@ Pipeline, one function at a time:
 2. Fingerprint (`src/fingerprint.rs`): XXH3-128 over the function's bytes with RIP-relative displacements, outward
    branch and call offsets and relocated bytes zeroed, plus the length. Exactly one function must match: an
    exception-table function, or for a `leaf` entry (no unwind data) an aligned start after padding. Library
-   routines (`hle`), untranslated stock routines (`extern`) and other listed functions (`callee`) are matched at
+   routines (`hle`: atanf, expf, sinf, modff), untranslated stock routines (`extern`), routines whose result the
+   caller supplies (`callback`) and other listed functions (`callee`) are matched at
    the call target.
 3. Lifter (`src/lift.rs`): basic blocks; every executed instruction form must be in `SUPPORTED`, so the report's
    coverage table is the proof of coverage. `int3` blocks (assertion paths) become `Trap::Assert`.
@@ -27,6 +28,12 @@ Pipeline, one function at a time:
    with `Trap::Unmodelled` (`extern`). A load from a writable section is refused unless the manifest names it with
    `global`: it then reads the layout node `globals`, an input of the call; stores to globals stay refused. A
    `global <role> ptr <node>` holds a pointer the binder follows like a pointer field (the call links it to <node>).
+   A callee may read globals too: every global has one slot for the whole manifest, at a fixed address. A
+   `callback` is a stock routine whose result the caller supplies by role (node `callbacks`, fixed address); a
+   virtual call reads its vtable slot and runs the callback or translated function whose token a `vfn` field put
+   there, and stops with `Trap::Unmodelled` on any other value. A pointer passed on the stack and a field chosen
+   between two offsets by a flag are followed by discovery (stack slots and two-valued pointers). A call maps only
+   the field ranges of each object.
 6. Typed wrappers (`src/typed.rs`): one struct per manifest function with a field per value argument, scalar,
    array and global, named by role, and `call()`, generated from the manifest alone (they exist, returning
    `None`, without a game).

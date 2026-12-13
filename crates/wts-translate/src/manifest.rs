@@ -14,6 +14,8 @@
 //!   field <role> <type>                      in offset order (the order is checked, the offsets are found)
 //!   ptr <role> <node>                        a pointer to another object
 //!   array <role> <elem> <stride> [counted]   a pointer to elements; `counted`: the element count follows it
+//!   vfn <role> <target>                      a vtable slot: a virtual call through it runs the manifest callback or
+//!                                            function <target>; any other slot value stops (`Trap::Unmodelled`)
 //!   global <role> <type>                   a mutable global the code reads (writable section), in the order of
 //!                                          first read; an input like a field (node `globals` of the layout)
 //!   global <role> ptr <node>               a mutable global holding a pointer to the object <node>
@@ -39,6 +41,9 @@ pub enum FieldKind {
     Scalar(String),
     Ptr(String),
     Array { elem: String, stride: u32, counted: bool },
+    /// A function pointer (a vtable slot) to the manifest callback or function named here: a virtual call through it
+    /// runs that target.
+    Fn(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,7 +267,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 let f = last(&mut m.functions, n)?;
                 f.nodes.push(Node { name: ident(w[1], n)?, fields: Vec::new() });
             }
-            "field" | "ptr" | "array" => {
+            "field" | "ptr" | "array" | "vfn" => {
                 let f = last(&mut m.functions, n)?;
                 let node = f.nodes.last_mut().ok_or_else(|| format!("manifest line {n}: field before node"))?;
                 let kind = match (w[0], w.len()) {
@@ -271,6 +276,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                         FieldKind::Scalar(w[2].to_string())
                     }
                     ("ptr", 3) => FieldKind::Ptr(ident(w[2], n)?),
+                    ("vfn", 3) => FieldKind::Fn(ident(w[2], n)?),
                     ("array", 4) | ("array", 5) => {
                         elem_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown element {}", w[2]))?;
                         let stride = w[3].parse().map_err(|_| format!("manifest line {n}: bad stride"))?;
@@ -295,6 +301,15 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     for c in &m.callbacks {
         if !names.insert(c.name.clone()) || m.functions.iter().any(|f| f.name == c.name) {
             return Err(format!("callback {} named twice", c.name));
+        }
+    }
+    for f in &m.functions {
+        for fl in f.nodes.iter().flat_map(|n| &n.fields) {
+            if let FieldKind::Fn(t) = &fl.kind {
+                if !m.callbacks.iter().any(|c| &c.name == t) && !m.functions.iter().any(|g| &g.name == t) {
+                    return Err(format!("{}: vfn {} names no callback or function {t}", f.name, fl.role));
+                }
+            }
         }
     }
     Ok(m)

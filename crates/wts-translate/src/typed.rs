@@ -43,7 +43,7 @@ fn one(f: &FnEntry, o: &mut String) {
                     writeln!(sets, "            c.set_array({:?}, &elems_to_bytes(&self.{}, {stride}));", fl.role, fl.role).unwrap();
                     writeln!(gets, "                self.{} = bytes_to_elems(&c.array({:?}), {stride});", fl.role, fl.role).unwrap();
                 }
-                FieldKind::Ptr(_) => {}
+                FieldKind::Ptr(_) | FieldKind::Fn(_) => {}
             }
         }
     }
