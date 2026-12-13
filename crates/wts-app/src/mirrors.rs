@@ -155,8 +155,8 @@ struct Fit {
     rect: [f32; 4],
 }
 
-/// Height of the main glass's part of the sheet, 0..1: 512 of 896 pixels (wts-render `SHEET`).
-const MAIN_H: f32 = 512.0 / 896.0;
+/// Height of the main glass's part of the sheet, 0..1: its target 256 x 512 over the sheet's 256 x 768 column (R31, wts-render `SHEET`).
+const MAIN_H: f32 = 512.0 / 768.0;
 
 /// The nine mirror camera slots, in the game's order (cameras-mirrors-complete.md R24): close (driver main), close small,
 /// far (passenger main), far small, side, front, front2 (hood), parking back, parking 360.
@@ -339,6 +339,27 @@ pub(super) fn pair_slot(slot: usize, left_hand_traffic: bool) -> usize {
         (true, 1) => 3,
         (true, 3) => 1,
         _ => slot,
+    }
+}
+
+/// How a view is drawn (R32, R33): `Forced` every frame whether or not its glass is on screen (a requested mirror), `Culled` only while
+/// its glass is in the camera's picture (the live glass the owner asked for beyond the request: chase view, slot 3), `Off` when
+/// `r_mirror_group` does not let the pass build the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Draw {
+    Forced,
+    Culled,
+    Off,
+}
+
+/// The draw mode of slot `slot` (R32, R33, R31 eligibility): the seat view forces the requested slots 0, 1, 2 that the group allows.
+pub(super) fn draw_mode(seated: bool, slot: usize, group: u32) -> Draw {
+    if !group_slots(group, false).contains(&slot) {
+        Draw::Off
+    } else if requested_slots(seated, [false, false]).contains(&slot) {
+        Draw::Forced
+    } else {
+        Draw::Culled
     }
 }
 
@@ -590,7 +611,10 @@ impl Mirrors {
     pub(super) fn frame(&self, renderer: &mut Renderer, pos: DVec3, rot: Quat, seated: bool, outside: &[(usize, Vec3, Mat3)], inside: &[(usize, Vec3, Mat3)]) {
         wts_trace::span!("mirrors");
         let _part = crate::spikes::Part::new("mirrors");
-        let fits = &self.sets[usize::from(!seated)];
+        let group = options::R_MIRROR_GROUP;
+        let slot_of = |f: &Fit| 2 * usize::from(!f.driver_side) + usize::from(f.small);
+        let fits: Vec<Fit> = self.sets[usize::from(!seated)].iter().copied().filter(|f| draw_mode(seated, slot_of(f), group) != Draw::Off).collect();
+        let fits = &fits;
         let blank = MirrorView { position: [0.0; 3], forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, tan: [-1.0, 1.0, -1.0, 1.0], near: 0.1, face: [0.0; 3], face_radius: 0.0, driver_side: false, small: false, uv: [1.0, 1.0, 0.0, 0.0], rect: [0.0, 0.0, 1.0, 1.0] };
         let mut views = [blank; MAX_MIRRORS];
         for (v, f) in views.iter_mut().zip(fits) {
@@ -618,6 +642,8 @@ impl Mirrors {
         let (left, right) = (main(0.0), main(0.5));
         let up = crate::hud_mirror::publish(seated, [left.map(|v| fits[v].rect), right.map(|v| fits[v].rect)]);
         let mask = left.filter(|_| up[0]).map_or(0, |v| 1u32 << v) | right.filter(|_| up[1]).map_or(0, |v| 1u32 << v);
+        let requested = fits.iter().enumerate().filter(|(_, f)| draw_mode(seated, slot_of(f), group) == Draw::Forced).fold(0u32, |m, (v, _)| m | 1 << v);
+        let mask = if seated { mask | requested } else { mask };
         renderer.force_mirror_views(if self.blind { 0 } else { mask });
         if let Err(e) = renderer.set_vehicle_cube(self.cube_at.map(|c| (pos + (rot * c).as_dvec3()).to_array())) {
             eprintln!("vehicle cube: {e:#}");
@@ -863,6 +889,28 @@ mod tests {
         assert_eq!(group_slots(1, true), [0, 2, 7, 8]);
         assert_eq!(group_slots(2, false), [0, 2, 4, 5, 6]);
         assert_eq!(group_slots(options::R_MIRROR_GROUP, true), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    // cameras-mirrors-complete R31
+    fn the_sheet_holds_the_stock_targets() {
+        let (w, h) = wts_render::mirrors::SHEET;
+        assert_eq!((w as f32 * 0.5) as u32, SLOT_TARGET[0].0, "a column is the main target's width");
+        assert_eq!((h as f32 * MAIN_H).round() as u32, SLOT_TARGET[0].1, "main glass 256 x 512");
+        assert_eq!(h - SLOT_TARGET[0].1, SLOT_TARGET[1].1, "round glass 256 x 256 below it");
+        assert_eq!(SLOT_TARGET[1].0, w / 2);
+    }
+
+    #[test]
+    // cameras-mirrors-complete R32, R33, R31 eligibility
+    fn seat_forces_slots_0_1_2_and_slot_3_needs_group_3() {
+        let g = options::R_MIRROR_GROUP;
+        assert_eq!([0, 1, 2].map(|s| draw_mode(true, s, g)), [Draw::Forced; 3], "no off-screen skipping for the requested mirrors");
+        assert_eq!(draw_mode(true, 3, g), Draw::Culled, "slot 3 is not requested; live glass only");
+        assert_eq!(draw_mode(true, 3, 2), Draw::Off);
+        assert_eq!(draw_mode(true, 1, 2), Draw::Off);
+        assert_eq!(draw_mode(true, 0, 0), Draw::Off);
+        assert_eq!(draw_mode(false, 0, g), Draw::Culled, "chase view keeps the live glass");
     }
 
     #[test]

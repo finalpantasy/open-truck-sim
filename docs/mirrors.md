@@ -30,7 +30,7 @@ chase camera. Code: `crates/wts-app/src/mirrors.rs` (finds the glass, sets the v
    and small-object cut) and fills three short command buckets per view (opaque, cut-out,
    blended; 4,096 commands each, against a measured peak of 200 at Barstow and 144 in Los Angeles;
    a scripted run fails when a bucket fills). No second cull pass, no extra buffers per frame.
-5. The views are drawn with the camera's own pipelines into one 768 x 512 sheet (384 x 512 per
+5. The views are drawn with the camera's own pipelines into one 512 x 768 sheet (256 x 512 per
    mirror), before the main pass. The sheet sits in the last slot of the texture array.
 6. A glass fragment looks up its view's part of the sheet through its own texture coordinates,
    left and right swapped.
@@ -40,8 +40,8 @@ chase camera. Code: `crates/wts-app/src/mirrors.rs` (finds the glass, sets the v
 Nothing is allocated per frame; the sheet and buckets are made once.
 
 The round lower glasses (`close_s_` and `far_s_mirror_reflection.tobj`, slots 1 and 3 of specs/mirror-cameras.md) have their own views: the
-`cam_ds` and `cam_ps` locators when the model has them (else a fit to the glass), the slot data's 90 x 90 degrees (R28; the main glass 30 x 56.37), drawn on the lower part of a 768 x 896 sheet (main glass 384 x 512 above, round glass
-384 x 384). `MAX_MIRRORS` is 5: four views and the vehicle cube's slot. Mirror measured on the W900: +0.11 ms of GPU a frame with one round glass in view.
+`cam_ds` and `cam_ps` locators when the model has them (else a fit to the glass), the slot data's 90 x 90 degrees (R28; the main glass 30 x 56.37), drawn on the lower part of a 512 x 768 sheet (main glass 256 x 512 above, round glass
+256 x 256). Seat: slots 0, 1, 2 are drawn every frame, on screen or not (R32, R33); slot 3 only under `r_mirror_group` 3 and only while its glass is in view; the chase view keeps live glass (owner asked). `MAX_MIRRORS` is 5: four views and the vehicle cube's slot. Mirror measured on the W900: +0.11 ms of GPU a frame with one round glass in view.
 
 ## Cost
 
