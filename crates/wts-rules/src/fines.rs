@@ -327,7 +327,9 @@ mod tests {
 
     /// An offence state whose next draw is near `u` (the generator is ours, so the test picks a seed).
     fn offences_drawing(u: f32) -> Offences {
-        for seed in 1u64.. {
+        for k in 1u64.. {
+            // Spread seeds over the whole range: counting up from 1 needs billions of tries to reach a draw near 0.3.
+            let seed = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut o = Offences { seed, ..Offences::default() };
             if (o.draw() - u).abs() < 0.01 {
                 return Offences { seed, ..Offences::default() };
