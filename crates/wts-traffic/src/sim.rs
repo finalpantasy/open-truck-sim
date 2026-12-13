@@ -2330,6 +2330,7 @@ mod tests {
         let mut g = two_lane_split();
         let mut edges = g.edges.to_vec();
         edges[0].length = length;
+        edges[1].length = length;
         g.edges = edges.into();
         let mut signals = SignalSet::default();
         signals.areas.push(crate::areas::Area::new("city_area".into(), poly, 0.0));
@@ -2849,6 +2850,40 @@ mod tests {
         assert!(t > 1.0, "not at once: {t}");
         assert_eq!(sim.cars[0].edge, 1, "back on the right lane after the pass");
         assert!(sim.cars[0].s > sim.cars[1].s, "ahead of the slow vehicle");
+    }
+
+    /// RT-OVERTAKE-A (27.28 items 2-3, 27.5, 27.11): stock pulls out behind a stopped queue leader on the 162.2 m urban chain
+    /// (bit 20 set). Vehicle at 12 m/s on the right lane (P2), leader stopped 50 m ahead, left lane free: the held-up timer
+    /// (1 + 3p s) runs out, an overtake task opens and the pull to P1 happens within 6 s of the open.
+    #[test]
+    fn a_vehicle_held_up_behind_a_stopped_leader_on_a_short_urban_lane_pulls_out_27_28() {
+        let around = vec![[-300.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [-300.0, 2100.0]];
+        let mut sim = area_split_sim(162.2, around, true);
+        sim.kinds[1].max_speed = 0.0;
+        assert!(sim.lane_urban(1), "bit 20 set on the short lane");
+        let mut path = [NONE; PATH];
+        path[0] = 3;
+        sim.cars[0] = Car { alive: true, edge: 1, s: 6.0, speed: 12.0, age: 20.0, path, path_len: 1, position: [506.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 1, s: 56.0, speed: 0.0, age: 20.0, path, path_len: 1, position: [556.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [560.0, 0.0, 1900.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let (mut opened, mut pulled) = (None, None);
+        for k in 0..(30 * 12) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            let t = k as f32 / 30.0;
+            if opened.is_none() && sim.stats.overtakes > 0 {
+                opened = Some(t);
+            }
+            if pulled.is_none() && sim.stats.overtake_pulls > 0 {
+                pulled = Some(t);
+            }
+            if std::env::var_os("OT_TRACE").is_some() && k % 15 == 0 {
+                eprintln!("t {t:.1} l alive {} s {:.1} v {:.1} kill {} | s {:.1} v {:.1} ot {:?} held {} ht {:.2} gap {:.1}", sim.cars[1].alive, sim.cars[1].s, sim.cars[1].speed, sim.cars[1].kill, sim.cars[0].s, sim.cars[0].speed, sim.cars[0].ot, sim.cars[0].held_mark, sim.cars[0].held_t, sim.cars[1].s - sim.cars[0].s);
+            }
+        }
+        let o = opened.expect("the held-up timer ran out and opened an overtake task");
+        let p = pulled.expect("the opened overtake never pulled out");
+        assert!(p - o <= 6.0, "pull-out {p} s after open {o} s");
     }
 
     /// Three lanes of road item 7 (edges 0 to 2, edge 2 rightmost) continuing into item 8 (edges 3 to 5); every lane of item 7 enters

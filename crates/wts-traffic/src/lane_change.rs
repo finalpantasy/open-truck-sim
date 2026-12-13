@@ -1026,8 +1026,6 @@ pub struct OvertakeIn {
     pub score: f32,
     pub safety: f32,
     pub speed: f32,
-    /// The leader is under 5 km/h.
-    pub leader_stopped: bool,
     /// Time to close the gap to the leader, when it closes.
     pub close: Option<f32>,
     /// The pull-out has put the vehicle on the left lane.
@@ -1061,7 +1059,7 @@ impl Overtake {
     pub fn tick(&mut self, i: &OvertakeIn) -> OvertakeOut {
         match *self {
             Overtake::Wait => {
-                if i.score < 0.0 || i.leader_stopped || i.held_cleared {
+                if i.score < 0.0 || i.held_cleared {
                     return OvertakeOut::End;
                 }
                 if i.close.is_some_and(|t| (0.0..=OVERTAKE_TIME).contains(&t)) {
@@ -1071,7 +1069,7 @@ impl Overtake {
             }
             Overtake::Signal(t) => {
                 let t = t - i.dt;
-                if i.leader_stopped || t <= 0.0 {
+                if t <= 0.0 {
                     return OvertakeOut::End;
                 }
                 if i.score >= i.safety {
@@ -1169,9 +1167,10 @@ mod tests {
         assert_eq!(t.tick(&OvertakeIn { passed: true, ..base }), OvertakeOut::Return);
         assert_eq!(t.tick(&OvertakeIn { child_running: true, ..base }), OvertakeOut::Keep);
         assert_eq!(t.tick(&base), OvertakeOut::End);
-        // Give up: the leader stops while signalling; the signal timer is 10 s at 3 m/s or less.
+        // Signal gives up on its timer (10 s at 3 m/s or less), not on a stopped leader.
         let mut s = Overtake::Signal(1.0);
-        assert_eq!(s.tick(&OvertakeIn { leader_stopped: true, ..base }), OvertakeOut::End);
+        // 27.29: a stopped leader (speed 0) does not end the signal state; only the timer does.
+        assert_eq!(s.tick(&OvertakeIn { score: 0.2, ..base }), OvertakeOut::Keep, "stopped leader: still signalling");
         let mut w = Overtake::Wait;
         w.tick(&OvertakeIn { close: Some(1.0), speed: 3.0, ..base });
         assert_eq!(w, Overtake::Signal(10.0));
