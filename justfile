@@ -109,9 +109,9 @@ land-status *branches:
     bash -c '. tools/gate/lib.sh; land_status "${OTS_MAIN:-A:/dev/world-truck-sim}/run/gate-log.jsonl" "$@"' land-status "$@"
 
 # New lane (owner 12-12): branch claude/<name>, worktree A:/dev/wts-wt/<name> from local main, target dir seeded from the
-# warm gate-slot1 (land profile) so the first build is not cold; prints the env lines to export. Refuses if any exists.
-lane-new name:
-    bash tools/gate/lane-new.sh {{name}}
+# warm targets (release from vs-stock, land from gate-slot1; OTS_LANE_SEEDS or a 2nd arg override) so the first build is not cold; prints the env lines to export. Refuses if any exists.
+lane-new name seed="":
+    bash tools/gate/lane-new.sh {{name}} {{seed}}
 
 # The land-self gate on this branch without landing (same checks, stops before the lock).
 land-gate:
@@ -227,7 +227,7 @@ play-check scenario="career-two" *args="":
     T="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; CARGO_TARGET_DIR="$T" spira-tool heavy --gpu -n play-check-run -t 580 -- "$T/release/play-check.exe" {{scenario}} {{args}}
 
 # Ours against stock, one table with PASS/FAIL per row (crates/wts-vs-stock, docs/vs-stock.md). Areas: traffic (headless, 3 spots, 300 s),
-# sound (release ots at SOUND-LANE, hidden, muted). Stock numbers: $OTS_STOCK_REFS/vs-stock/<area>.tsv (default A:/dev/wts-re/stock-refs).
+# sound (release ots at SOUND-LANE, hidden, muted), render (release ots stills seat+chase at 13:00/20:00/23:00, fixed boxes). Stock numbers: $OTS_STOCK_REFS/vs-stock/<area>.tsv (default A:/dev/wts-re/stock-refs).
 # Workers paste the table into the done note. Not `parity` (rule citations) or `parity-score` (pictures).
 vs-stock area:
     #!/usr/bin/env bash
@@ -235,8 +235,8 @@ vs-stock area:
     unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER; export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
     case "{{area}}" in
       traffic) pkgs="-p wts-traffic --bin wts-traffic" ;;
-      sound) pkgs="-p wts-app --bin ots" ;;
-      *) echo "areas: traffic, sound"; exit 2 ;;
+      sound|render) pkgs="-p wts-app --bin ots" ;;
+      *) echo "areas: traffic, sound, render"; exit 2 ;;
     esac
     spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo --config "build.rustc-wrapper=''" build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"

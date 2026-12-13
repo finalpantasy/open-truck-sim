@@ -13803,6 +13803,9 @@ dependencies = [
 [[package]]
 name = "wts-vs-stock"
 version = "0.0.1"
+dependencies = [
+ "png 0.18.1",
+]
 
 [[package]]
 name = "wts-world"
