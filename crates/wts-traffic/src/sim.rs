@@ -4634,14 +4634,15 @@ mod tests {
         assert!(b.iter().any(|l| (l - 30.0).abs() <= 0.15), "2-lane record holds the 30.0 m chain: ours {b:?}, all {p:?}");
     }
 
-    /// 27.76 item 6 (RT-X-KEEP15-R4, open): the 2-lane record also holds the 44.8 m end lane (228024 chain, offset 44.7958, rest 0.004 m), whose
-    /// successors by the nav graph (227490, 3.2 m, then a fork) do not reach 15 m; stock keeps it and the cause is unread (RT-X-KEEP15-R4 stays open: ours keeps it through the cluster successors, which is not proof of the stock path). Do not tune to it.
+    /// 27.77 items 1 to 3 (RT-X-KEEP15-R4): the 2-lane record also holds the 44.8 m end lane, the 228037-228038-228026-228042 chain (crossed at its last
+    /// 4 mm, rest 0.004 m), not the 228024 chain. Its one successor is the 30.0 m chain 227487-227481, so the 15 m rule keeps it (0.004 + 30.0 > 15).
+    /// By edge ids: the record holds exactly the 30.0 m chain (head 227487, offset 0) and the 44.8 m chain (crossed in its last curve 228042).
     #[test]
-        fn the_x_place_two_lane_record_keeps_its_44_8_end_lane_27_76() {
+    fn the_x_place_two_lane_record_keeps_its_44_8_end_lane_27_77() {
         let Some(p) = x_place_points() else { return };
-        let mut b: Vec<f32> = p.iter().filter(|r| r.1 < 0.0).map(|r| r.4).collect();
-        b.sort_by(f32::total_cmp);
-        assert!(b.len() == 2 && (b[0] - 30.0).abs() <= 0.15 && (b[1] - 44.8).abs() <= 0.15, "2-lane record: ours {b:?}");
+        let mut b: Vec<(u32, f32)> = p.iter().filter(|r| r.1 < 0.0).map(|r| (r.2, r.4)).collect();
+        b.sort_by(|a, c| a.1.total_cmp(&c.1));
+        assert!(b.len() == 2 && b[0].0 == 227_487 && (b[0].1 - 30.0).abs() <= 0.15 && b[1].0 == 228_042 && (b[1].1 - 44.8).abs() <= 0.15, "2-lane record (edge, length): ours {b:?}");
     }
 
     /// 27.55: stock's prefab spawn point sits on the prefab item's own map node (2.2 other lane items: node 0, or the farthest later
