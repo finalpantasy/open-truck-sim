@@ -90,9 +90,12 @@ pub fn verdict(ours: f64, r: &Ref) -> Verdict {
 }
 
 /// `$OTS_STOCK_REFS` or the default directory, then `vs-stock/<area>.tsv`. None when the file is absent.
+pub fn root() -> String {
+    std::env::var("OTS_STOCK_REFS").unwrap_or_else(|_| "A:/dev/wts-re/stock-refs".into())
+}
+
 pub fn find(area: &str) -> Option<PathBuf> {
-    let root =
-        std::env::var("OTS_STOCK_REFS").unwrap_or_else(|_| "A:/dev/wts-re/stock-refs".into());
+    let root = root();
     let p = Path::new(&root)
         .join("vs-stock")
         .join(format!("{area}.tsv"));
