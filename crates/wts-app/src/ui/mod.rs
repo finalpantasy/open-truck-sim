@@ -20,6 +20,8 @@ pub mod adviser;
 pub mod adviser_parity;
 pub mod driven;
 pub mod map;
+pub mod map_icons;
+pub mod shields;
 pub mod route;
 pub mod route_arrows;
 pub mod screen;

@@ -143,7 +143,7 @@ pub(crate) mod parity_truck; // `ots parity` hook (parity_truck.rs): the preview
 #[path = "parity_signals.rs"]
 pub(crate) mod parity_signals; // `ots parity` hook (parity_signals.rs): lit signal lamps in the parity pictures
 #[path = "cpu_ui.rs"]
-mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
+pub(crate) mod cpu_ui; // CPU painter for the game's UI markup (cpu_ui.rs)
 #[path = "dash.rs"]
 mod dash; // dash screen hook (dash.rs, docs/truck-model.md)
 #[path = "testloop.rs"]
