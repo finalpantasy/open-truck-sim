@@ -257,6 +257,7 @@ fn main() -> Result<()> {
     let mut heat: Option<f32> = None;
     for script in scripts {
         // The stock driver teleports back and rests 6 s before the next script of a launch.
+        // off: brake heat is not stepped (brake-fade source unread); ambient is None, so this carries nothing.
         heat = match heat {
             Some(t) if carry => Some(tuning.ambient_c.unwrap_or(0.0) + (t - tuning.ambient_c.unwrap_or(0.0)) * (-spec.physics.brake_cooling_rate * 6.0).exp()),
             _ => None,

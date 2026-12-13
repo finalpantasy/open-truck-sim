@@ -714,6 +714,7 @@ impl Truck {
             brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
+            // off: brake heat is not stepped until the brake-fade source is read; this start value is never used.
             brake_temp: ambient.unwrap_or(0.0),
             steer: 0.0,
             steering_mode: SteeringMode::Relative,
