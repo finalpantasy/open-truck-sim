@@ -249,6 +249,19 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
             o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, color());
         }
     }
+    // Crossroad arrows over the band, first leg only, tilted levels 0 and 1 (route_arrows.rs, GPS-RB3).
+    if super::route_arrows::ARROWS_READ && pts.len() >= 2 && s.show_line {
+        let first = s.segment.min(pts.len() - 2);
+        let ground = pts[first..].iter().map(|p| view.ground(*p));
+        super::route_arrows::marks(ground, super::route_arrows::SPACING * view.zoom, super::route_arrows::WINDOW * view.zoom, &mut |c, dir| {
+            let d = super::route_arrows::dart(c, dir, half);
+            if let [Some(a), Some(b), Some(n), Some(e)] = d.map(|p| view.window(p)) {
+                for t in super::route_arrows::triangles([a, b, n, e]) {
+                    o.solid(t, super::route_arrows::COLOR);
+                }
+            }
+        });
+    }
     o.clip(None);
 }
 
