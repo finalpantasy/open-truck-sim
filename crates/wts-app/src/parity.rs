@@ -103,6 +103,8 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
     let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
     let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
+    // No clock-less state (spec render-frame.md RA4-C1): a still without `--time` is the new-game hour.
+    let hours = Some(hours.unwrap_or(wts_render::daylight::CLOCK_START_HOURS));
     let mut climate = wts_render::daylight::Climate::load(&world.vfs, "default");
     // A still is one frame: an evening set pins the rising keyframes (G12-SKY-COLOR) and the w ramp reads 16 s after the set, the age of the
     // stock stills (spec 9.13 KS4e); `OTS_SKY_AGE` or `OTS_SKY_W` override.
@@ -115,28 +117,17 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     }
     let lamps = wts_render::daylight::lamps_on_elevation(&world.vfs);
     let mut sky_cache = wts_render::sky::SkyCache::new(2048);
-    match hours {
-        Some(h) => {
-            let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
-            let s = climate.sky_at(h);
-            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
-            r.set_daylight(Some(dl));
-            r.set_sky(sky);
-        }
-        // As `ots play` without a clock (daynight.rs): the fixed 1:00 pm light under the game's
-        // sky, with the exposure bounds and saturation the climate file gives for that hour.
-        None if !climate.is_empty() => {
-            let s = climate.sky_at(13.0);
-            let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
-            r.set_sky(sky);
-            r.set_fixed_grade(Some(wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade));
-        }
-        None => {}
+    if let Some(h) = hours {
+        let dl = wts_render::daylight::Daylight::at(&climate, h, lamps);
+        let s = climate.sky_at(h);
+        let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
+        r.set_daylight(Some(dl));
+        r.set_sky(sky);
     }
     let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
     let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
     weather.init_gpu(&world.vfs, &mut r);
-    weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
+    weather.frame(&mut r, hours, 0.25);
     r.set_scene(&flat)?;
     // The stock stills were taken at `g_reflection 1` (spec vehicle-reflection-numbers.md section 5): the static
     // cube, unless env WTS_REFLECTION_QUALITY says otherwise. The cube sits at the truck.

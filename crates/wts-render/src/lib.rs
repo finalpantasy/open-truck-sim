@@ -500,8 +500,6 @@ pub struct Renderer {
     /// Stops of the applied exposure scale after the last frame (exposure.md section 3 step 6: S0 of the next), and its clock.
     adapt_stops: Option<f32>,
     adapt_last: Instant,
-    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame, when given.
-    fixed_grade: Option<daylight::Grade>,
     frame_ubo: Buf,
     queries: vk::QueryPool,
     cb: vk::CommandBuffer,
@@ -1036,7 +1034,7 @@ impl Renderer {
             depth,
             shadow,
             shadow_ready: false,
-            sun: sun_dir(DAY_SUN.0, DAY_SUN.1),
+            sun: Vec3::Y,
             daylight: None,
             weather: weather::WeatherState::default(),
             rain_streaks: rain_streaks::RainStreaks::default(),
@@ -1061,10 +1059,9 @@ impl Renderer {
             dash: [[1.0, 1.0, 1.0, 0.0]; 8],
             readback,
             meter,
-            exposure_used: EXPOSURE,
+            exposure_used: 1.0,
             adapt_stops: None,
             adapt_last: Instant::now(),
-            fixed_grade: None,
             frame_ubo,
             queries,
             cb,
@@ -3836,10 +3833,8 @@ impl Renderer {
         let ss = self.opts.supersample as f32;
         let proj_scale =
             self.opts.height as f32 * ss / (2.0 * (cam.fov_y.to_radians() * 0.5).tan());
-        let day = self.daylight.unwrap_or_else(|| fixed_day(sun));
+        let day = self.daylight.unwrap_or_else(unlit_day);
         let spots = self.spots;
-        // The lamp stand-ins in the units of the frame's real exposure (daylight::night_unit): exactly 1 by day.
-        let nu = if day.grade.bounds[1] > day.grade.bounds[0] { daylight::night_unit(1.0 - day.grade.weight, self.exposure_used) } else { 1.0 };
         // Map lights burn only while lamps are on, so a day frame carries none.
         let vn = self.vehicle_light_n as usize;
         let lamp_n = (vn
@@ -3851,8 +3846,6 @@ impl Renderer {
         .min(gpu_types::MAX_LAMPS);
         let (vl, mls) = (&self.vehicle_lights, &*self.map_lights);
         let ml = |i: usize| if i < vn { &vl[i] } else { &mls[i - vn] };
-        // Map lights carry the stock record's units (spec render-frame.md L2a), so only the vehicle lamps (fitted) are scaled.
-        let nu_of = |i: usize| if i < vn { nu } else { 1.0 };
         let v = &self.view;
         // Flares: a quad whose texture is not on the GPU yet adds nothing.
         let ready = |slot: u32| -> u32 {
@@ -4035,13 +4028,13 @@ impl Renderer {
             }),
             spot_dir: spots.map(|s| [s.forward.x, s.forward.y, s.forward.z, s.tan_h]),
             spot_right: spots.map(|s| [s.right.x, s.right.y, s.right.z, s.tan_v]),
-            spot_col: spots.map(|s| [s.color[0] * nu, s.color[1] * nu, s.color[2] * nu, s.specular]),
-            lamp_fill: [day.lamp_fill[0] * nu, day.lamp_fill[1] * nu, day.lamp_fill[2] * nu, 0.0],
+            spot_col: spots.map(|s| [s.color[0], s.color[1], s.color[2], s.specular]),
+            lamp_fill: [day.lamp_fill[0], day.lamp_fill[1], day.lamp_fill[2], 0.0],
             lamp_n: [lamp_n as u32, 0, 0, 0],
             lamp_pos: std::array::from_fn(|i| { let l = ml(i); [(l.position[0] - cam.position[0]) as f32, (l.position[1] - cam.position[1]) as f32, (l.position[2] - cam.position[2]) as f32, l.range] }),
-            lamp_col: std::array::from_fn(|i| [ml(i).color[0] * nu_of(i), ml(i).color[1] * nu_of(i), ml(i).color[2] * nu_of(i), ml(i).cos_outer]),
+            lamp_col: std::array::from_fn(|i| [ml(i).color[0], ml(i).color[1], ml(i).color[2], ml(i).cos_outer]),
             lamp_dir: std::array::from_fn(|i| [ml(i).dir.x, ml(i).dir.y, ml(i).dir.z, ml(i).cos_inner]),
-            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0] * nu_of(i), ml(i).ambient[1] * nu_of(i), ml(i).ambient[2] * nu_of(i), ml(i).cut + if i < vn { 0.0 } else { 1024.0 * self.map_flags[i - vn] as f32 }]),
+            lamp_amb: std::array::from_fn(|i| [ml(i).ambient[0], ml(i).ambient[1], ml(i).ambient[2], ml(i).cut + if i < vn { 0.0 } else { 1024.0 * self.map_flags[i - vn] as f32 }]),
             // Filled by `mirror_frame` (mirrors.rs).
             mirror_n: [0; 4],
             mirror_view: [0.0; 4],
@@ -4093,9 +4086,9 @@ impl Renderer {
         }
     }
 
-    /// Sets the light of a time of day (`None`: back to the fixed 1:00 pm frame).
+    /// Sets the light of a time of day (`None`: no light at all, spec render-frame.md RA4-C1).
     pub fn set_daylight(&mut self, d: Option<daylight::Daylight>) {
-        let sun = d.map_or_else(|| sun_dir(DAY_SUN.0, DAY_SUN.1), |d| d.light_dir);
+        let sun = d.map_or(Vec3::Y, |d| d.light_dir);
         if self.casc_valid == 0 || shadows::sun_moved_enough(self.sun, sun) {
             self.sun = sun;
             self.casc_valid = 0;
@@ -4103,12 +4096,7 @@ impl Renderer {
         self.daylight = d;
     }
 
-    /// Exposure bounds, adaptation speeds and saturation for the fixed 1:00 pm frame (no clock).
-    pub fn set_fixed_grade(&mut self, g: Option<daylight::Grade>) {
-        self.fixed_grade = g;
-    }
-
-    /// Sun elevation in radians of the running day light; `None` for the fixed 1:00 pm frame.
+    /// Sun elevation in radians of the running day light; `None` while there is no light.
     pub fn sun_elevation(&self) -> Option<f32> {
         self.daylight.as_ref().map(|d| d.sun_dir.y.clamp(-1.0, 1.0).asin())
     }
@@ -4136,42 +4124,28 @@ impl Renderer {
     fn grade(&self) -> daylight::Grade {
         match &self.daylight {
             Some(d) => d.grade,
-            None => self.fixed_grade.unwrap_or_default(),
+            None => daylight::Grade::default(),
         }
     }
 
-    /// The tone curve of the coming frame: the hour's (`tone.rs`), or the day capture's without a clock.
+    /// The tone curve of the coming frame: the hour's (`tone.rs`); a neutral one while there is no light.
     fn tone_curve(&self) -> tone::ToneCurve {
-        self.daylight.map_or_else(tone::ToneCurve::day, |d| d.tone)
+        self.daylight.map_or_else(|| tone::ToneCurve::build(0.0, 0.0), |d| d.tone)
     }
 
-    /// The exposure of the coming frame. By default the stock metering (meter.rs `spec`, spec render-frame.md
-    /// 2.7): the adapted scale times the hour's `target_gray` (0.2645 at 1:00 pm, 0.18 at night).
-    /// `WTS_METER=fit` keeps our earlier fit (the hour's own value moved towards the fitted meter inside the
-    /// file's bounds), `WTS_METER=0` the hour's own value. Env `WTS_EXPOSURE` overrides all.
+    /// The exposure of the coming frame (spec exposure.md X1-X7, render-frame.md RA4-E1): the adapted scale times the mixed
+    /// keyframe `target_gray`, from the stock metering of the last frame. Before the first reading the scale is 1 (the meter
+    /// divides the exposure out of what it reads, so that frame only seeds the next); with no light it is 1. Env `WTS_EXPOSURE`
+    /// overrides all (testing).
     fn exposure_now(&self) -> f32 {
         if let Some(e) = exposure_override() {
             return e;
         }
-        if meter_spec() {
-            // Stock adaptation rows (exposure.md X1-X4): the soft limits and weights of the mixed keyframe.
-            if let (Some(s), Some(d)) = (self.adapt_stops, self.daylight) {
-                if d.grade.scale[1] > 0.0 {
-                    return applied_exposure(s, d.target_gray);
-                }
-            }
-            if let Some(a) = self.meter.spec_adapted() {
-                return a * self.daylight.map_or(meter::spec::SCALE, |d| d.target_gray);
-            }
+        let Some(d) = self.daylight else { return 1.0 };
+        if let (Some(s), true) = (self.adapt_stops, d.grade.scale[1] > 0.0) {
+            return applied_exposure(s, d.target_gray);
         }
-        let base = self.daylight.map_or(EXPOSURE, |d| d.exposure);
-        let g = self.grade();
-        match self.meter.exposure(g.bounds[0], g.bounds[1]) {
-            Some(m) if g.weight > 0.0 && g.bounds[1] > g.bounds[0] && meter_on() => {
-                (base.ln() + (m.ln() - base.ln()) * g.weight).exp()
-            }
-            _ => base,
-        }
+        self.meter.spec_adapted().map_or(d.target_gray, |a| a * d.target_gray)
     }
 
     /// Exposure.md section 3 steps 5-8 with the uploaded rows (X1-X4, X7): the metered target `S` (stops) gets
@@ -4184,7 +4158,7 @@ impl Renderer {
         self.adapt_last = Instant::now();
         let Some(d) = self.daylight else { return };
         let g = d.grade;
-        if g.scale[1] <= 0.0 || !meter_spec() {
+        if g.scale[1] <= 0.0 {
             return;
         }
         let kf = meter::adapt::Keyframe {
@@ -4571,9 +4545,8 @@ impl Renderer {
         if self.frame_no % TRIM_FRAMES == 0 {
             self.trim_arenas()?;
         }
-        let adapt = self.grade().adapt;
         let curve = self.tone_curve();
-        self.meter.read(self.exposure_used, adapt, &curve);
+        self.meter.read(self.exposure_used, &curve);
         self.adapt_exposure();
         if let Some(path) = std::env::var_os("WTS_SSAO_DUMP") {
             let at = std::env::var("WTS_SSAO_DUMP_FRAME")
@@ -4856,16 +4829,6 @@ fn debug_view() -> u32 {
     })
 }
 
-/// Scene-linear light levels of the stock game's clear day at 1 pm, from our behaviour spec
-/// of that frame: sun radiance (diffuse and specular alike) and one flat ambient colour.
-/// Fixed for now; the game's climate profiles (`def/climate/*`) are not read yet.
-const SUN: [f32; 3] = [23.14, 19.54, 15.24];
-const SKY_AMB: [f32; 4] = [3.733, 4.716, 6.053, 0.0];
-/// Fog colour looking away from the sun and towards it (same spec).
-const FOG: [f32; 3] = [1.233, 2.220, 4.723];
-const FOG_SUN: [f32; 3] = [0.894, 1.788, 3.506];
-/// Fog: clear distance (m), halvings per metre past it, height offset (m), halvings of the density per metre of height.
-const FOG_CURVE: [f32; 4] = [121.6, 0.001499, 4.306, 0.008];
 /// One adaptation step (exposure.md section 3 steps 5-6): the target `s` in stops gets the soft limits of
 /// row 0 `(lo, hi, k, k)`, then blends with the previous applied stops `s0` (`None`: first frame, take `s`)
 /// by row 1 `(wd, wb)`: `wd` when `s > s0` (the scene got darker), else `wb`.
@@ -4882,11 +4845,6 @@ fn adapt_step(s: f32, s0: Option<f32>, rows: &[[f32; 4]; 2]) -> f32 {
     let w = if s > s0 { rows[1][0] } else { rows[1][1] };
     s + w * (s0 - s)
 }
-
-/// Exposure for the day frame, fixed: the stock game adapts it to the picture and our spec
-/// does not have the adapted value, so this one is fitted to the lit road, wall, plants and gravel at the Barstow
-/// compare spot. Env `WTS_EXPOSURE` overrides it.
-const EXPOSURE: f32 = 0.165;
 
 fn exposure_override() -> Option<f32> {
     static E: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
@@ -4916,44 +4874,30 @@ fn saturation_from_file() -> bool {
     *F.get_or_init(|| std::env::var("WTS_SATURATION").is_ok_and(|v| v.trim() == "file"))
 }
 
-/// The stock metering of the exposure spec (meter.rs `spec`), unless `WTS_METER` is `fit` (our earlier fit) or `0`.
-fn meter_spec() -> bool {
-    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("WTS_METER").map_or(true, |v| !matches!(v.trim(), "fit" | "0")))
-}
-
-fn meter_on() -> bool {
-    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("WTS_METER").map_or(true, |v| v.trim() != "0"))
-}
-
-/// The fixed 1:00 pm frame as a [`daylight::Daylight`]: what is drawn when no clock is set.
-fn fixed_day(sun: Vec3) -> daylight::Daylight {
+/// What is drawn while there is no climate light (the climate files did not load, spec render-frame.md RA4-C1): no sun, no
+/// ambient, no fog. Nothing here is a stock value.
+fn unlit_day() -> daylight::Daylight {
     daylight::Daylight {
-        light_dir: sun,
-        sun_dir: sun,
-        sun_color: SUN,
-        sun_specular: SUN,
-        ambient: [SKY_AMB[0], SKY_AMB[1], SKY_AMB[2]],
-        fog: FOG,
-        fog_sun: FOG_SUN,
-        fog_curve: FOG_CURVE,
-        sky_fog_density: FOG_CURVE[1],
-        exposure: EXPOSURE,
+        light_dir: Vec3::Y,
+        sun_dir: Vec3::Y,
+        sun_color: [0.0; 3],
+        sun_specular: [0.0; 3],
+        ambient: [0.0; 3],
+        fog: [0.0; 3],
+        fog_sun: [0.0; 3],
+        fog_curve: [0.0; 4],
+        sky_fog_density: 0.0,
         night: 0.0,
-        disc: SUN,
+        disc: [0.0; 3],
         sky_top: [0.0; 3],
         stars: 0.0,
         lamp_fill: [0.0; 3],
         grade: daylight::Grade::default(),
-        tone: crate::tone::ToneCurve::day(),
-        target_gray: crate::meter::spec::SCALE,
+        tone: crate::tone::ToneCurve::build(0.0, 0.0),
+        target_gray: 1.0,
         low_light: [[1.907349e-9, 10000.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0]],
     }
 }
-
-/// Sun for the same frame: azimuth clockwise from north and elevation, degrees.
-const DAY_SUN: (f32, f32) = (194.5, 78.5);
 
 /// Unit vector towards the sun from a compass azimuth and an elevation, degrees.
 fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {

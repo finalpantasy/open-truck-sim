@@ -9,14 +9,11 @@
 //! text) and from our behaviour spec of the stock day and night frames, which
 //! gives three measured light sets to check the reading against.
 //!
-//! Approximated here, not read from the game (see docs/day-night.md):
-//! - the sun's path (a plain solar model fitted to the one measured sun
-//!   direction; the game's own path code was not read);
-//! - which of the clear array entries is in use (`def/climate.sii` says how many
-//!   are clear; we take one of those and keep it, see `clear_variant`);
-//! - exposure (the game adapts it to the picture; we fit one curve of sun
-//!   height through the day and night frames);
-//! - the moon, stars and the sky's cloud textures.
+//! The sun's path is the stock rule (spec sky-weather-complete.md T1-T7, `wts_world::sun`), the moon's the
+//! stock ecliptic rule (spec render-frame.md RA4-M1) and the exposure comes from the stock metering
+//! (`meter.rs`): nothing in them is fitted. The clear array entry is drawn uniformly from the climate's
+//! clear count, as stock does (`clear_pick`). Not read from the game yet (see docs/day-night.md): the night
+//! star points and the sun disc quad, which stay off.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -522,15 +519,6 @@ pub fn sun_angles(hours: f32) -> (f32, f32) {
     ((s.azimuth_a.to_degrees() - place().1).rem_euclid(360.0), s.elevation.to_degrees())
 }
 
-/// Azimuth and elevation (degrees) of a body at an hour angle and a declination (degrees), seen from our latitude.
-fn sky_angles(hour_angle: f32, declination: f32) -> (f32, f32) {
-    let h = hour_angle.to_radians();
-    let (lat, dec) = (place().0.to_radians(), declination.to_radians());
-    let el = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos()).clamp(-1.0, 1.0).asin();
-    let az = h.sin().atan2(h.cos() * lat.sin() - dec.tan() * lat.cos()).to_degrees() + 180.0;
-    ((az - place().1).rem_euclid(360.0), el.to_degrees())
-}
-
 /// Game minutes at the start of the day being shown (the moon's phase follows total game minutes, spec render-frame.md N2).
 /// Set once by the caller from the save's clock or `--game-minutes`; 0 until then.
 static DAY_START_MINUTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -545,29 +533,52 @@ fn day_start_minutes() -> f64 {
 
 /// The moon's cycle in game minutes (29.53 days; spec render-frame.md N2).
 const MOON_CYCLE_MINUTES: f64 = 42525.0;
-/// The moon's wobble of its orbit plane, degrees at most (spec N2).
-const MOON_WOBBLE: f32 = 3.0;
+/// Obliquity of the ecliptic, degrees (spec render-frame.md RA4-M1 step 2).
+const OBLIQUITY: f32 = 23.45;
+/// Largest tilt of the moon's path out of the ecliptic, degrees (RA4-M1 step 3).
+const MOON_TILT: f32 = 3.0;
 
-/// Where the moon is (spec render-frame.md N2, `[code]`): azimuth and elevation in degrees, and the cycle fraction `f`
-/// (0 new, 0.5 full). `game_minutes` is the total game time at this instant. The moon takes the sun's place in the sky frame
-/// (hour angle, declination), shifted by a whole turn times `f` in hour angle, and its declination swings up to 3 degrees
-/// with `cos(2 pi f)` through a slow factor of the orbit value. The sign of the hour-angle shift is the moon trailing the sun
-/// (it crosses the meridian later), which is how the spec words it; the picture has not been checked against it `[inferred]`.
+/// Where the moon is (spec render-frame.md RA4-M1, N2): azimuth and elevation in degrees, and the cycle fraction `f`
+/// (0 new, 0.5 full). `game_minutes` is the total game time at this instant.
 pub fn moon_angles(hours: f32, game_minutes: f64) -> (f32, f32, f32) {
+    let (lat, north) = (place().0.to_radians(), place().1);
+    let (az, el, f) = moon_at(hours, game_minutes, wts_world::sun::DAY_IN_YEAR, lat);
+    ((az.to_degrees() - north).rem_euclid(360.0), el.to_degrees(), f)
+}
+
+/// The moon by the stock rule: the sun's direction (hour angle `H`, declination `d`) turned about the ecliptic pole (declination
+/// 90 - 23.45 degrees, hour angle `H + B + 90`) by `2 pi f` toward the east, then tilted toward that pole by
+/// `3 deg x sign(s) sqrt|s| cos(2 pi f)`. Radians in and out; azimuth from north through east before the map-north step.
+fn moon_at(hours: f32, game_minutes: f64, day: f32, lat: f32) -> (f32, f32, f32) {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6, PI, TAU};
+    use wts_world::sun;
     let x = (game_minutes.rem_euclid(MOON_CYCLE_MINUTES) / MOON_CYCLE_MINUTES) as f32 + 0.2;
     let f = x.fract();
-    let turn = std::f32::consts::TAU * f;
-    let s = (x * std::f32::consts::FRAC_PI_3 + std::f32::consts::FRAC_PI_6).sin();
-    let sun = sun_state(hours);
-    let declination = sun.declination.to_degrees() + MOON_WOBBLE * s.signum() * s.abs().sqrt() * turn.cos();
-    let (az, el) = sky_angles(sun.hour_angle.to_degrees() - 360.0 * f, declination);
-    (az, el.clamp(-89.99, 89.99), f)
+    let sun = sun::sun_position(hours.rem_euclid(24.0), day, sun::zone_term(None), lat);
+    let b = (day - 81.0) * TAU / 365.0;
+    // Equatorial frame: x at hour angle 0 on the equator, y at hour angle +90, z the pole.
+    let v = |h: f32, d: f32| Vec3::new(d.cos() * h.cos(), d.cos() * h.sin(), d.sin());
+    let pole = v(sun.hour_angle + b + FRAC_PI_2, (90.0 - OBLIQUITY).to_radians());
+    let s = v(sun.hour_angle, sun.declination);
+    let turn = |a: Vec3, k: Vec3, t: f32| a * t.cos() + k.cross(a) * t.sin() + k * (k.dot(a) * (1.0 - t.cos()));
+    let m = turn(s, pole, -TAU * f);
+    let sg = (x * FRAC_PI_3 + FRAC_PI_6).sin();
+    let beta = (MOON_TILT * sg.signum() * sg.abs().sqrt() * (TAU * f).cos()).to_radians();
+    let toward = (pole - m * pole.dot(m)).normalize_or_zero();
+    let m = (m * beta.cos() + toward * beta.sin()).normalize();
+    let (h, d) = (m.y.atan2(m.x), m.z.clamp(-1.0, 1.0).asin());
+    let el = (lat.sin() * d.sin() + lat.cos() * d.cos() * h.cos()).clamp(-1.0, 1.0).asin();
+    let az = h.sin().atan2(h.cos() * lat.sin() - d.tan() * lat.cos()) + PI;
+    (az.rem_euclid(TAU), el.clamp(-89.99f32.to_radians(), 89.99f32.to_radians()), f)
 }
 
 /// The moon at a clock hour of the day shown (see [`set_day_start_minutes`]).
 pub fn moon_now(hours: f32) -> (f32, f32, f32) {
     moon_angles(hours, day_start_minutes() + f64::from(hours) * 60.0)
 }
+
+/// The hour a new game starts at: `game_time` 600 minutes, Monday 10:00 (spec new-game-options-complete NGO-S2, render-frame.md RA4-C1).
+pub const CLOCK_START_HOURS: f32 = 10.0;
 
 /// Lowest elevation of the directional light's source, degrees (spec render-frame.md SH-1: 25).
 pub const LIGHT_FLOOR: f32 = 25.0;
@@ -598,8 +609,6 @@ pub fn night_diffuse_factor(sun_elevation: f32, sun: Vec3, moon: Vec3) -> f32 {
 fn mix_geo(a: f32, b: f32, w: f32) -> f32 {
     if a > 0.0 && b > 0.0 { (a.ln() + (b.ln() - a.ln()) * w).exp() } else { a + (b - a) * w }
 }
-/// Adapted exposure multiplier for `level.powf(0.68)`: keeps 1:00 pm near 0.165.
-const ADAPT_K: f32 = 5.9;
 /// Sun elevation under which lamps are on when `def/env_data.sii` cannot be read.
 const LAMPS_ON_ELEVATION: f32 = 5.0;
 
@@ -620,7 +629,6 @@ pub struct Daylight {
     pub fog_sun: [f32; 3],
     /// Clear distance (m), halvings per metre, height offset (m), halvings of density per metre up.
     pub fog_curve: [f32; 4],
-    pub exposure: f32,
     /// 1 when lamps are on.
     pub night: f32,
     /// Sun disc radiance, sky colour added towards the zenith, star radiance.
@@ -644,11 +652,6 @@ pub struct Daylight {
 /// What the climate file says about exposure and colour after the light is worked out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grade {
-    /// Lowest and highest exposure the picture may settle at: `min_scale` and `max_scale`
-    /// times `target_gray`.
-    pub bounds: [f32; 2],
-    /// How far the meter moves the exposure: 1 by day, 0 once it is dark (the night value is fitted).
-    pub weight: f32,
     /// `bright_adaptation_speed`, `dark_adaptation_speed`.
     pub adapt: [f32; 2],
     /// `color_saturation`.
@@ -661,7 +664,7 @@ pub struct Grade {
 impl Default for Grade {
     /// No meter, colours as they are.
     fn default() -> Self {
-        Grade { bounds: [0.0; 2], weight: 0.0, adapt: [0.9, 0.38], saturation: 1.0, scale: [0.0; 3] }
+        Grade { adapt: [0.9, 0.38], saturation: 1.0, scale: [0.0; 3] }
     }
 }
 
@@ -704,27 +707,17 @@ impl Daylight {
         let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), moon_dir));
         let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, ent(a))[0], b.get::<1>(key, ent(b))[0], w));
         let ambient = mix3("ambient");
-        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let sky = mix3("sky_color");
-        let level = lum(sun_color) * el.to_radians().sin().max(0.0) + lum(ambient) + 0.25 * lum(sky);
-        // Exposure by day: the value a scene lit by this sun, sky and sunlit surfaces settles at,
-        // inside the file's `min_scale`..`max_scale`, times `target_gray`. Using a 0.68 power
-        // keeps 1:00 pm near 0.165 while avoiding slamming into `max_scale` at dawn/dusk
-        // (08:00 ~0.45 vs 0.54, 18:00 ~0.61 vs 0.75). Once dark we move to `NIGHT_EXPOSURE`.
-        let lo = mix_exp("min_scale");
-        let hi = mix_exp("max_scale").max(lo);
-        let adapted = if hi > lo { (ADAPT_K / level.max(1e-6).powf(0.68)).clamp(lo, hi) } else { 0.56 };
         let night = if el < lamps_on { 1.0 } else { 0.0 };
         let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
+        let lo = mix_exp("min_scale");
+        let hi = mix_exp("max_scale").max(lo);
         let gray = mix_exp("target_gray").max(0.01);
-        let natural = adapted * gray;
-        let exposure = if natural > NIGHT_EXPOSURE { (natural.ln() + (NIGHT_EXPOSURE.ln() - natural.ln()) * dark).exp() } else { natural };
         // Stand-ins sized against the exposure so they show the same at any hour of the night:
         // the sky's own colour towards the zenith, the stars, and the light street lamps would
         // throw (no lamp pools yet).
         // The sky has no night stand-in (spec render-frame.md 9.9 S2/S5): the textured sky is drawn from the keyframe colours (common.glsl).
         let sky_top = [0.0; 3];
-        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark / exposure } else { 0.0 };
+        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark } else { 0.0 };
         // No stand-in fill: the stock light pass adds only the records' own rows (spec render-frame.md 9.8c G1).
         let lamp_fill = [0.0; 3];
         Daylight {
@@ -737,15 +730,12 @@ impl Daylight {
             fog_sun: mix3("fog_color2"),
             fog_curve: [mix1("fog_offset"), mix_geo1("fog_density").min(FOG_DENSITY_CAP), FOG_HEIGHT_OFFSET, mix_geo1("fog_vgradient")],
             sky_fog_density: mix_geo1("fog_density"),
-            exposure,
             night,
             disc: scale(mix3("sun_color"), 0.6),
             sky_top,
             lamp_fill,
             stars,
             grade: Grade {
-                bounds: [lo * gray, hi * gray],
-                weight: if hi > lo { 1.0 - dark } else { 0.0 },
                 adapt: [mix1("bright_adaptation_speed"), mix1("dark_adaptation_speed")],
                 saturation: if mix1("color_saturation") > 0.0 { mix1("color_saturation") } else { 1.0 },
                 scale: [lo, hi, mix1("scale_override")],
@@ -862,21 +852,6 @@ impl Climate {
     }
 }
 
-/// Exposure once it is fully dark, fitted so the lamp-lit road and gravel at the Barstow
-/// junction land near the stock 11:00 pm picture (road about sRGB 41,32,13).
-const NIGHT_EXPOSURE: f32 = 1.0;
-
-/// How much the picture's own lamp stand-ins (map and vehicle lamp pools, headlight beams, the lamp fill) are scaled for the exposure the
-/// frame really uses. Those stand-ins were fitted in screen terms at the fixed night exposure [`NIGHT_EXPOSURE`]; the stock metering
-/// (exposure.md X1-X4: the soft lower limit from `min_scale` 456) puts the night exposure in the tens, so the same scene numbers show that
-/// many times brighter. Like the sky stand-ins (`sky_top`, stars) and the glow terms, they are divided by the exposure used: `(NIGHT_EXPOSURE /
-/// exposure)^dark`, 1 by day and through dusk until the sun is 4 degrees down, so no day or dusk picture changes.
-pub(crate) fn night_unit(dark: f32, exposure_used: f32) -> f32 {
-    if dark <= 0.0 {
-        return 1.0;
-    }
-    (NIGHT_EXPOSURE / exposure_used.max(1e-4)).powf(dark.min(1.0))
-}
 /// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
 const NIGHT_STARS: f32 = 0.5;
 
@@ -1210,39 +1185,26 @@ mod tests {
         assert_eq!(n, 43);
     }
 
-    /// The lamp stand-ins are fitted in screen terms at the night exposure 1.0 and divided by the exposure the frame
-    /// uses: no change at all by day or at dusk (dark 0, for any exposure), 1/E once it is fully dark. Before this
-    /// the stock-metered night exposure (about 38 at 23:00 in `run/render-d-night`) showed them 38 times too bright.
     #[test]
-    fn night_unit_converts_the_fitted_lamp_terms_to_the_used_exposure() {
-        for e in [0.01, 0.165, 1.0, 6.7, 38.05, 700.0] {
-            assert_eq!(night_unit(0.0, e), 1.0, "day exposure {e}");
+    fn moon_follows_the_ecliptic_rule_rows() {
+        // Behaviour rows (spec render-frame.md RA4-M1, oracle rd-a4-moon): clock hour, game minute, day, elevation, azimuth output.
+        let text = include_str!("../tests/data/rd-a4-moon.tsv");
+        let lat = 34.8049f32.to_radians();
+        let (mut n, mut worst_el, mut worst_az) = (0, 0f32, 0f32);
+        for l in text.lines().skip(1) {
+            let c: Vec<&str> = l.split('\t').collect();
+            let (h, gm, day): (f32, f64, f32) = (c[0].parse().unwrap(), c[1].parse().unwrap(), c[4].parse().unwrap());
+            let (el_w, az_w): (f32, f32) = (c[8].parse().unwrap(), c[9].parse().unwrap());
+            let (az, el, _) = moon_at(h, gm, day, lat);
+            // The stock output is map north minus the angle measured from north through east.
+            let az_out = (-az).rem_euclid(std::f32::consts::TAU);
+            let d_az = (az_out - az_w + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            worst_el = worst_el.max((el - el_w).abs());
+            worst_az = worst_az.max(d_az.abs());
+            n += 1;
         }
-        assert!((night_unit(1.0, 38.05) - 1.0 / 38.05).abs() < 1e-6);
-        assert!((night_unit(1.0, 1.0) - 1.0).abs() < 1e-6, "the exposure they were fitted at changes nothing");
-        let half = night_unit(0.5, 38.05);
-        assert!(half < 1.0 && half > 1.0 / 38.05);
-    }
-
-    #[test]
-    fn moon_follows_the_sun_by_the_cycle_fraction() {
-        // New moon (orbit value 1.0): within the 3 degree wobble of the sun, so p is near 0 and the diffuse factor near 0.
-        let (az, el) = sun_angles(13.0);
-        let (maz, mel, f) = moon_angles(13.0, 0.8 * MOON_CYCLE_MINUTES);
-        assert!(f < 1e-3 || f > 0.999, "f {f}");
-        assert!(dir(az, el).dot(dir(maz, mel)) > 0.998, "new moon stands at the sun");
-        // Full moon (orbit value 1.5): at solar midnight it is up high, not below the horizon like the old mirrored sun.
-        let (_, mel, f) = moon_angles(1.0, 0.3 * MOON_CYCLE_MINUTES);
-        assert!((f - 0.5).abs() < 1e-3, "f {f}");
-        assert!(mel > 60.0, "full moon at midnight is at {mel}");
-        // p from the real vectors stays close to 0.5 - 0.5 cos(2 pi f) (spec N2).
-        for gm in [0.0, 5000.0, 12757.5, 20000.0, 30000.0, 40000.0] {
-            let (az, el) = sun_angles(23.0);
-            let (maz, mel, f) = moon_angles(23.0, gm);
-            let p = 0.5 - 0.5 * dir(az, el).dot(dir(maz, mel));
-            let want = 0.5 - 0.5 * (std::f32::consts::TAU * f).cos();
-            assert!((p - want).abs() < 0.35, "gm {gm}: p {p} vs {want}");
-        }
+        assert_eq!(n, 192);
+        assert!(worst_el < 1e-4 && worst_az < 1e-4, "worst el {worst_el} az {worst_az}");
     }
 
     #[test]
