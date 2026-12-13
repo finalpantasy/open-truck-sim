@@ -103,7 +103,7 @@ pub struct Tuning {
     /// Share of `tank_size` on board. 6.7 gives 0.832 kg a liter `[code]`. 0.72 is the bench truck's
     /// fill as the mass spec reads it from stock's parked spring travel (`mass-and-centre` 5, `[measured]`).
     pub fuel_fraction: f32,
-    /// `g_truck_stability`. 6.7, section 9 row 19 `[inferred]`: default 0.5.
+    /// `g_truck_stability`. Default 0.5 (truck-physics GA-2 [code]: the cvar's constructor default; profiles [data]).
     pub truck_stability: f32,
     /// `g_suspension_stiffness`. 6.2 `[code]`: default 1.
     pub suspension_stiffness: f32,
@@ -124,29 +124,28 @@ pub struct Tuning {
     /// and 1.2 to 1.7 here leaves 100 to 101 rows of 336 outside where off leaves 96
     /// (`docs/bench-drive.md`, "Pass 4").
     pub rolling_hold: f32,
-    /// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
+    /// Ground rolling resistance over the reference road's: `crr / crr_ref`, `crr_ref` the road substance's (0.02), so 1 on road (GA-2, SP-4 [code]).
     pub crr_ratio: f32,
-    /// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
+    /// Road wetness 0..1 (5.2, GA-2): the tire wear value `X` is 0 for new tires [code]; the world wetness writer (weather) is
+    /// unread (RQ-GA-TP2g), so it stays 0 (dry) and no rain input reaches it.
     pub wetness: f32,
     /// The weather's air temperature, degrees C: the brakes start at it and cool toward it
-    /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`). The one named value for it: the engine
-    /// reads the sun profiles' `temperature[]` but not the climate profile's offset or which
-    /// climate a place has, so nothing feeds this yet (`Truck::set_air_temperature` is the way in).
-    /// 31.5 is measured in stock on the bench strip at 10:00, clear sky: the brakes start at 30.1
-    /// and warm toward it with no pedal (`docs/bench-drive.md` "Pass 6").
-    pub ambient_c: f32,
+    /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`), and the engine temperature starts at it (N4). Its source (the weather and
+    /// climate) is unread (GA-6, RQ-GA-BRKAMB), so it is `None`: brake fade is off (P = 1), the brake and engine
+    /// temperatures are not stepped and the cold-idle boost is off, until a caller gives it (`Truck::set_air_temperature`).
+    pub ambient_c: Option<f32>,
     /// `g_brake_intensity`. 5.7 `[code]`: default 1.
     pub brake_intensity: f32,
-    /// `g_abs`. 5.7, section 9 row 22 `[inferred]`: on.
+    /// `g_abs`. Default 1 (truck-physics GA-2 [code]; a fresh global config holds `g_abs "1"` [data]).
     pub abs: bool,
-    /// Adaptive-shift setting `Q`. 4.6 `[inferred]` identity; 0 (off) is ours.
+    /// `g_adaptive_shift`, the adaptive-shift setting `Q` (4.9.5 identity, GA-2 [code]): default 0.0.
     pub adaptive_shift: f32,
-    /// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
+    /// `g_pedal_clutch_range`, the clutch range setting `q` (4.9.5 identity, GA-2 [code]): default 1.0.
     pub clutch_range: f32,
     /// `g_hill_brake_assist` (driving-controls-complete 2.2 [code]): stock default on.
     pub hill_brake_assist: bool,
-    /// `g_use_speed_limiter` (truck-drivetrain GB-D2 [code]): the box upshifts near the limiter speed. Its stock default is
-    /// unread (reader question), so off.
+    /// `g_use_speed_limiter` (truck-drivetrain GB-D2 [code]): the box upshifts near the limiter speed. Default 0:
+    /// 522 of 529 stock profiles hold "0" (GA-2 [data]).
     pub speed_limiter: bool,
     /// `g_clutch_brake` (driving-controls-complete 8.4a DRV-02 [code]): stock default 0.
     pub clutch_brake: f32,
@@ -156,20 +155,6 @@ pub struct Tuning {
     pub start_accel_trailer: f32,
     /// The same without a trailer.
     pub start_accel_bobtail: f32,
-    /// Share of the gap the throttle the engine sees closes each step toward the pedal.
-    /// Measured in `accel` and `brake_full`: stock's throttle channel halves its gap every 1/60 s.
-    pub throttle_follow: f32,
-    /// Throttle added to the rev-matching target of an automatic shift (`brakes-shifts-coupling` 2.1):
-    /// stock holds 0.057 to 0.067 `[measured]`; its origin is not known.
-    pub shift_hold_throttle: f32,
-    /// Engine speed the automatic clutch holds while pulling away from rest, rev/min. Fitted to
-    /// `accel`: stock lets the engine rev free to about 1200 and keeps it near 1150 until the
-    /// gearbox side catches up; the anti-stall rule of 4.8 around idle alone bogs ours to 480.
-    pub launch_rpm: f32,
-    /// Rolling radius of a tire over the radius of its model's box. Fitted by `coast_gear`:
-    /// stock's road speed over engine speed in 17th gives 0.5076 m for the W900's rear tires,
-    /// whose box is 0.5136 m; the same ratio shows under power in 18th (`accel`).
-    pub rolling_radius: f32,
     /// Brake torque over the spec's (5.7: 21000 N m times the balance factor, a wheel). 1: with no
     /// lag of our own the first 0.25 s of stock's `brake_full` and `brake_half` rise as ours does
     /// (about 1.2 m/s2 a frame at full pedal), at every brake intensity setting.
@@ -177,45 +162,26 @@ pub struct Tuning {
     /// Time constant of each wheel's brake following its input upward, s; 0 for none. 0: stock's
     /// onset in `brake_full` needs no lag beyond what the tire model gives by itself.
     pub brake_rise: f32,
-    /// Share of the brake torque lost at the top brake temperature. The spec's 0.5 (5.6): the stops
-    /// made on hot brakes (`brake_half` of `default-r2` and `brake-intensity-0.5`) match with it.
-    pub brake_fade: f32,
-    /// Shape of the fade below the top temperature: `P = 1 - brake_fade * (T / max)^brake_fade_power`.
-    /// 1 is the spec's straight line (`brake-torque` 3.3). 0.85 is fitted (`docs/bench-drive.md`
-    /// "Pass 7"): with stock's recorded brake temperature it puts the ABS-on full stop and the
-    /// half stop after it within 0.5 % of stock on distance, where 1 leaves both 2 % short. It
-    /// leaves the end of the scale alone (half the torque at the top temperature).
-    pub brake_fade_power: f32,
     /// The truck's brake fade also acts on the trailer's wheels (`brake-torque` 2: the torque product applies to every braked wheel). Off: the trailer's fade is 1 (`brakes-shifts-coupling` 1.3).
     pub trailer_brake_fade: bool,
     /// The fifth wheel's velocity solve runs once a physics step, after the three sub-steps (`brakes-shifts-coupling` 3.3; the slot sawtooth of `tire-slip` sixth pass 1).
     pub joint_per_step: bool,
-    /// Pedal above which the automatic leaves neutral. Ours (4.9 did not read the rule).
-    pub start_throttle: f32,
-    /// A stalled engine restarts by itself once it is in neutral. Ours (no starter input yet).
-    pub auto_restart: bool,
     /// The automatic clutch (the controller moves the clutch): stock default `g_trans` 0, the simple automatic
     /// (driving-controls-complete 2.1 defaults, 8.1). Off only for a pedal-clutch gearbox, where 3.7 stall rules run.
     pub auto_clutch: bool,
-    /// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
-    pub engine_torque_scale: f32,
     /// Engine wear `d` (the engine's two damage values summed; transmission damage does not enter, 3.6). 0 for M2.
     pub wear: f32,
     /// Steering sensitivity option `S` (7.3): the game's `c_rsteersens`, 0.4 in a fresh profile.
     /// Checked by the `turn` and `steer_*` scripts: the steering value rises as the stock curve does.
     pub steer_sensitivity: f32,
-    /// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
+    /// `g_steer_autocenter` (GA-2 [code]): the steering controller's autocenter flag, set when the cvar is not 0; default 1.
     pub autocenter: bool,
-    /// Rate limit `R` of wheel steering, steering units a second. 7.4 `[inferred]`: unlimited.
+    /// Rate limit `R` of wheel steering, steering units a second: the profile control constant `c_asteersens`,
+    /// 2.4 in 461 of 462 stock profiles (GA-2, 7.4 [code]+[data]).
     pub wheel_rate: f32,
-    /// Sub-steps a wheel still counts as touching after its last probe hit. 5.8 `[code]` gives no count; ours.
-    pub contact_hold: u32,
-    /// Body corners against the ground: stiffness as body weights per metre, and friction. Ours.
-    pub body_stiffness: f32,
-    pub body_friction: f32,
-    /// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4, section 9 row 19 `[inferred]`: 0..1, default 0.5.
+    /// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4; default 0.5 (GA-2 [code]).
     pub trailer_stability: f32,
-    /// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
+    /// `g_anti_slip`: stock default is on (GA-2 [code]), but its yaw-rate request is unread (RQ-GA-TP2f), so it is off here (request 0, throttle limit 1).
     pub anti_slip: bool,
     /// `g_auto_diff_lock` (N2, default 0): the lock engages itself after 1 s of spin from a standstill.
     pub auto_diff_lock: bool,
@@ -238,7 +204,7 @@ impl Default for Tuning {
             rolling_hold: 0.0,
             crr_ratio: 1.0,
             wetness: 0.0,
-            ambient_c: 31.5,
+            ambient_c: None,
             brake_intensity: 1.0,
             abs: true,
             adaptive_shift: 0.0,
@@ -248,27 +214,19 @@ impl Default for Tuning {
             clutch_brake: 0.0,
             start_accel_trailer: 3.0,
             start_accel_bobtail: 5.0,
-            throttle_follow: 0.5,
-            shift_hold_throttle: 0.06,
-            launch_rpm: 900.0,
-            rolling_radius: 0.988,
+
             brake_torque: 1.0,
             brake_rise: 0.0,
-            brake_fade: 0.5,
-            brake_fade_power: 0.85,
+
             trailer_brake_fade: false,
             joint_per_step: true,
-            start_throttle: 0.02,
-            auto_restart: true,
+
             auto_clutch: true,
-            engine_torque_scale: 1.0,
             wear: 0.0,
             steer_sensitivity: 0.4,
             autocenter: true,
-            wheel_rate: f32::INFINITY,
-            contact_hold: 3,
-            body_stiffness: 20.0,
-            body_friction: 0.5,
+            wheel_rate: 2.4,
+
             trailer_stability: 0.5,
             anti_slip: false,
             auto_diff_lock: false,
@@ -611,7 +569,7 @@ impl Truck {
                 rebound,
                 high_speed,
                 sway: spec.sway_bar_stiffness * ph.sway_bar_stiffness_factor,
-                contact_hold: tuning.contact_hold,
+                contact_hold: 0,
                 curve_peak: ph.braking_curve_peak_rel,
                 curve_rpm: ph.brake_characteristic_rpm,
             },
@@ -640,7 +598,7 @@ impl Truck {
             for side in [-1.0f32, 1.0] {
                 wheels[n] = Wheel {
                     mount: Vec3::new(side * axle.half_track, axle.y, axle.z),
-                    radius: axle.radius * tuning.rolling_radius,
+                    radius: axle.radius,
                     radius_data: axle.radius,
                     l_free,
                     travel: axle.residual_travel,
@@ -756,7 +714,7 @@ impl Truck {
             brake_now: 0.0,
             prev_speed: 0.0,
             accel: 0.0,
-            brake_temp: ambient,
+            brake_temp: ambient.unwrap_or(0.0),
             steer: 0.0,
             steering_mode: SteeringMode::Relative,
             body_touched: false,
@@ -790,7 +748,7 @@ impl Truck {
             stiffness: self.tuning.suspension_stiffness,
             brake_intensity: self.tuning.brake_intensity,
             weather: self.c.weather,
-            body: (self.tuning.body_stiffness, self.tuning.body_friction),
+            body: (0.0, 0.0),
         };
         let pivot = self.pos + self.rot * self.fifth_wheel;
         let t = Trailer::new(spec, cargo_kg, &setup, pivot, Quat::from_array(orientation).normalize(), self.linvel);
@@ -859,12 +817,13 @@ impl Truck {
     }
 
     /// Engine (oil) temperature, degrees C (N4, N6.3): the ambient air at creation, then warming while it runs.
-    pub fn engine_temperature(&self) -> f32 {
+    /// None while the air temperature is unread (`Tuning::ambient_c`).
+    pub fn engine_temperature(&self) -> Option<f32> {
         self.heat.engine_temp
     }
 
     pub fn set_engine_temperature(&mut self, t: f32) {
-        self.heat.engine_temp = t;
+        self.heat.engine_temp = Some(t);
     }
 
     pub fn diff_lock(&self) -> bool {
@@ -1010,7 +969,7 @@ impl Truck {
         }
         let w = self.engine_omega.max(self.c.idle);
         let t = engine_torque(&self.torque_table, self.c.t_max, self.c.resistance, self.throttle_eff, w);
-        let t = t * (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
+        let t = t * (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0));
         t + (0.0015 * w.max(0.0) + 0.66) * self.c.resistance
     }
 
@@ -1030,12 +989,12 @@ impl Truck {
         self.crank > 0.0
     }
 
-    /// Engine brake level 0..1 (3.8; position over position count, `[inferred]`).
+    /// Engine brake level 0..1 (3.8, GA-3 [code]): position over position count, or the `auxiliary_brakes` entry; the hold control gives 1.
     pub fn set_engine_brake(&mut self, level: f32) {
         self.engine_brake_level = level.clamp(0.0, 1.0);
     }
 
-    /// Retarder level 0..1 (3.9; level over level count, `[inferred]`). Zero without a retarder.
+    /// Retarder level 0..1 (3.9, GA-3 [code]): level over level count, or the transmission's `auxiliary_brakes` entry. Zero without a retarder.
     pub fn set_retarder(&mut self, level: f32) {
         self.retarder_level = if self.spec.gearbox.retarder > 0 { level.clamp(0.0, 1.0) } else { 0.0 };
     }
@@ -1047,20 +1006,21 @@ impl Truck {
 
     /// Sets the brake temperature, for a truck that takes over from one that has braked.
     pub fn set_brake_temperature(&mut self, t: f32) {
-        let ambient = self.ambient();
+        let ambient = self.ambient().unwrap_or(0.0);
         self.brake_temp = t.clamp(ambient, self.spec.physics.max_brake_temperature.max(ambient));
     }
 
     /// Sets the weather's air temperature, degrees C (`Tuning::ambient_c`), for a caller that has it.
     pub fn set_air_temperature(&mut self, t: f32) {
-        self.tuning.ambient_c = t;
+        self.tuning.ambient_c = Some(t);
+        self.heat.engine_temp.get_or_insert(t);
     }
 
     /// Ambient temperature of the brakes (`brake-torque` 3.1): the air temperature, less 6
     /// degrees per 1000 m above 250 m of real height. The map's height unit is 1/19 of that.
-    fn ambient(&self) -> f32 {
+    fn ambient(&self) -> Option<f32> {
         let y = (self.frame_origin[1] + f64::from(self.pos.y)) as f32;
-        crate::brake_torque::ambient_temperature(self.tuning.ambient_c, y)
+        self.tuning.ambient_c.map(|air| crate::brake_torque::ambient_temperature(air, y))
     }
 
     /// The hash of every state produced so far.
@@ -1473,7 +1433,7 @@ impl Truck {
             let n = self.wheel_count;
             let driven = self.wheels[..n].iter().filter(|w| w.powered).map(|w| w.omega);
             let (running, rpm) = (self.engine_running(), self.engine_omega * RPM);
-            let (auto, wear, amb, pedal) = (self.tuning.auto_diff_lock, self.tuning.wear, self.tuning.ambient_c, self.pedal);
+            let (auto, wear, amb, pedal) = (self.tuning.auto_diff_lock, self.tuning.wear, self.ambient(), self.pedal);
             let mut locked = self.diff_lock;
             self.heat.tick(auto, input.throttle, driven, speed, &mut locked, running, wear, pedal, rpm, amb, DT);
             self.diff_lock = locked;
@@ -1492,7 +1452,7 @@ impl Truck {
         let rpm_e = self.engine_omega * RPM;
         let upshift = self.target_gear.abs() > self.gear.abs();
         let converter = kind.converter;
-        let (asked, at_once) = if !self.tuning.auto_clutch || self.gear == 0 && self.phase == Phase::Steady {
+        let (asked, _at_once) = if !self.tuning.auto_clutch || self.gear == 0 && self.phase == Phase::Steady {
             (a, false)
         } else {
             match self.phase {
@@ -1515,7 +1475,7 @@ impl Truck {
                 Phase::Steady => ((0.01 * (n_s * self.ratio(self.gear) - rpm_e) + h).clamp(0.0, 0.2), false),
             }
         };
-        self.pedal = if at_once || kind.electric { asked } else { self.pedal + self.tuning.throttle_follow.clamp(0.0, 1.0) * (asked - self.pedal) };
+        self.pedal = asked;
         let pose = Pose::new(self.frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.c.com);
         wheels::abs_gates(&mut self.wheels[..self.wheel_count], &pose, self.tuning.abs);
         self.rest_anchors(&pose);
@@ -1566,8 +1526,9 @@ impl Truck {
         // here a tick. Chassis speed times the brake level before the ABS gates, at the data
         // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
         let ph = &self.spec.physics;
-        let ambient = self.ambient();
-        self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
+        if let Some(ambient) = self.ambient() {
+            self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
+        }
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
         let t = self.pos;
@@ -1679,7 +1640,7 @@ impl Truck {
                 let r_p = r_c * u.abs();
                 if self.tuning.autocenter {
                     // 7.5, with the angle taken in the wheel's own frame
-                    // (`[inferred]`, section 9 row 15): the error is the
+                    // (GA-5 [code]: the contact velocity is rotated into the steered wheel frame and not back): the error is the
                     // steering value plus how far the front wheels point away
                     // from where they travel. Right is positive here.
                     let (mut sum, mut count) = (0.0f32, 0.0f32);
@@ -1717,7 +1678,7 @@ impl Truck {
         let in_gear = g != 0.0;
         let p = self.clutch;
         let rpm_e = self.engine_omega * RPM;
-        let idle_eff = crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, self.heat.engine_temp);
+        let idle_eff = self.heat.engine_temp.map_or(e.rpm_idle, |t| crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, t));
         let asked = self.pedal;
         // truck-physics-complete 3.5: the six steps in order, `drivetrain_engine::effective_throttle`. AdBlue is not
         // modelled (tank full, limit 1: stub, RUN TP-04). A stalled engine does not run, so the governor adds nothing.
@@ -1752,7 +1713,7 @@ impl Truck {
         self.throttle_eff = throttle_eff;
         // Automatic clutch: the lookup speed never drops under idle (3.7).
         let mut t_engine = engine_torque(&self.torque_table, c.t_max, c.resistance, self.throttle_eff, self.engine_omega.max(c.idle));
-        t_engine *= (1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0)) * self.tuning.engine_torque_scale;
+        t_engine *= 1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0);
         // truck-physics-complete N1 `[code]` (3.6 "one more multiplier"): the engine torque is multiplied by the anti-slip limit `m`
         // (1 when anti-slip is off, the lock is engaged or no driven wheel spins). `t_free` is what it would send without it.
         let m_limit = if self.tuning.anti_slip && !self.diff_lock { self.throttle_limit } else { 1.0 };
@@ -1789,8 +1750,8 @@ impl Truck {
         // 4b and 4c. Brakes, tire coefficients, wheel spin with the bristles (section 5).
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
-        // TODO(q-brakes): replace with `brake_torque::fade_factor` once crates/wts-drive/src/brake_torque.rs is merged.
-        let fade = crate::brake_torque::fade_factor(self.brake_temp, self.spec.physics.max_brake_temperature);
+        // Brake fade (brake-torque 3.3 [code]) needs the brake temperature, whose ambient (the air temperature) is unread: off (P = 1).
+        let fade = if self.tuning.ambient_c.is_some() { crate::brake_torque::fade_factor(self.brake_temp, self.spec.physics.max_brake_temperature) } else { 1.0 };
         let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
         self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
         let t_drive_free = if self.w_c < self.engine_omega - 10.0 { (t_free - t_brake).max(0.0) } else { t_free - t_brake };
@@ -1863,9 +1824,6 @@ impl Truck {
                 self.stalled = false;
                 self.engine_omega = c.idle;
             }
-        } else if self.stalled && !self.key_off && !in_gear && self.engine_omega <= 0.0 && self.tuning.auto_restart {
-            self.stalled = false;
-            self.engine_omega = c.idle;
         }
 
         // Shift execution (4.8, GB-C): the rates are `drivetrain_ctl`'s.
@@ -1919,10 +1877,8 @@ impl Truck {
         }
         acc.force += Vec3::new(0.0, -c.mass * G, 0.0);
 
-        // 7. Body corners against the ground (ours).
-        if wheels::body_contacts(&self.body_points, ground, &pose, c.mass, self.tuning.body_stiffness, self.tuning.body_friction, &mut acc) {
-            self.body_touched = true;
-        }
+        // 7. Body corners against the ground: off (our own rule, no spec; owner order 12-13).
+        let _ = ground;
 
         // 8. Velocity, then pose, explicitly (2.3). The cabin (`mass-and-centre` 5) is a second
         // body whose weight its own springs carry without pushing back on the chassis, so it
@@ -2044,6 +2000,7 @@ mod tests {
                 final_drive: 3.36,
                 shift_time: 0.7,
                 retarder: 3,
+                aux_brakes: Vec::new(),
                 standard_class: false,
                 stall_torque_ratio: 0.0,
             },
@@ -2214,7 +2171,7 @@ mod tests {
     fn steering_lock_keeps_a_fractional_max_steering_angle() {
         let view = flat_view();
         let spec = TruckSpec { max_steering_angle: 42.5, ..sample_spec() };
-        let mut truck = Truck::new(spec, Tuning::default(), [2000.0, 0.02, 2500.0], [0.0, -1.0]);
+        let mut truck = Truck::new(spec, Tuning { wheel_rate: f32::INFINITY, ..Tuning::default() }, [2000.0, 0.02, 2500.0], [0.0, -1.0]);
         truck.set_steering_mode(SteeringMode::Absolute);
         let s = truck.tick(Controls { steer: 1.0, ..Controls::default() }, &view);
         let delta = 42.499f32;
@@ -2231,6 +2188,7 @@ mod tests {
         let axle = |z: f32| AxleSpec { z, y: 0.5, half_track: 1.0, radius: 0.5, width: 0.55, dual: true, powered: false, steered: false, kerb_load_kg: 0.0, residual_travel: 0.12, liftable: false, damping_factor: None, brake_rotor_diameter: None, disc_brake: false };
         TrailerSpec {
             chassis: "test.trailer".into(),
+            collision_z: None,
             wheel_parts: Vec::new(),
             mass_kg: 6000.0,
             gross_limit_kg: 36_000.0,
@@ -2304,7 +2262,7 @@ mod tests {
 
         // Stalled engine restores at 0 RPM when saved stalled.
         let stalled_in = ResumeState { stalled: true, gear: 0, rpm: 0.0, ..saved };
-        let mut stopped = Truck::new(spec, Tuning { auto_restart: false, ..Tuning::default() }, last.position, [0.0, -1.0]);
+        let mut stopped = Truck::new(spec, Tuning::default(), last.position, [0.0, -1.0]);
         stopped.restore(&stalled_in);
         let st = stopped.tick(Controls::default(), &view);
         assert_eq!(st.rpm, 0.0);

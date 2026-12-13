@@ -86,19 +86,14 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
     match key {
         "brake_torque" => tuning.brake_torque = value,
         "brake_rise" => tuning.brake_rise = value,
-        "brake_fade" => tuning.brake_fade = value,
-        "brake_fade_power" => tuning.brake_fade_power = value,
+
         "trailer_brake_fade" => tuning.trailer_brake_fade = value > 0.5,
         "joint_per_step" => tuning.joint_per_step = value > 0.5,
         "rolling_hold" => tuning.rolling_hold = value,
         "fuel_fraction" => tuning.fuel_fraction = value,
         "mu_static" => tuning.mu_static = [value, tuning.mu_static[1]],
         "mu_kinetic" => tuning.mu_kinetic = [value, tuning.mu_kinetic[1]],
-        "throttle_follow" => tuning.throttle_follow = value,
-        "shift_hold_throttle" => tuning.shift_hold_throttle = value,
-        "launch_rpm" => tuning.launch_rpm = value,
-        "rolling_radius" => tuning.rolling_radius = value,
-        "ambient_c" => tuning.ambient_c = value,
+        "ambient_c" => tuning.ambient_c = Some(value),
         "steer_sensitivity" => tuning.steer_sensitivity = value,
         _ => return false,
     }
@@ -263,10 +258,10 @@ fn main() -> Result<()> {
     for script in scripts {
         // The stock driver teleports back and rests 6 s before the next script of a launch.
         heat = match heat {
-            Some(t) if carry => Some(tuning.ambient_c + (t - tuning.ambient_c) * (-spec.physics.brake_cooling_rate * 6.0).exp()),
+            Some(t) if carry => Some(tuning.ambient_c.unwrap_or(0.0) + (t - tuning.ambient_c.unwrap_or(0.0)) * (-spec.physics.brake_cooling_rate * 6.0).exp()),
             _ => None,
         };
-        let brakes_start = heat.unwrap_or(tuning.ambient_c);
+        let brakes_start = heat.unwrap_or(tuning.ambient_c.unwrap_or(0.0));
         let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace, trailer.as_ref().map(|(t, c)| (t, *c)))?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![

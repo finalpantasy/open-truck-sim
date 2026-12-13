@@ -123,6 +123,8 @@ pub struct GearboxSpec {
     pub shift_time: f32,
     /// `retarder`: number of levels.
     pub retarder: u32,
+    /// `auxiliary_brakes[]` of the transmission: per position (retarder level, engine-brake level, downshift flag), truck-physics GA-3 [code].
+    pub aux_brakes: Vec<[f32; 3]>,
     /// `transmission_class` is `standard` (else heavy).
     pub standard_class: bool,
     /// `stall_torque_ratio`; above 0 means a torque converter (not simulated).
@@ -232,6 +234,9 @@ pub struct TrailerSpec {
     /// The definition files of what is drawn at every wheel: the tire, then
     /// the disc, hub and nuts the install has for this trailer.
     pub wheel_parts: Vec<String>,
+    /// z range (front, rear) of the chassis model's collision shapes for the chassis variant, model frame (chase-camera N7 [code+data]).
+    /// None when the model ships no collision file or the variant has no shape.
+    pub collision_z: Option<(f32, f32)>,
     /// `chassis_mass` plus `body_mass` of the `trailer_def`, kg.
     pub mass_kg: f32,
     /// `gross_trailer_weight_limit`, kg: trailer plus cargo.
@@ -582,6 +587,7 @@ impl TruckSpec {
             final_drive: num(&t, "differential_ratio").unwrap_or(1.0),
             shift_time: num(&t, "shift_time").unwrap_or(1.0),
             retarder: num(&t, "retarder").map_or(0, |v| v as u32),
+            aux_brakes: t.all("auxiliary_brakes").filter_map(triple).collect(),
             standard_class: t.get("transmission_class").is_some_and(|v| v.trim().trim_matches('"') == "standard"),
             stall_torque_ratio: num(&t, "stall_torque_ratio").unwrap_or(-1.0),
         };
@@ -866,8 +872,10 @@ impl TrailerSpec {
         let powered_trailer = chassis.get("powered_trailer").is_some_and(|v| v.trim() == "true");
         let cog = crate::mass::load_cog_height(cog, wd_file, chassis.all("powered_axle").count(), powered_trailer, false).0;
         let offset =|key: &str, d: [f32; 3]| chassis.get(key).and_then(triple).unwrap_or(d);
+        let collision_z = wts_formats::collision::load(vfs, model).ok().flatten().and_then(|c| c.z_bounds(variant));
         Ok(TrailerSpec {
             chassis: chassis.name.clone(),
+            collision_z,
             // Stock weighs the trailer by the chassis' `trailer_mass` (`tire-slip` fifth pass A3: 5,600 kg for the bottom dump, not the
             // definition's `chassis_mass` plus `body_mass` 8,451 kg); the definition only when the chassis has none.
             mass_kg: num(&chassis, "trailer_mass").or_else(|_| num(&def, "chassis_mass").map(|m| m + num(&def, "body_mass").unwrap_or(0.0))).unwrap_or(7000.0),
@@ -924,6 +932,20 @@ mod load_rule_tests {
 #[cfg(test)]
 mod chassis_field_tests {
     use super::*;
+
+    // chase-camera N7 [code+data]: A + B is the trailer's collision length along z; bottom_dump 45 ft 13.418, ch_53_f reefer 16.627.
+    #[test]
+    #[ignore = "reads the player's install"]
+    fn n7_trailer_collision_length_from_the_install() -> Result<()> {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let vfs = Vfs::open(std::path::Path::new(&game))?;
+        let van = TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN)?;
+        let (front, rear) = van.collision_z.context("53 ft dry van: no collision box")?;
+        println!("ch_53 collision z {front:.3} .. {rear:.3}, length {:.3}", rear - front);
+        // The spec's ch_53_f rear z is 11.994 (reefer and dry van share the chassis tail); the front differs with the variant.
+        assert!((rear - 11.994).abs() < 0.01, "rear {rear}");
+        Ok(())
+    }
 
     // truck-physics-complete 1.3, 1.4 (data answers data-TP-04, data-TP-14): the chassis fields no stock truck sets read as absent.
     #[test]

@@ -41,8 +41,11 @@ pub fn apply(truck: &mut wts_drive::Truck) {
     let levels = truck.spec().gearbox.retarder.min(255) as u8;
     LEVELS.store(levels, Relaxed);
     engine(truck);
-    truck.set_engine_brake(f32::from(u8::from(ENGINE.load(Relaxed))));
-    truck.set_retarder(if levels == 0 { 0.0 } else { f32::from(RETARDER.load(Relaxed).min(levels)) / f32::from(levels) });
+    // truck-physics GA-3 [code]: hold control gives b = 1; the retarder position gives r = n / retarder, or the transmission's
+    // `auxiliary_brakes` entry (retarder level and an engine-brake part).
+    let (r, b_aux) = wts_drive::phys_partial::retarder_held_levels(u32::from(RETARDER.load(Relaxed)), u32::from(levels), &truck.spec().gearbox.aux_brakes);
+    truck.set_engine_brake(if ENGINE.load(Relaxed) { 1.0 } else { b_aux });
+    truck.set_retarder(r);
 }
 
 /// Engine brake level for the sound, 0 to 1: it only works off the throttle.

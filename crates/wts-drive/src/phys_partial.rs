@@ -155,9 +155,33 @@ pub fn driveshaft_torque_scale(setting: f32, averaged_drive_torque: f32) -> f32 
     setting * averaged_drive_torque
 }
 
+/// Truck-physics GA-3 [code]: the held levels of retarder position `n` (of `count`) as (retarder level, engine-brake level).
+/// Without a transmission `auxiliary_brakes` table: `(n / count, 0)`. With one: entry `n - 1` (the last entry past the end)
+/// gives the retarder level (first value) and an engine-brake part (second). Position 0 or no retarder gives (0, 0).
+pub fn retarder_held_levels(n: u32, count: u32, table: &[[f32; 3]]) -> (f32, f32) {
+    let n = n.min(count);
+    if n == 0 || count == 0 {
+        return (0.0, 0.0);
+    }
+    match table.get(n as usize - 1).or_else(|| table.last()) {
+        Some(e) => (e[0], e[1]),
+        None => (n as f32 / count as f32, 0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ga3_retarder_held_levels() {
+        assert_eq!(retarder_held_levels(2, 3, &[]), (2.0 / 3.0, 0.0));
+        assert_eq!(retarder_held_levels(0, 3, &[[0.5, 0.2, 0.0]]), (0.0, 0.0));
+        assert_eq!(retarder_held_levels(1, 0, &[]), (0.0, 0.0));
+        let t = [[0.5, 0.2, 0.0], [1.0, 0.4, 1.0]];
+        assert_eq!(retarder_held_levels(1, 3, &t), (0.5, 0.2));
+        assert_eq!(retarder_held_levels(3, 3, &t), (1.0, 0.4));
+    }
 
     // truck-physics-complete N6, 3.6
     #[test]

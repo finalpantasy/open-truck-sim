@@ -8,8 +8,6 @@ crates/wts-app/src/beacon_rules.rs:/// Light-word bit set by the beacon switch (
 crates/wts-app/src/beacon_rules.rs:/// The lit test itself is the blink flag (inferred; BC-13 / GAP6B-2 open).
 crates/wts-app/src/brakes.rs:/// The engine brake level 0 or 1 (key held): the third brake source of the brake lamp (lamp-wiring 3, `[inferred]`).
 crates/wts-app/src/career_hook.rs:// No skills screen in ots yet; Branding opens on top of it in stock ([inferred], spec 9.7 step 2).
-crates/wts-app/src/chase_cam.rs://! Inferred, not read (spec sections 3 and 12): the trailer term's two inputs. The spec has
-crates/wts-app/src/chase_cam.rs:/// Spec's A + B: the trailer's length from the kingpin to its tail, metres (inferred).
 crates/wts-app/src/cloud_hook.rs:/// passes the stock still's elapsed time); `OTS_CLOUD_AXES=xz|zx|xz-|zx-` picks the picture mapping (INFERRED default `xz`, spec FPc).
 crates/wts-app/src/effect_flags.rs:f!("add_env", Missing, "adds an environment reflection from `texture_reflection`, weighted by `env_factor`, specular and a Fresnel term", "vehicles: procedural sky stand-in `env_vehicle` (no cube map); world models: reflection off, `texture_reflection` not bound", "world reflection; the reflection cube map", "BT eut2/dif_spec_add_env, std_passes/add_env.py (3.4, 4.4)"),
 crates/wts-app/src/effect_md.rs:o.push_str(&format!("\n## {who}\n\nMaterials per effect, from the model loader's own line (`truck model: material effects`, `trailer model: material effects`). Vehicles are always near the camera. They run through `truck_model.rs`: glass, `truckpaint`, `lamp` and `add.env` have their own kinds there, with the vehicle environment stand-in instead of the cube map.\n\n"));
@@ -54,25 +52,9 @@ crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.flash, "interior/s
 crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.high_beam, "interior/stick_high_beam"); // [inferred] high beam toggle
 crates/wts-audio/src/truck_synth.rs:click(self, audio, |s| &s.lights, "interior/stick_lights"); // [inferred] light switch step
 crates/wts-drive/src/mass.rs://! model origin come from the chassis model, so nothing here is tuned to them.
-crates/wts-drive/src/trailer.rs:// read the length; 1.5 times the axle span (`[inferred]`,
 crates/wts-drive/src/trailer.rs://! (2.4, `[inferred]`) says an own solver "can use" one constraint pass per
-crates/wts-drive/src/truck.rs:// (`[inferred]`, section 9 row 15): the error is the
 crates/wts-drive/src/truck.rs:// both measured in `accel`, where the spec (4.8) had "no throttle cut" as `[inferred]`.
-crates/wts-drive/src/truck.rs:/// Adaptive-shift setting `Q`. 4.6 `[inferred]` identity; 0 (off) is ours.
-crates/wts-drive/src/truck.rs:/// Clutch range setting `q`. 4.1 `[inferred]` identity; 1 is ours.
-crates/wts-drive/src/truck.rs:/// Engine brake level 0..1 (3.8; position over position count, `[inferred]`).
-crates/wts-drive/src/truck.rs:/// Ground rolling resistance over the reference road's. 5.5 `[inferred]`: 1 on a road.
-crates/wts-drive/src/truck.rs:/// Rate limit `R` of wheel steering, steering units a second. 7.4 `[inferred]`: unlimited.
-crates/wts-drive/src/truck.rs:/// Retarder level 0..1 (3.9; level over level count, `[inferred]`). Zero without a retarder.
-crates/wts-drive/src/truck.rs:/// Road wetness 0..1 (5.2 `[inferred]`); the tire state value `X` is 0 (section 9 row 11).
-crates/wts-drive/src/truck.rs:/// The unknown per-vehicle engine torque multiplier. 3.6, section 9 row 3 `[inferred]`: 1.
-crates/wts-drive/src/truck.rs:/// `g_abs`. 5.7, section 9 row 22 `[inferred]`: on.
-crates/wts-drive/src/truck.rs:/// `g_anti_slip`. 5.7, section 9 rows 22 and 23 `[inferred]`: off ("leave anti-slip off for M2"); the brake request is its 0.3 cap.
-crates/wts-drive/src/truck.rs:/// `g_steer_autocenter`. 7.3 `[inferred]` identity; on is ours.
-crates/wts-drive/src/truck.rs:/// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4, section 9 row 19 `[inferred]`: 0..1, default 0.5.
-crates/wts-drive/src/truck.rs:/// `g_truck_stability`. 6.7, section 9 row 19 `[inferred]`: default 0.5.
 crates/wts-drive/src/truck.rs:/// the spec's: `[code]` seen in the game, `[inferred]` not confirmed; "ours"
-crates/wts-drive/src/wheels.rs:// Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
 crates/wts-economy/src/access.rs:/// The flags after the first delivery (`[inferred]` in the spec: where stock sets the bit).
 crates/wts-formats/src/defs.rs:/// order is inferred from the game's error text). `state` is the country of the nearest city.
 crates/wts-freight/src/dynamic_cargo.rs:/// all at 0 when unloading; the 1.0 s finish delay applies to both directions (inferred, DC-O7).
