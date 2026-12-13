@@ -20,7 +20,7 @@ use winit::keyboard::KeyCode;
 use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
-use wts_render::daylight::{Climate, Clock, Daylight, SpotLight, lamps_on_elevation};
+use wts_render::daylight::{CLOCK_START_HOURS, Climate, Clock, Daylight, SpotLight, lamps_on_elevation};
 use wts_render::sky::SkyCache;
 
 use crate::fly::flag;
@@ -84,10 +84,9 @@ impl Beams {
     }
 }
 
-/// Share of the file's low beam colour that is used. Fitted: the beams were sized by eye at
-/// the night exposure of 0.6; the exposure is 1.0 now that lamp pools set it, and 0.6 keeps
-/// the beam on the road as bright on screen as it was.
-const BEAM_GAIN: f32 = 0.6;
+/// Whether the head light beams are drawn. Off: how `accessory_head_lights_data` (bias, attenuation, ambient, refracted cone, sign
+/// range) becomes the spot record is unread (spec render-frame.md RA4-L2); the file colour is not a substitute.
+const BEAMS_READ: bool = false;
 
 pub struct DayNight {
     vfs: Arc<Vfs>,
@@ -98,7 +97,6 @@ pub struct DayNight {
     beams: Option<Beams>,
     pub headlights: bool,
     shown: Option<f32>,
-    sky_init: bool,
     sky_cache: SkyCache,
     /// Set by `prepare`: sky pictures are read on jobs from then on.
     sky_jobs: Option<wts_jobs::Jobs>,
@@ -108,6 +106,7 @@ pub struct DayNight {
     night: bool,
     lamps: crate::maplights::MapLights,
     cloud: crate::cloud_hook::CloudShadows,
+    place: crate::climate_place::Place,
 }
 
 impl DayNight {
@@ -125,14 +124,14 @@ impl DayNight {
         // Stock draws the clear sky entry at random (spec render-frame.md 9.10 E1): a session does too, unless a shot or test pinned it.
         if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
             let raw = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ (d.as_nanos() >> 32) as u32);
-            climate.start_chain(hours.unwrap_or(13.0), raw);
+            climate.start_chain(hours.unwrap_or(CLOCK_START_HOURS), raw);
         }
         // G12-SKY-COLOR, G12-SKY-W-SRC: a launch-time evening set keeps the rising keyframes and starts the w ramp (spec 9.13 KS4).
         if let Some(h) = hours {
             climate.note_clock_set(h);
         }
-        if hours.is_some() && climate.is_empty() {
-            eprintln!("ots: def/climate/default/nice.sii not found or empty: --time has no light to show");
+        if climate.is_empty() {
+            eprintln!("ots: def/climate/default/nice.sii not found or empty: no light is drawn");
         }
         let beams = truck.and_then(|t| Beams::load(vfs, t));
         if truck.is_some() && beams.is_none() {
@@ -142,12 +141,11 @@ impl DayNight {
             vfs: Arc::clone(vfs),
             climate,
             lamps_on: lamps_on_elevation(vfs),
-            clock: hours.map(|hours| Clock { hours, rate: if rate_arg.is_some() { rate } else { 0.0 } }),
+            clock: Some(Clock { hours: hours.unwrap_or(CLOCK_START_HOURS), rate: if rate_arg.is_some() { rate } else { 0.0 } }),
             rate,
             beams,
             headlights,
             shown: None,
-            sky_init: false,
             sky_cache: SkyCache::new(2048),
             sky_jobs: None,
             sky_loading: Vec::with_capacity(4),
@@ -155,10 +153,37 @@ impl DayNight {
             night: false,
             lamps: crate::maplights::MapLights::new(),
             cloud: Default::default(),
+            place: Default::default(),
         })
     }
 
-    /// The clock's hour; none while the clock is off (the fixed light).
+    /// Once per frame: the climate of the 4000 m sector under the camera (spec RA4-C2), looked up every 60 s and at once after
+    /// a load or a teleport. A name the install has no keyframes for keeps the current climate.
+    pub fn climate_place(&mut self, map: &str, x: f64, z: f64, dt: f32) {
+        let vfs = Arc::clone(&self.vfs);
+        let Some(name) = self.place.frame(&vfs, map, x, z, dt, |n| wts_render::daylight::keyframe_source(&vfs, n).is_some()) else { return };
+        let mut c = Climate::load(&vfs, &name);
+        if c.is_empty() {
+            return;
+        }
+        if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
+            c.start_chain(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), self.place_seed());
+        }
+        println!("climate: {name}");
+        self.climate = c;
+        self.shown = None;
+    }
+
+    fn place_seed(&self) -> u32 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() ^ (d.as_secs() as u32).wrapping_mul(0x9E37_79B9))
+    }
+
+    /// A teleport: the next climate lookup is immediate.
+    pub fn note_teleport(&mut self) {
+        self.place.note_teleport();
+    }
+
+    /// The clock's hour (always running or stopped at one: stock has no clock-less state, spec RA4-C1).
     pub fn hours(&self) -> Option<f32> {
         self.clock.as_ref().map(|c| c.hours)
     }
@@ -179,7 +204,7 @@ impl DayNight {
     /// Restores saved clock hours and rate.
     pub fn set_clock(&mut self, hours: Option<f32>, rate: f32) {
         self.rate = rate;
-        self.clock = hours.map(|h| Clock { hours: h.rem_euclid(24.0), rate: 0.0 });
+        self.clock = Some(Clock { hours: hours.unwrap_or(CLOCK_START_HOURS).rem_euclid(24.0), rate: 0.0 });
         if let Some(h) = hours {
             self.climate.note_clock_set(h);
         }
@@ -191,8 +216,7 @@ impl DayNight {
         match key {
             KeyCode::KeyL => self.headlights = !self.headlights,
             KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyY if !self.climate.is_empty() => {
-                // The first clock key starts the clock at the fixed frame's hour.
-                let c = self.clock.get_or_insert(Clock { hours: 13.0, rate: 0.0 });
+                let c = self.clock.get_or_insert(Clock { hours: CLOCK_START_HOURS, rate: 0.0 });
                 match key {
                     KeyCode::KeyT => c.step(0.5),
                     KeyCode::KeyG => c.step(-0.5),
@@ -244,21 +268,19 @@ impl DayNight {
         }
         // sky-weather-complete S4: a redraw from the weather timers draws the sky entry again.
         if let Some(raw) = crate::weather::take_sky_redraw() {
-            if self.climate.redraw(self.clock.as_ref().map_or(13.0, |c| c.hours), raw) {
+            if self.climate.redraw(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), raw) {
                 self.shown = None;
-                self.sky_init = false;
             }
         }
         // G12-SKY-KF-CHAIN (spec render-frame.md FHd): the entries are drawn again when the hour crosses 12:00.
         if let Some(h) = self.clock.as_ref().map(|c| c.hours) {
             if self.climate.note_half(h) {
                 self.shown = None;
-                self.sky_init = false;
             }
             self.climate.note_clock_hours(h);
         }
-        let s = match &self.clock {
-            Some(c) => {
+        let Some(c) = &self.clock else { return };
+        let s = {
                 // The light is worked out again only when the clock has moved a second of game time.
                 if self.sky_loading.is_empty() && !self.shown.is_none_or(|h| (h - c.hours).abs() > 1.0 / 3600.0) {
                     return;
@@ -270,17 +292,6 @@ impl DayNight {
                 r.set_daylight(Some(d));
                 CLEAR_LIGHT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.climate.sky_at(c.hours)
-            }
-            None => {
-                if self.sky_init {
-                    return;
-                }
-                self.sky_init = true;
-                self.cloud.set_layers(self.climate.cloud_layers(13.0));
-                // The fixed frame's exposure bounds and saturation come from the file's 1:00 pm too (meter.rs).
-                r.set_fixed_grade(Some(Daylight::at(&self.climate, 13.0, self.lamps_on).grade));
-                self.climate.sky_at(13.0)
-            }
         };
         crate::part!("sky resolve");
         let Some(jobs) = &self.sky_jobs else {
@@ -317,7 +328,7 @@ impl DayNight {
     fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
         let mut lights = [SpotLight::default(); 2];
         // Parking lights only (the light switch's first stage, truck_lights.rs) throw no beam.
-        if let (true, Some(b), Some((pos, rot))) = (self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
+        if let (true, Some(b), Some((pos, rot))) = (BEAMS_READ && self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
             // The high beam (K): the file's hi_beam colour, range and angle (80 to 180 m on the W900).
             let (color, specular, range, tan_h, tan_v) = match b.high.filter(|_| crate::truck_lights::last().high_beam) {
                 Some(h) => h,
@@ -329,7 +340,7 @@ impl DayNight {
                     position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
                     forward: q * Vec3::NEG_Z,
                     right: q * Vec3::X,
-                    color: color.map(|c| c * BEAM_GAIN),
+                    color,
                     specular,
                     range,
                     tan_h,

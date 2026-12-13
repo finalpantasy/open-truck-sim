@@ -540,12 +540,13 @@ pub(super) struct Mirrors {
     frames: u64,
     /// Where the vehicle reflection cube is drawn from, chassis frame: (0, 3.5, 4.19) m, centre line, 3.5 m up,
     /// 4.19 m behind the model origin (behaviour spec of the stock game, measured on the Peterbilt 389).
-    cube_at: Vec3,
+    /// Where the reflection cube sits in the truck's frame; none for a truck whose offset is unread (no reflection).
+    cube_at: Option<Vec3>,
 }
 
 impl Mirrors {
     /// `eye` is the driver's eye in the chassis frame.
-    pub(super) fn new(found: &Found, eye: Vec3) -> Option<Mirrors> {
+    pub(super) fn new(found: &Found, eye: Vec3, cube_at: Option<Vec3>) -> Option<Mirrors> {
         let glass = &found.glass;
         if !enabled() || glass.is_empty() {
             return None;
@@ -580,7 +581,7 @@ impl Mirrors {
         let range_m = std::env::var("OTS_MIRROR_M").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(VIEW_DISTANCE_M);
         let facing = |kind: bool| glass.iter().filter(|g| g.inside && g.driver_side == kind).flat_map(|g| g.points.iter().map(|p| p.1)).sum::<Vec3>().normalize_or_zero();
         let own = found.own.iter().map(|&(i, _, pos, basis, kind)| (i, pos, basis, facing(kind))).collect();
-        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at: Vec3::new(0.0, 3.5, 4.19) })
+        Some(Mirrors { sets, glass: own, range_m, gpu_ms: [0.0; 6], blind: std::env::var("OTS_MIRROR_VIEWS").is_ok_and(|v| v.trim() == "0"), frames: 0, cube_at })
     }
 
     /// Before each frame: the views at the truck's pose, and which truck parts each view draws.
@@ -616,7 +617,7 @@ impl Mirrors {
         let up = crate::hud_mirror::publish(seated, [left.map(|v| fits[v].rect), right.map(|v| fits[v].rect)]);
         let mask = left.filter(|_| up[0]).map_or(0, |v| 1u32 << v) | right.filter(|_| up[1]).map_or(0, |v| 1u32 << v);
         renderer.force_mirror_views(if self.blind { 0 } else { mask });
-        if let Err(e) = renderer.set_vehicle_cube(Some((pos + (rot * self.cube_at).as_dvec3()).to_array())) {
+        if let Err(e) = renderer.set_vehicle_cube(self.cube_at.map(|c| (pos + (rot * c).as_dvec3()).to_array())) {
             eprintln!("vehicle cube: {e:#}");
         }
         // Seen 3: the camera and the mirrors, not the vehicle cube (wts-render cull.comp).

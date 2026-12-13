@@ -24,3 +24,23 @@ pub(crate) fn ensure(renderer: &mut Renderer, vfs: &Vfs) {
         }
     }
 }
+
+/// The truck the live cube was measured on (spec vehicle-reflection.md 1.2, 7.1): the default W900.
+const MEASURED_TRUCK: &str = "kenworth.w900";
+/// The cube centre in that truck's model frame, metres (x right, y up, -z forward): measured at (0, 3.50, +4.19).
+const MEASURED_CENTRE: glam::Vec3 = glam::Vec3::new(0.0, 3.50, 4.19);
+
+/// Where the cube sits in `truck`'s frame. Only the measured truck has an offset read from stock; for every other truck its origin
+/// is unread (spec 7.1), so there is no reflection and nothing in its place.
+pub(crate) fn cube_centre(truck: &str) -> Option<glam::Vec3> {
+    (truck == MEASURED_TRUCK).then_some(MEASURED_CENTRE)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_measured_truck_has_a_cube_centre() {
+        assert_eq!(super::cube_centre("kenworth.w900"), Some(glam::Vec3::new(0.0, 3.5, 4.19)));
+        assert_eq!(super::cube_centre("volvo.vnl"), None);
+    }
+}

@@ -9,6 +9,9 @@
 //! the vertex colour (P7), the unpack scale of the 16-bit offset (P5), and the exact random
 //! generators (the spec gives the distributions and the start seed, not the algorithm).
 
+/// Whether the streaks are drawn. Off: their unpack size, tilt and colour are unread (sky-weather-complete SW-11a/b/c, render-frame.md RA4-O2).
+pub const STREAKS_READ: bool = false;
+
 /// Particle capacity (P2).
 pub const MAX_PARTICLES: u32 = 3000;
 /// Box half-sizes x, y, z in metres (P3).

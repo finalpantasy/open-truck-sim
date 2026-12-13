@@ -257,21 +257,16 @@ pub fn taa_tonemap_invert(c: [f32; 3], s: f32) -> [f32; 3] {
     c.map(|v| v / (s * (1.0 - v)))
 }
 
-/// T3: shader variant per tuning row. Mapping inferred from row labels (spec marks it open for a code proof).
+/// T3: shader variants. Which one a tuning row selects is unread (spec render-frame.md RA4-O3), so only `Compute` is chosen, for every row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaaVariant {
     Compute,
     Soft,
     Sharp,
 }
-/// T3: 0 Adaptive clarity = compute, 1 Always soft = compute_soft, 2 Always sharp = compute_sharp.
-/// The debug variant has no menu path. Tuning clamps to 0..2 first (T2).
-pub fn taa_variant(tuning: i32) -> TaaVariant {
-    match tuning.clamp(0, 2) {
-        0 => TaaVariant::Compute,
-        1 => TaaVariant::Soft,
-        _ => TaaVariant::Sharp,
-    }
+/// The one variant used whatever the tuning row (no per-row choice until the mapping is read).
+pub fn taa_variant(_tuning: i32) -> TaaVariant {
+    TaaVariant::Compute
 }
 /// T3: shader name of a variant, with the `.invert_tonemap` twin when the resolve also un-tonemaps (T6).
 pub fn taa_variant_name(v: TaaVariant, invert_tonemap: bool) -> &'static str {
@@ -482,10 +477,10 @@ pub fn gray_offset_cvar(s: f32) -> f32 {
     (s / 100.0).clamp(0.0, 1.0) * 8.0 - 4.0
 }
 
-/// H6 [inferred, not verified]: the Brightness Setup screen sends s = 25 + v/2 for its 0..100 slider value v,
-/// so the screen spans -2..2. Fit to measured OC-4b values only; the slider ends were not clicked.
-pub fn setup_slider_to_s(v: f32) -> f32 {
-    25.0 + v / 2.0
+/// H6: the Brightness Setup screen writes nothing (its slider mapping is unread, spec render-frame.md RA4-O3); the options slider
+/// `gray_offset_cvar` is read and stays.
+pub fn setup_slider_to_s(_v: f32) -> Option<f32> {
+    None
 }
 // H1 mode table, H2 pass order, H7 PQ math: open.
 
@@ -687,11 +682,7 @@ mod tests {
         assert_eq!(gray_offset_cvar(100.0), 4.0);
         assert_eq!(gray_offset_cvar(-20.0), -4.0);
         assert_eq!(gray_offset_cvar(150.0), 4.0);
-        // setup screen (inferred): v 38 -> s 44 -> -0.48; v 40 -> -0.40
-        assert!(close(gray_offset_cvar(setup_slider_to_s(38.0)), -0.48));
-        assert!((gray_offset_cvar(setup_slider_to_s(40.0)) + 0.40).abs() < 1e-5);
-        assert_eq!(gray_offset_cvar(setup_slider_to_s(0.0)), -2.0);
-        assert_eq!(gray_offset_cvar(setup_slider_to_s(100.0)), 2.0);
+        assert_eq!(setup_slider_to_s(38.0), None, "the setup screen writes nothing");
     }
 
     #[test]
@@ -797,11 +788,9 @@ mod tests {
 
     #[test]
     fn t3_variants() {
-        assert_eq!(taa_variant(0), TaaVariant::Compute);
-        assert_eq!(taa_variant(1), TaaVariant::Soft);
-        assert_eq!(taa_variant(2), TaaVariant::Sharp);
-        assert_eq!(taa_variant(9), TaaVariant::Sharp);
-        assert_eq!(taa_variant(-1), TaaVariant::Compute);
+        for row in [-1, 0, 1, 2, 9] {
+            assert_eq!(taa_variant(row), TaaVariant::Compute, "one variant, no per-row choice");
+        }
         assert_eq!(taa_variant_name(TaaVariant::Soft, false), "def.taa.compute_soft");
         assert_eq!(taa_variant_name(TaaVariant::Sharp, true), "def.taa.compute_sharp.invert_tonemap");
         assert_eq!(taa_post(TaaVariant::Soft, 0.0, 1.0, 0.3), 1.0);
