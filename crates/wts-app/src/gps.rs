@@ -20,7 +20,7 @@
 //!
 //! The job's route band, its green crossroad arrows and the amber of roads the truck has driven are drawn as the advisor's
 //! minimap draws them (gps-map-draw.md section 10, RB1 to RB4: band half width S x 13.5 centred on the route path, colors
-//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Shields and icons stay off here (open: RUN GPS-CAB-ICON-SCALE, the cab target scale is unmeasured; map_icons.rs).
+//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Road shields are drawn at map mode 1 as 2 x `icon_size[1]` x 1.0 target pixels, the screen being a 256 x 256 layout window at one pixel per unit (GPS-CS1); open: RUN GPS-CAB-SHIELD-PX, one capture of the cab target to confirm the 20 px square. Arrows stay off.
 //!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), the arrow's size in the screen (measured from the stock picture, not
@@ -157,6 +157,8 @@ struct Painter {
     driven: Vec<MapSeg>,
     visits: Vec<u32>,
     dump: Option<String>,
+    /// The shield atlas as a picture, made once from the shield loader's result.
+    atlas: Option<cpu_ui::Pic>,
 }
 
 pub struct Gps {
@@ -226,6 +228,7 @@ impl Gps {
             driven: Vec::new(),
             visits: Vec::new(),
             dump: std::env::var("OTS_DASH_DUMP").ok(),
+            atlas: None,
         };
         Some(Gps { painter: Arc::new(Mutex::new(painter)), metric, limit: 0, last: None, sent_at: f64::NEG_INFINITY, looked_at: f64::NEG_INFINITY, items: Default::default(), visited: Vec::new(), painting: None, pending: None })
     }
@@ -465,6 +468,7 @@ impl Painter {
             let c = crate::ui::route_arrows::COLOR;
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }
+        self.shields(&view, rect);
         // The arrow and its halo lie on the ground, so the tilt flattens them (as on the advisor).
         if let Some(i) = self.ui.pic(vfs, "/material/ui/map/player.mat") {
             let pic = self.ui.pic_ref(i);
@@ -472,6 +476,26 @@ impl Painter {
             let (wd, h) = (size * pic.w as f32 / pic.h.max(1) as f32, size * cam.squeeze);
             self.canvas.pic(pic, [view.origin[0] - wd * 0.5, view.origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
         }
+    }
+}
+
+impl Painter {
+    /// The road shields of the cab level in `rect` (canvas pixels), each a square of 2 x `icon_size[1]` target pixels
+    /// (GPS-CS1; the canvas holds [`SUPER`] pixels per target pixel), in the order of `Set::each` (GPS-SO1).
+    fn shields(&mut self, view: &LineView, rect: [f32; 4]) {
+        use crate::ui::map_icons as icons;
+        let Some(set) = crate::ui::shields::shared().and_then(|h| h.set()) else { return };
+        let Some(bytes) = set.atlas() else { return };
+        let alpha = icons::shield_alpha(icons::CAB_MODE);
+        if alpha <= 0.0 {
+            return;
+        }
+        let side = crate::ui::shields::Set::SIDE;
+        let pic = self.atlas.get_or_insert_with(|| cpu_ui::Pic { w: side, h: side, px: bytes.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect() });
+        let size = icons::icon_px(icons::CAB_MODE, icons::ItemKind::Overlay, icons::CAB_PX_PER_UNIT * SUPER)[0];
+        let tint = [255, 255, 255, (alpha.min(1.0) * 255.0) as u8];
+        let canvas = &mut self.canvas;
+        set.each(view, rect, icons::CAB_MODE, |at, uv| canvas.pic(pic, [at[0] - size * 0.5, at[1] - size * 0.5, size, size], uv, tint));
     }
 }
 
