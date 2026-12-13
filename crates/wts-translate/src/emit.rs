@@ -403,6 +403,37 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
             };
             format!("x[{d}] = set_lo_f32(x[{d}], {v});")
         }
+        // ---- packed single and scalar double (translate-t6) ----
+        M::Addps | M::Subps | M::Mulps => {
+            let d = x(ins.op0_register())?;
+            let op = match m {
+                M::Addps => "ps_add",
+                M::Subps => "ps_sub",
+                _ => "ps_mul",
+            };
+            format!("x[{d}] = {op}(x[{d}], {});", c.srcx(ins, 1, true)?)
+        }
+        M::Shufps => format!("x[{d}] = shufps(x[{d}], {}, {:#x});", c.srcx(ins, 1, true)?, ins.immediate(2), d = x(ins.op0_register())?),
+        M::Unpcklps => format!("x[{d}] = unpcklps(x[{d}], {});", c.srcx(ins, 1, true)?, d = x(ins.op0_register())?),
+        M::Movhlps => format!("x[{d}] = (x[{d}] & !(u64::MAX as u128)) | (x[{}] >> 64);", x(ins.op1_register())?, d = x(ins.op0_register())?),
+        M::Cvtdq2ps => format!("x[{}] = cvtdq2ps({});", x(ins.op0_register())?, c.srcx(ins, 1, true)?),
+        M::Cvtpd2ps => format!("x[{}] = cvtpd2ps({});", x(ins.op0_register())?, c.srcx(ins, 1, true)?),
+        M::Cvtsi2sd => {
+            let d = x(ins.op0_register())?;
+            let w = width(ins, 1);
+            format!("x[{d}] = set_lo_f64(x[{d}], ({} as u{w} as i{w}) as f64);", c.rd(ins, 1, w)?)
+        }
+        M::Mulsd => {
+            let d = x(ins.op0_register())?;
+            let s = match ins.op_kind(1) {
+                OpKind::Register => format!("lo_f64(x[{}])", x(ins.op1_register())?),
+                _ => format!("f64::from_bits({})", c.load(ins, 64, false)?),
+            };
+            format!("x[{d}] = set_lo_f64(x[{d}], lo_f64(x[{d}]) * {s});")
+        }
+        M::Movd if ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm() => {
+            format!("x[{}] = {} as u32 as u128;", x(ins.op0_register())?, c.rd(ins, 1, 32)?)
+        }
         M::Cvtsi2ss => {
             let d = x(ins.op0_register())?;
             let w = width(ins, 1);

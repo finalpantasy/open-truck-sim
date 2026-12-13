@@ -111,6 +111,34 @@ pub const SUPPORTED: &[Code] = &[
     Code::Sete_rm8,
     Code::Test_rm64_r64,
     Code::Shr_rm32_imm8,
+    // Packed single and scalar double, word and more integer forms (translate-t6: road wetness, tire wear means).
+    Code::Addps_xmm_xmmm128,
+    Code::Subps_xmm_xmmm128,
+    Code::Mulps_xmm_xmmm128,
+    Code::Shufps_xmm_xmmm128_imm8,
+    Code::Unpcklps_xmm_xmmm128,
+    Code::Movhlps_xmm_xmm,
+    Code::Cvtdq2ps_xmm_xmmm128,
+    Code::Cvtpd2ps_xmm_xmmm128,
+    Code::Cvtsi2sd_xmm_rm64,
+    Code::Mulsd_xmm_xmmm64,
+    Code::Movd_xmm_rm32,
+    Code::Movups_xmm_xmmm128,
+    Code::And_rm64_imm8,
+    Code::Shr_rm64_imm8,
+    Code::Shl_rm64_imm8,
+    Code::Sub_r64_rm64,
+    Code::Sub_rm64_r64,
+    Code::Add_rm64_r64,
+    Code::Mov_rm64_imm32,
+    Code::Nopd,
+    Code::Movzx_r32_rm16,
+    Code::And_r16_rm16,
+    Code::Cmp_r16_rm16,
+    Code::Setne_rm8,
+    Code::Jg_rel8_64,
+    Code::Jge_rel32_64,
+    Code::Jns_rel32_64,
 ];
 
 /// Conditions the emitter evaluates from the flags.
@@ -123,6 +151,9 @@ pub const CONDITIONS: &[ConditionCode] = &[
     ConditionCode::a,
     ConditionCode::s,
     ConditionCode::le,
+    ConditionCode::g,
+    ConditionCode::ge,
+    ConditionCode::ns,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

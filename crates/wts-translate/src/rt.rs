@@ -194,6 +194,69 @@ pub mod hle {
     }
 }
 
+/// Lane `i` of four packed `f32`.
+#[inline]
+pub fn lane(x: u128, i: u32) -> f32 {
+    f32::from_bits((x >> (32 * i)) as u32)
+}
+
+#[inline]
+fn lanes(f: impl Fn(u32) -> f32) -> u128 {
+    (0..4).fold(0u128, |acc, i| acc | (f(i).to_bits() as u128) << (32 * i))
+}
+
+/// `addps`, `subps`, `mulps`: lane by lane.
+#[inline]
+pub fn ps_add(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) + lane(b, i))
+}
+#[inline]
+pub fn ps_sub(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) - lane(b, i))
+}
+#[inline]
+pub fn ps_mul(a: u128, b: u128) -> u128 {
+    lanes(|i| lane(a, i) * lane(b, i))
+}
+
+/// `shufps d, s, imm`: lanes 0 and 1 from `d`, 2 and 3 from `s`, each chosen by two bits of `imm`.
+#[inline]
+pub fn shufps(d: u128, s: u128, imm: u64) -> u128 {
+    lanes(|i| lane(if i < 2 { d } else { s }, ((imm >> (2 * i)) & 3) as u32))
+}
+
+/// `unpcklps d, s`: `[d0, s0, d1, s1]`.
+#[inline]
+pub fn unpcklps(d: u128, s: u128) -> u128 {
+    lanes(|i| lane(if i % 2 == 0 { d } else { s }, i / 2))
+}
+
+/// `cvtdq2ps`: four `i32` to `f32` (round to nearest).
+#[inline]
+pub fn cvtdq2ps(s: u128) -> u128 {
+    lanes(|i| ((s >> (32 * i)) as u32 as i32) as f32)
+}
+
+/// `cvtpd2ps`: two `f64` to `f32` in the low lanes (round to nearest), the high lanes zero.
+#[inline]
+pub fn cvtpd2ps(s: u128) -> u128 {
+    let a = f64::from_bits(s as u64) as f32;
+    let b = f64::from_bits((s >> 64) as u64) as f32;
+    a.to_bits() as u128 | (b.to_bits() as u128) << 32
+}
+
+/// Low `f64` of an XMM value.
+#[inline]
+pub fn lo_f64(x: u128) -> f64 {
+    f64::from_bits(x as u64)
+}
+
+/// Replace the low `f64`, keeping the upper half.
+#[inline]
+pub fn set_lo_f64(x: u128, v: f64) -> u128 {
+    (x & !(u64::MAX as u128)) | v.to_bits() as u128
+}
+
 /// `minss a, b`: `a` when `a < b`, else `b` (so `b` when either is NaN or both are zero, as the instruction does).
 #[inline]
 pub fn minss(a: f32, b: f32) -> f32 {
