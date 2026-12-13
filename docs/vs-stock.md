@@ -6,6 +6,7 @@ per spec) or `just parity-score` (pictures) or `just replay` (truck drive). Crat
 
 - `traffic`: headless `wts-traffic run --heading 0` (player not snapped onto a lane) with `OTS_TRAFFIC_LC_TRACE` at each spot of the file, 8 seeds (`--seed`) x 300 s run in parallel and pooled (events and km add; window km row is per 300 s run; detail shows event counts and km), so rates rest on >= 100 km per spot. Per spot: lane changes per km, keep right,
   join, route and other (overtake and the rest) per km, stuck, smallest bumper gap.
+- Traffic player pose (`--stock-pose`, spec 27.41 and 27.51): the run stands the truck at each spot's settled stock heading (a +0.0019 rad, spot 2 -1.72 deg = -0.030 rad, c -0.0165 rad; `--heading` is degrees with stock's sign, forward (-sin h, -cos h)) and puts the traffic camera zone at the cab camera, about (-0.40, +2.29, -1.44) from the truck origin (measured per spot with memwatch zones, stock ATS 1.62, camera zone origin minus truck zone origin; spot a (-0.40,-1.43), spot 2 (-0.38,-1.45), c (-0.42,-1.48)), not at the truck origin.
 - `sound`: release `ots play` at SOUND-LANE (hidden, muted, scripted keys, `--sound-wav`), RMS dBFS of four windows (cab coast, cab
   throttle, chase coast, chase throttle) against stock's, with the dB difference.
   The sound lane is bobtail (no `--trailer`), like stock's capture (telemetry `trailer []`, `trailer_connected false`); the chase roll is stock's own 6.5 s hold.
