@@ -20,7 +20,7 @@
 //!
 //! The job's route band, its green crossroad arrows and the amber of roads the truck has driven are drawn as the advisor's
 //! minimap draws them (gps-map-draw.md section 10, RB1 to RB4: band half width S x 13.5 centred on the route path, colors
-//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Shields and icons stay off.
+//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Shields and icons stay off here (open: RUN GPS-CAB-ICON-SCALE, the cab target scale is unmeasured; map_icons.rs).
 //!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), the arrow's size in the screen (measured from the stock picture, not

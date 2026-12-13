@@ -210,6 +210,8 @@ pub(crate) struct Raw {
     pub(crate) ferries: Vec<RawFerry>,
     /// City areas: (city token, node).
     pub(crate) cities: Vec<(u64, u64)>,
+    /// Map overlay items (road shields and the like): (look token, node, item flag word), in the order the files store them.
+    pub(crate) overlays: Vec<(u64, u64, u32)>,
     pub(crate) sectors: usize,
 }
 
@@ -223,6 +225,7 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
             ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, kdop, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
             ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, kdop, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
+            ItemData::MapOverlay(m) => out.overlays.push((m.look.0, m.node_uid, hflags)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
         }
@@ -271,6 +274,7 @@ pub(crate) fn load_raw(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<Raw> {
         raw.prefabs.extend(p.prefabs);
         raw.ferries.extend(p.ferries);
         raw.cities.extend(p.cities);
+        raw.overlays.extend(p.overlays);
         raw.sectors += 1;
     }
     Ok(raw)
@@ -1856,6 +1860,24 @@ pub fn cities(vfs: &Vfs, jobs: &Jobs, filter: &str) -> Result<Vec<(String, [f64;
     let mut out: Vec<(String, [f64; 3])> = raw.cities.iter().filter_map(|(t, n)| Some((wts_formats::token_text(*t), *at.get(n)?))).filter(|(name, _)| name.contains(filter)).collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// One map overlay item (a road shield, a toll or border icon, a landmark): the `look` token as text, the item's flag word
+/// and its node's place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayItem {
+    pub look: String,
+    pub flags: u32,
+    pub pos: [f64; 3],
+}
+
+/// The map's overlay items in the order the sector files store them (sector files in the loader's order, base then aux
+/// within one). That is the data order, not a draw rule (gps-map-draw.md G-SH1 is open). Items whose node is missing are left out.
+pub fn map_overlays(vfs: &Vfs, jobs: &Jobs) -> Result<Vec<OverlayItem>> {
+    let map = map_name(vfs)?;
+    let raw = load_raw(vfs, jobs, &map)?;
+    let at: HashMap<u64, P3> = raw.nodes.iter().map(|n| (n.uid, n.pos)).collect();
+    Ok(raw.overlays.iter().filter_map(|(look, node, flags)| Some(OverlayItem { look: wts_formats::token_text(*look), flags: *flags, pos: *at.get(node)? })).collect())
 }
 
 /// Marks [`eflag::MAIN`] on the largest strongly connected group of edges
