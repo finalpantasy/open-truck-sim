@@ -297,7 +297,7 @@ pub struct Frame {
     pub shadow_ctrl: [u32; 4],
     /// The tone-map pass's low-light desaturation (spec render-frame.md 9.13 SS2b): (minimum, 1 / range, 0, 0), then the low colour.
     pub low_light: [[f32; 4]; 2],
-    /// Cloud shadows (`cloud_shadow.rs`, spec render-frame.md FPg): x, y the two layers' texture slots (NO_TEXTURE = none), z 1 when the picture's u runs along world z (`Axes`), w unused.
+    /// Cloud shadows (`cloud_shadow.rs`, spec render-frame.md FPg): x, y the two layers' texture slots (NO_TEXTURE = none), z, w unused.
     pub cloud_info: [u32; 4],
     /// Cloud shadow weights W of layers 0 and 1 (x, y).
     pub cloud_w: [f32; 4],

@@ -237,14 +237,14 @@ bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
 
 // Cloud shadow factor on the sun term (spec render-frame.md FPg): per layer 1 + W (c - 1), c the picture's red at world(x, z) / area + scroll
 // (F.cloud_uv holds 1 / area and the camera's wrapped coordinate; `rel` is the position relative to the main camera). Two layers: the smaller.
-// The axis order and signs are INFERRED (src/cloud_shadow.rs UV_AXES_INFERRED): u from world x, v from world z, unless OTS_CLOUD_AXES says otherwise
-// (F.cloud_info.z = 1 swaps them; the sign is in the sign of F.cloud_uv.xy).
+// The frame is the read one (spec FPj-1, FPj-7): u along world +x, v along (0, 0.1736, -0.9848) (height counts), both over the picture size,
+// the offset already subtracted in F.cloud_uv.zw.
 float cloud_shadow_factor(vec3 rel) {
     float f = 1.0;
     for (uint i = 0u; i < 2u; i++) {
         uint slot = F.cloud_info[i];
         if (slot == 0xFFFFFFFFu) continue;
-        vec2 uv = (F.cloud_info.z == 1u ? rel.zx : rel.xz) * F.cloud_uv[i].xy + F.cloud_uv[i].zw;
+        vec2 uv = vec2(rel.x, dot(rel, vec3(0.0, 0.17364818, -0.98480775))) * F.cloud_uv[i].xy + F.cloud_uv[i].zw;
         float c = textureLod(sampler2D(textures[nonuniformEXT(slot)], samp), uv, 0.0).r;
         f = min(f, clamp(1.0 + F.cloud_w[i] * (c - 1.0), 0.0, 1.0));
     }

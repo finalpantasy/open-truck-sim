@@ -4074,14 +4074,12 @@ impl Renderer {
                 self.shadow_cfg.far_res,
             ],
             low_light: day.low_light,
-            cloud_info: [ready(self.cloud_shadow.slot[0]), ready(self.cloud_shadow.slot[1]), self.cloud_shadow.axes.code(), 0],
+            cloud_info: [ready(self.cloud_shadow.slot[0]), ready(self.cloud_shadow.slot[1]), 0, 0],
             cloud_w: [self.cloud_shadow.weight[0], self.cloud_shadow.weight[1], 0.0, 0.0],
             cloud_uv: std::array::from_fn(|i| {
                 let (a, o) = (self.cloud_shadow.area[i], self.cloud_shadow.offset[i]);
-                let ax = self.cloud_shadow.axes;
-                let b = cloud_shadow::camera_base(cam.position[0], cam.position[2], a, o, ax);
-                let s = ax.sign() as f32;
-                [if a[0] > 0.0 { s / a[0] } else { 0.0 }, if a[1] > 0.0 { s / a[1] } else { 0.0 }, b[0], b[1]]
+                let b = cloud_shadow::camera_base(cam.position, a, o);
+                [if a[0] > 0.0 { 1.0 / a[0] } else { 0.0 }, if a[1] > 0.0 { 1.0 / a[1] } else { 0.0 }, b[0], b[1]]
             }),
         }
     }
