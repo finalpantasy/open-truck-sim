@@ -15,6 +15,9 @@
 //! road width factor from `/def/map_data.sii`), the job's route line (`ui/route.rs`) and the
 //! player arrow (`/material/ui/map/player.mat`) in the middle, the truck's direction up.
 //!
+//! The map layer is OFF (`map_layer_on`): the stock screen's camera, width factor, route band and arrow
+//! place are unmeasured (gps-map-draw.md G6), so only the background and the limit sign are drawn.
+//!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), that the map is top-down with the truck in the middle (the game tilts
 //! it), and the `@@clr_black@@` color name of the sign's number (taken as black).
@@ -55,6 +58,15 @@ static FOUND: Mutex<Option<String>> = Mutex::new(None);
 /// The texture key the screen material uses.
 pub fn key() -> u64 {
     path_hash("/play/truck/gps-screen")
+}
+
+/// Whether the screen's map layer (roads, prefab shapes, route, player arrow) is drawn. Off: the stock screen's
+/// camera (tilt, height), road width factor, route band width and arrow place are not measured (gps-map-draw.md G6),
+/// and the owner's order is that an unread value is left undrawn. Turn on only with the measured values.
+const MAP_MEASURED: bool = false;
+
+pub fn map_layer_on() -> bool {
+    MAP_MEASURED
 }
 
 pub fn enabled() -> bool {
@@ -281,7 +293,8 @@ impl Painter {
             let r = self.widgets[i].rect;
             let rect = [r[0] * SUPER, (DESIGN - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
             match &self.widgets[i].kind {
-                Kind::Map => self.map(vfs, graph, rect, at, turn),
+                Kind::Map if map_layer_on() => self.map(vfs, graph, rect, at, turn),
+                Kind::Map => {}
                 Kind::Limit(tpl) if limit > 0 => {
                     let src = tpl.replace("%0", &limit.to_string());
                     self.ui.markup(vfs, &mut self.canvas, &src, rect, SUPER);
@@ -413,6 +426,12 @@ fn fill(mask: &mut [f32], w: usize, rect: [f32; 4], p: [[f32; 2]; 4]) {
 #[cfg(test)]
 mod tests {
     use super::{fill, line};
+
+    #[test]
+    fn the_unmeasured_map_layer_stays_off() {
+        // G6: no zoom, width factor or route band of the stock cab screen has been measured.
+        assert!(!super::map_layer_on());
+    }
 
     #[test]
     fn a_polygon_fills_its_inside_only() {
