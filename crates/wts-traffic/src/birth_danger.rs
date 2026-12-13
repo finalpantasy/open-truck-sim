@@ -28,6 +28,7 @@ impl Sim {
             n -= 1;
             let (e, off) = stack[n];
             for sl in map.slots_on(e) {
+                // [inferred] (27.57 item 4, [OPEN] RT-BORN-SLOTPOS): the slot stands at its start along the lane; the distance field was not re-read.
                 let pos = off + sl.start;
                 if pos > front + REACH_AHEAD {
                     continue;
@@ -54,8 +55,8 @@ impl Sim {
     fn slot_danger(&self, map: &crate::conflict::ConflictMap, own: &crate::conflict::Slot) -> Danger {
         let mode = map.mode(own.object);
         let entries = self.slot_walk(map, |sl| sl.object == own.object, |d, _| lc::slot_registered(d, lc::SLOT_PARAM));
-        // Mode 2 reads only its own count; ours keeps one count per object (the registered entries), so own and participant
-        // counts are the same number here.
+        // STUB (27.57 item 4, [OPEN] RT-BORN-COUNTS): mode 2 reads only its own count; ours keeps one count per object
+        // (the registered entries), so own and participant counts are the same number here.
         let live = crate::attempt::live_entry(mode, entries, entries);
         let linked = mode == 2 && !live && map.slots_of(own.object).any(|sl| sl.edge != own.edge && self.cars.iter().any(|c| c.alive && c.edge == sl.edge));
         crate::attempt::danger_of(crate::attempt::KIND_JUNCTION_CONFLICT, mode, live, linked, 0.0, false)
