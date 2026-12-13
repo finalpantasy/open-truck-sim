@@ -239,7 +239,7 @@ pub const CASES: &[Case] = &[
     },
     // int3 path: an index check (ecx < edx stops).
     case("assert", &[0x39, 0xd1, 0x73, 0x01, 0xcc, 0xc3]), // cmp ecx,edx; jae +1; int3; ret
-    // Call targets that are never translated: a stand-in for a native routine and an extern.
+    // Call targets that are never translated: a test double for a native routine and an extern.
     Case { name: "native_atanf", code: &[0x0f, 0x28, 0xc0, 0x90, 0xc3], refs: &[], translate: false },
     Case { name: "not_translated", code: &[0x0f, 0x28, 0xc9, 0x90, 0xc3], refs: &[], translate: false },
 ];
@@ -328,8 +328,8 @@ pub fn image_with(extra: &[(&[u8], &[(usize, Ref)])]) -> (Vec<u8>, Vec<u32>) {
     (b, at)
 }
 
-/// Manifest for the image: every translated case (raw: no layout discovery), the native stand-in as `atanf`, the
-/// other stand-in as an extern.
+/// Manifest for the image: every translated case (raw: no layout discovery), the native test double as `atanf`, the
+/// other test double as an extern.
 pub fn manifest(img: &[u8], at: &[u32], extra: &[(&'static str, usize)]) -> Result<Manifest, String> {
     let pe = Pe::parse(img)?;
     let fp = |i: usize, len: usize| -> Result<Fingerprint, String> { fingerprint::fingerprint(&pe, at[i], len as u32, &[]) };
