@@ -13544,6 +13544,7 @@ dependencies = [
  "wts-jobs",
  "wts-stream",
  "wts-trace",
+ "wts-translated",
  "wts-world",
  "xxhash-rust",
 ]

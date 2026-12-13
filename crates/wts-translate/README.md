@@ -29,6 +29,9 @@ Pipeline, one function at a time:
 6. Typed wrappers (`src/typed.rs`): one struct per manifest function with a field per value argument, scalar,
    array and global, named by role, and `call()`, generated from the manifest alone (they exist, returning
    `None`, without a game).
+   The `Call` they build has fixed memory (`rt::ArenaMem`, no heap), so `wts-translated::live` can run translated
+   functions inside the allocation-guarded simulation tick; `wts-drive/src/translated.rs` holds one switch point per
+   function (translated with a game, our clean rule without).
 
 Instruction self-test (`src/selftest.rs`): hand-encoded cases (our own encodings from the instruction-set
 manuals) in a synthetic image, one or more per form in `SUPPORTED` (checked by a unit test).

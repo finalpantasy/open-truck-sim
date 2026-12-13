@@ -27,6 +27,7 @@ pub mod data;
 pub mod mass;
 pub mod state;
 pub mod tire_slip;
+pub mod translated;
 pub mod air_brake;
 pub mod phys_rules;
 pub mod steering;

@@ -355,7 +355,7 @@ pub fn lateral_force(load: f32, z_old: f32, z_new: f32, v_y: f32, weather: f32, 
 }
 
 /// D3 step 3: 2.5 when the chassis type value is 3 and the vehicle has fewer than 3 wheels. There is no zero for vehicles
-/// with more than 7 wheels: that branch is guarded by build-variant id 43031 while the live id is 43027, so it never runs
+/// with more than 7 wheels: that branch is guarded by a build-variant gate that is closed in the shipped game, so it never runs
 /// in stock (D3 item 3, Round 8 section 1; table `ocv-tire4-nw`). No wheel count may change `F_y` beyond the 2.5 rule.
 pub fn lateral_scale(chassis_type: u32, wheels: usize) -> f32 {
     if chassis_type == 3 && wheels < 3 { 2.5 } else { 1.0 }

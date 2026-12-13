@@ -37,6 +37,8 @@ pub enum Trap {
     /// The function reached a call to a stock routine the manifest lists as not translated (`extern`): that path
     /// is not modelled, so the call stops there.
     Unmodelled,
+    /// The call's fixed memory (`ArenaMem`, `Call` arrays) had no room for the objects and arrays it was given.
+    Full,
 }
 
 /// The memory a translated function reads and writes (everything except its own stack).
@@ -259,35 +261,120 @@ pub const NODE_STEP: u64 = 0x0010_0000;
 const ARRAY_BASE: u64 = 0x1000_0000;
 const ARRAY_STEP: u64 = 0x0100_0000;
 
+/// Bytes and regions of an [`ArenaMem`]: enough for every layout of the shipped manifest (checked by a test in
+/// `wts-translated`).
+pub const ARENA_BYTES: usize = 0x3000;
+pub const ARENA_REGIONS: usize = 32;
+
+/// [`Mem`] without heap allocation (a [`Call`]'s memory, so translated functions can run inside an
+/// allocation-free simulation tick): mapped regions packed into one fixed buffer. Only mapped bytes are ever
+/// initialized (zeroed by [`ArenaMem::map`]), so creating one costs nothing per unused byte.
+pub struct ArenaMem {
+    buf: [std::mem::MaybeUninit<u8>; ARENA_BYTES],
+    /// (base address, offset in `buf`, length)
+    regions: [(u64, u32, u32); ARENA_REGIONS],
+    n: usize,
+    used: usize,
+}
+
+impl Default for ArenaMem {
+    fn default() -> Self {
+        ArenaMem { buf: [std::mem::MaybeUninit::uninit(); ARENA_BYTES], regions: [(0, 0, 0); ARENA_REGIONS], n: 0, used: 0 }
+    }
+}
+
+impl ArenaMem {
+    /// Map `size` zero bytes at `base`; `Trap::Full` when the arena has no room.
+    pub fn map(&mut self, base: u64, size: usize) -> Result<(), Trap> {
+        let at = self.used.next_multiple_of(16);
+        if self.n >= ARENA_REGIONS || at + size > ARENA_BYTES {
+            return Err(Trap::Full);
+        }
+        self.buf[at..at + size].fill(std::mem::MaybeUninit::new(0));
+        self.regions[self.n] = (base, at as u32, size as u32);
+        self.n += 1;
+        self.used = at + size;
+        Ok(())
+    }
+
+    /// Bytes of the arena in use.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    fn find(&mut self, addr: u64, len: usize) -> Result<&mut [u8], Trap> {
+        for &(base, off, size) in &self.regions[..self.n] {
+            if addr >= base && addr - base + len as u64 <= size as u64 {
+                let o = off as usize + (addr - base) as usize;
+                let s = &mut self.buf[o..o + len];
+                // SAFETY: every byte of a mapped region was initialized by `map`, and `MaybeUninit<u8>` has the
+                // layout of `u8`.
+                return Ok(unsafe { &mut *(s as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) });
+            }
+        }
+        Err(Trap::Fault { addr, len })
+    }
+
+    pub fn put(&mut self, addr: u64, data: &[u8]) -> Result<(), Trap> {
+        self.find(addr, data.len())?.copy_from_slice(data);
+        Ok(())
+    }
+
+    /// The mapped bytes at `addr`.
+    pub fn bytes(&mut self, addr: u64, len: usize) -> Result<&mut [u8], Trap> {
+        self.find(addr, len)
+    }
+}
+
+impl Mem for ArenaMem {
+    fn read(&mut self, addr: u64, out: &mut [u8]) -> Result<(), Trap> {
+        out.copy_from_slice(self.find(addr, out.len())?);
+        Ok(())
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Trap> {
+        self.find(addr, data.len())?.copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Arrays one [`Call`] can place.
+pub const CALL_ARRAYS: usize = 16;
+
 /// One call of a translated function, built by role: maps every object of the layout, links the pointers,
-/// places arrays and values, runs, and reads results back.
+/// places arrays and values, runs, and reads results back. Allocation-free; when its fixed memory has no room
+/// the building steps record it and [`Call::run`] returns `Trap::Full` without running.
 pub struct Call {
     layout: Layout,
-    pub mem: VecMem,
+    pub mem: ArenaMem,
     pub regs: Regs,
-    arrays: Vec<(&'static str, u64, usize)>,
+    arrays: [(&'static str, u64, usize); CALL_ARRAYS],
+    n_arrays: usize,
+    full: bool,
 }
 
 impl Call {
     pub fn new(layout: Layout) -> Call {
-        let mut mem = VecMem::default();
-        let mut regs = Regs::default();
+        let mut c = Call { layout, mem: ArenaMem::default(), regs: Regs::default(), arrays: [("", 0, 0); CALL_ARRAYS], n_arrays: 0, full: false };
         for (i, n) in layout.nodes.iter().enumerate() {
-            mem.map(NODE_BASE + i as u64 * NODE_STEP, n.size.max(16) as usize);
+            c.full |= c.mem.map(NODE_BASE + i as u64 * NODE_STEP, n.size.max(16) as usize).is_err();
+        }
+        if c.full {
+            return c;
         }
         for (i, n) in layout.nodes.iter().enumerate() {
             for f in n.fields {
-                if let Kind::Ptr(c) = f.kind {
-                    mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &(NODE_BASE + c as u64 * NODE_STEP).to_le_bytes());
+                if let Kind::Ptr(k) = f.kind {
+                    let at = NODE_BASE + i as u64 * NODE_STEP + f.off as u64;
+                    c.full |= c.mem.put(at, &(NODE_BASE + k as u64 * NODE_STEP).to_le_bytes()).is_err();
                 }
             }
         }
         for a in layout.args {
             if let Some(n) = a.node {
-                regs.gpr[a.reg] = NODE_BASE + n as u64 * NODE_STEP;
+                c.regs.gpr[a.reg] = NODE_BASE + n as u64 * NODE_STEP;
             }
         }
-        Call { layout, mem, regs, arrays: Vec::new() }
+        c
     }
 
     /// Set a value argument or a scalar field (low `size` bytes of `bits`).
@@ -302,27 +389,50 @@ impl Call {
         }
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
-        self.mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &bits.to_le_bytes()[..f.size as usize]);
+        self.full |= self.mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+    }
+
+    /// Set an `f32` value argument or field.
+    pub fn set_f32(&mut self, role: &str, v: f32) {
+        self.set(role, v.to_bits() as u64);
+    }
+
+    /// Map an array of `n` elements (zero bytes), store its pointer and count, and return its bytes to fill
+    /// (element `i` at `i * stride`). `Trap::Full` (also recorded for [`Call::run`]) when there is no room.
+    pub fn array_mut(&mut self, role: &'static str, n: usize) -> Result<&mut [u8], Trap> {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let Kind::Array { stride, count } = f.kind else { panic!("{role} is not an array") };
+        let len = n * stride as usize;
+        let base = ARRAY_BASE + self.n_arrays as u64 * ARRAY_STEP;
+        if self.full || self.n_arrays >= CALL_ARRAYS || self.mem.map(base, len.max(1)).is_err() {
+            self.full = true;
+            return Err(Trap::Full);
+        }
+        let at = NODE_BASE + i as u64 * NODE_STEP;
+        self.mem.put(at + f.off as u64, &base.to_le_bytes())?;
+        if let Some(c) = count {
+            self.mem.put(at + c as u64, &(n as u64).to_le_bytes())?;
+        }
+        self.arrays[self.n_arrays] = (role, base, len);
+        self.n_arrays += 1;
+        self.mem.bytes(base, len)
     }
 
     /// Place an array's element bytes (whole elements of the stride) and store its pointer and count.
     pub fn set_array(&mut self, role: &'static str, bytes: &[u8]) {
-        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
-        let Kind::Array { stride, count } = f.kind else { panic!("{role} is not an array") };
+        let (_, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let Kind::Array { stride, .. } = f.kind else { panic!("{role} is not an array") };
         assert_eq!(bytes.len() % stride as usize, 0, "{role}: not whole elements");
-        let base = ARRAY_BASE + self.arrays.len() as u64 * ARRAY_STEP;
-        self.mem.map(base, bytes.len().max(1));
-        self.mem.put(base, bytes);
-        let at = NODE_BASE + i as u64 * NODE_STEP;
-        self.mem.put(at + f.off as u64, &base.to_le_bytes());
-        if let Some(c) = count {
-            self.mem.put(at + c as u64, &((bytes.len() / stride as usize) as u64).to_le_bytes());
+        if let Ok(b) = self.array_mut(role, bytes.len() / stride as usize) {
+            b.copy_from_slice(bytes);
         }
-        self.arrays.push((role, base, bytes.len()));
     }
 
-    /// Run `f` (a generated function) on the built call.
-    pub fn run(&mut self, f: impl FnOnce(&mut VecMem, &mut Regs) -> Result<(), Trap>) -> Result<(), Trap> {
+    /// Run `f` (a generated function) on the built call; `Trap::Full` without running when building ran out of room.
+    pub fn run(&mut self, f: impl FnOnce(&mut ArenaMem, &mut Regs) -> Result<(), Trap>) -> Result<(), Trap> {
+        if self.full {
+            return Err(Trap::Full);
+        }
         f(&mut self.mem, &mut self.regs)
     }
 
@@ -330,17 +440,32 @@ impl Call {
     pub fn get(&mut self, role: &str) -> u64 {
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         let mut b = [0u8; 8];
-        Mem::read(&mut self.mem, NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &mut b[..f.size as usize]).unwrap();
+        let _ = Mem::read(&mut self.mem, NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &mut b[..f.size as usize]);
         u64::from_le_bytes(b)
+    }
+
+    /// An array's element bytes after the call, without copying (empty when the array was not placed).
+    pub fn array_bytes(&mut self, role: &str) -> &[u8] {
+        match self.arrays[..self.n_arrays].iter().find(|a| a.0 == role) {
+            Some(&(_, base, n)) => self.mem.bytes(base, n).map(|b| &*b).unwrap_or(&[]),
+            None => &[],
+        }
     }
 
     /// An array's element bytes after the call.
     pub fn array(&mut self, role: &str) -> Vec<u8> {
-        let &(_, base, n) = self.arrays.iter().find(|a| a.0 == role).unwrap_or_else(|| panic!("array {role} not set"));
-        let mut v = vec![0u8; n];
-        Mem::read(&mut self.mem, base, &mut v).unwrap();
-        v
+        self.array_bytes(role).to_vec()
     }
+}
+
+/// Little-endian `f32` at byte `at` of an array's bytes.
+pub fn f32_at(b: &[u8], at: usize) -> f32 {
+    f32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// Store a little-endian `f32` at byte `at`.
+pub fn put_f32(b: &mut [u8], at: usize, v: f32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
 /// Element and value types the typed wrappers pass: plain numbers and fixed rows of them.
@@ -447,6 +572,19 @@ impl Mem for VecMem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_call_memory_is_a_trap_not_a_panic() {
+        static BIG: [Node; 1] = [Node { name: "big", size: ARENA_BYTES as u32 + 16, fields: &[] }];
+        let mut c = Call::new(Layout { nodes: &BIG, args: &[] });
+        assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
+        static ARR: [Field; 1] = [Field { role: "a", off: 0, size: 8, kind: Kind::Array { stride: 4, count: Some(8) } }];
+        static ONE: [Node; 1] = [Node { name: "n", size: 16, fields: &ARR }];
+        let mut c = Call::new(Layout { nodes: &ONE, args: &[] });
+        assert!(c.array_mut("a", 4).is_ok());
+        assert_eq!(c.array_mut("a", ARENA_BYTES).err(), Some(Trap::Full));
+        assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
+    }
 
     #[test]
     fn comiss_flags_follow_the_sse_rule() {

@@ -13,6 +13,7 @@ use crate::collision::CollisionView;
 use crate::phys_rules;
 use crate::state::MAX_WHEELS;
 use crate::tire_slip;
+use crate::translated::{self, LateralConsts, LateralWheel};
 
 /// Length of a step, microseconds (2.1).
 pub const STEP_US: i64 = 16_666;
@@ -26,19 +27,20 @@ pub(crate) const RPM: f32 = 30.0 / std::f32::consts::PI;
 const RAY_HEAD: f32 = 0.5;
 
 /// The spring curve of 6.1: 21 samples from 0 to 1, linear between them.
-const SPRING_CURVE: [f32; 21] =
+pub(crate) const SPRING_CURVE: [f32; 21] =
     [0.0, 0.05, 0.10, 0.15, 0.20, 0.251, 0.303, 0.361, 0.413, 0.464, 0.523, 0.592, 0.643, 0.696, 0.748, 0.821, 0.896, 0.962, 1.027, 1.593, 2.159];
 
 pub(crate) fn spring_curve(x: f32) -> f32 {
     let a = x.abs();
-    let c = if a >= 0.999 {
+    let c = if a > 0.999 {
         2.159 * a
     } else {
         let t = a * 20.0;
         let i = (t as usize).min(19);
         SPRING_CURVE[i] + (SPRING_CURVE[i + 1] - SPRING_CURVE[i]) * (t - i as f32)
     };
-    c.copysign(x)
+    // Strictly beyond 0.999 the steep line, negated only for x < 0 (6.1 [code], translated stock function).
+    if x < 0.0 { -c } else { c }
 }
 
 pub(crate) fn approach(v: f32, target: f32, step: f32) -> f32 {
@@ -242,7 +244,7 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
             w.air = 0;
             let v_c = w.rates.iter().sum::<f32>() / 5.0;
             // Damper, 6.3.
-            damper_f[i] = phys_rules::damper_force(w.damper, v_c, c.rebound, c.high_speed);
+            damper_f[i] = crate::translated::damper_force(w.damper, v_c, c.rebound, c.high_speed);
             // `S_end` 1 and `B` 0 until the ride-height factor and the road bump value are built (N8.5, RUN TP-15).
             spring_f[i] = phys_rules::spring_part(x, w.spring, 1.0, 1.0, 0.0);
             normal[i] = Vec3::from(hit.normal);
@@ -296,7 +298,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let mut zy_new = [0.0f32; MAX_WHEELS];
     let mut slip_y = [0.0f32; MAX_WHEELS];
     let mut speed_x = [0.0f32; MAX_WHEELS];
-    let mut touching = [false; MAX_WHEELS];
+    let mut lat = [LateralWheel::default(); MAX_WHEELS];
     let mut passed = 0.0f32;
     for i in 0..n {
         let w = &mut wheels[i];
@@ -340,14 +342,13 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let v = p.vel_at(at);
         // The spec's longitudinal axis points backward: v_x = -(forward speed).
         let (v_x, v_y) = (-v.dot(along), v.dot(side));
-        let (s_x, s_y) = (v_x + r * w.omega, v_y);
+        let s_y = v_y;
         // Combined slip ratio (`tire-slip` section B). No rolling-hold or sliding flag (Round 9 item 2).
-        let q = tire_slip::slip_ratio_q(s_x, s_y, &tire_slip::Friction { kinetic: [mkx, mky], stat: [msx, msy] });
-        let (sigma_x, sigma_y) = (k_x * q / (mkx * mkx), k_y * q / (mky * mky));
-        zy_new[i] = (w.z[1] + H * s_y) / (1.0 + H * sigma_y);
+        let q = translated::slip_q(v_x, v_y, w.omega, r, &tire_slip::Friction { kinetic: [mkx, mky], stat: [msx, msy] });
+        let sigma_x = k_x * q / (mkx * mkx);
+        lat[i] = LateralWheel { touching: true, slip: s_y, load, q, mu_k_y: mky, z: w.z[1] };
         slip_y[i] = s_y;
         speed_x[i] = v_x;
-        touching[i] = true;
 
         // Backward Euler on (wheel speed, longitudinal deflection), 5.4.
         let t_rr = sign(w.omega) * (100.0 * w.omega.abs()).min(1.0) * c.rolling * c.crr_ratio * load * r;
@@ -392,21 +393,33 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
             mask |= 1 << i;
         }
     }
-    tire_slip::side_average(&mut zy_new[..n], &touching[..n], mask);
+    // Lateral bristle step of every wheel (`tire-slip` D3), with the side average above. Chassis-type factor (Round 9 item 6): the chassis
+    // type is not read from the data yet, so it is type 0; weather grip on the viscous term is not wired here (1). A wheel off the
+    // ground keeps the relaxation above (contact-hold timer); only touching wheels take the step's results.
+    let consts = LateralConsts {
+        step: H,
+        stiffness: k_y,
+        damping: d_y,
+        viscous: c_y,
+        grip: 1.0,
+        chassis_type: 0,
+        side_mask: mask,
+    };
+    let mut f_lat = [0.0f32; MAX_WHEELS];
+    translated::lateral_step(&lat[..n], &consts, &mut zy_new[..n], &mut f_lat[..n]);
     for i in 0..n {
-        if !touching[i] {
+        if !lat[i].touching {
             continue;
         }
         let w = &mut wheels[i];
         let (sin_a, cos_a) = w.angle.sin_cos();
         let side = right * cos_a - fwd * sin_a;
-        // Chassis-type factor (Round 9 item 6): the chassis type is not read from the data yet, so it is 1 (type 0).
-        let f_y = -w.load * (tire_slip::lateral_stiffness_factor(zy_new[i]) * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]) * tire_slip::lateral_scale(0, n);
+        let f_y = f_lat[i];
         w.z[1] = zy_new[i];
         acc.add(side * (f_y * tire_fade), pos + rot * w.mount - up * w.radius);
         // Self-aligning torque about the contact normal, truck-physics GA-4 [code] (oracle tire-align rows): same sign as the
         // lateral force, slip angle 0 at 0.01 m/s or less along the wheel, no torque at 0.0001 or less either way.
-        acc.torque += normal[i] * (tire_slip::align_torque(slip_y[i], speed_x[i], f_y, true) * tire_fade);
+        acc.torque += normal[i] * (translated::align_torque(slip_y[i], speed_x[i], f_y) * tire_fade);
     }
     passed
 }
