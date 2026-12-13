@@ -104,6 +104,100 @@ pub struct Climate {
     /// Stills only: the age in seconds [`sky_w_ramp`] reads instead of the real time since `evening_set`, so a one-frame shot has the weight
     /// of a stock capture taken that long after the set (`OTS_SKY_AGE`).
     pub sky_age: Option<f32>,
+    /// G12-SKY-KF-CHAIN (spec render-frame.md FH): the sky/fog entry of each keyframe of this file, parallel to `profiles`. Empty means one
+    /// entry for every keyframe (`variant`, the capture pin and the old behavior); [`Climate::start_chain`] fills it.
+    pub kf_entries: Vec<usize>,
+    /// State of the entry draws ([`XorRng`]), so a later pass continues the same sequence.
+    pub sky_rng: u32,
+    /// The half of the day (`true` from 12:00) the last pass ran in; a change of half runs the pass again ([`Climate::note_half`]).
+    pub half: Option<bool>,
+}
+
+/// Spec FJc: the zone term of the time (sky-weather-complete T3) with time zones off, in minutes.
+pub const ZONE_TERM_MINUTES: i32 = -60;
+
+/// Spec FJa-FJc: whether the entry pass draws only clear entries below 1 degree of elevation (nice file). The table value of the day
+/// bucket must be below 90 degrees; the bucket steps every 1440 game minutes at minute-of-day 780 (zones off) and repeats every 32 days.
+pub fn clear_only_flag(game_minute: i64, zone_minutes: i32) -> bool {
+    let sum = (zone_minutes as u32).wrapping_add(46800).wrapping_add(game_minute as u32);
+    CLEAR_ONLY_TABLE_DEG[((sum % 46080) / 1440) as usize] < 90.0
+}
+
+/// Spec FJb: the stock clear-only table, one value per day bucket, in degrees (10000 = off, far above 90).
+const CLEAR_ONLY_TABLE_DEG: [f32; 32] = {
+    let mut t = [10000.0; 32];
+    t[2] = 0.0;
+    t[9] = 0.0;
+    t[12] = 2.0;
+    t[16] = -3.0;
+    t[22] = -1.0;
+    t[29] = 3.0;
+    t[31] = 1.0;
+    t
+};
+
+/// The random numbers of the entry pass, so a test can pin them. `pick` is the weighted draw for keyframe `kf` (called once per keyframe in
+/// list order; `weights` are the S2 integers, `count` the entries the sum covers), `uniform` the fresh value in [0, 1) the stability test
+/// compares with.
+pub trait SkyRng {
+    fn pick(&mut self, kf: usize, weights: &[u32], count: usize) -> Option<usize>;
+    fn uniform(&mut self) -> f32;
+}
+
+/// The session's draws: a xorshift generator (stock uses its own state, so each launch differs, spec FHd).
+#[derive(Debug, Clone, Copy)]
+pub struct XorRng(pub u32);
+
+impl XorRng {
+    pub fn new(seed: u32) -> Self {
+        Self((seed ^ 0x9E37_79B9).max(1))
+    }
+    fn next(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+}
+
+impl SkyRng for XorRng {
+    fn pick(&mut self, _kf: usize, weights: &[u32], count: usize) -> Option<usize> {
+        wts_world::weather::pick_sky_entry(weights, count, self.next())
+    }
+    fn uniform(&mut self) -> f32 {
+        (self.next() >> 9) as f32 * (1.0 / 8_388_608.0)
+    }
+}
+
+/// Spec render-frame.md FHb: one entry per keyframe, walking the list in order. Each keyframe draws by its weights (times the climate's);
+/// a keyframe of the held pair keeps its stored entry; any other takes the draw, unless the previous keyframe's `stability` at its entry
+/// beats a fresh uniform, when it takes the previous keyframe's entry (the draw if that entry is not valid here). `clear_only` is the
+/// clear-skies count, used only below 1 degree of elevation (nice file, flag on). `stored` grows to one entry per keyframe.
+pub fn assign_entries(profiles: &[Profile], stored: &mut Vec<usize>, keep: [Option<usize>; 2], climate_weights: &[f32], clear_only: Option<usize>, rng: &mut dyn SkyRng) {
+    stored.resize(profiles.len(), 0);
+    for (i, p) in profiles.iter().enumerate() {
+        let rows = p.values.get("weight").map_or(&[][..], |r| &r[..]);
+        let w: Vec<u32> = rows
+            .iter()
+            .enumerate()
+            .map(|(e, r)| wts_world::weather::sky_weight(r.first().copied().unwrap_or(0.0), climate_weights.get(e).copied().unwrap_or(1.0)))
+            .collect();
+        let count = clear_only.filter(|_| p.elevation < 1.0).unwrap_or(w.len());
+        let fresh = rng.pick(i, &w, count).unwrap_or(stored[i]);
+        if keep.contains(&Some(i)) {
+            continue;
+        }
+        stored[i] = fresh;
+        if i > 0 {
+            let prev = stored[i - 1];
+            let stability = profiles[i - 1].get::<1>("stability", prev)[0];
+            if stability > 0.0 && stability > rng.uniform() && prev < w.len() {
+                stored[i] = prev;
+            }
+        }
+    }
 }
 
 /// G12-SKY-W-SRC (spec 9.13 KS4e): the sky-layer weight `w` `age` seconds after the clock set, clamped to 0..1. A least-squares line through
@@ -177,6 +271,70 @@ impl Climate {
             })
             .unwrap_or_default();
         c
+    }
+
+    /// The entry keyframe `p` of this file shows (spec FHa): its own stored entry, or `variant` when no chain has run (a pinned entry).
+    pub fn entry_of(&self, p: &Profile) -> usize {
+        self.entry_or(p, self.variant)
+    }
+
+    /// [`Climate::entry_of`] with `fallback` for a file without a chain (the bad file follows the nice file's pinned entry).
+    pub fn entry_or(&self, p: &Profile, fallback: usize) -> usize {
+        if self.kf_entries.is_empty() {
+            return fallback;
+        }
+        self.profiles.iter().position(|q| std::ptr::eq(q, p)).and_then(|i| self.kf_entries.get(i)).copied().unwrap_or(fallback)
+    }
+
+    /// The indices of the two keyframes of the pair at `elevation` on one side (the held pair the pass keeps, spec FHb).
+    fn held_pair(&self, elevation: f32, rising: bool) -> [Option<usize>; 2] {
+        let at = |p: &Profile| self.profiles.iter().position(|q| std::ptr::eq(q, p));
+        self.around(elevation, rising).map_or([None; 2], |(a, b, _)| [at(a), at(b)])
+    }
+
+    /// Spec FHb, FHd: the assignment pass for the nice file, then the bad file, with the pair held at `hours` kept.
+    pub fn assign_chain(&mut self, hours: f32, rng: &mut dyn SkyRng) {
+        let minute = day_start_minutes() + f64::from(hours.rem_euclid(24.0)) * 60.0;
+        self.assign_chain_at(hours, minute.floor() as i64, rng);
+    }
+
+    /// [`Climate::assign_chain`] at a known game minute (the clear-only flag follows the day, spec FJ).
+    pub fn assign_chain_at(&mut self, hours: f32, game_minute: i64, rng: &mut dyn SkyRng) {
+        let hours = hours.rem_euclid(24.0);
+        let (_, el) = sun_angles(hours);
+        let rising = self.rising_at(hours);
+        let keep = self.held_pair(el, rising);
+        let clear = (clear_only_flag(game_minute, ZONE_TERM_MINUTES) && self.clear_count > 0).then_some(self.clear_count);
+        let mut stored = std::mem::take(&mut self.kf_entries);
+        assign_entries(&self.profiles, &mut stored, keep, &self.weights, clear, rng);
+        self.kf_entries = stored;
+        if let Some(bad) = self.bad.as_deref_mut() {
+            let keep = bad.held_pair(el, rising);
+            let mut stored = std::mem::take(&mut bad.kf_entries);
+            assign_entries(&bad.profiles, &mut stored, keep, &[], None, rng);
+            bad.kf_entries = stored;
+        }
+        self.half = Some(hours >= 12.0);
+    }
+
+    /// The pass at load (spec FHd 1): per-keyframe entries from a random seed. A pinned entry (`OTS_SKY_VARIANT`, `OTS_SKY_SEED`) never calls this.
+    pub fn start_chain(&mut self, hours: f32, seed: u32) {
+        let mut rng = XorRng::new(seed);
+        self.assign_chain(hours, &mut rng);
+        self.sky_rng = rng.0;
+    }
+
+    /// Spec FHd 2: when the hour crosses 12:00 the pass runs again with the current pair kept. Returns true when it ran; nothing happens
+    /// without a chain (a pinned entry).
+    pub fn note_half(&mut self, hours: f32) -> bool {
+        let Some(half) = self.half else { return false };
+        if half == (hours.rem_euclid(24.0) >= 12.0) {
+            return false;
+        }
+        let mut rng = XorRng(self.sky_rng.max(1));
+        self.assign_chain(hours, &mut rng);
+        self.sky_rng = rng.0;
+        true
     }
 
     /// A clock set (launch `--time`, save restore, console): at 20:00 to 24:00 stock keeps the rising keyframes and starts the `w` ramp
@@ -489,25 +647,31 @@ impl Default for Grade {
 impl Daylight {
     /// The light at a clock hour using the default clear-weather variant.
     pub fn at(c: &Climate, hours: f32, lamps_on: f32) -> Self {
-        Self::at_variant(c, hours, lamps_on, c.variant)
+        Self::at_pick(c, hours, lamps_on, None)
     }
 
     /// The light at a clock hour and array variant. `lamps_on` is the sun elevation under which lamps are lit.
     pub fn at_variant(c: &Climate, hours: f32, lamps_on: f32, variant: usize) -> Self {
+        Self::at_pick(c, hours, lamps_on, Some(variant))
+    }
+
+    /// The light at a clock hour: every keyframe at the one entry `pin`, or (None) each keyframe at its own entry (spec FHa).
+    fn at_pick(c: &Climate, hours: f32, lamps_on: f32, pin: Option<usize>) -> Self {
+        let ent = |p: &Profile| pin.unwrap_or_else(|| c.entry_of(p));
         let hours = hours.rem_euclid(24.0);
         let (az, el) = sun_angles(hours);
         let rising = c.rising_at(hours);
         let around = c.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
-            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, variant), b.get(key, variant));
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, ent(a)), b.get(key, ent(b)));
             // SW-10 (sky-weather-complete T7b): largest component in log2 space, sqrt-chroma linear.
             mix_colour(x, y, clamp_t(w))
         };
         // Scalars stay the K1a linear mix: `A + (B - A) x clamp(c)`, single precision.
-        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_lin(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
+        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_lin(a.get::<1>(key, ent(a))[0], b.get::<1>(key, ent(b))[0], clamp_t(w)));
         // E4 and exposure.md X7: min_scale, max_scale and target_gray mix in log2 space.
-        let mix_exp = |key: &str| around.map_or(0.0, |(a, b, w)| mix_log(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], clamp_t(w)));
+        let mix_exp = |key: &str| around.map_or(0.0, |(a, b, w)| mix_log(a.get::<1>(key, ent(a))[0], b.get::<1>(key, ent(b))[0], clamp_t(w)));
         let scale = |c: [f32; 3], k: f32| c.map(|v| v * k);
         // SH-1 / SH-4 (render-frame.md, G11): from -7 degrees up the light comes from the sun's own azimuth at no less than 25 degrees (not mirrored
         // through the horizon); under -7 degrees it is the moon's with the same floor.
@@ -517,7 +681,7 @@ impl Daylight {
         let specular = mix3("specular");
         // The file's diffuse mixed by elevation, then the moon-phase factor once the sun is under -7 degrees.
         let sun_color = scale(mix3("diffuse"), night_diffuse_factor(el, dir(az, el), moon_dir));
-        let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, variant)[0], b.get::<1>(key, variant)[0], w));
+        let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, ent(a))[0], b.get::<1>(key, ent(b))[0], w));
         let ambient = mix3("ambient");
         let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let sky = mix3("sky_color");
@@ -568,7 +732,7 @@ impl Daylight {
             tone: if mix1("shoulder_length") > 0.0 { crate::tone::ToneCurve::build(mix1("contrast"), mix1("shoulder_length")) } else { crate::tone::ToneCurve::day() },
             target_gray: gray,
             low_light: {
-                let post = c.sun_post_at(el, rising, variant, &BloomCvars::default()).unwrap_or_default();
+                let post = c.sun_post_pick(el, rising, pin, &BloomCvars::default()).unwrap_or_default();
                 [post.low_intensity_row(), post.low_color_row()]
             },
         }
@@ -613,17 +777,17 @@ impl Climate {
         let around = self.around(el, rising);
         let mix3 = |key: &str| -> [f32; 3] {
             let Some((a, b, w)) = around else { return [0.0; 3] };
-            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, self.variant), b.get(key, self.variant));
+            let (x, y): ([f32; 3], [f32; 3]) = (a.get(key, self.entry_of(a)), b.get(key, self.entry_of(b)));
             mix_colour(x, y, w)
         };
-        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| { let (x, y) = (a.get::<1>(key, self.variant)[0], b.get::<1>(key, self.variant)[0]); x + (y - x) * w });
+        let mix1 = |key: &str| around.map_or(0.0, |(a, b, w)| { let (x, y) = (a.get::<1>(key, self.entry_of(a))[0], b.get::<1>(key, self.entry_of(b))[0]); x + (y - x) * w });
         let (tex_a, tex_b, blend, stars_tex) = if let Some((a, b, w)) = around {
             (
                 // Shared copies of the file's strings: called every frame while the clock runs.
-                a.get_arc("skybox_texture", self.variant),
-                b.get_arc("skybox_texture", self.variant),
+                a.get_arc("skybox_texture", self.entry_of(a)),
+                b.get_arc("skybox_texture", self.entry_of(b)),
                 w,
-                a.get_arc("stars_texture", self.variant).or_else(|| b.get_arc("stars_texture", self.variant)),
+                a.get_arc("stars_texture", self.entry_of(a)).or_else(|| b.get_arc("stars_texture", self.entry_of(b))),
             )
         } else {
             (None, None, 0.0, None)
@@ -983,8 +1147,14 @@ pub fn low_light_desaturate(c: [f32; 3], row: [f32; 4], low: [f32; 4]) -> [f32; 
 impl Climate {
     /// The mixed post-processing fields at a sun elevation (S2 on the bracketing keyframes), with `cv` applied.
     pub fn sun_post_at(&self, elevation: f32, rising: bool, variant: usize, cv: &BloomCvars) -> Option<SunPost> {
+        self.sun_post_pick(elevation, rising, Some(variant), cv)
+    }
+
+    /// [`Climate::sun_post_at`] with each keyframe at its own entry when `pin` is None (spec FHa).
+    pub fn sun_post_pick(&self, elevation: f32, rising: bool, pin: Option<usize>, cv: &BloomCvars) -> Option<SunPost> {
         let (a, b, t) = self.around(elevation, rising)?;
-        Some(SunPost::mix(&SunPost::from_profile(a, variant), &SunPost::from_profile(b, variant), t).with_cvars(cv))
+        let ent = |p: &Profile| pin.unwrap_or_else(|| self.entry_of(p));
+        Some(SunPost::mix(&SunPost::from_profile(a, ent(a)), &SunPost::from_profile(b, ent(b)), t).with_cvars(cv))
     }
 }
 
@@ -1100,6 +1270,47 @@ mod tests {
         c.weights = vec![0.0; 3];
         assert!(!c.redraw(13.0, 0));
         assert_eq!(c.variant, 2);
+    }
+
+    /// G12-CLEAR-FLAG (spec FJb, FJc): the clear-only flag is true only in buckets 2, 9, 12, 16, 22, 29, 31 of the 32-day cycle.
+    #[test]
+    fn clear_only_flag_follows_the_stock_day_table() {
+        // Spec FJd worked rows (zones off, zone term -60).
+        assert!(!clear_only_flag(0, -60));
+        assert!(!clear_only_flag(780, -60));
+        assert!(clear_only_flag(2220, -60));
+        assert!(clear_only_flag(2220 + 1439, -60));
+        assert!(!clear_only_flag(2220 + 1440, -60));
+        let on: Vec<usize> = (0..32).filter(|d| clear_only_flag(1440 * (*d as i64 + 32) - 660, -60)).collect();
+        assert_eq!(on, vec![2, 9, 12, 16, 22, 29, 31]);
+        // The cycle repeats every 32 days.
+        assert!(clear_only_flag(2220 + 46080, -60));
+    }
+
+    /// G12-CLEAR-FLAG: on a flagged day the nice file draws only clear entries below 1 degree; on an unflagged day it draws by weight.
+    #[test]
+    fn flagged_day_restricts_night_keyframes_to_clear_entries() {
+        struct Last;
+        impl SkyRng for Last {
+            fn pick(&mut self, _kf: usize, _w: &[u32], count: usize) -> Option<usize> {
+                Some(count - 1)
+            }
+            fn uniform(&mut self) -> f32 {
+                0.9
+            }
+        }
+        let prof = |el: f32| {
+            let mut values = HashMap::new();
+            values.insert("stability".to_string(), vec![vec![0.0]; 6]);
+            values.insert("weight".to_string(), vec![vec![1.0]; 6]);
+            Profile { name: "k".into(), elevation: el, direction: 1, values, strings: HashMap::new() }
+        };
+        let mk = || Climate { profiles: vec![prof(-10.0), prof(20.0)], clear_count: 2, weights: vec![1.0; 6], ..Default::default() };
+        let (mut flagged, mut plain) = (mk(), mk());
+        flagged.assign_chain_at(12.0, 2220, &mut Last);
+        plain.assign_chain_at(12.0, 0, &mut Last);
+        assert_eq!(flagged.kf_entries[0], 1, "below 1 deg: the draw covers only the 2 clear entries");
+        assert_eq!(plain.kf_entries[0], 5, "unflagged day: the whole set");
     }
 
     #[test]
@@ -1496,5 +1707,127 @@ mod evening_set_tests {
             // Red reads +6.0% (ours 7.60e-4): the stock rows scatter 7.12e-4 to 7.46e-4 across sets at w near 0.06, cause unread (the sun elevation is known to about 1 degree, KS4c).
             assert!((g / w - 1.0).abs() < 0.07, "{:?}", s.sky_color);
         }
+    }
+}
+
+/// G12-SKY-KF-CHAIN (spec render-frame.md FH): one entry per keyframe, chained by the previous keyframe's stability.
+#[cfg(test)]
+mod kf_chain_tests {
+    use super::*;
+    const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+
+    /// The oracle's draw stub: at call k the draw is entry (5k+3) mod 13.
+    struct Pinned;
+
+    impl SkyRng for Pinned {
+        fn pick(&mut self, kf: usize, _weights: &[u32], _count: usize) -> Option<usize> {
+            Some((5 * kf + 3) % 13)
+        }
+        fn uniform(&mut self) -> f32 {
+            0.5
+        }
+    }
+
+    /// Oracle row (A:/dev/wts-re/oracle/proof/ocv-clim-skychain.tsv, nice stability data): draw k gives (5k+3) mod 13, the pair kf 10 / kf 11
+    /// is held with stored entries 4 and 6. Rising -4, 0, 6, 10 deg keyframes inherit, kf 12 draws fresh.
+    #[test]
+    fn oracle_row_through_the_pass() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let c = Climate::load(&vfs, "default");
+        assert_eq!(c.profiles.len(), 34);
+        let mut stored = vec![0; 34];
+        stored[10] = 4;
+        stored[11] = 6;
+        assign_entries(&c.profiles, &mut stored, [Some(10), Some(11)], &c.weights, None, &mut Pinned);
+        let want = [3, 8, 0, 5, 10, 2, 7, 12, 12, 12, 4, 6, 11, 3, 8, 0, 5, 10, 2, 7, 12, 4, 9, 1, 1, 11, 11, 11, 11, 5, 10, 2, 7, 12];
+        assert_eq!(stored, want);
+    }
+
+    /// 20:00 fog with keyframes 8 and 9 (0 and 6 deg rising) both at entry 0: start 90.35 m, density 0.001866 at p 0.3238 (FHe; stock
+    /// 90.67 / 0.001867, not tuned to it).
+    #[test]
+    fn fog_at_2000_with_both_keyframes_at_entry_zero() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = Climate::load(&vfs, "default");
+        c.note_clock_set(20.0);
+        c.kf_entries = vec![0; c.profiles.len()];
+        // The hour whose sun is at the stock pair fraction 0.3238 (1.943 degrees on the 0 to 6 degree pair; the 20:00 sun here is a little higher).
+        let (mut lo, mut hi) = (19.0f32, 21.0f32);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if sun_angles(mid).1 > 0.3238 * 6.0 { lo = mid } else { hi = mid }
+        }
+        let at = (lo + hi) / 2.0;
+        let d = Daylight::at(&c, at, 5.0);
+        assert!((d.fog_curve[0] - 90.35).abs() < 0.1, "start {}", d.fog_curve[0]);
+        assert!((d.sky_fog_density - 0.001866).abs() < 0.000003, "density {}", d.sky_fog_density);
+        // A pair that mixes two entries differs from either alone (FHa).
+        let (a, b, _) = c.around(sun_angles(at).1, true).unwrap();
+        let (ia, ib) = (c.profiles.iter().position(|p| std::ptr::eq(p, a)).unwrap(), c.profiles.iter().position(|p| std::ptr::eq(p, b)).unwrap());
+        c.kf_entries[ib] = 11;
+        let mixed = Daylight::at(&c, at, 5.0);
+        assert_ne!(mixed.fog_curve[0], d.fog_curve[0], "kf {ia} at entry 0 and kf {ib} at entry 11");
+    }
+
+    /// The pass keeps the held pair, inherits only when the previous stability is 1, and runs again when the half of the day flips.
+    #[test]
+    fn held_pair_stability_and_half_day_rerun() {
+        let prof = |elev: f32, stab: f32| {
+            let mut values = HashMap::new();
+            values.insert("weight".to_string(), vec![vec![1.0]; 4]);
+            values.insert("stability".to_string(), vec![vec![stab]; 4]);
+            Profile { name: "k".into(), elevation: elev, direction: 1, values, strings: HashMap::new() }
+        };
+        struct Seq(u32);
+        impl SkyRng for Seq {
+            fn pick(&mut self, kf: usize, _weights: &[u32], _count: usize) -> Option<usize> {
+                Some(kf % 4 + self.0 as usize)
+            }
+            fn uniform(&mut self) -> f32 {
+                0.25
+            }
+        }
+        let profiles = vec![prof(-10.0, 0.0), prof(-4.0, 1.0), prof(0.0, 1.0), prof(10.0, 0.0), prof(20.0, 0.0)];
+        let mut stored = vec![9, 9, 9, 9, 9];
+        assign_entries(&profiles, &mut stored, [None, None], &[], None, &mut Seq(0));
+        // kf0 draws 0; kf1 follows kf0 (stability 0) so draws 1; kf2 inherits kf1's 1 (stability 1); kf3 inherits (1) from kf2; kf4 draws 0 (kf3 stability 0).
+        assert_eq!(stored, vec![0, 1, 1, 1, 0]);
+        // Keeping kf2 and kf3: they stay at their stored entry; kf4 sees kf3's stability 0 and draws.
+        let mut stored = vec![9, 9, 2, 3, 9];
+        assign_entries(&profiles, &mut stored, [Some(2), Some(3)], &[], None, &mut Seq(0));
+        assert_eq!(stored, vec![0, 1, 2, 3, 0]);
+        // An entry that is not valid at the keyframe is not inherited.
+        let mut stored = vec![0, 7, 9, 9, 9];
+        assign_entries(&profiles[..3], &mut stored, [Some(0), Some(1)], &[], None, &mut Seq(0));
+        assert_eq!(stored[2], 2, "entry 7 does not exist at kf 2: the draw");
+    }
+
+    /// G10-FOG-KF (spec FId): fog start and density are the mix of keyframe 8 and keyframe 9 (0 and 6 deg rising) at their own entries at the
+    /// pair fraction p of the sun's elevation. Rows are derived from the file data (offsets 79.483 / 113.053, density 0.0020446 - p x 5.04e-4).
+    #[test]
+    fn fog_rows_follow_the_pair_fraction_and_the_entry() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let mut c = Climate::load(&vfs, "default");
+        c.note_clock_set(20.0);
+        let fog_at_p = |c: &Climate, p: f32| {
+            let (mut lo, mut hi) = (19.0f32, 21.0f32);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if sun_angles(mid).1 > p * 6.0 { lo = mid } else { hi = mid }
+            }
+            let d = Daylight::at(c, (lo + hi) / 2.0, 5.0);
+            (d.fog_curve[0], d.sky_fog_density)
+        };
+        for e in [9, 0, 8, 10] {
+            c.kf_entries = vec![e; 34];
+            for (p, start, dens) in [(0.0290, 80.46, 0.002031), (0.0236, 80.28, 0.002033), (0.333, 90.67, 0.0018608), (0.533, 97.40, 0.0017585)] {
+                let (s, d) = fog_at_p(&c, p);
+                assert!((s - start).abs() < 0.05, "entry {e} p {p}: start {s} want {start}");
+                assert!((d - dens).abs() < 0.00001, "entry {e} p {p}: density {d} want {dens}");
+            }
+        }
+        c.kf_entries = vec![1; 34];
+        let (s, _) = fog_at_p(&c, 0.333);
+        assert!(s < 40.0, "entry 1 is the old wrong answer: {s}");
     }
 }
