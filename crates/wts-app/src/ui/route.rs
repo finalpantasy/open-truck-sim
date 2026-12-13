@@ -250,7 +250,7 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
         }
     }
     // Crossroad arrows over the band, first leg only, tilted levels 0 and 1 (route_arrows.rs, GPS-RB3).
-    if pts.len() >= 2 && s.show_line {
+    if super::route_arrows::ARROWS_READ && pts.len() >= 2 && s.show_line {
         let first = s.segment.min(pts.len() - 2);
         let ground = pts[first..].iter().map(|p| view.ground(*p));
         super::route_arrows::marks(ground, super::route_arrows::SPACING * view.zoom, super::route_arrows::WINDOW * view.zoom, &mut |c, dir| {

@@ -459,7 +459,9 @@ impl Painter {
             let c = crate::ui::route::color();
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
             self.mask.fill(0.0);
-            route_arrows(&view, &self.route, half, &mut |q| fill(&mut self.mask, w, rect, q));
+            if crate::ui::route_arrows::ARROWS_READ {
+                route_arrows(&view, &self.route, half, &mut |q| fill(&mut self.mask, w, rect, q));
+            }
             let c = crate::ui::route_arrows::COLOR;
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }

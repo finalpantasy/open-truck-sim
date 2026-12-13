@@ -9,6 +9,9 @@
 
 /// `navigation_arrow_color` (file value FF06FB11 as ABGR).
 pub const COLOR: [u8; 4] = [0x11, 0xFB, 0x06, 255];
+/// Whether the arrows are drawn. Off until the two unread rules are measured (open: RUN GPS-ARROW-SPACING, the 30 unit
+/// short-spacing flag; GPS-ARROW-START, the window starting 200 units before the truck's node).
+pub const ARROWS_READ: bool = false;
 /// World units between two arrows along the route.
 pub const SPACING: f32 = 100.0;
 /// How far ahead of the start of the line arrows are laid, world units (the stock window ends 1000 past the node).
@@ -69,6 +72,11 @@ mod tests {
         let mut v = Vec::new();
         marks(pts.iter().copied(), spacing, window, &mut |p, d| v.push((p, d)));
         v
+    }
+
+    #[test]
+    fn arrows_stay_off_until_spacing_and_start_are_measured() {
+        assert!(!ARROWS_READ, "open: RUN GPS-ARROW-SPACING, GPS-ARROW-START");
     }
 
     #[test]
