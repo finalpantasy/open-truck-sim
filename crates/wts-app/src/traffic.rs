@@ -561,14 +561,14 @@ impl TrafficDraw {
         }
         self.seen_most = self.seen_most.max(alive);
         // AI head-light beams (render-frame.md RA5-AI): the vehicles with both lamp locators and a lamp number `f`; nothing is
-        // published while `f` is unread (ai_beams.rs).
+        // published while the option is off (ai_beams.rs).
         if crate::ai_beams::AI_BEAMS_READ {
             let at_slot = |i: usize| -> Option<crate::ai_beams::Candidate> {
                 let pose = self.poses.get(i).filter(|p| p.alive)?;
                 let fwd = Vec3::from_array(pose.forward).try_normalize().unwrap_or(Vec3::NEG_Z);
                 let x = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
                 let rot = Quat::from_mat3(&Mat3::from_cols(x, (-fwd).cross(x), -fwd));
-                Some(crate::ai_beams::Candidate { pos: DVec3::from_array(pose.position), rot, lamps: (*self.lamps.get(i)?)?, f: crate::ai_beams::vehicle_f(i)? })
+                Some(crate::ai_beams::Candidate { pos: DVec3::from_array(pose.position), rot, lamps: (*self.lamps.get(i)?)?, f: pose.safety })
             };
             crate::ai_beams::publish((0..self.poses.len()).filter_map(at_slot));
         }

@@ -39,6 +39,8 @@ pub struct DayNight {
     beam_masks: Vec<(String, u32)>,
     pub headlights: bool,
     shown: Option<f32>,
+    /// The light of the last hour worked out, for the AI beams' daylight (ai_beams.rs).
+    last_light: Option<Daylight>,
     sky_cache: SkyCache,
     /// Set by `prepare`: sky pictures are read on jobs from then on.
     sky_jobs: Option<wts_jobs::Jobs>,
@@ -90,6 +92,7 @@ impl DayNight {
             beam_masks: Vec::new(),
             headlights,
             shown: None,
+            last_light: None,
             sky_cache: SkyCache::new(2048),
             sky_jobs: None,
             sky_loading: Vec::with_capacity(4),
@@ -233,6 +236,7 @@ impl DayNight {
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
                 self.cloud.set_layers(self.climate.cloud_layers(c.hours));
+                self.last_light = Some(d);
                 r.set_daylight(Some(d));
                 CLEAR_LIGHT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.climate.sky_at(c.hours)
@@ -306,10 +310,11 @@ impl DayNight {
         }
         self.beams = unit;
         r.set_spot_lights(&lights);
-        // AI traffic beams (render-frame.md RA5-AI): nothing until the lit rule inputs are read (ai_beams.rs).
+        // AI traffic beams (render-frame.md RA5-AI, ai_beams.rs).
         self.ai_records.clear();
         if let Some((pos, _)) = truck {
-            crate::ai_beams::frame_records(pos, crate::ai_beams::daylight_at(self.clock.as_ref().map(|c| c.hours)), &mut self.ai_records);
+            let inputs = self.last_light.zip(self.clock.as_ref()).map(|(d, c)| crate::ai_beams::inputs_at(&d, c.hours));
+            crate::ai_beams::frame_records(pos, inputs, &mut self.ai_records);
         }
         if !self.ai_records.is_empty() {
             let slot = self.beam_mask(r, crate::ai_beams::MASK);
