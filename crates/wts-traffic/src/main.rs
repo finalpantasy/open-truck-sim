@@ -3,7 +3,7 @@
 //! ```text
 //! wts-traffic signals  --at X,Z [--radius M]   every traffic light near a spot: program, head model, lenses, guarded lanes
 //! wts-traffic vehicles                         the AI vehicles of the car and truck storage files
-//! wts-traffic run      --at X,Y,Z [--seconds S] [--count N]
+//! wts-traffic run      --at X,Y,Z [--seconds S] [--count N] [--seed N]
 //!                                              the simulation around a standing player: counts and the time per step
 //! wts-traffic lane     EDGE                    one lane of the graph: its points and neighbours
 //! common: --game DIR (default: env WTS_GAME, else the Steam ATS folder)  --map NAME (default: usa)
@@ -183,6 +183,9 @@ fn main() -> Result<()> {
             }
             if !flag(&mut args, "--no-density") {
                 sim.set_density(wts_traffic::density::Density::load(&vfs));
+            }
+            if let Some(v) = take(&mut args, "--seed") {
+                sim.set_seed(v.parse()?);
             }
             if let Some(h) = take(&mut args, "--hour") {
                 sim.set_hour(h.parse()?);
