@@ -244,4 +244,5 @@ vs-stock area:
     grep -E "^error|Finished" "$CARGO_TARGET_DIR/vs-stock-build.log"
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"
     [ "$rc" = 0 ] && [ -x "$exe" ] || { echo "vs-stock: build failed (exit $rc), not running an old exe; log $CARGO_TARGET_DIR/vs-stock-build.log"; exit 1; }
+    "$exe" stamp {{area}} || exit 1
     "$exe" {{area}}
