@@ -1168,6 +1168,9 @@ impl Sim {
     /// attempt runs (6.1, then the spawn check of [`Sim::try_spawn_at_s`]).
     fn attempt_point(&mut self, player: &Player, r: usize, rule: &crate::density::Rule, group: usize, point: usize, index: u8, global: usize) -> crate::timers::Attempt {
         use crate::timers::Attempt;
+        // 27.66 item 5: no chain survives from an earlier attempt; a prefab lane of this attempt sets one just before its spawn.
+        self.spawn_chain = None;
+        let mut chain = None;
         let Some(&raw) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
         let (edge, s) = if raw & PREFAB != 0 {
             // 5.3 step 3: the lanes of the point that carry the rule, ascending; index i is the lane at k - 1 - i.
@@ -1180,7 +1183,7 @@ impl Sim {
             match self.prefab.chains.get(&e) {
                 Some((parts, total)) => {
                     let start = parts.iter().find(|p| p.0 == e).map_or(0.0, |p| p.1);
-                    self.spawn_chain = Some((parts.clone(), *total));
+                    chain = Some((parts.clone(), *total));
                     (parts[0].0, start + s)
                 }
                 None => (e, s),
@@ -1215,6 +1218,7 @@ impl Sim {
         if crate::life::global_count(self.cars.iter().filter(|c| c.alive).count()) >= global {
             return Attempt::Fail;
         }
+        self.spawn_chain = chain.clone();
         match self.try_spawn_at_s(player, edge, Some(s), Some(rule.truck), Some((r, rule.tags.as_str()))) {
             // 6.1 step 6: on create the vehicle leaves the cache.
             Spawn::Created => {
@@ -1223,7 +1227,7 @@ impl Sim {
             }
             // 6.1 step 7: a retry-class result from a spawn point opens a record or adds 1 to its counter.
             Spawn::Retry => {
-                self.pending.retry(edge, s, r);
+                self.pending.retry(edge, s, r, chain);
                 Attempt::Fail
             }
             Spawn::Fail => Attempt::Fail,
@@ -1271,7 +1275,7 @@ impl Sim {
         self.pending.retain_lanes(|l| cands.contains(&l));
         let mut i = 0;
         while i < self.pending.records.len() {
-            let rec = self.pending.records[i];
+            let rec = self.pending.records[i].clone();
             let rule = &density.rules[rec.rule];
             let live = self.cars.iter().filter(|c| c.alive).count();
             let of_type = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[rec.rule]).count();
@@ -1282,6 +1286,8 @@ impl Sim {
                 continue;
             };
             let limited = live >= global || of_type >= count_limit(n, G_TRAFFIC, f32::INFINITY, gs);
+            // 27.66 item 5: a prefab lane retries along its whole chain.
+            self.spawn_chain = if limited { None } else { rec.chain.clone() };
             let result = if limited { Spawn::Fail } else { self.try_spawn_at_s(player, rec.lane, Some(rec.pos), Some(rule.truck), Some((rec.rule, rule.tags.as_str()))) };
             if result == Spawn::Created {
                 self.prepared.take(ready);
@@ -1685,6 +1691,7 @@ impl Sim {
         {
             // 27.56: a lane of chained curves is one lane: `edge` is its first curve and `s` runs along the whole lane.
             let chain = self.spawn_chain.take();
+            let asked = edge;
             let length = chain.as_ref().map_or_else(|| self.graph.edges[edge as usize].length, |c| c.1);
             let s = s.unwrap_or(2.0).clamp(0.0, length);
             // The stock vehicle choice at this spot (3.6); no passing vehicle, no spawn.
@@ -1781,7 +1788,7 @@ impl Sim {
                 let (p, q) = self.slots[edge as usize];
                 let rule_point = rule.map_or_else(|| "none".to_string(), |(r, _)| r.to_string());
                 let class = if kind.truck { "truck" } else { "car" };
-                let line = format!("birth t {:.1}: edge {edge} item {} P{p}/Q{q} len {:.1} s {s:.1} rule {rule_point} at {:.1},{:.1} v {speed:.1} class {class}", self.time, e.item, e.length, position[0], position[2]);
+                let line = format!("birth t {:.1}: edge {edge} item {} P{p}/Q{q} len {:.1} s {s:.1} rule {rule_point} at {:.1},{:.1} v {speed:.1} class {class} asked {}", self.time, e.item, e.length, position[0], position[2], self.graph.edges[asked as usize].item);
                 println!("{line}");
                 #[cfg(test)]
                 self.birth_log.push(line);
@@ -4366,5 +4373,72 @@ mod tests {
         for (name, got, want) in &listed {
             assert_eq!(got, want, "{name}: item gathered {got}, stock {want}; all {listed:?}");
         }
+    }
+
+    /// 27.66 item 5 fixture: a prefab lane of two 30 m curves (edges 0 and 1, chained) with a registered point at lane offset
+    /// `lane_s`, and a road lane (edge 2, item 1, its own candidate point) far off. Rule 0 carries both; a ready prepared vehicle
+    /// is in the cache when `ready`. Registered keys: [prefab point, road candidate].
+    fn stale_chain_sim(lane_s: f32, ready: bool) -> Sim {
+        let mk = |first_point: u32, item: u32, kind: u8, length: f32| wts_nav::Edge { first_point, succ_start: 0, length, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0, 0] };
+        let edges = vec![mk(0, 0, kind::PREFAB, 30.0), mk(2, 0, kind::PREFAB, 30.0), mk(4, 1, kind::ROAD, 60.0)];
+        let points = vec![[1000.0, 0.0, 1300.0], [1000.0, 0.0, 1270.0], [1000.0, 0.0, 1270.0], [1000.0, 0.0, 1240.0], [1400.0, 0.0, 1300.0], [1400.0, 0.0, 1240.0]];
+        let g = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }].into(), points: points.into(), edges: edges.into(), names: vec!["lane.a".to_string(); 3].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        sim.set_density(density);
+        let chain = (vec![(0u32, 0.0f32), (1, 30.0)], 60.0f32);
+        sim.prefab.chains.insert(0, chain.clone());
+        sim.prefab.chains.insert(1, chain);
+        sim.prefab.lane_rules.insert(0, 1);
+        sim.prefab.points.push((0, crate::prefab_points::PPoint { node: 0, pos: [1000.0, 1300.0], dir: [0.0, -1.0], lanes: vec![(0, lane_s)], lane_len: vec![60.0], unlinked: false }));
+        sim.candidates = vec![2, 0]; // the road lane, and the prefab lane a pending record outlives the 6.4 lane check with
+        sim.slots[2] = (1, 1);
+        sim.cand_rules = vec![1, 1];
+        sim.cand_bound = vec![[0.0; 8]; 2];
+        sim.rule_points[0][0] = vec![PREFAB, 0];
+        if ready {
+            sim.prepared.entries.push(crate::spawn_check::Prepared { rule: 0, region: 0, ready: true, age: 5.0, polls: 0 });
+        }
+        sim.fill_active = true; // the zone keep test is not what these rows are about
+        sim
+    }
+
+    /// 27.66 item 5, RT-BIRTH-STALE-CHAIN: a prefab attempt that returns early (model not ready) must not leave its chain for the
+    /// next call: the road attempt after it is born on its own item (edge 2), not on the prefab lane's curves.
+    #[test]
+    fn a_road_attempt_after_an_early_return_prefab_attempt_is_born_on_its_own_item_27_66() {
+        use crate::timers::Attempt;
+        let mut sim = stale_chain_sim(10.0, false);
+        let player = Player::default();
+        let density = sim.density.take().unwrap();
+        let rule = &density.rules[0];
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 0, 0, 50), Attempt::ModelNotReady, "the prefab attempt ends early");
+        sim.prepared.entries.clear();
+        sim.prepared.entries.push(crate::spawn_check::Prepared { rule: 0, region: 0, ready: true, age: 5.0, polls: 0 });
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 1, 0, 50), Attempt::Create, "the road attempt creates");
+        let born: Vec<u32> = sim.cars.iter().filter(|c| c.alive).map(|c| c.edge).collect();
+        assert_eq!(born, vec![2], "born on the road item's own lane, not on a curve of the prefab chain");
+    }
+
+    /// 27.66 item 5: a retry-class prefab attempt keeps its chain on the pending record, and the retry runs along the whole 60 m
+    /// lane: offset 40 is on the second curve (edge 1, s 10). With no chain the retry saw the first curve only (edge 0, s 30).
+    #[test]
+    fn a_pending_retry_of_a_prefab_lane_uses_the_full_chain_27_66() {
+        use crate::timers::Attempt;
+        let mut sim = stale_chain_sim(40.0, true);
+        let player = Player::default();
+        let density = sim.density.take().unwrap();
+        let rule = &density.rules[0];
+        sim.fill_active = false; // zones empty: the keep test refuses, a retry-class result
+        assert_eq!(sim.attempt_point(&player, 0, rule, 1, 0, 0, 50), Attempt::Fail);
+        assert_eq!(sim.pending.records.len(), 1, "a retry-class result opens a record");
+        assert_eq!(sim.pending.records[0].chain.as_ref().map(|c| c.1), Some(60.0), "the record carries the chain");
+        sim.fill_active = true;
+        sim.run_pending(&player, &density, 50, 50);
+        let born: Vec<(u32, i32)> = sim.cars.iter().filter(|c| c.alive).map(|c| (c.edge, c.s.round() as i32)).collect();
+        assert_eq!(born, vec![(1, 10)], "offset 40 of the 60 m lane is edge 1 at 10 m");
+        assert!(sim.pending.records.is_empty());
     }
 }

@@ -134,13 +134,19 @@ pub fn far_end_tested(trailer_far_end_distance: f32) -> bool {
 }
 
 /// One pending record (6.4): the lane, the position, the rule and how many spawns it owes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pending {
     pub lane: u32,
     pub pos: f32,
     pub rule: usize,
     pub n: u32,
+    /// A prefab lane of chained curves (27.56): the retry rebuilds the whole lane from it (27.66 item 5); `lane` is its first
+    /// curve and `pos` runs along the whole lane.
+    pub chain: Option<LaneChain>,
 }
+
+/// A lane of chained curves: (curve, start distance) in order, and the lane length (27.56).
+pub type LaneChain = (Vec<(u32, f32)>, f32);
 
 /// The pending list (6.4): no time limit; a record dies when its count reaches 0 or its lane is gone.
 #[derive(Clone, Debug, Default)]
@@ -155,10 +161,10 @@ impl PendingList {
     }
 
     /// A retry-class result from a spawn point: open a record, or add 1 to the matching one's counter.
-    pub fn retry(&mut self, lane: u32, pos: f32, rule: usize) {
+    pub fn retry(&mut self, lane: u32, pos: f32, rule: usize, chain: Option<LaneChain>) {
         match self.find(lane, pos, rule) {
             Some(i) => self.records[i].n += 1,
-            None => self.records.push(Pending { lane, pos, rule, n: 1 }),
+            None => self.records.push(Pending { lane, pos, rule, n: 1, chain }),
         }
     }
 
@@ -381,12 +387,12 @@ mod tests {
     fn pending_records_match_count_and_settle() {
         // traffic-complete 6.1 step 7, traffic-complete 6.4
         let mut p = PendingList::default();
-        p.retry(7, 100.0, 2);
-        p.retry(7, 101.0, 2); // inclusive 1.0
+        p.retry(7, 100.0, 2, None);
+        p.retry(7, 101.0, 2, None); // inclusive 1.0
         assert_eq!(p.records.len(), 1);
         assert_eq!(p.records[0].n, 2);
-        p.retry(7, 101.5, 2);
-        p.retry(7, 100.0, 3);
+        p.retry(7, 101.5, 2, None);
+        p.retry(7, 100.0, 3, None);
         assert_eq!(p.records.len(), 3);
         p.settle(0, true);
         assert_eq!(p.records[0].n, 2);
