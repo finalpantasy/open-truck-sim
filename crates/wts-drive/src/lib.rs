@@ -39,6 +39,7 @@ pub mod lift_axle_rules;
 pub mod truck_heat;
 mod trailer;
 pub mod truck;
+pub mod anti_slip;
 pub mod brake_torque;
 mod wheels;
 #[cfg(test)]

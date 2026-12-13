@@ -23,7 +23,8 @@ pub const fn stock_live() -> bool {
 pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
-         engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet)"
+         engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
+         fade has a switch, off while the air temperature is unread)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -50,6 +51,12 @@ pub fn spring_curve(x: f32) -> f32 {
 /// Damper force 6.3. Clean: `phys_rules::damper_force`.
 pub fn damper_force(c: f32, v_c: f32, r_reb: f32, s_hi: f32) -> f32 {
     live::damper_force(c, v_c, r_reb, s_hi).unwrap_or_else(|| phys_rules::damper_force(c, v_c, r_reb, s_hi))
+}
+
+/// Brake fade factor `P` (brake-torque 3.3). Clean: `brake_torque::fade_factor`. Off in the truck while the air
+/// temperature is unread (`Truck::brake_fade`).
+pub fn brake_fade(t: f32, t_max: f32) -> f32 {
+    live::brake_fade(t, t_max).unwrap_or_else(|| crate::brake_torque::fade_factor(t, t_max))
 }
 
 /// `z_cg` 11.4. Clean: `mass::z_cg`.

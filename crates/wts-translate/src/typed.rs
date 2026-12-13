@@ -47,7 +47,7 @@ fn one(f: &FnEntry, o: &mut String) {
             }
         }
     }
-    for (role, t) in &f.globals {
+    for (role, t) in f.globals.iter().filter(|g| !g.1.starts_with("ptr ")) {
         fields.push((role.clone(), rust_ty(t)));
         writeln!(sets, "            c.set({role:?}, Elem::to_bits(&self.{role}));").unwrap();
     }

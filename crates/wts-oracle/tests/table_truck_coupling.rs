@@ -25,6 +25,39 @@ fn wheel_brake_torque_rows() {
     check_table("coupling-complete", "coupling-wheelbrake", wheelbrake, 1e-2);
 }
 
+// Anti-slip step (truck-physics-complete GA-7.1, N1): six powered rear wheels of radius 0.5 with the same ground speed
+// `vx` (wheel frame, forward negative) and spin `w`, starting requests `extra`; `trq` is each wheel's full-pedal brake
+// torque, `bk` its tire torque, the drive torque is 1 and `lim` the throttle limit before the step. `u0`, `u1` are the
+// first pair's brake levels with pedal `u` and gate `gate`.
+fn antislip(r: &TableRow) -> Out {
+    use wts_drive::anti_slip::{step, AsrIn, AsrWheel};
+    let (vx, w) = (r.get("vx") as f32, r.get("w") as f32);
+    let rho = if vx.abs() > 0.5 { -w * 0.5 / vx } else { 1.0 };
+    let wheel = AsrWheel { rho, powered: true, rear: true, brake_full: r.get("trq") as f32, tire_torque: r.get("bk") as f32 };
+    let i = AsrIn {
+        speed: r.get("spd") as f32,
+        steer: r.get("steer") as f32,
+        lock_deg: r.get("lock") as f32,
+        wheelbase: r.get("wb") as f32,
+        yaw_rate: r.get("yaw") as f32,
+        drive: 1.0,
+        m: r.get("lim") as f32,
+        player: r.int("notplayer") == 0,
+    };
+    let mut q = [r.get("extra") as f32; 6];
+    let m = step(&i, &[wheel; 6], &mut q);
+    let (u, gate) = (r.get("u") as f32, r.get("gate") as f32);
+    let level = |e: f32| ((e + u).clamp(0.0, 1.0) * gate) as f64;
+    let mut out: Out = ["e0", "e1", "e2", "e3", "e4", "e5"].into_iter().zip(q).map(|(n, v)| (n, v as f64)).collect();
+    out.extend([("u0", level(q[0])), ("u1", level(q[1])), ("lim_after", m as f64)]);
+    out
+}
+
+#[test]
+fn anti_slip_rows() {
+    check_table("truck-drivetrain", "drt-antislip", antislip, 1e-5);
+}
+
 #[test]
 fn wet_grip_rows() {
     check_table("damage-effects", "dmg-grip", grip, 1e-6);

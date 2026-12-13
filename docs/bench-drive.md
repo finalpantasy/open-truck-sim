@@ -696,6 +696,9 @@ Still fitted, all on the drivetrain and input side and none touched in this pass
 8.7, `throttle_follow` 0.5, `rolling_radius` 0.988, `launch_rpm` 900, pull-away wait 14 frames,
 brake input delay 2 ticks.
 
+2026-12-13: `throttle_follow` is no longer in the code: the effective throttle is the stock rule (truck-physics 3.5, turbo lag
+only for turbocharged engines, throttle rising, clutch up). The `accel` and `brake_full` rows are to be measured again against it.
+
 ### Rows outside 2.5 %, by group
 
 | group | pass 3 | pass 4 |

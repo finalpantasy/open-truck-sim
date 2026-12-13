@@ -138,6 +138,7 @@ impl Weather {
         if let Some(d) = &mut self.dynamics {
             let (rain, max_wet) = if self.mode == WeatherMode::Rain { (self.intensity, 1.0) } else { (0.0, 1.0) };
             d.update(dt.clamp(0.0, 0.25), hours.unwrap_or(13.0), rain, max_wet);
+            WETNESS.store(d.wetness.to_bits(), std::sync::atomic::Ordering::Relaxed);
             if let Some(raw) = d.sky_raw.take() {
                 SKY_REDRAW.store(raw as u64 | 1 << 32, std::sync::atomic::Ordering::Relaxed);
             }
@@ -169,6 +170,15 @@ impl Weather {
         }
         r.set_weather(state);
     }
+}
+
+/// Road wetness `w` of the live weather (`Dynamics::wetness`, f32 bits) for the simulation thread's truck (GA-7.5); 0 without
+/// weather dynamics.
+static WETNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The live road wetness 0..1.
+pub fn wetness() -> f32 {
+    f32::from_bits(WETNESS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// S4: a sky redraw waiting for the sky upload (bit 32 set, low bits the random draw).

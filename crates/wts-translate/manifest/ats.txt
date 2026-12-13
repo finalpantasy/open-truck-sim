@@ -152,6 +152,19 @@ fn slip_lateral len=2657 hash=b69242d96ab1e4268b1b5012b0e546cc
     field chassis_type i32
     array locators f32x3 12 counted
 
+# Brake fade factor P from the brake temperature (brake-torque 3.3; ours: wts-drive brake_torque::fade_factor). The
+# maximum brake temperature is read through the game object a mutable global points to.
+fn brake_fade leaf len=48 hash=fde81fde67c0ad5e047119b150dd1794
+  arg rcx ptr vehicle
+  ret xmm0 f32
+  global game ptr game
+  node vehicle
+    field brake_temperature f32
+  node game
+    ptr physics physics
+  node physics
+    field max_brake_temperature f32
+
 # Library routines the listed functions call, run natively. A routine without its own exception-table entry is
 # hashed over its first `len` bytes from the call target.
 hle atanf len=512 hash=78d871d626f80d916cbff0e0b293bf0b

@@ -29,13 +29,14 @@ pub enum Fun {
     SlipQ,
     SlipLateral,
     AlignTorque,
+    BrakeFade,
 }
 
-pub const FUNS: [Fun; 9] =
-    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque];
+pub const FUNS: [Fun; 10] =
+    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade];
 
-static TRAPS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
-static LOGGED: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+static TRAPS: [AtomicU32; 10] = [const { AtomicU32::new(0) }; 10];
+static LOGGED: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
 
 /// Unexpected stops of `f` since start.
 pub fn traps(f: Fun) -> u32 {
@@ -116,6 +117,26 @@ pub fn damper_force(coefficient: f32, rate: f32, rebound: f32, high_speed: f32) 
     #[cfg(not(stock_translated))]
     {
         let _ = (coefficient, rate, rebound, high_speed);
+        None
+    }
+}
+
+/// Brake fade factor `P` (brake-torque 3.3) at brake temperature `t` with the chassis `max_brake_temperature`.
+pub fn brake_fade(t: f32, t_max: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::BRAKE_FADE_LAYOUT);
+            c.set_f32("brake_temperature", t);
+            c.set_f32("max_brake_temperature", t_max);
+            c.run(|m, r| g::brake_fade(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::BrakeFade, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (t, t_max);
         None
     }
 }
@@ -395,6 +416,7 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::SLIP_Q_LAYOUT,
         g::SLIP_LATERAL_LAYOUT,
         g::TIRE_ALIGN_TORQUE_LAYOUT,
+        g::BRAKE_FADE_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {

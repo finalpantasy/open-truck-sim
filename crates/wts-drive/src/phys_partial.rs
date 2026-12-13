@@ -4,7 +4,7 @@
 //! its RUN id; they are not built.
 //!
 //! Coverage (spec rule -> where):
-//! - N1 anti-slip throttle limit: [`antislip_target`], [`antislip_step`]; `truck.rs` calls them.
+//! - N1 anti-slip throttle limit: `anti_slip::step` (with the GA-7.1 requests); `truck.rs` calls it.
 //! - N2 / N6.1 auto diff lock and spin test: [`AutoDiffLock`], [`diff_lock_spin`].
 //! - N3 engine-brake level sources: [`engine_brake_sources`] (retarder level: `air_brake::retarder_level`).
 //! - N6.2 positions and `auxiliary_brakes` tables: [`engine_brake_position_level`], [`AuxEntry`].
@@ -22,26 +22,6 @@
 pub const TP_11: &str = "RUN TP-11";
 /// Open: the size of the per-wheel carried torque `C` of N1 (read only in form). Measured by `TP-14`.
 pub const TP_14: &str = "RUN TP-14";
-
-/// N1: target `m* = clamp(C / T_d, 0.2, 1)` with a driven wheel spinning (speed ratio above 1.04), the
-/// differential lock off and `g_anti_slip` on; otherwise 1. A drive torque of 0 or less gives 1.
-pub fn antislip_target(anti_slip_on: bool, diff_locked: bool, driven_spin: bool, carried: f32, drive_torque: f32) -> f32 {
-    if !anti_slip_on || diff_locked || !driven_spin || drive_torque <= 0.0 {
-        return 1.0;
-    }
-    (carried / drive_torque).clamp(0.2, 1.0)
-}
-
-/// N1 update: a lower target applies at once; otherwise `m >= 0.99` goes to 1, else `0.05 m* + 0.95 m`.
-pub fn antislip_step(m: f32, target: f32) -> f32 {
-    if target < m {
-        target
-    } else if m >= 0.99 {
-        1.0
-    } else {
-        0.05 * target + 0.95 * m
-    }
-}
 
 /// N6.1: the automatic lock's spin test: truck at 1 km/h or less and the fastest and slowest driven wheel
 /// speeds differ by more than 2 rad/s.
@@ -181,20 +161,6 @@ mod tests {
         let t = [[0.5, 0.2, 0.0], [1.0, 0.4, 1.0]];
         assert_eq!(retarder_held_levels(1, 3, &t), (0.5, 0.2));
         assert_eq!(retarder_held_levels(3, 3, &t), (1.0, 0.4));
-    }
-
-    // truck-physics-complete N6, 3.6
-    #[test]
-    fn n1_target_and_update() {
-        // truck-physics-complete N1, TP14
-        assert_eq!(antislip_target(true, false, false, 100.0, 1000.0), 1.0);
-        assert_eq!(antislip_target(true, true, true, 100.0, 1000.0), 1.0);
-        assert_eq!(antislip_target(false, false, true, 100.0, 1000.0), 1.0);
-        assert_eq!(antislip_target(true, false, true, 100.0, 1000.0), 0.2);
-        assert_eq!(antislip_target(true, false, true, 500.0, 1000.0), 0.5);
-        assert_eq!(antislip_step(0.8, 0.3), 0.3);
-        assert_eq!(antislip_step(0.995, 0.999), 1.0);
-        assert!((antislip_step(0.5, 1.0) - 0.525).abs() < 1e-6);
     }
 
     #[test]

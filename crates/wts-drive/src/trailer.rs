@@ -346,7 +346,7 @@ impl Trailer {
         let pose = Pose::new(*frame_origin, self.pos, self.rot, self.linvel, self.angvel, self.com);
         let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: pose.com_w };
         let normal = wheels::suspension(&mut self.wheels[..n], &pose, view, &self.wheel, &mut acc);
-        let input = WheelInput { pedal, parking, fade, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
+        let input = WheelInput { pedal, parking, fade, weather: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
         wheels::tires(&mut self.wheels[..n], &pose, &self.wheel, &input, &normal, &mut acc);
         acc.force += Vec3::new(0.0, -self.mass * G, 0.0);
         // Body corners against the ground: off (our own rule, no spec; owner order 12-13).

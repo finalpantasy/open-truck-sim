@@ -127,8 +127,8 @@ pub struct Tuning {
     pub rolling_hold: f32,
     /// Ground rolling resistance over the reference road's: `crr / crr_ref`, `crr_ref` the road substance's (0.02), so 1 on road (GA-2, SP-4 [code]).
     pub crr_ratio: f32,
-    /// Road wetness 0..1 (5.2, GA-2): the tire wear value `X` is 0 for new tires [code]; the world wetness writer (weather) is
-    /// unread (RQ-GA-TP2g), so it stays 0 (dry) and no rain input reaches it.
+    /// Road wetness 0..1 at the start (5.2, GA-7.5): the one world rain wetness `w`; a caller with weather sets it each tick
+    /// (`Truck::set_wetness`). The tire wear value `X` is 0 for new tires [code].
     pub wetness: f32,
     /// The weather's air temperature, degrees C: the brakes start at it and cool toward it
     /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`), and the engine temperature starts at it (N4). Its source (the weather and
@@ -182,7 +182,7 @@ pub struct Tuning {
     pub wheel_rate: f32,
     /// `g_trailer_stability`: metres the trailer's centre of mass is lowered. 8.4; default 0.5 (GA-2 [code]).
     pub trailer_stability: f32,
-    /// `g_anti_slip`: stock default is on (GA-2 [code]), but its yaw-rate request is unread (RQ-GA-TP2f), so it is off here (request 0, throttle limit 1).
+    /// `g_anti_slip`: stock default is on (GA-2 [code]); slip and yaw requests and the throttle limit per GA-7.1 (`anti_slip::step`).
     pub anti_slip: bool,
     /// `g_auto_diff_lock` (N2, default 0): the lock engages itself after 1 s of spin from a standstill.
     pub auto_diff_lock: bool,
@@ -229,7 +229,7 @@ impl Default for Tuning {
             wheel_rate: 2.4,
 
             trailer_stability: 0.5,
-            anti_slip: false,
+            anti_slip: true,
             auto_diff_lock: false,
             cabin_suspension_stiffness: 1.0,
             bumps: 1.0,
@@ -329,12 +329,12 @@ struct Consts {
     c_retarder: f32,
     /// Tires, dampers, brake curve.
     wheel: WheelConsts,
-    /// Weather factor on grip and brakes (5.2).
-    weather: f32,
     /// Working point of the springs (6.2).
     work: f32,
     // Steering.
     lock_deg: f32,
+    /// Wheelbase (`TruckSpec::wheelbase`), metres: the anti-slip yaw reference.
+    wheelbase: f32,
     table_n: usize,
 }
 
@@ -436,16 +436,16 @@ pub struct Truck {
     diff_lock: bool,
     /// The automatic lock's timer and the engine (oil) temperature (`truck_heat`).
     heat: crate::truck_heat::Heat,
-    // Anti-slip (5.7): smoothed brake request per wheel, what is left after
-    // the axle's smaller one is taken off, the throttle limit, and the torque
-    // the driven tires passed and were sent in the last sub-step.
-    slip_request: [f32; MAX_WHEELS],
+    // Anti-slip (5.7, GA-7.1): the persistent brake request `q` per wheel and the throttle limit `m`.
     slip_extra: [f32; MAX_WHEELS],
     throttle_limit: f32,
     /// truck-physics-complete N8.1 rest anchors, one per wheel; nothing consumes them yet (the solver joint is RUN TP-25).
     anchors: [crate::rest_anchor::RestAnchor; MAX_WHEELS],
-    torque_passed: f32,
+    /// Drive torque the driven wheels got in the last sub-step, after the anti-slip limit (the anti-slip step reads it).
     torque_sent: f32,
+    /// Road wetness `w` (GA-7.5) and the weather grip factor `W` from it (5.2), stepped once a step.
+    wetness: f32,
+    weather: f32,
 }
 
 /// Engine torque at effective throttle `u` and lookup speed `w` (3.6), before wear: `drivetrain_engine::engine_torque`
@@ -522,10 +522,9 @@ impl Truck {
         let range_mean = 0.25 * (e.rpm_range_low_gear.0 + e.rpm_range_low_gear.1 + e.rpm_range_high_gear.0 + e.rpm_range_high_gear.1);
         let hold_throttle = drivetrain_engine::holding_throttle_neutral(&torque_table, e.torque_nm, resistance, 1.0, range_mean);
 
-        // Weather factor, 5.2 (tire state value X = 0).
-        let kappa = 0.5 - 0.4 * ((spec.tires.wet_grip - 0.6) / 0.7).clamp(0.0, 1.0);
-        let weather = (1.0 - 1.5 * kappa * tuning.wetness).clamp(0.1, 1.0);
-        let grip = weather * spec.tires.grip_factor;
+        // Weather factor `W` (5.2, GA-7.5): stepped from the road wetness each step (`Truck::weather`); the grip, viscous and brake
+        // values here are the dry ones (W = 1) and the sub-steps scale them.
+        let grip = spec.tires.grip_factor;
 
         let (rebound, high_speed) = match spec.suspension_class {
             SuspensionClass::Standard => (0.4, 0.7),
@@ -562,7 +561,7 @@ impl Truck {
             wheel: WheelConsts {
                 stiffness: [247.0 * ph.bristle_stiffness[0], 250.0 * ph.bristle_stiffness[1]],
                 damping: [80.0 * ph.bristle_damping[0], 80.0 * ph.bristle_damping[1]],
-                viscous: [0.1 * ph.slip[0] * weather, 0.1 * ph.slip[1] * weather],
+                viscous: [0.1 * ph.slip[0], 0.1 * ph.slip[1]],
                 mu_k: tuning.mu_kinetic.map(|m| m * grip),
                 mu_s: tuning.mu_static.map(|m| m * grip),
                 rolling,
@@ -576,8 +575,8 @@ impl Truck {
                 curve_rpm: ph.brake_characteristic_rpm,
             },
             lock_deg,
+            wheelbase: spec.wheelbase(),
             table_n,
-            weather,
             work,
         };
 
@@ -607,7 +606,7 @@ impl Truck {
                     spring,
                     damper,
                     inertia: 55.0 * std::f32::consts::PI * axle.width * axle.radius.powi(4),
-                    brake: ph.brake_torque_factor * base * tuning.brake_torque * brake_k_b(tuning.brake_intensity) * ph.inertia_scaling_const * weather * balance,
+                    brake: ph.brake_torque_factor * base * tuning.brake_torque * brake_k_b(tuning.brake_intensity) * ph.inertia_scaling_const * balance,
                     powered: axle.powered,
                     steered: axle.steered,
                     parking: if any_fixed { !axle.steered } else { axle.powered },
@@ -659,12 +658,12 @@ impl Truck {
             air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
             heat: crate::truck_heat::Heat::new(ambient),
-            slip_request: [0.0; MAX_WHEELS],
             slip_extra: [0.0; MAX_WHEELS],
             throttle_limit: 1.0,
             anchors: [crate::rest_anchor::RestAnchor::default(); MAX_WHEELS],
-            torque_passed: 0.0,
             torque_sent: 0.0,
+            wetness: tuning.wetness,
+            weather: crate::tire_slip::weather_grip(tuning.wetness, 0.0, spec.tires.wet_grip, 0.0),
             spec,
             tuning,
             c,
@@ -750,7 +749,7 @@ impl Truck {
             stability: self.tuning.trailer_stability,
             stiffness: self.tuning.suspension_stiffness,
             brake_intensity: self.tuning.brake_intensity,
-            weather: self.c.weather,
+            weather: self.weather,
             body: (0.0, 0.0),
         };
         let pivot = self.pos + self.rot * self.fifth_wheel;
@@ -1002,6 +1001,12 @@ impl Truck {
         self.retarder_level = if self.spec.gearbox.retarder > 0 { level.clamp(0.0, 1.0) } else { 0.0 };
     }
 
+    /// Brake fade `P` (brake-torque 3.3 `[code]`): it needs the brake temperature, whose ambient (the air temperature) is
+    /// unread, so it is 1 until a caller gives the air temperature.
+    fn brake_fade(&self) -> f32 {
+        if self.tuning.ambient_c.is_some() { translated::brake_fade(self.brake_temp, self.spec.physics.max_brake_temperature) } else { 1.0 }
+    }
+
     /// Brake temperature, degrees C (5.6).
     pub fn brake_temperature(&self) -> f32 {
         self.brake_temp
@@ -1011,6 +1016,11 @@ impl Truck {
     pub fn set_brake_temperature(&mut self, t: f32) {
         let ambient = self.ambient().unwrap_or(0.0);
         self.brake_temp = t.clamp(ambient, self.spec.physics.max_brake_temperature.max(ambient));
+    }
+
+    /// Sets the road wetness `w` 0..1 (GA-7.5: the weather's rain wetness, `sky-weather-complete` R2), for a caller that has it.
+    pub fn set_wetness(&mut self, w: f32) {
+        self.wetness = w;
     }
 
     /// Sets the weather's air temperature, degrees C (`Tuning::ambient_c`), for a caller that has it.
@@ -1486,25 +1496,35 @@ impl Truck {
         if let Some(t) = self.trailer.as_mut() {
             t.begin_step(&self.frame_origin, view, self.tuning.abs);
         }
-        // Anti-slip, one evaluation a step (5.7).
+        // Weather grip factor `W` (5.2, GA-7.5) from the road wetness, the speed and the tires (wear X = 0), once a step.
+        self.weather = crate::tire_slip::weather_grip(self.wetness, self.linvel.dot(pose.fwd), self.spec.tires.wet_grip, 0.0);
+        // Anti-slip, one evaluation a step (5.7, GA-7.1, N1; `anti_slip::step`): slip and yaw requests per wheel and the
+        // throttle limit, from the last sub-step's tire torques and drive torque.
         if self.tuning.anti_slip && !self.diff_lock {
             let n = self.wheel_count;
-            let mut driven_spin = false;
-            for (w, request) in self.wheels[..n].iter().zip(&mut self.slip_request) {
+            let fade = self.brake_fade();
+            let mut asr = [crate::anti_slip::AsrWheel::default(); MAX_WHEELS];
+            for (w, a) in self.wheels[..n].iter().zip(&mut asr) {
                 let v_f = pose.vel_at(pose.pos + pose.rot * w.mount - pose.up * w.radius).dot(pose.fwd * w.angle.cos() + pose.right * w.angle.sin());
-                let rho = if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f };
-                let wanted = if w.powered && rho > 1.04 { 0.3 } else { 0.0 };
-                driven_spin |= wanted > 0.0;
-                *request = 0.5 * (*request + wanted);
+                *a = crate::anti_slip::AsrWheel {
+                    rho: if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f },
+                    powered: w.powered,
+                    rear: w.mount.z >= 0.0,
+                    brake_full: w.brake * self.weather * fade * crate::brake_torque::curve_factor(self.c.wheel.curve_peak, self.c.wheel.curve_rpm, w.omega),
+                    tire_torque: w.tire_torque,
+                };
             }
-            for i in (0..n).step_by(2) {
-                let small = self.slip_request[i].min(self.slip_request[i + 1]);
-                self.slip_extra[i] = self.slip_request[i] - small;
-                self.slip_extra[i + 1] = self.slip_request[i + 1] - small;
-            }
-            // truck-physics-complete N1: target 1 without a spinning driven wheel; 1 at m >= 0.99.
-            let target = if self.torque_sent > 1.0 { crate::phys_partial::antislip_target(true, self.diff_lock, driven_spin, self.torque_passed, self.torque_sent) } else { 1.0 };
-            self.throttle_limit = crate::phys_partial::antislip_step(self.throttle_limit, target);
+            let i = crate::anti_slip::AsrIn {
+                speed: self.linvel.dot(pose.fwd),
+                steer: self.steer,
+                lock_deg: self.c.lock_deg,
+                wheelbase: self.c.wheelbase,
+                yaw_rate: pose.angvel.dot(pose.up),
+                drive: self.torque_sent,
+                m: self.throttle_limit,
+                player: true,
+            };
+            self.throttle_limit = crate::anti_slip::step(&i, &asr[..n], &mut self.slip_extra[..n]);
         } else {
             self.slip_extra = [0.0; MAX_WHEELS];
             self.throttle_limit = 1.0;
@@ -1718,9 +1738,8 @@ impl Truck {
         let mut t_engine = engine_torque(&self.torque_table, c.t_max, c.resistance, self.throttle_eff, self.engine_omega.max(c.idle));
         t_engine *= 1.0 - 0.4 * self.tuning.wear.clamp(0.0, 1.0);
         // truck-physics-complete N1 `[code]` (3.6 "one more multiplier"): the engine torque is multiplied by the anti-slip limit `m`
-        // (1 when anti-slip is off, the lock is engaged or no driven wheel spins). `t_free` is what it would send without it.
+        // (1 when anti-slip is off, the lock is engaged or no driven wheel spins).
         let m_limit = if self.tuning.anti_slip && !self.diff_lock { self.throttle_limit } else { 1.0 };
-        let t_free = t_engine;
         t_engine *= m_limit;
         if self.stalled {
             t_engine = 0.0;
@@ -1754,11 +1773,10 @@ impl Truck {
         let pedal = self.brake_now.clamp(0.0, 1.0);
         let rise = if self.tuning.brake_rise > 0.0 { 1.0 - (-H / self.tuning.brake_rise).exp() } else { 1.0 };
         // Brake fade (brake-torque 3.3 [code]) needs the brake temperature, whose ambient (the air temperature) is unread: off (P = 1).
-        let fade = if self.tuning.ambient_c.is_some() { crate::brake_torque::fade_factor(self.brake_temp, self.spec.physics.max_brake_temperature) } else { 1.0 };
-        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
-        self.torque_passed = wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
-        let t_drive_free = if self.w_c < self.engine_omega - 10.0 { (t_free - t_brake).max(0.0) } else { t_free - t_brake };
-        self.torque_sent = if c.driven > 0.0 { g * fd * engage * t_drive_free } else { 0.0 };
+        let fade = self.brake_fade();
+        let wheel_in = WheelInput { pedal, parking: input.parking_brake, fade, weather: self.weather, drive: (t_wheel, i_add, b_add), extra: self.slip_extra, rise };
+        wheels::tires(&mut self.wheels[..n], &pose, &c.wheel, &wheel_in, &normal, &mut acc);
+        self.torque_sent = if c.driven > 0.0 { g * fd * engage * t_drive } else { 0.0 };
 
         // Differential (4.5): locked, every driven wheel takes the mean speed;
         // open, the guard.
