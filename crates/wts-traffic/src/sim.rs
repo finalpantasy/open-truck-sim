@@ -1505,8 +1505,10 @@ impl Sim {
                             }
                             consider(gap - kj.safe_distance, other.speed, other.a, CAR + j as u8, &mut obstacles);
                         }
-                    } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge {
-                        // Merging into a lane of this path from another lane: whoever is nearer goes first.
+                    } else if k > 0 && other.path_len > 0 && other.path[0] == edge && other.edge != prev_edge
+                        // HOLD-68: ours (not stock): a standing vehicle does not follow one the junction arbitration holds back for it (22.13); each would wait for the other.
+                        && !(car.speed < 0.5 && conflicts.as_deref().is_some_and(|m| wait_room(m, g, &rider(g, &self.kinds, j, other), [rider(g, &self.kinds, i, &car)].into_iter(), (other.speed * 8.0).max(60.0)).is_some())) {
+                        // Merging into a lane of this path from another lane: whoever is nearer goes first (ours; stock lets the object decide).
                         let theirs = g.edges[other.edge as usize].length - other.s;
                         if theirs < start || (theirs == start && j < i) {
                             consider(start - theirs - kj.back - kind_i.front - kj.safe_distance, other.speed, other.a, CAR + j as u8, &mut obstacles);
@@ -3226,4 +3228,25 @@ mod tests {
         }
     }
 
+    /// HOLD-68 (traffic-c20): two lanes merge into one (edges 0 and 1 into edge 3); both feed a mode 3 conflict object. Edge 0 has the higher class,
+    /// so the arbiter (traffic-complete 22.5) makes B on edge 1 wait. B is nearer the merge point, and a rule of ours made A follow whoever is nearer
+    /// to the merge: A waited behind B while B waited for A, a hold with nobody moving (68.6 s at Barstow). Stock follows only along its own path;
+    /// the object decides the merge (22.13, 9.2).
+    #[test]
+    fn the_winner_of_a_conflict_object_is_not_held_by_the_loser_that_is_nearer_the_merge_hold_68() {
+        let mut sim = Sim::new(Arc::new(two_lane_split()), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        let map = crate::conflict::ConflictMap::from_objects(4, &[(3, &[(0, 995.0, 10.0, 2), (1, 998.0, 10.0, 0)])]);
+        sim.set_conflicts(Some(Arc::new(map)));
+        let mut path = [NONE; PATH];
+        path[0] = 3;
+        sim.cars[0] = Car { alive: true, edge: 0, s: 992.0, speed: 0.0, age: 20.0, path, path_len: 1, position: [1492.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.cars[1] = Car { alive: true, edge: 1, s: 994.8, speed: 0.0, age: 20.0, path, path_len: 1, position: [1494.8, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 20) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        let a_went = sim.cars[0].edge != 0 || sim.cars[0].s > 996.0;
+        assert!(a_went, "the winner A drove on within 20 s: edge {} s {:.1} v {:.2}", sim.cars[0].edge, sim.cars[0].s, sim.cars[0].speed);
+    }
 }
