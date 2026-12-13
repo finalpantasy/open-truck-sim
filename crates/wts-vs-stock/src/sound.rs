@@ -5,12 +5,11 @@ use crate::table::Ref;
 use crate::{Row, heavy};
 use std::path::Path;
 
-/// The sound lane pose and the key script (cab roll, coast, throttle, brake, chase camera, roll, coast, throttle).
-/// The chase roll is timed to stock's speeds on the 10-speed box (stock telemetry `w900-lane-meter/tele.log`, RQ-DRV-W900-BOX): it
-/// rolls 5.5 s from 33.3 s (about stock's 5.5 m/s start), so the coast ends at stock's 10.4 m/s when the second throttle is pressed (stock:
-/// 10.4 m/s, gear 7 after the press, 7 to 8 near 12 m/s). The old 10 s roll was built for the 18-speed and reached 19 m/s in gear 9.
+/// The chase roll mirrors stock's script (stock `w900-lane-meter/drive.log`: throttle 6.5 s from about 5.3 m/s, coast 6.1 s, press 5.0 s) on the stock unit's own
+/// bobtail 10-speed truck (RQ-DRV-W900-BOX, RQ-DRV-COAST: stock had no trailer): the roll reaches stock's 11.9 m/s, the coast ends near 10.4 m/s when the
+/// second throttle is pressed and the 8 to 7 downshift follows (stock: gear 7 within 1.5 s). The 4.4 s roll was timed for ours with a trailer coupled.
 pub const AT: &str = "-94330.1,18.0,12086.8";
-pub const KEYS: &str = "2:KeyW:10,18:KeyW:5,23:KeyB:6,29.6:Digit2,32.5:KeyW:4.4,45:KeyW:5";
+pub const KEYS: &str = "2:KeyW:10,18:KeyW:5,23:KeyB:6,29.6:Digit2,32.5:KeyW:6.5,45:KeyW:5";
 pub const SECONDS: &str = "52";
 /// The second chase throttle press and its release, from the key script (clock seconds).
 const PRESS: f64 = 45.0;
@@ -162,7 +161,7 @@ pub const STOCK_BOX: &str = "10_speed_retarder";
 
 /// The `ots` command line of the sound lane, capturing to `wav`.
 pub fn ots_args(wav: &str) -> Vec<String> {
-    ["play", "--at", AT, "--trailer", "--transmission", STOCK_BOX, "--view", "1", "--seconds", SECONDS, "--hidden", "--mute", "--vsync", "--sound-wav", wav].map(String::from).to_vec()
+    ["play", "--at", AT, "--transmission", STOCK_BOX, "--view", "1", "--seconds", SECONDS, "--hidden", "--mute", "--vsync", "--sound-wav", wav].map(String::from).to_vec()
 }
 
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
@@ -219,6 +218,13 @@ mod tests {
         let a = ots_args("x.wav");
         let i = a.iter().position(|s| s == "--transmission").expect("--transmission");
         assert_eq!(a[i + 1], "10_speed_retarder");
+    }
+
+    /// Stock's capture unit had no trailer (telemetry `trailer []`, `trailer_connected false`, RQ-DRV-COAST): with ours coupled the 10.4 m/s
+    /// coast ran 0.22 m/s2 against stock's 0.30 and the 8 to 7 downshift came late; the bobtail truck coasts at 0.31 and shifts like stock.
+    #[test]
+    fn the_sound_run_is_bobtail_like_the_stock_capture() {
+        assert!(!ots_args("x.wav").iter().any(|s| s == "--trailer"));
     }
 
     #[test]
