@@ -334,7 +334,10 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     let mark2 = std::fs::read_to_string(&log).map(|t| t.lines().count()).unwrap_or(0);
     console(pipe, &format!("g_set_time {}", a.time))?;
     let v = hold(pipe, 2.0)?;
-    let set2_s = first_stamp(&std::fs::read_to_string(&log).unwrap_or_default(), mark2, "");
+    let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+    let set2_s = first_stamp(&log_text, mark2, "");
+    // The world's first frame is not logged; the player actor's creation is the last load step before it (the cloud keys of the launch pair run from about here).
+    let world_s = first_stamp(&log_text, 0, "[actor] Initialized");
     let d = (f(&v["position"][0]) - spot.pos[0]).hypot(f(&v["position"][2]) - spot.pos[2]);
     ensure!(d < 30.0 && (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0, "{}: the truck is {d:.0} m from the spot at height {:.1} (spot {:.1})", spot.id, f(&v["position"][1]), spot.pos[1]);
     let shot_s = snap(a, pipe, home, &spot.id, 0.0)?;
@@ -364,7 +367,7 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
         "game_time_min": v["game_time_min"],
         // Game-log seconds since launch (the log's own stamps, ms): the first log line after the second clock set and the screenshot line of the main picture.
         // With the first Active change stamp in env_log they give the real time since a cloud key first appeared (cloud shadow phase, spec render-frame.md FPd).
-        "log_s": { "set2": set2_s, "shot": shot_s },
+        "log_s": { "world": world_s, "set2": set2_s, "shot": shot_s },
         "time": a.time,
         "weather": a.weather,
         "camera": a.cam,
@@ -451,6 +454,14 @@ fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Resul
 
 #[cfg(test)]
 mod launch_cfg_tests {
+    #[test]
+    fn first_stamp_finds_the_world_load_line_and_skips_marked_lines() {
+        let t = "00:00:22.107 : [actor] Vehicle suspension class is heavy.\n00:00:22.128 : [actor] Initialized at [0.0;0.0;0.0]\n00:00:48.035 : g_set_time 23 0\n00:01:02.500 : [actor] Initialized again";
+        assert_eq!(super::first_stamp(t, 0, "[actor] Initialized"), Some(22.128));
+        assert_eq!(super::first_stamp(t, 2, "[actor] Initialized"), Some(62.5));
+        assert_eq!(super::first_stamp(t, 3, "g_set_time"), None);
+    }
+
     #[test]
     fn active_changes_keep_each_pair_once_after_the_mark() {
         let a = "[env] Active change (0.02): profile _desert.nice[8][9]/_desert.nice[9][9] (mixed 0.50) to profile _desert.nice[26][2]/_desert.nice[25][2] (mixed 0.33)";
