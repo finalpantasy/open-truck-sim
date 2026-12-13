@@ -17,6 +17,13 @@ const TELEPORT: f64 = 100.0;
 const PREDICT: f64 = 30.0;
 
 /// The bound of horizontal points on four axes: x, z, (x+z)/2, (x-z)/2, as [min, max] pairs.
+/// `v` turned by the unit quaternion `q` = (w, x, y, z).
+fn rotate(q: [f32; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, x, y, z] = q.map(f64::from);
+    let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
+    [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
+}
+
 pub fn bound_of(points: &[[f64; 2]]) -> [f64; 8] {
     let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
     for p in points {
@@ -86,6 +93,9 @@ impl Zone {
 pub struct Zones {
     pub z: [Zone; 4],
     started: bool,
+    /// The full orientation (w, x, y, z) of the camera and truck owners for the gather volume (2.2: pitch and roll included),
+    /// as stock stores it; `None` = level, from the forward axis alone.
+    pub tilt: [Option<[f32; 4]>; 2],
 }
 
 pub const F_CAM: usize = 0;
@@ -112,6 +122,7 @@ impl Zones {
                 Zone::new(true, COS_BACKWARD, [k::SPAWN_DISTANCE_MIN, k::SPAWN_DISTANCE_BACKWARD], back_remove),
             ],
             started: false,
+            tilt: [None; 2],
         }
     }
 
@@ -150,15 +161,27 @@ impl Zones {
 
     /// Whether an item bound (see [`bound_of`]) meets the gather volume of the front or back pair (2.2): the volume of
     /// either zone of the pair, each the bound of the owner and two corners R to each side and F R ahead (R = remove_max;
-    /// F = 1 front, 1.25 back), widened 0.125 m. Horizontal axes only (our owners have no pitch or roll).
+    /// F = 1 front, 1.25 back), widened 0.125 m. Horizontal axes only; the corners turn with the owner's full orientation
+    /// (`tilt`, pitch and roll included) when it is known, else with its level forward axis.
     pub fn gather_meets(&self, back: bool, item: &[f64; 8]) -> bool {
         let pair = if back { [B_CAM, B_TRUCK] } else { [F_CAM, F_TRUCK] };
         pair.iter().any(|&i| {
             let z = &self.z[i];
             let (r, f) = (f64::from(z.remove_max), if back { 1.25 } else { 1.0 });
-            let ahead = [f64::from(z.forward[0]), f64::from(z.forward[1])];
-            let side = [-ahead[1], ahead[0]];
-            let corner = |s: f64| [z.position[0] + side[0] * r * s + ahead[0] * r * f, z.position[1] + side[1] * r * s + ahead[1] * r * f];
+            let corner = |s: f64| match self.tilt[i / 2] {
+                // 2.2: the local corner (s R, s R / 2, -F R) turned by the owner's full orientation; a back zone's is the front
+                // one turned 180 deg about its own vertical axis (q times (0, 0, 1, 0)).
+                Some(q) => {
+                    let q = if back { [-q[2], -q[3], q[0], q[1]] } else { q };
+                    let v = rotate(q, [s * r, 0.5 * s * r, -f * r]);
+                    [z.position[0] + v[0], z.position[1] + v[2]]
+                }
+                None => {
+                    let ahead = [f64::from(z.forward[0]), f64::from(z.forward[1])];
+                    let side = [-ahead[1], ahead[0]];
+                    [z.position[0] + side[0] * r * s + ahead[0] * r * f, z.position[1] + side[1] * r * s + ahead[1] * r * f]
+                }
+            };
             let mut vol = bound_of(&[z.position, corner(1.0), corner(-1.0)]);
             for (j, v) in vol.iter_mut().enumerate() {
                 *v += if j % 2 == 0 { -0.125 } else { 0.125 };
@@ -193,6 +216,23 @@ impl Zones {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2.2 / 27.52: a level owner's quaternion gives the level volume; a camera pitched 3 deg down (stock cab camera) keeps the
+    /// apex on the right diagonal and moves the left corner 22 m nearer, so the left diagonal reaches 11 m past the apex.
+    #[test]
+    fn a_pitched_owner_widens_the_front_volume_on_one_diagonal_27_52() {
+        let mut z = Zones::new();
+        z.update(([0.0, 0.0], [0.0, -1.0]), ([0.0, 0.0], [0.0, -1.0]), 0.1);
+        // Thin item boxes on the two diagonals 600 m out: (x - z)/2 max and (x + z)/2 min placed `off` m beyond the apex value 0.
+        let left = |off: f64| [-610.0, -590.0, -600.0, -580.0, -600.0, -590.0, -10.0, -off];
+        let right = |off: f64| [590.0, 610.0, -600.0, -580.0, off, 10.0, 590.0, 600.0];
+        for (q, l, r) in [(None, false, false), (Some([1.0, 0.0, 0.0, 0.0]), false, false), (Some([(-1.5f32).to_radians().cos(), (-1.5f32).to_radians().sin(), 0.0, 0.0]), true, false)] {
+            z.tilt = [q, q];
+            assert_eq!(z.gather_meets(false, &left(8.0)), l, "{q:?}: left diagonal 8 m out");
+            assert_eq!(z.gather_meets(false, &right(8.0)), r, "{q:?}: right diagonal 8 m out");
+            assert!(!z.gather_meets(false, &left(12.0)), "{q:?}: left diagonal 12 m out");
+        }
+    }
 
     fn at_origin_facing_z() -> Zones {
         let mut z = Zones::new();

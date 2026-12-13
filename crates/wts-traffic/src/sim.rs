@@ -888,6 +888,11 @@ impl Sim {
         self.camera = Some(([position[0], position[2]], [forward[0], forward[2]]));
     }
 
+    /// The full orientations (w, x, y, z) of the camera and truck for the gather volume (2.2, 27.52); `None` keeps it level.
+    pub fn set_owner_tilt(&mut self, camera: Option<[f32; 4]>, truck: Option<[f32; 4]>) {
+        self.zones.tilt = [camera, truck];
+    }
+
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = (!limits.is_empty()).then_some(limits);
     }
@@ -3966,10 +3971,49 @@ mod tests {
         assert!(a_went, "the winner A drove on within 20 s: edge {} s {:.1} v {:.2}", sim.cars[0].edge, sim.cars[0].s, sim.cars[0].speed);
     }
 
+    /// 27.52: the gather volume turns with each owner's full stored orientation (2.2 [code]), so the stock cab camera's pitch
+    /// (about -3 deg) widens the front volume on its left diagonal, and the settled truck heading moves its right diagonal.
+    /// Rows (stock ATS 1.62, rt-spawn-1213c, `memwatch zones` origins and quaternions, `rules --points`): spot a, truck heading
+    /// -0.0007: points at (-95189, 12158) (item 190049, slid, 615 m) and (-96177, 12127) (item 193337, 605 m); the same spot
+    /// re-teleported, heading +0.0019: (-96177, 12127) only. Skips without the game install.
+    #[test]
+    fn the_gather_volume_follows_the_owners_measured_orientation_27_52() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache for the game install (set WTS_GAME)"); return };
+        let graph = Arc::new(graph);
+        let mut sim = Sim::new(graph.clone(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let east = [-95189.0, 12158.0];
+        let west = [-96177.0, 12127.0];
+        // (spot, camera origin, camera quat, truck origin, truck quat, heading, [(point, stock lists it)])
+        let rows = [
+            ("a1", [-95700.406, 12498.895], [0.999_655, -0.026_268, -0.000_344, 0.000_086], [-95700.001, 12500.329], [1.0, -0.000_182, -0.000_341, 0.000_191], -0.0007f64, [(east, true), (west, true)]),
+            ("a2", [-95700.398, 12498.868], [0.999_655, -0.026_269, 0.000_96, 0.000_13], [-95699.99, 12500.301], [0.999_999, -0.000_184, 0.000_963, 0.000_21], 0.0019, [(east, false), (west, true)]),
+        ];
+        let mut got = Vec::new();
+        for (name, cam, cq, truck, tq, h, want) in rows {
+            let fwd = crate::pose::forward_of(h.to_degrees());
+            let mut player = Player { position: [truck[0], 0.0, truck[1]], ..Player::default() };
+            player.parts[0].forward = fwd;
+            sim.zones.update((cam, fwd), (truck, fwd), 0.1);
+            sim.zones.tilt = [Some(cq), Some(tq)];
+            sim.candidates_at = [f64::NAN; 2];
+            sim.refresh_candidates(&player);
+            for (p, listed) in want {
+                let ours = (0..sim.candidates.len()).any(|ci| {
+                    let (q, _) = at(&graph, sim.candidates[ci], sim.spawn_spot(sim.candidates[ci]));
+                    (q[0] - p[0]).hypot(q[2] - p[1]) < 15.0 && sim.point_exists(ci)
+                });
+                got.push((name, p, ours, listed));
+            }
+        }
+        assert!(got.iter().all(|(_, _, ours, listed)| ours == listed), "(spot, point, ours, stock): {got:?}");
+    }
+
     /// 27.49 items 1 and 2: the gather bound of a road item is the box the map file stores (ten f32, the kdop), not the lane
     /// polylines plus a margin. Real map item (usa; nodes (-95138.9, 12154.5) to (-95373.7, 12194.1), 238.1 m) at the three
     /// stock spots, level camera at the truck + (-0.4, -1.45), heading 0: the stored box (z pads -14.8 / +12.5 m) meets the front
-    /// volume at the ring spot and at spot c and misses it at spot a (27.43, 27.47 item 2; stock: gathered, gathered, not).
+    /// volume at the ring spot and at spot c and misses it at spot a (level, heading 0; stock at a gathers it only when the truck settles
+    /// turned right, 27.52).
     /// Skips without the game install.
     #[test]
     fn the_stored_item_box_decides_the_gather_27_49() {

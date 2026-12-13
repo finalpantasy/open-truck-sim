@@ -16,18 +16,40 @@ pub fn turned_offset(heading_deg: f64, offset: [f64; 2]) -> [f64; 2] {
 
 /// The camera pose of a spot: its heading in degrees and its (x, z) offset from the truck origin at heading 0.
 /// Measured in stock (spec 27.41 and its addendum, camera zone origin minus truck zone origin; headings are the settled
-/// truck headings after a heading-0 teleport: +0.0019, -0.030 (yaw -1.72 deg) and -0.0165 rad).
+/// truck headings after a heading-0 teleport). The settled heading differs by session (spot a: -0.0007 and +0.0019 rad in two
+/// teleports of one session, 27.52); spots a and c and the ring spot use the 27.52 session (a: -0.0007, the pose whose point
+/// list holds the east point that feeds the 3,837 m chain, as the reference sessions' inflow shows), spot 2 the 27.41 read.
 /// The cab camera offset of every spot (x, z), the same within 0.05 m (spec 27.41); used where a spot has no row of its own.
 pub const CAB_OFFSET: [f64; 2] = [-0.40, -1.44];
 
 pub fn spot_pose(spot: [f64; 2]) -> Option<(f64, [f64; 2])> {
+    spot_row(spot).map(|r| (r.0.to_degrees(), r.1))
+}
+
+/// The stored orientations (w, x, y, z) of the camera and truck zone owners at a spot (27.52, `memwatch zones`), for the gather
+/// volume (2.2). Spot 2 has the camera's (27.41) and a level truck at its heading.
+pub fn spot_tilt(spot: [f64; 2]) -> Option<([f32; 4], [f32; 4])> {
+    spot_row(spot).map(|r| (r.2, r.3))
+}
+
+/// Where stock's truck origin settles after the teleport to a spot (x, z offset; 27.41 and 27.52, truck zone origin minus the
+/// spot). A front-list item can sit within 0.3 m of the volume edge (27.52: item 190049 at spot a).
+pub fn spot_settle(spot: [f64; 2]) -> [f64; 2] {
+    spot_row(spot).map_or([0.0; 2], |r| r.4)
+}
+
+/// (heading rad, camera offset at heading 0, camera quaternion, truck quaternion, truck settle offset).
+#[allow(clippy::type_complexity)]
+fn spot_row(spot: [f64; 2]) -> Option<(f64, [f64; 2], [f32; 4], [f32; 4], [f64; 2])> {
     let at = |x: f64, z: f64| (spot[0] - x).abs() < 1.0 && (spot[1] - z).abs() < 1.0;
     if at(-95700.0, 12500.0) {
-        Some((0.0019f64.to_degrees(), [-0.40, -1.43]))
+        Some((-0.0007, [-0.405, -1.434], [0.999_655, -0.026_268, -0.000_344, 0.000_086], [1.0, -0.000_182, -0.000_341, 0.000_191], [-0.001, 0.329]))
     } else if at(-96250.0, 12100.0) {
-        Some((-1.72, [-0.38, -1.45]))
+        Some(((-1.72f64).to_radians(), [-0.38, -1.45], [0.999_53, -0.026_56, -0.015_02, 0.000_74], [0.999_887_5, 0.0, -0.014_999_4, 0.0], [-0.13, 0.20]))
     } else if at(-95500.0, 12760.0) {
-        Some(((-0.0165f64).to_degrees(), [-0.42, -1.48]))
+        Some((-0.0134, [-0.426, -1.476], [0.999_509, -0.030_301, -0.006_796, 0.004_164], [0.999_906, -0.008_251, -0.006_631, 0.008_679], [-0.087, 0.201]))
+    } else if at(-95820.0, 12720.0) {
+        Some((-0.0006, [-0.403, -1.434], [0.999_655, -0.026_251, -0.000_305, -0.000_138], [1.0, -0.000_147, -0.000_308, -0.000_261], [-0.002, 0.284]))
     } else {
         None
     }

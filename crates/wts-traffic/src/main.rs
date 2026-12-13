@@ -236,7 +236,9 @@ fn main() -> Result<()> {
                 }
             } else {
                 let h: f64 = heading_arg.unwrap().parse()?;
-                ([at[0], at[1], at[2]], wts_traffic::pose::forward_of(h))
+                // `--stock-pose`: the truck stands where stock's settles after the teleport (27.52, `memwatch zones` truck origin).
+                let settle = if cab_camera.is_some() { wts_traffic::pose::spot_settle([at[0], at[2]]) } else { [0.0; 2] };
+                ([at[0] + settle[0], at[1], at[2] + settle[1]], wts_traffic::pose::forward_of(h))
             };
             let tractor = Part { position: base_pos, forward: f, front: 2.0, back: 6.5, half_width: 1.3 };
             let mut tf = f;
@@ -288,6 +290,10 @@ fn main() -> Result<()> {
                 let w = wts_traffic::pose::turned_offset(h, off);
                 let fwd = f;
                 sim.set_camera([base_pos[0] + w[0], base_pos[1] + 2.29, base_pos[2] + w[1]], [fwd[0], 0.0, fwd[1]]);
+                // The owners' stored orientations at the spot (27.52): the cab camera's pitch widens the gather volume.
+                if let Some((cq, tq)) = wts_traffic::pose::spot_tilt([at[0], at[2]]) {
+                    sim.set_owner_tilt(Some(cq), Some(tq));
+                }
                 println!("stock pose: heading {h:.3} deg, camera zone origin {:.2},{:.2}", base_pos[0] + w[0], base_pos[2] + w[1]);
             }
             let mut poses = [Pose::default(); MAX_VEHICLES];
