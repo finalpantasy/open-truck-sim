@@ -16,7 +16,7 @@ use memmap2::Mmap;
 use crate::{Graph, Table};
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 
 

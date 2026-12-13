@@ -168,10 +168,35 @@ pub struct Edge {
     /// Country id from the map node the lane starts at (`country_id` in
     /// `def/country`), 0 for none.
     pub country: u8,
+    /// `reserved[0]` holds the [`nlink`] bits (stock's node-link flags); `reserved[1]` is unused.
     pub reserved: [u8; 2],
 }
 
+/// [`Edge::node_links`] bits: whether the map item the lane belongs to has an item beyond its
+/// end nodes. The map stores, for each node, the item on its backward side and the item on its
+/// forward side (`backward_item_uid`, `forward_item_uid`; SCS modding wiki, map format `.base`
+/// node record; read the same way by ts-map and the SCS Blender Tools map importers). One of
+/// the two is the lane's own item; "unlinked" means the other one is 0.
+pub mod nlink {
+    /// The node the lane starts at has no item beyond the lane's own item.
+    pub const START_UNLINKED: u8 = 1;
+    /// The node the lane ends at has no item beyond the lane's own item.
+    pub const END_UNLINKED: u8 = 2;
+}
+
 impl Edge {
+    /// The [`nlink`] bits.
+    pub fn node_links(&self) -> u8 {
+        self.reserved[0]
+    }
+    /// The start node has no item beyond the lane's own (stock's "unlinked" lane start).
+    pub fn start_unlinked(&self) -> bool {
+        self.reserved[0] & nlink::START_UNLINKED != 0
+    }
+    /// The end node has no item beyond the lane's own.
+    pub fn end_unlinked(&self) -> bool {
+        self.reserved[0] & nlink::END_UNLINKED != 0
+    }
     /// Priority value of a prefab curve (the four `PRIORITY_MASK` bits).
     pub fn priority(&self) -> u32 {
         (self.curve_flags & curve::PRIORITY_MASK) >> curve::PRIORITY_SHIFT
