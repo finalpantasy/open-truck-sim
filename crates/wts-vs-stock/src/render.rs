@@ -325,7 +325,7 @@ pub fn collapse(rows: Vec<Row>) -> Vec<Row> {
         .collect()
 }
 
-/// Owner order 12-13: no guesses. open: RUN cloud-axis, the axis order and sign of the cloud picture are not read (spec FPc), so the sun-lit rows of a clouded spot stay
+/// Owner order 12-13. open: RUN cloud-axis, the axis order and sign of the cloud picture are not read (spec FPc), so the sun-lit rows of a clouded spot stay
 /// info until the order is read from stock code or measured in stock; then set this true (the recovered phase already goes to ours).
 pub const CLOUD_AXIS_SETTLED: bool = false;
 
