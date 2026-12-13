@@ -43,9 +43,9 @@ fn why_name(w: u8) -> &'static str {
 /// The held-up timer's manager cycle, seconds (traffic-complete 27.11 item 2).
 const HELD_CYCLE: f32 = 0.1;
 
-/// 27.91 item 2 (TF6, open RT-JOIN-FIELD): the plan-word field a `lane_join` rule writes is unread, so no join lane is marked and no bit 41 stand-in is set.
+/// 27.91 item 2 (TF6, open RT-JOIN-FIELD): the plan-word field a `lane_join` rule writes is unread, so no join lane is marked and bit 41 is not set.
 pub(super) const JOIN_FIELD_READ: bool = false;
-/// 27.91 item 2 (TF6, open RT-OVT-LINK): the held-up timer's link to the overtake attribute is inferred; unlinked, the timer never runs and no overtake opens.
+/// 27.91 item 2 (TF6, open RT-OVT-LINK): the held-up timer's link to the overtake attribute is unread; unlinked, the timer never runs and no overtake opens.
 pub(super) const OVERTAKE_TIMER_LINKED: bool = false;
 
 /// The lanes of every road item, in graph order, with their side bit (24.11 step 1).

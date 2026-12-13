@@ -233,7 +233,7 @@ pub struct Approach {
     pub rear: f64,
 }
 
-/// 27.91 item 7 (TF11, open RT-CROSSING-LAMP): what each profile interval means is inferred, so none is acted on: the crossing's lamps and gates act
+/// 27.91 item 7 (TF11, open RT-CROSSING-LAMP): what each profile interval means is unread, so none is acted on: the crossing's lamps and gates act
 /// only while a train is inside the crossing item (the approach distances are 0), with no hold delay.
 const INTERVAL_MEANING_READ: bool = false;
 

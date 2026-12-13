@@ -693,8 +693,8 @@ struct PrefabSet {
     chains: std::collections::HashMap<u32, (Vec<(u32, f32)>, f32)>,
 }
 
-/// 27.88 item 5: the standing-vehicle stand-in for the follow flag's group queue is not stock's and stays off.
-const QUEUE_STAND_IN: bool = false;
+/// 27.88 item 5: the standing-vehicle queue set is not stock's group queue and stays off.
+const QUEUE_SET_READ: bool = false;
 
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
     let n = g.edges.len();
@@ -1768,9 +1768,9 @@ impl Sim {
     /// a merge) the vehicles waiting on all of them, at their own distance back from the lane start. Within range of the point.
     ///
     /// OFF (27.88 item 5, RT-QUEUE-MEMBERS): the stock queue is the participant list of a mode-2 junction conflict object; which vehicles are
-    /// members is unread, so this stand-in adds no occupants. `QUEUE_STAND_IN` stays false until the member writer is read.
+    /// members is unread, so this queue set adds no occupants. `QUEUE_SET_READ` stays false until the member writer is read.
     fn occupants_waiting(&self, first: u32, last: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
-        if !QUEUE_STAND_IN {
+        if !QUEUE_SET_READ {
             return;
         }
         let waiting = |lane: u32, out: &mut Vec<crate::spawn_check::Occupant>| {
