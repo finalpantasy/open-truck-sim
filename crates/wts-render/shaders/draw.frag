@@ -402,6 +402,8 @@ void main() {
     // 15 = the pass: blue opaque, red cut-out, green blended, yellow cut-out after pre-pass.
     if (F.flags.y == 15u) col = PASS == 0u ? vec3(0.0, 0.0, 1.0) : PASS == 1u ? vec3(1.0, 0.0, 0.0) : PASS == 2u ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 1.0, 0.0);
     // 13 = the lit diffuse part alone, 14 = highlight and reflection alone (both tone-mapped).
+    // 30 = the scene light before the curve times the exposure (with `WTS_EXPOSURE=1e5` a pixel is HDR x 1e5; RD3-NIGHT-CAB-3 read).
+    if (F.flags.y == 30u) col = clamp(apply_fog(body + shine, i_rel) * F.sun_color.w, 0.0, 1.0);
     if (F.flags.y == 13u) col = tonemap(body);
     if (F.flags.y == 14u) col = tonemap(shine);
     // 17 = ids (`ots parity --ids`): red and green the material index, blue the effect kind. A blended

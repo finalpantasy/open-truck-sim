@@ -18,3 +18,13 @@ fn map_light_ambient_has_no_distance_term() {
     let def = src.lines().find(|l| l.contains("amb_fall =") && l.contains("win")).expect("map-light amb_fall defined");
     assert!(def.contains("win") && def.contains("cone") && !def.contains("d2"), "amb_fall must be window x cone only: {def}");
 }
+
+/// RD3-NIGHT-CAB-3 (spec render-frame.md 9.12 NC7e): the headliner is checked on the light before the curve and the
+/// exposure, never on the byte value. `WTS_DEBUG=30` with `WTS_EXPOSURE=100000` writes scene light x 1e5 into the picture;
+/// without that view the pre-exposure luma cannot be read from the app and the exposure-free check has no instrument.
+#[test]
+fn pre_exposure_light_view_exists() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/draw.frag")).unwrap();
+    let line = src.lines().find(|l| l.contains("F.flags.y == 30u")).expect("debug view 30 (scene light x exposure, no curve)");
+    assert!(line.contains("F.sun_color.w") && !line.contains("tonemap("), "view 30 must be light x exposure with no tone curve: {line}");
+}
