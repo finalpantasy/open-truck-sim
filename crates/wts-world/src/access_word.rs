@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn row_lane_type_words_fold_from_the_shipped_defs() {
-        let Some(d) = defs() else { return };
+        let Some(d) = defs() else { eprintln!("SKIP: game install not found (set WTS_GAME)"); return };
         assert_eq!(d.vehicles.len(), 20);
         assert_eq!(d.trailers.len(), 9);
         let t = d.lane_type_table();
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn row_lane_type_index_is_rank_ascending_in_file_order() {
-        let Some(d) = defs() else { return };
+        let Some(d) = defs() else { eprintln!("SKIP: game install not found (set WTS_GAME)"); return };
         let t = d.lane_type_table();
         let at = |n: &str| t.iter().position(|(m, _)| m == n).unwrap();
         assert_eq!(at("road.divided"), 0x18);
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn row_trajectory_words() {
-        let Some(d) = defs() else { return };
+        let Some(d) = defs() else { eprintln!("SKIP: game install not found (set WTS_GAME)"); return };
         assert_eq!(d.trajectory_word("_tj_default", false), 0xff_ffff_ffff_ffff);
         assert_eq!(d.trajectory_word("_tj_default", true), 0x4000_0000_0000_0000 | 0xff_ffff_ffff_ffff);
         for (n, w) in [

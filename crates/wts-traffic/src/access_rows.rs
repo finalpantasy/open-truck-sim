@@ -1,5 +1,6 @@
 //! Table test: our access-rule word build against stock's rule-word builder rows (oracle, behavior only; 1224 rows of
-//! tokens and params to word and flags, run on the shipped vehicle and trailer type tables).
+//! tokens and params to word and flags, run on the shipped vehicle and trailer type tables). Source: traffic-complete spec
+//! 27.29 and 27.30 in the RE notes; the rows hold behavior only. Columns: token count, tokens, params, rule word, flags, ok.
 
 #[cfg(test)]
 mod tests {
@@ -10,7 +11,7 @@ mod tests {
     #[test]
     fn rule_word_matches_every_oracle_row() {
         let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
-        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(&game)) else { return };
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(&game)) else { eprintln!("SKIP: game install not found (set WTS_GAME)"); return };
         let d = AccessDefs::load(&vfs);
         let mut n = 0;
         for line in ROWS.lines().skip(1) {
