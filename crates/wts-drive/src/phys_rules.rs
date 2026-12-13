@@ -107,7 +107,7 @@ pub fn damper_force(c: f32, v_c: f32, r_reb: f32, s_hi: f32) -> f32 {
 /// 6.4: spring part `F_s = C(x) * k * S_end * (1 + 2 * b_g * B)`. `S_end` is held within 0.5..2. The caller passes
 /// `S_end = 1` and `B = 0` until the ride-height factor and the road bump value are built (N8.5, `[RUN TP-15]`).
 pub fn spring_part(x: f32, k: f32, s_end: f32, bumps_setting: f32, road_bump: f32) -> f32 {
-    spring_curve(x) * k * s_end.clamp(0.5, 2.0) * (1.0 + 2.0 * bumps_setting * road_bump)
+    crate::translated::spring_curve(x) * k * s_end.clamp(0.5, 2.0) * (1.0 + 2.0 * bumps_setting * road_bump)
 }
 
 /// 6.5: anti-roll ratio `min(5 * |x_L - x_R| * sway_bar_stiffness * sway_bar_stiffness_factor, 0.6)`.

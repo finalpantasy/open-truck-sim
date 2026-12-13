@@ -1,0 +1,184 @@
+//! One switch point per translated stock function. When `wts-translated` was built from the player's own
+//! executable (`ROADWRIGHT_GAME_DIR` at build time), the simulation runs the translated stock function;
+//! without a game it runs our clean rule (the functions named in each doc line, which stay the tested
+//! reference). [`log_path`] prints once which path is live.
+//!
+//! Where a translated function stops (`Trap`), the clean rule answers that call: the electric engine brake
+//! (its motor-torque routine is not translated) and the stock index checks (the clean rules return their own
+//! "no value" there).
+
+use std::sync::Once;
+
+use crate::drivetrain_engine::{self, Kind};
+use crate::{mass, phys_rules, tire_slip, wheels};
+pub use wts_translated::live::{LateralConsts, LateralWheel};
+use wts_translated::live;
+
+/// Build-variant ids of the lateral step's wheel-count branch (tire-slip D3 item 3, Round 8 section 1): the live
+/// id and the id the branch is gated on. They differ in stock, so that branch never runs.
+pub const BUILD_VARIANT: u64 = 43027;
+pub const VARIANT_GATE: u64 = 43031;
+
+/// True when the translated stock functions run.
+pub const fn stock_live() -> bool {
+    wts_translated::available()
+}
+
+/// Which path runs, for the startup log.
+pub fn path() -> String {
+    if stock_live() {
+        "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
+         wheel radius, tire rho, engine brake, slip q, lateral slip step, align torque)"
+            .into()
+    } else {
+        format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
+    }
+}
+
+/// Print [`path`] once per process.
+pub fn log_path() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| eprintln!("{}", path()));
+}
+
+/// Spring curve 6.1. Clean: `phys_rules::spring_curve`.
+pub fn spring_curve(x: f32) -> f32 {
+    live::spring_curve(&wheels::SPRING_CURVE, 20.0, x).unwrap_or_else(|| wheels::spring_curve(x))
+}
+
+/// Damper force 6.3. Clean: `phys_rules::damper_force`.
+pub fn damper_force(c: f32, v_c: f32, r_reb: f32, s_hi: f32) -> f32 {
+    live::damper_force(c, v_c, r_reb, s_hi).unwrap_or_else(|| phys_rules::damper_force(c, v_c, r_reb, s_hi))
+}
+
+/// `z_cg` 11.4. Clean: `mass::z_cg`.
+pub fn z_cg(kerb: &[f32], axle_z: &[f32], n_wheels: usize) -> Option<f32> {
+    if stock_live() { live::z_cg(kerb, axle_z, n_wheels) } else { mass::z_cg(kerb, axle_z, n_wheels) }
+}
+
+/// Inertia box length 11.7 (two wheels per axle at `axle_z`). Clean: `mass::inertia_length`.
+pub fn inertia_length(axle_z: &[f32]) -> f32 {
+    live::inertia_length(axle_z).unwrap_or_else(|| mass::inertia_length(axle_z))
+}
+
+/// Wheel to ground speed ratio (tire-slip Round 4 section 6; the translation reads the radius through the stock
+/// wheel-radius accessor). Clean: `tire_slip::wheel_ground_ratio`.
+pub fn wheel_ground_ratio(v_along: f32, omega: f32, radius: f32) -> f32 {
+    live::tire_rho(v_along, omega, radius).unwrap_or_else(|| tire_slip::wheel_ground_ratio(v_along, omega, radius))
+}
+
+/// Engine brake torque 3.8 / BT-8: `omega` engine speed in rad/s, `idle` in rev/min, `cold_boost` the cold-start
+/// addition to idle. Clean: `drivetrain_engine::engine_brake` (always for an electric engine).
+#[allow(clippy::too_many_arguments)]
+pub fn engine_brake(kind: Kind, omega: f32, p: f32, level: f32, idle: f32, cold_boost: f32, t_max: f32, engine_brake: f32, electric_x: f32) -> f32 {
+    let token = match kind {
+        Kind::Diesel => Some("diesel"),
+        Kind::Petrol => Some("petrol"),
+        Kind::Electric => None,
+    };
+    token
+        .and_then(|t| live::engine_brake(wts_formats::token(t), omega, p, level, idle, cold_boost, t_max, engine_brake))
+        .unwrap_or_else(|| {
+            let rpm = omega * wheels::RPM;
+            drivetrain_engine::engine_brake(kind, rpm, p, level, idle + cold_boost, t_max, engine_brake, electric_x)
+        })
+}
+
+/// Combined slip ratio q (tire-slip B) from the contact velocity (`v_x` along, `v_y` across), wheel speed and
+/// radius. Clean: `tire_slip::slip_ratio_q` of `s_x = v_x + r * omega`, `s_y = v_y`.
+pub fn slip_q(v_x: f32, v_y: f32, omega: f32, radius: f32, fr: &tire_slip::Friction) -> f32 {
+    live::slip_q(v_y, v_x, omega, radius, fr.kinetic, fr.stat)
+        .unwrap_or_else(|| tire_slip::slip_ratio_q(v_x + radius * omega, v_y, fr))
+}
+
+/// Lateral bristle step of every wheel (tire-slip D3): new bristle `z_out` and lateral force `f_out` per wheel.
+/// Clean: `lateral_step_clean`.
+pub fn lateral_step(w: &[LateralWheel], k: &LateralConsts, z_out: &mut [f32], f_out: &mut [f32]) {
+    if live::slip_lateral(w, k, z_out, f_out).is_none() {
+        lateral_step_clean(w, k, z_out, f_out);
+    }
+}
+
+/// Our lateral step from the D3 rules: deflection (step 1), side average over touching wheels (step 2), force with
+/// the stiffness factor and chassis scale (step 3). A wheel off the ground keeps its bristle and has no force here
+/// (the caller relaxes it with its contact-hold timer).
+pub fn lateral_step_clean(w: &[LateralWheel], k: &LateralConsts, z_out: &mut [f32], f_out: &mut [f32]) {
+    let n = w.len();
+    let mut touching = [false; live::MAX_WHEELS];
+    for (i, x) in w.iter().enumerate() {
+        touching[i] = x.touching;
+        z_out[i] = if x.touching {
+            let sigma = k.stiffness * x.q / (x.mu_k_y * x.mu_k_y);
+            (x.z + k.step * x.slip) / (1.0 + k.step * sigma)
+        } else {
+            x.z
+        };
+    }
+    tire_slip::side_average(&mut z_out[..n], &touching[..n], k.side_mask);
+    let scale = tire_slip::lateral_scale(k.chassis_type as u32, n);
+    for (i, x) in w.iter().enumerate() {
+        f_out[i] = if x.touching {
+            let z = z_out[i];
+            -x.load * (tire_slip::lateral_stiffness_factor(z) * k.stiffness * z + k.damping * (z - x.z) + k.viscous * k.grip * x.slip) * scale
+        } else {
+            0.0
+        };
+    }
+}
+
+/// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
+pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
+    live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both paths: with a game the switch must agree with the translated function, without one with our rule.
+    #[test]
+    fn switches_follow_the_build() {
+        log_path();
+        let fr = tire_slip::Friction { kinetic: [0.75, 0.79], stat: [0.9, 0.85] };
+        for x in [-1.2f32, -0.999, -0.3, 0.0, 0.42, 0.999, 1.0, 1.4] {
+            let want = if stock_live() { live::spring_curve(&wheels::SPRING_CURVE, 20.0, x).unwrap() } else { wheels::spring_curve(x) };
+            assert_eq!(spring_curve(x).to_bits(), want.to_bits(), "spring {x}");
+            // The clean curve matches stock at the 0.999 edge too (6.1).
+            if stock_live() {
+                assert_eq!(wheels::spring_curve(x).to_bits(), want.to_bits(), "clean spring {x}");
+            }
+        }
+        assert_eq!(z_cg(&[5202.0, 2027.0], &[0.0, 5.0], 4).is_some(), true);
+        assert_eq!(z_cg(&[5202.0], &[0.0, 5.0], 4), None, "too few kerb weights: no value on either path");
+        let q = slip_q(2.0, 0.5, -1.0, 0.5, &fr);
+        assert!((q - tire_slip::slip_ratio_q(2.0 - 0.5, 0.5, &fr)).abs() < 1e-5);
+        assert!((engine_brake(Kind::Diesel, 200.0, 0.0, 1.0, 650.0, 0.0, 2500.0, 0.5, 0.0) - 1250.0).abs() < 0.01);
+        assert_eq!(engine_brake(Kind::Electric, 200.0, 0.0, 1.0, 650.0, 0.0, 2500.0, 0.5, 0.0), 0.0, "electric: clean rule, X stub 0");
+    }
+
+    #[test]
+    fn lateral_step_paths_agree_within_rounding() {
+        let k = LateralConsts {
+            step: wheels::H,
+            stiffness: 250.0,
+            damping: 80.0,
+            viscous: 0.1,
+            grip: 1.0,
+            chassis_type: 0,
+            side_mask: 0,
+            build_variant: BUILD_VARIANT,
+            variant_gate: VARIANT_GATE,
+        };
+        let w: Vec<LateralWheel> = (0..4)
+            .map(|i| LateralWheel { touching: i != 3, slip: 0.5 + i as f32, load: 30000.0, q: 0.37, mu_k_y: 0.79, z: 0.001 * i as f32 })
+            .collect();
+        let (mut z, mut f, mut zc, mut fc) = ([0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+        lateral_step(&w, &k, &mut z, &mut f);
+        lateral_step_clean(&w, &k, &mut zc, &mut fc);
+        for i in 0..3 {
+            assert!((z[i] - zc[i]).abs() <= 1e-6 * zc[i].abs().max(1e-3), "wheel {i}: {} vs {}", z[i], zc[i]);
+            assert!((f[i] - fc[i]).abs() <= 1e-5 * fc[i].abs(), "wheel {i}: {} vs {}", f[i], fc[i]);
+        }
+        assert_eq!(f[3], 0.0);
+    }
+}

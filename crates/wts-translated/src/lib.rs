@@ -2,7 +2,7 @@
 //!
 //! When the game is absent or its build does not match the manifest, [`available`] is false, [`STATUS`]
 //! says why and every wrapper's `call` returns `None`. The original rules stay in their own crates (for example
-//! `wts-drive`); these translations are the stock reference they are compared with.
+//! `wts-drive`) as the fallback when the game is absent; `wts-drive` runs these translations through [`live`] whenever they were built.
 //!
 //! Every manifest function has a typed wrapper named after it in CamelCase (for example [`SpringCurve`]): one
 //! field per value argument, object field and array, by manifest role.
@@ -16,6 +16,8 @@ mod generated {
 }
 
 include!(concat!(env!("OUT_DIR"), "/typed.rs"));
+
+pub mod live;
 
 /// The translator's instruction self-test: hand-encoded functions (one per supported instruction form), translated
 /// on every build whether or not a game is present (see `wts-translate/src/selftest.rs` and `tests/selftest.rs`).

@@ -12,6 +12,8 @@ anyhow = { workspace = true }
 rapier3d = { version = "0.36.1", features = ["enhanced-determinism"] }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }
+# Stock functions translated from the player's executable at build time (empty without a game): see src/translated.rs.
+wts-translated = { path = "../wts-translated" }
 wts-input = { path = "../wts-input", default-features = false }
 wts-jobs = { workspace = true }
 wts-stream = { workspace = true }

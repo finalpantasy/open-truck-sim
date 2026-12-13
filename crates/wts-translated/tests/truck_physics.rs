@@ -112,6 +112,7 @@ fn spring_curve_vs_ours() {
         d.add(stock_spring(&table, x), wts_drive::phys_rules::spring_curve(x), || format!("x {x}"));
     }
     d.report("spring_curve");
+    assert_eq!(d.differ, 0, "our spring curve differs from stock (6.1)");
 }
 
 // ---- damper force (6.3, SP-1) ----
