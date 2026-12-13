@@ -88,7 +88,7 @@ pub fn log_stamps(json: &str) -> Option<(f64, f64)> {
 /// layers in the still (spec render-frame.md FPd: a key starts at offset 0 when it enters the layer list and advances by real time).
 /// Recoverable only when the drawn pair entered the layer list at a clock set the log stamps:
 /// - 13:00: no pair change happened (no Active change line), so the drawn pair's keys have run since the world loaded: phase = screenshot
-///   stamp - `world` stamp (the player actor's creation, the last load step; INFERRED as the first sky frame). Older launches have no `world`.
+///   stamp - `world` stamp (the player actor's creation, the last load step; open: RUN cloud-world-marker, whether it is the first sky frame). Older launches have no `world`.
 /// - 20:00: the drawn pair is the OLD side of the fade (the launch pair), the same.
 /// - 23:00: the drawn pair is the setting list the second clock set draws (INFERRED, spec FNc): phase = screenshot stamp - second set stamp.
 pub fn cloud_phase_s(json: &str, clock: &str) -> Result<f64, String> {
