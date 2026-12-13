@@ -40,8 +40,7 @@ chase camera. Code: `crates/wts-app/src/mirrors.rs` (finds the glass, sets the v
 Nothing is allocated per frame; the sheet and buckets are made once.
 
 The round lower glasses (`close_s_` and `far_s_mirror_reflection.tobj`, slots 1 and 3 of specs/mirror-cameras.md) have their own views: the
-`cam_ds` and `cam_ps` locators when the model has them (else a fit to the glass), 20 degrees of field-of-view extension (we use 86 x 91
-degrees against the main glass's 56 x 71: 30 and 20 more), drawn on the lower part of a 768 x 896 sheet (main glass 384 x 512 above, round glass
+`cam_ds` and `cam_ps` locators when the model has them (else a fit to the glass), the slot data's 90 x 90 degrees (R28; the main glass 30 x 56.37), drawn on the lower part of a 768 x 896 sheet (main glass 384 x 512 above, round glass
 384 x 384). `MAX_MIRRORS` is 5: four views and the vehicle cube's slot. Mirror measured on the W900: +0.11 ms of GPU a frame with one round glass in view.
 
 ## Cost
