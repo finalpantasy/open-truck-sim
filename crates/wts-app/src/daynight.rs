@@ -15,9 +15,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use glam::{DVec3, EulerRot, Quat, Vec3};
+use glam::{DVec3, Quat};
 use winit::keyboard::KeyCode;
-use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::daylight::{CLOCK_START_HOURS, Climate, Clock, Daylight, SpotLight, lamps_on_elevation};
@@ -26,67 +25,6 @@ use wts_render::sky::SkyCache;
 use crate::fly::flag;
 use crate::take;
 
-/// The low beams of one truck, in the truck's own frame (x right, y up, -z forward).
-#[derive(Debug, Clone, Copy)]
-struct Beams {
-    /// Left and right reflector.
-    at: [Vec3; 2],
-    turn: [Quat; 2],
-    color: [f32; 3],
-    specular: f32,
-    range: f32,
-    tan_h: f32,
-    tan_v: f32,
-    /// The high beam: its colour, specular share, range, half width and height (same reflectors).
-    high: Option<([f32; 3], f32, f32, f32, f32)>,
-}
-
-fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
-    let inner = s.trim().trim_start_matches('(').trim_end_matches(')');
-    let v: Vec<f32> = inner.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
-    v.try_into().ok()
-}
-
-impl Beams {
-    /// Reads one head light accessory of `truck` (`def/vehicle/truck/<truck>/head_light/`).
-    fn load(vfs: &Vfs, truck: &str) -> Option<Self> {
-        let dir = format!("def/vehicle/truck/{truck}/head_light");
-        let (mut files, _) = vfs.list(&dir);
-        // `standard.sii` (halogen) first when the truck has it; otherwise the first by name.
-        files.sort_by_key(|f| (f != "standard.sii", f.clone()));
-        let u = files.iter().flat_map(|f| units(vfs, &format!("{dir}/{f}"))).find(|u| u.kind == "accessory_head_lights_data")?;
-        let v3 = |k: &str| u.get(k).and_then(floats::<3>);
-        let one = |k: &str| u.get(k).and_then(|s| s.trim().parse::<f32>().ok());
-        let offset = Vec3::from(v3("reflectors_offset")?);
-        let half = one("reflectors_distance")? * 0.5;
-        // Taken as pitch (negative is down), yaw (positive is left) and roll, in degrees.
-        // The order is our reading of the numbers, not a documented fact.
-        let turn = |k: &str| v3(k).map_or(Quat::IDENTITY, |r| Quat::from_euler(EulerRot::YXZ, r[1].to_radians(), r[0].to_radians(), r[2].to_radians()));
-        let color = v3("low_beam_color")?;
-        let spec = v3("low_beam_color_specular").unwrap_or(color);
-        let angle = one("low_beam_angle")?.clamp(1.0, 170.0);
-        let tan_h = (angle.to_radians() * 0.5).tan();
-        Some(Beams {
-            at: [offset - Vec3::X * half, offset + Vec3::X * half],
-            turn: [turn("low_beam_left_rot"), turn("low_beam_right_rot")],
-            color,
-            specular: spec[0] / color[0].max(1e-6),
-            range: one("low_beam_range")?,
-            tan_h,
-            tan_v: tan_h / one("low_beam_aspect").unwrap_or(2.0).max(0.1),
-            high: (|| {
-                let c = v3("hi_beam_color")?;
-                let s = v3("hi_beam_color_specular").unwrap_or(c);
-                let h = (one("hi_beam_angle")?.clamp(1.0, 170.0).to_radians() * 0.5).tan();
-                Some((c, s[0] / c[0].max(1e-6), one("hi_beam_range")?, h, h / one("hi_beam_aspect").unwrap_or(2.0).max(0.1)))
-            })(),
-        })
-    }
-}
-
-/// Whether the head light beams are drawn. Off: how `accessory_head_lights_data` (bias, attenuation, ambient, refracted cone, sign
-/// range) becomes the spot record is unread (spec render-frame.md RA4-L2); the file colour is not a substitute.
-const BEAMS_READ: bool = false;
 
 pub struct DayNight {
     vfs: Arc<Vfs>,
@@ -94,7 +32,9 @@ pub struct DayNight {
     lamps_on: f32,
     clock: Option<Clock>,
     rate: f32,
-    beams: Option<Beams>,
+    beams: Option<crate::beams::HeadUnit>,
+    /// Mask texture slots by path (loaded on the first frame with a truck; `NO_TEXTURE` when a mask would not load).
+    beam_masks: Vec<(String, u32)>,
     pub headlights: bool,
     shown: Option<f32>,
     sky_cache: SkyCache,
@@ -133,7 +73,7 @@ impl DayNight {
         if climate.is_empty() {
             eprintln!("ots: def/climate/default/nice.sii not found or empty: no light is drawn");
         }
-        let beams = truck.and_then(|t| Beams::load(vfs, t));
+        let beams = truck.and_then(|t| crate::beams::HeadUnit::load(vfs, t));
         if truck.is_some() && beams.is_none() {
             eprintln!("ots: no head light data for this truck: no beams");
         }
@@ -144,6 +84,7 @@ impl DayNight {
             clock: Some(Clock { hours: hours.unwrap_or(CLOCK_START_HOURS), rate: if rate_arg.is_some() { rate } else { 0.0 } }),
             rate,
             beams,
+            beam_masks: Vec::new(),
             headlights,
             shown: None,
             sky_cache: SkyCache::new(2048),
@@ -325,29 +266,42 @@ impl DayNight {
         r.set_sky(sky);
     }
 
+    /// The slot of one mask texture, loading it on first use (a few small files, once).
+    fn beam_mask(&mut self, r: &mut Renderer, path: &str) -> u32 {
+        if let Some((_, s)) = self.beam_masks.iter().find(|(p, _)| p == path) {
+            return *s;
+        }
+        let slot = self
+            .vfs
+            .texture(path.trim_start_matches('/'), 4096)
+            .ok()
+            .and_then(|t| r.flare_texture(wts_cook::blob::path_hash(&format!("/play/beam-mask/{path}")), &Arc::new(wts_cook::texture::as_it_is(&t))).ok())
+            .unwrap_or(wts_render::gpu_types::NO_TEXTURE);
+        if slot == wts_render::gpu_types::NO_TEXTURE {
+            eprintln!("ots: head-light mask {path} did not load: that beam stays off");
+        }
+        self.beam_masks.push((path.to_string(), slot));
+        slot
+    }
+
+    /// The head-light records of the player truck (spec render-frame.md RA5, `beams.rs`): low, high or parking, each lamp
+    /// with its refracted twin, k = 1.0 in the main view. Front and roof beams stay off (open: RUN RA5-ROOF-FLAGS).
     fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
-        let mut lights = [SpotLight::default(); 2];
-        // Parking lights only (the light switch's first stage, truck_lights.rs) throw no beam.
-        if let (true, Some(b), Some((pos, rot))) = (BEAMS_READ && self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
-            // The high beam (K): the file's hi_beam colour, range and angle (80 to 180 m on the W900).
-            let (color, specular, range, tan_h, tan_v) = match b.high.filter(|_| crate::truck_lights::last().high_beam) {
-                Some(h) => h,
-                None => (b.color, b.specular, b.range, b.tan_h, b.tan_v),
-            };
-            for (i, l) in lights.iter_mut().enumerate() {
-                let q = rot * b.turn[i];
-                *l = SpotLight {
-                    position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
-                    forward: q * Vec3::NEG_Z,
-                    right: q * Vec3::X,
-                    color,
-                    specular,
-                    range,
-                    tan_h,
-                    tan_v,
-                };
+        use crate::beams;
+        let mut lights = [SpotLight::default(); 4];
+        let unit = self.beams.take();
+        if let (Some(unit), Some((pos, rot))) = (&unit, truck) {
+            let word = beams::word(self.headlights, crate::truck_lights::low_beam() <= 0.0, crate::truck_lights::last().high_beam);
+            if let Some(rec) = beams::build(unit, word, beams::K_MAIN_VIEW) {
+                let (b, _) = beams::choose(unit, word).expect("built");
+                let slots = [self.beam_mask(r, beams::mask_path(b, false)), self.beam_mask(r, beams::mask_path(b, true))];
+                for (l, rec) in lights.iter_mut().zip(rec) {
+                    *l = beams::place(&rec, pos, rot);
+                    l.mask = slots[rec.mask as usize];
+                }
             }
         }
+        self.beams = unit;
         r.set_spot_lights(&lights);
     }
 }

@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
 
@@ -886,21 +886,59 @@ pub fn lamps_on_elevation(vfs: &Vfs) -> f32 {
     units(vfs, "def/env_data.sii").iter().find_map(|u| u.get("lamps_on_elevation").and_then(number)).unwrap_or(LAMPS_ON_ELEVATION)
 }
 
-/// One spot light: a headlight beam.
+/// One projected-texture head-light record (spec render-frame.md RA5-1..RA5-5): the lamp's pose, the cone, three colour rows
+/// and the mask texture slot. The shader maps a fragment through four rows (`rows`) to a mask coordinate and a forward distance.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpotLight {
+    /// World position of the lamp (set by the caller's placement).
     pub position: [f64; 3],
-    /// Unit forward and right vectors of the beam.
+    /// The lamp's place in the truck frame (the caller's record builder), before placement.
+    pub local: Vec3,
+    /// The lamp's rotation in the truck frame, before placement.
+    pub turn: Quat,
+    /// Unit axes of the lamp: the beam looks along `forward`; `right` and `up` span the mask.
     pub forward: Vec3,
     pub right: Vec3,
-    pub color: [f32; 3],
-    /// Specular colour over diffuse colour.
-    pub specular: f32,
-    /// Metres; 0 turns the light off.
+    pub up: Vec3,
+    /// Metres; 0 turns the record off.
     pub range: f32,
-    /// Tangents of the half angles across and up-down.
+    /// `tan(angle / 2)` (RA5-3).
     pub tan_h: f32,
-    pub tan_v: f32,
+    /// Width over height.
+    pub aspect: f32,
+    /// Shifts the forward distance only (`*_beam_bias`).
+    pub bias: f32,
+    /// The object's mirror flag (flag word bit 22): flips the mask's horizontal direction.
+    pub mirror: bool,
+    /// The three colour rows (linear RGB, already times the per-frame scalar k).
+    pub diffuse: [f32; 3],
+    pub specular: [f32; 3],
+    pub ambient: [f32; 3],
+    /// Texture slot of the mask (`Renderer::flare_texture`); in a builder's output 0 = beam mask, 1 = refracted mask.
+    pub mask: u32,
+}
+
+impl SpotLight {
+    /// RA5-4 as four rows over the fragment's offset `d` from the lamp, `r_i = dot(row.xyz, d) + row.w`: with the lamp frame
+    /// (x right, y up, the beam along -z): `r0 = (-s/t) x - z`, `r1 = (aspect/t) y - z`, `r2 = -z - bias`, `r3 = -2 z`,
+    /// `s` = +1 (-1 when mirrored). The shader takes `(u, v) = (r0, r1) / r3` and the forward distance `r2`.
+    pub fn rows(&self) -> [[f32; 4]; 4] {
+        let s = if self.mirror { -1.0 } else { 1.0 };
+        let t = self.tan_h.max(1e-6);
+        let r0 = self.right * (-s / t) + self.forward;
+        let r1 = self.up * (self.aspect / t) + self.forward;
+        let f = self.forward;
+        [[r0.x, r0.y, r0.z, 0.0], [r1.x, r1.y, r1.z, 0.0], [f.x, f.y, f.z, -self.bias], [2.0 * f.x, 2.0 * f.y, 2.0 * f.z, 0.0]]
+    }
+
+    /// Centre (relative to the lamp) and radius of a sphere that holds the pyramid (apex at the lamp, `range` long, half
+    /// sides `t x range` and `t x range / aspect`), for the frustum test of RA5-GATE.
+    pub fn bound(&self) -> (Vec3, f32) {
+        let hw = self.tan_h * self.range;
+        let hh = hw / self.aspect.max(1e-6);
+        let l = self.range * 0.5;
+        (self.forward * l, (l * l + hw * hw + hh * hh).sqrt())
+    }
 }
 
 /// One light of the map: a street lamp, a yard light, a lit doorway. The numbers
@@ -1851,5 +1889,58 @@ mod kf_chain_tests {
         c.kf_entries = vec![1; 34];
         let (s, _) = fog_at_p(&c, 0.333);
         assert!(s < 40.0, "entry 1 is the old wrong answer: {s}");
+    }
+}
+
+#[cfg(test)]
+mod spot_tests {
+    use super::*;
+
+    fn low() -> SpotLight {
+        SpotLight { forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y, range: 80.0, tan_h: 0.6370703, aspect: 2.0, ..Default::default() }
+    }
+
+    fn eval(rows: [[f32; 4]; 4], d: Vec3) -> [f32; 4] {
+        rows.map(|r| r[0] * d.x + r[1] * d.y + r[2] * d.z + r[3])
+    }
+
+    /// RA5-4 worked row (oracle `headlight-proj`): low beam, identity pose, point (5, -1, -20) gives
+    /// r = (12.151573, 16.860629, 20, 40), (u, v) = (0.303789, 0.421516), forward 20 m.
+    #[test]
+    fn rows_match_the_worked_row() {
+        let r = eval(low().rows(), Vec3::new(5.0, -1.0, -20.0));
+        for (a, b) in r.iter().zip([12.151573, 16.860629, 20.0, 40.0]) {
+            assert!((a - b).abs() < 1e-3, "{r:?}");
+        }
+        assert!(((r[0] / r[3]) - 0.303789).abs() < 1e-5 && ((r[1] / r[3]) - 0.421516).abs() < 1e-5);
+    }
+
+    /// Oracle matrix entries: m00 -1.5696856 (= -1/t), m11 3.1393712 (aspect 2), a flipped record has +1.5696856, a bias moves r2 only.
+    #[test]
+    fn rows_flip_and_bias() {
+        let mut l = low();
+        let r = l.rows();
+        assert!((r[0][0] - -1.5696856).abs() < 1e-5 && (r[1][1] - 3.1393712).abs() < 1e-5);
+        l.mirror = true;
+        assert!((l.rows()[0][0] - 1.5696856).abs() < 1e-5);
+        l.bias = 1.1;
+        let e = eval(l.rows(), Vec3::new(0.0, 0.0, -20.0));
+        assert!((e[2] - 18.9).abs() < 1e-4 && (e[3] - 40.0).abs() < 1e-4);
+    }
+
+    /// The cone edge x = t|z| maps to u = 0 or 1, y = t|z|/aspect to v = 0 or 1.
+    #[test]
+    fn the_cone_edge_spans_the_mask() {
+        let t = 0.6370703;
+        let r = eval(low().rows(), Vec3::new(t * 10.0, t * 5.0, -10.0));
+        assert!((r[0] / r[3]).abs() < 1e-5 && ((r[1] / r[3]) - 1.0).abs() < 1e-5);
+    }
+
+    /// RA5-3: the pyramid's base radius 56.981 m lies inside the bounding sphere.
+    #[test]
+    fn the_bound_holds_the_pyramid() {
+        let (c, r) = low().bound();
+        let corner = Vec3::new(0.6370703 * 80.0, 0.6370703 * 80.0 / 2.0, -80.0);
+        assert!((corner - c).length() <= r + 1e-3 && c.length() <= r);
     }
 }
