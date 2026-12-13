@@ -420,6 +420,59 @@ mod tests {
         assert!(o.timer_s[2].abs() < 1e-3, "timer {} at the end of the hold", o.timer_s[2]);
     }
 
+    /// Reports offence 2 (hold 12) with `gaps` idle seconds between holds, from timer `t0`; per report the seconds after it
+    /// at which an attempt ran (the timer fell to 0 inside the hold), or None.
+    fn attempts_per_report(t0: f32, gaps: &[f32], reports: usize) -> Vec<Option<f32>> {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        o.timer_s[2] = t0;
+        let mut ev = Vec::new();
+        let mut out = Vec::new();
+        for r in 0..reports {
+            let mut at = None;
+            for f in 0..(12.0 / TIMER_DT).round() as u32 {
+                let before = o.timer_s[2];
+                o.step(&d, &timer_input((f == 0).then_some(12.0)), &mut ev);
+                if at.is_none() && before > 0.0 && o.timer_s[2] == 0.0 {
+                    at = Some((f + 1) as f32 * TIMER_DT);
+                }
+            }
+            out.push(at);
+            idle(&mut o, &d, gaps[r % gaps.len()]);
+        }
+        out
+    }
+
+    #[test]
+    // FINE-59 row (3): start timer 14.45 (the spec t0 2.58 fixes the first attempt at 0.55 s, the fit start value of the capture), gaps 1, 2, 1, 3 s: attempts 0.55 s after report 1, 3.14 s after reports 3, 5, 7, 9, 11, none at 2, 4, 6, 8
+    fn gap_pattern_one_two_one_three_attempts_on_every_second_report() {
+        let a = attempts_per_report(14.45, &[1.0, 2.0, 1.0, 3.0], 11);
+        for (r, got) in a.iter().enumerate() {
+            let want = match r + 1 {
+                1 => Some(0.55),
+                n if n % 2 == 1 => Some(3.14),
+                _ => None,
+            };
+            match (got, want) {
+                (Some(g), Some(w)) => assert!((g - w).abs() <= 0.17, "report {}: attempt at {g}, want {w}", r + 1),
+                (None, None) => {}
+                _ => panic!("report {}: got {got:?}, want {want:?}", r + 1),
+            }
+        }
+    }
+
+    #[test]
+    // FINE-59 row (4): fresh timer 0, a constant 3.0 s gap: an attempt 3.34 s after every second report
+    fn a_three_second_gap_attempts_on_every_second_report() {
+        let a = attempts_per_report(0.0, &[3.0], 10);
+        for (r, got) in a.iter().enumerate() {
+            if r % 2 == 1 {
+                let g = got.unwrap_or_else(|| panic!("report {}: no attempt", r + 1));
+                assert!((g - 3.34).abs() <= 0.17, "report {}: attempt at {g}", r + 1);
+            }
+        }
+    }
+
     #[test]
     // FINE-56 b.3 row (d): 150 s inactive from t = 12 drains to 0 (never below), then no attempt within a 12 s hold
     fn a_long_pause_drains_the_timer_to_zero() {
