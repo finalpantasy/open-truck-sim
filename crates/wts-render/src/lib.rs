@@ -29,6 +29,7 @@
 
 pub mod chunks;
 pub mod cloud_shadow;
+pub mod sky_rng;
 mod compact;
 mod contact_shadows;
 pub mod ctx;

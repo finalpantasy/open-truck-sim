@@ -104,8 +104,9 @@ pub struct Climate {
     /// G12-SKY-KF-CHAIN (spec render-frame.md FH): the sky/fog entry of each keyframe of this file, parallel to `profiles`. Empty means one
     /// entry for every keyframe (`variant`, the capture pin and the old behavior); [`Climate::start_chain`] fills it.
     pub kf_entries: Vec<usize>,
-    /// State of the entry draws ([`XorRng`]), so a later pass continues the same sequence.
-    pub sky_rng: u32,
+    /// The environment's entry-draw generator ([`crate::sky_rng::SkyMt`], spec RA4-ENTRY): one per session, so every later pass (half day,
+    /// weather commit) continues the same sequence. `None` until [`Climate::start_chain`].
+    pub sky_rng: Option<crate::sky_rng::SkyMt>,
     /// The half of the day (`true` from 12:00) the last pass ran in; a change of half runs the pass again ([`Climate::note_half`]).
     pub half: Option<bool>,
 }
@@ -139,33 +140,6 @@ const CLEAR_ONLY_TABLE_DEG: [f32; 32] = {
 pub trait SkyRng {
     fn pick(&mut self, kf: usize, weights: &[u32], count: usize) -> Option<usize>;
     fn uniform(&mut self) -> f32;
-}
-
-/// The session's draws: a xorshift generator (stock uses its own state, so each launch differs, spec FHd).
-#[derive(Debug, Clone, Copy)]
-pub struct XorRng(pub u32);
-
-impl XorRng {
-    pub fn new(seed: u32) -> Self {
-        Self((seed ^ 0x9E37_79B9).max(1))
-    }
-    fn next(&mut self) -> u32 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.0 = x;
-        x
-    }
-}
-
-impl SkyRng for XorRng {
-    fn pick(&mut self, _kf: usize, weights: &[u32], count: usize) -> Option<usize> {
-        wts_world::weather::pick_sky_entry(weights, count, self.next())
-    }
-    fn uniform(&mut self) -> f32 {
-        (self.next() >> 9) as f32 * (1.0 / 8_388_608.0)
-    }
 }
 
 /// Spec render-frame.md FHb: one entry per keyframe, walking the list in order. Each keyframe draws by its weights (times the climate's);
@@ -356,11 +330,22 @@ impl Climate {
         self.half = Some(hours >= 12.0);
     }
 
-    /// The pass at load (spec FHd 1): per-keyframe entries from a random seed. A pinned entry (`OTS_SKY_VARIANT`, `OTS_SKY_SEED`) never calls this.
-    pub fn start_chain(&mut self, hours: f32, seed: u32) {
-        let mut rng = XorRng::new(seed);
+    /// The pass at load (spec FHd 1, RA4-ENTRY): each keyframe draws its own entry from the environment's generator `rng`
+    /// (`SkyMt::from_clock()` in a session, `from_seed` in a test or shot). A pinned entry (`OTS_SKY_VARIANT`, `OTS_SKY_SEED`) never calls this.
+    /// During an active weather transition the entries stay those of the pre-transition weather (no blend): the transition's second
+    /// sample is unread, RUN RA4-FHE.
+    pub fn start_chain(&mut self, hours: f32, mut rng: crate::sky_rng::SkyMt) {
         self.assign_chain(hours, &mut rng);
-        self.sky_rng = rng.0;
+        self.sky_rng = Some(rng);
+    }
+
+    /// Spec FHd 1: a weather-state commit that clears the indices runs the pass again with the current pair kept. Returns false
+    /// without a chain (a pinned entry).
+    pub fn weather_commit(&mut self, hours: f32) -> bool {
+        let Some(mut rng) = self.sky_rng.take() else { return false };
+        self.assign_chain(hours, &mut rng);
+        self.sky_rng = Some(rng);
+        true
     }
 
     /// Spec FHd 2: when the hour crosses 12:00 the pass runs again with the current pair kept. Returns true when it ran; nothing happens
@@ -370,10 +355,7 @@ impl Climate {
         if half == (hours.rem_euclid(24.0) >= 12.0) {
             return false;
         }
-        let mut rng = XorRng(self.sky_rng.max(1));
-        self.assign_chain(hours, &mut rng);
-        self.sky_rng = rng.0;
-        true
+        self.weather_commit(hours)
     }
 
     /// A clock set (launch `--time`, save restore, console): at 20:00 to 24:00 stock keeps the rising keyframes and starts the `w` ramp
@@ -1242,6 +1224,68 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 43);
+    }
+
+    /// Spec RA4-ENTRY (live rows, stock ATS 1.62.2.2s, preview usa, clear): with the entry arrays the stock launch drew, our climate
+    /// gives the live sun and ambient colours at the live sun elevation to 1e-5. The clock hour is only the way to the elevation (the
+    /// stock clock rows are not exact minutes): it is solved from the live elevation, nothing is fitted. Skipped without the install.
+    #[test]
+    fn entry_arrays_reproduce_the_live_rows() {
+        const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let pm: Vec<usize> = "10 2 7 8 11 2 1 2 2 2 2 2 0 2 5 1 0 0 1 7 1 5 10 0 0 1 1 1 1 2 1 6 9 5".split(' ').map(|v| v.parse().unwrap()).collect();
+        let am: Vec<usize> = "7 1 2 2 6 11 2 10 10 10 10 10 5 8 0 2 8 8 10 6 8 1 1 1 1 9 9 1 1 0 6 2 2 7".split(' ').map(|v| v.parse().unwrap()).collect();
+        // (arrays, search window in hours, live elevation rad, live sun, live ambient)
+        let rows: [(&[usize], (f32, f32), f32, [f32; 3], [f32; 3]); 5] = [
+            (&pm, (19.0, 21.0), 0.112187, [0.465571, 0.237058, 0.072048], [0.038186, 0.057849, 0.090587]),
+            (&pm, (19.0, 21.0), 0.014016, [0.117393, 0.060779, 0.018116], [0.007746, 0.009405, 0.012415]),
+            (&pm, (19.0, 21.5), -0.083789, [0.006192, 0.001975, 0.001174], [0.000819, 0.001014, 0.001480]),
+            (&am, (6.0, 8.0), 0.161216, [0.416887, 0.314043, 0.195253], [0.075408, 0.108178, 0.139701]),
+            (&am, (6.0, 8.0), 0.316023, [1.336715, 1.066775, 0.666194], [0.270571, 0.354917, 0.464911]),
+        ];
+        let mut c = Climate::load(&vfs, "default");
+        c.weight = Some(0.0); // the live rows show the nice file alone (bw = 0)
+        for (entries, (mut lo, mut hi), el, sun, amb) in rows {
+            c.kf_entries = entries.to_vec();
+            // The elevation is monotone over each window: bisect the clock hour that has the live elevation.
+            let rising = sun_angles(hi).1 > sun_angles(lo).1;
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if (sun_angles(mid).1.to_radians() < el) == rising { lo = mid } else { hi = mid }
+            }
+            let d = Daylight::at(&c, 0.5 * (lo + hi), 5.0);
+            eprintln!("el {el}: hour {:.4} sun {:?} ambient {:?}", 0.5 * (lo + hi), d.sun_color, d.ambient);
+            for i in 0..3 {
+                assert!((d.sun_color[i] - sun[i]).abs() <= 1e-5, "el {el}: sun {:?} vs {sun:?}", d.sun_color);
+                assert!((d.ambient[i] - amb[i]).abs() <= 1e-5, "el {el}: ambient {:?} vs {amb:?}", d.ambient);
+            }
+        }
+    }
+
+    /// Spec RA4-ENTRY: the draws are `(rand32 >> 9) x 2^-23` from the environment's generator; a fixed seed repeats, two seeds differ,
+    /// and the half-day and weather-commit passes continue the same sequence.
+    #[test]
+    fn chain_draws_come_from_the_seeded_generator() {
+        use crate::sky_rng::SkyMt;
+        let prof = |el: f32, dir: i32| {
+            let mut values = HashMap::new();
+            values.insert("stability".to_string(), vec![vec![0.0]; 13]);
+            values.insert("weight".to_string(), vec![vec![3.0]; 13]);
+            Profile { name: "k".into(), elevation: el, direction: dir, values, strings: HashMap::new() }
+        };
+        let mk = || Climate { profiles: (0..8).map(|i| prof(-40.0 + 10.0 * i as f32, 1)).collect(), weights: vec![1.0; 13], ..Default::default() };
+        let (mut a, mut b, mut c) = (mk(), mk(), mk());
+        a.start_chain(10.0, SkyMt::from_seed(7));
+        b.start_chain(10.0, SkyMt::from_seed(7));
+        c.start_chain(10.0, SkyMt::from_seed(8));
+        assert_eq!(a.kf_entries, b.kf_entries);
+        assert_ne!(a.kf_entries, c.kf_entries);
+        let first = a.kf_entries.clone();
+        assert!(!a.note_half(11.0), "same half: entries persist");
+        assert_eq!(a.kf_entries, first);
+        assert!(a.note_half(13.0), "AM to PM: drawn again");
+        assert!(a.weather_commit(13.0));
+        assert!(!mk().weather_commit(13.0), "no chain, no draw");
     }
 
     #[test]

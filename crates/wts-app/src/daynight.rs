@@ -67,8 +67,7 @@ impl DayNight {
         let mut climate = Climate::load(vfs, "default");
         // Stock draws the clear sky entry at random (spec render-frame.md 9.10 E1): a session does too, unless a shot or test pinned it.
         if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
-            let raw = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ (d.as_nanos() >> 32) as u32);
-            climate.start_chain(hours.unwrap_or(CLOCK_START_HOURS), raw);
+            climate.start_chain(hours.unwrap_or(CLOCK_START_HOURS), sky_mt());
         }
         // G12-SKY-COLOR, G12-SKY-W-SRC: a launch-time evening set keeps the rising keyframes and starts the w ramp (spec 9.13 KS4).
         if let Some(h) = hours {
@@ -114,15 +113,13 @@ impl DayNight {
             return;
         }
         if std::env::var_os("OTS_SKY_VARIANT").is_none() && std::env::var_os("OTS_SKY_SEED").is_none() {
-            c.start_chain(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), self.place_seed());
+            // The generator belongs to the environment: it moves to the new climate, so the sequence continues (spec RA4-ENTRY).
+            let rng = self.climate.sky_rng.take().unwrap_or_else(sky_mt);
+            c.start_chain(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), rng);
         }
         println!("climate: {name}");
         self.climate = c;
         self.shown = None;
-    }
-
-    fn place_seed(&self) -> u32 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() ^ (d.as_secs() as u32).wrapping_mul(0x9E37_79B9))
     }
 
     /// A teleport: the next climate lookup is immediate.
@@ -215,7 +212,9 @@ impl DayNight {
         }
         // sky-weather-complete S4: a redraw from the weather timers draws the sky entry again.
         if let Some(raw) = crate::weather::take_sky_redraw() {
-            if self.climate.redraw(self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours), raw) {
+            let hours = self.clock.as_ref().map_or(CLOCK_START_HOURS, |c| c.hours);
+            // With the per-keyframe chain (spec RA4-ENTRY) a weather commit draws every keyframe again from the environment's generator.
+            if self.climate.weather_commit(hours) || self.climate.redraw(hours, raw) {
                 self.shown = None;
             }
         }
@@ -335,4 +334,13 @@ static CLEAR_LIGHT_SET: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Whether the clear light was set since the last call (weather.rs).
 pub fn take_clear_light_set() -> bool {
     CLEAR_LIGHT_SET.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The environment's entry-draw generator (spec RA4-ENTRY): SHA-1 of the wall-clock seconds seeds an MT19937 as stock does;
+/// `OTS_SKY_MT_SEED=n` fixes the seed for a test or a shot.
+fn sky_mt() -> wts_render::sky_rng::SkyMt {
+    match std::env::var("OTS_SKY_MT_SEED").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(seed) => wts_render::sky_rng::SkyMt::from_seed(seed),
+        None => wts_render::sky_rng::SkyMt::from_clock(),
+    }
 }
