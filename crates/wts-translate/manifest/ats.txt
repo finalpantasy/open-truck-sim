@@ -1,0 +1,15 @@
+# Open Truck Sim translator manifest for American Truck Simulator (fingerprint scheme 1, see src/fingerprint.rs).
+# Lengths, hashes and role names only: no game bytes, addresses or patterns.
+
+# Tire aligning torque of every wheel (truck-physics spec GA-4; our own rule is wts-drive tire_slip::align_torque).
+fn tire_align_torque len=752 hash=1b1fd1bde00423de4f99ff753f9481b8
+  scalar count u32
+  array contact i32 4
+  array velocity f32x2 8
+  array force f32x2 8
+  array torque f32 4
+
+# Library routines the listed functions call, run natively. A routine without its own exception-table entry is
+# hashed over its first `len` bytes from the call target.
+hle atanf len=512 hash=78d871d626f80d916cbff0e0b293bf0b
+hle expf len=346 hash=2dc10f3171a1a343cf193bb3f0615e1f
