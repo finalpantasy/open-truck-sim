@@ -301,7 +301,7 @@ pub struct Rail<'a> {
 
 /// Builds one placement's railing into `out` as plain batches (`layer` gives the streams a material reads besides
 /// UV set 0: 0 none, 1 UV set 1 and colour, 2 also UV set 2). Pieces are straight between the road frames at their
-/// boundaries; no collision stand-in part is drawn.
+/// boundaries; the collision-twin parts (names with col) are not drawn.
 pub fn build(curve: &CurveRec, p: &Placement, rail: &Rail<'_>, start_cap: bool, end_cap: bool, n: u32, layer: &dyn Fn(&str) -> u8, out: &mut Built) {
     let model = rail.model;
     let Some(mats) = model.desc.materials.get(model.look_index(rail.look)) else { return };
