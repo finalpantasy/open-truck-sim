@@ -80,6 +80,44 @@ pub fn chains(edges: &[u32], succ: impl Fn(u32) -> Vec<u32>) -> Vec<Vec<u32>> {
     out
 }
 
+/// 27.75 items 2 and 4: a stock prefab lane part is a whole ROUTE of the item, from an entry curve (no same-item predecessor) along
+/// every successor branch to an exit curve (no same-item successor). A fork does not cut a route: it yields one route per branch with the
+/// shared prefix in each. A merge curve (two or more same-item predecessors) ends the routes that reach it and starts its own: 27.57 item 1 (code) and the us_12 lanes of 56.8 / 57.0 m (27.56 item 3) stop before the merge; 27.75 item 2 sums X's 38.71 m part through the merge curve 228039, which this does not reproduce (RT-X-MERGE, open). A route never revisits a curve; a ring with no entry curve starts at its
+/// first curve. `edges` are the item's curves, `succ` gives all successors of a curve (inside the item or not).
+pub fn routes(edges: &[u32], succ: impl Fn(u32) -> Vec<u32>) -> Vec<Vec<u32>> {
+    let in_item = |e: u32| edges.contains(&e);
+    let inside = |e: u32| -> Vec<u32> { succ(e).into_iter().filter(|&s| in_item(s)).collect() };
+    let mut preds: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for &e in edges {
+        for s in inside(e) {
+            *preds.entry(s).or_default() += 1;
+        }
+    }
+    let merge = |e: u32| preds.get(&e).is_some_and(|&n| n >= 2);
+    let mut heads: Vec<u32> = edges.iter().copied().filter(|e| !preds.contains_key(e) || merge(*e)).collect();
+    if heads.is_empty() {
+        heads = edges.first().copied().into_iter().collect();
+    }
+    let mut out = Vec::new();
+    let mut path = Vec::new();
+    for h in heads {
+        walk(h, &inside, &merge, &mut path, &mut out);
+    }
+    out
+}
+
+fn walk(e: u32, inside: &dyn Fn(u32) -> Vec<u32>, merge: &dyn Fn(u32) -> bool, path: &mut Vec<u32>, out: &mut Vec<Vec<u32>>) {
+    path.push(e);
+    let next: Vec<u32> = inside(e).into_iter().filter(|s| !path.contains(s) && !merge(*s)).collect();
+    if next.is_empty() {
+        out.push(path.clone());
+    }
+    for s in next {
+        walk(s, inside, merge, path, out);
+    }
+    path.pop();
+}
+
 impl PLane {
     /// The curve under distance `s` along the lane and the distance along that curve.
     fn locate(&self, s: f64) -> (u32, f32) {
@@ -323,6 +361,27 @@ mod tests {
 #[cfg(test)]
 mod chain_tests {
     use super::*;
+
+    /// 27.75 item 2 on the shape of item 298266: 228023 forks into two routes that both count it; 228039 merges two routes and starts its own; a curve
+    /// whose only predecessor lies outside the item is an entry; a curve leading outside is an exit.
+    #[test]
+    fn a_fork_does_not_cut_a_route_and_the_shared_curve_counts_in_each_27_75() {
+        let succ = |e: u32| match e {
+            1 => vec![2],
+            2 => vec![3],
+            3 => vec![4],
+            4 => vec![100],
+            5 => vec![6, 7],
+            6 | 7 => vec![8],
+            8 => vec![99],
+            _ => vec![],
+        };
+        let mut r = routes(&[1, 2, 3, 4, 5, 6, 7, 8], succ);
+        r.sort();
+        assert_eq!(r, vec![vec![1, 2, 3, 4], vec![5, 6], vec![5, 7], vec![8]]);
+        let ring = |e: u32| vec![if e == 1 { 2 } else { 1 }];
+        assert_eq!(routes(&[1, 2], ring), vec![vec![1, 2]]);
+    }
 
     /// 27.56 on the shape of us_12 at spot a: two three-curve chains that merge into one curve, and a lone curve leaving the item.
     #[test]

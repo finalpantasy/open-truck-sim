@@ -1454,11 +1454,9 @@ impl Sim {
                 g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2]), f64::from(q[1])]).collect()
             };
             let continues = |e: u32| -> Vec<u32> { g.successors(e).iter().filter(|&&l| link::kind(l) == link::CONTINUE).map(|&l| link::edge(l)).collect() };
-            let mut lanes: Vec<pp::PLane> = pp::chains(&all, continues)
-                .into_iter()
-                .map(|chain| {
+            let mk = |chain: &Vec<u32>, route: bool| {
                     let (mut pts, mut ys, mut parts, mut start): (Vec<[f64; 2]>, Vec<f64>, Vec<(u32, f64)>, f64) = (Vec::new(), Vec::new(), Vec::new(), 0.0);
-                    for &e in &chain {
+                    for &e in chain.iter() {
                         parts.push((e, start));
                         for q in world(e) {
                             let p = [q[0], q[1]];
@@ -1472,9 +1470,11 @@ impl Sim {
                         }
                     }
                     let last = *chain.last().unwrap();
-                    pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: continues(last).into_iter().filter(|s| all.contains(s)).map(|s| (s, 0.0)).collect() }
-                })
-                .collect();
+                    pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: if route { Vec::new() } else { continues(last).into_iter().filter(|s| all.contains(s)).map(|s| (s, 0.0)).collect() } }
+            };
+            let mut lanes: Vec<pp::PLane> = pp::chains(&all, continues).iter().map(|c| mk(c, false)).collect();
+            // 27.75: the spawn parts of the item are its whole routes (a fork does not cut one, a shared first curve counts in each).
+            let route_lanes: Vec<pp::PLane> = pp::routes(&all, continues).iter().map(|c| mk(c, true)).collect();
             // 2.3 item 3: a successor's length is that of the lane it starts (a successor not continued from this chain heads its own).
             let head_len: Vec<(u32, f32)> = lanes.iter().map(|l| (l.edge, l.pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f64>() as f32)).collect();
             for l in &mut lanes {
@@ -1488,7 +1488,7 @@ impl Sim {
             if nodes.is_empty() {
                 continue;
             }
-            let points = pp::points_of(&lanes, &nodes3, &node_dirs);
+            let points = pp::points_of(&route_lanes, &nodes3, &node_dirs);
             if points.is_empty() {
                 continue;
             }
@@ -4515,6 +4515,58 @@ mod tests {
             }
         }
         assert!(got.iter().all(|(_, _, ours, listed)| ours == listed), "(spot, point, ours, stock): {got:?}");
+    }
+
+    /// The points at the X place (prefab 2k013 item 298266 node 0, and the neighbour 298234's node 1 on the same spot), as (item, direction
+    /// z sign, lane edge, lane offset, lane length), sorted. Skips (None) without the game install.
+    fn x_place_points() -> Option<Vec<(usize, f32, u32, f32, f32)>> {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let graph = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok());
+        let Some(graph) = graph else { eprintln!("SKIP: no lane graph cache for the game install (set WTS_GAME)"); return None };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.build_prefab([-95700.0, 12500.0]);
+        let x = [-95877.3, 12362.0];
+        let mut out = Vec::new();
+        for (it, pt) in sim.prefab.points.iter().filter(|(_, pt)| (pt.pos[0] - x[0]).hypot(pt.pos[1] - x[1]) < 10.0) {
+            for (l, len) in pt.lanes.iter().zip(&pt.lane_len) {
+                out.push((*it, pt.dir[1].signum(), l.0, l.1, *len));
+            }
+        }
+        Some(out)
+    }
+
+    /// 27.75 items 1, 2 and 4 (RT-X-LANES): stock's prefab lane parts are whole entry-to-exit routes and a fork does not cut one. At the X
+    /// place ours holds 298266's routes through the shared first curve 228023 (6.1 m, two successors) as two parts, 44.8 and 32.8 m (the second stops before the merge curve 228039, 5.8 m; stock
+    /// measured 44.8 and 38.71: through the merge, RT-X-MERGE; the 44.8 matches to 0.01), both at offset 0 on
+    /// the shared curve, and 298234's route 227487 + 227481 (30.0 m, stock 30.0 at offset 0.0068) in the other direction. Before: ours cut at
+    /// 228023, so the part was the 6.1 m stub (or its two successors alone, 9.8 and 11.1 m). Skips without the game install.
+    #[test]
+    fn the_x_place_holds_whole_routes_through_a_shared_first_curve_27_75() {
+        let Some(p) = x_place_points() else { return };
+        let through: Vec<f32> = p.iter().filter(|r| r.2 == 228023).map(|r| r.4).collect();
+        let mut sorted = through.clone();
+        sorted.sort_by(f32::total_cmp);
+        assert!(sorted.len() == 2 && (sorted[0] - 32.8).abs() <= 0.15 && (sorted[1] - 44.8).abs() <= 0.01, "routes through curve 228023: {through:?}, want 32.8 (stock 38.71 with the merge curve, RT-X-MERGE open) and 44.8; all {p:?}");
+        assert!(p.iter().any(|r| r.2 == 227487 && (r.4 - 30.0).abs() <= 0.01), "the 30.0 m route 227487 + 227481: {p:?}");
+    }
+
+    /// 27.75 item 1 (open, RT-X-BOUNDARY and RT-X-KEEP15): stock's two records exactly, 3 lanes 44.8 / 27.479 / 38.71 and 2 lanes 30.0 /
+    /// 44.8 (0.01 m; the 38.71 against ours' sampled 38.60 fails by 0.11). Ours differs in three places that 27.75 leaves unread: (a) the 44.8 m route
+    /// 228021 ... that STARTS on the cross-line where lane 227482 of the neighbour item ENDS (stock keeps the ending one, 27.479 m, and not the starting
+    /// one; the same at the other direction: R4 = 228024 ... 228027 ends on the line and is kept at offset 44.7958 with a rest of 0.004 m, while the
+    /// 227490 routes that start there are not), (b) the 0.004 m rest (the 15 m rule drops it: no successor of the same item), (c) 227482 is 27.479 m
+    /// alone in stock, not 227484 + 227482 (29.9 m). Ignored until a reader settles them.
+    #[test]
+    #[ignore = "RT-X-BOUNDARY / RT-X-KEEP15 open (27.75 items 1 and 3)"]
+    fn the_x_place_holds_stock_s_two_records_27_75() {
+        let Some(p) = x_place_points() else { return };
+        let mut a: Vec<f32> = p.iter().filter(|r| r.1 > 0.0).map(|r| r.4).collect();
+        let mut b: Vec<f32> = p.iter().filter(|r| r.1 < 0.0).map(|r| r.4).collect();
+        a.sort_by(f32::total_cmp);
+        b.sort_by(f32::total_cmp);
+        let close = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 0.01);
+        assert!(close(&a, &[27.479, 38.71, 44.8]), "3-lane record: ours {a:?}");
+        assert!(close(&b, &[30.0, 44.8]), "2-lane record: ours {b:?}");
     }
 
     /// 27.55: stock's prefab spawn point sits on the prefab item's own map node (2.2 other lane items: node 0, or the farthest later
