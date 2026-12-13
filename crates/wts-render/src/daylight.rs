@@ -111,9 +111,30 @@ pub struct Climate {
     pub sky_rng: u32,
     /// The half of the day (`true` from 12:00) the last pass ran in; a change of half runs the pass again ([`Climate::note_half`]).
     pub half: Option<bool>,
-    /// The stock clear-only flag (a per-time-of-year table value, unread, spec FHd/FHg c): off, so every entry is drawn by weight.
-    pub clear_only: bool,
 }
+
+/// Spec FJc: the zone term of the time (sky-weather-complete T3) with time zones off, in minutes.
+pub const ZONE_TERM_MINUTES: i32 = -60;
+
+/// Spec FJa-FJc: whether the entry pass draws only clear entries below 1 degree of elevation (nice file). The table value of the day
+/// bucket must be below 90 degrees; the bucket steps every 1440 game minutes at minute-of-day 780 (zones off) and repeats every 32 days.
+pub fn clear_only_flag(game_minute: i64, zone_minutes: i32) -> bool {
+    let sum = (zone_minutes as u32).wrapping_add(46800).wrapping_add(game_minute as u32);
+    CLEAR_ONLY_TABLE_DEG[((sum % 46080) / 1440) as usize] < 90.0
+}
+
+/// Spec FJb: the stock clear-only table, one value per day bucket, in degrees (10000 = off, far above 90).
+const CLEAR_ONLY_TABLE_DEG: [f32; 32] = {
+    let mut t = [10000.0; 32];
+    t[2] = 0.0;
+    t[9] = 0.0;
+    t[12] = 2.0;
+    t[16] = -3.0;
+    t[22] = -1.0;
+    t[29] = 3.0;
+    t[31] = 1.0;
+    t
+};
 
 /// The random numbers of the entry pass, so a test can pin them. `pick` is the weighted draw for keyframe `kf` (called once per keyframe in
 /// list order; `weights` are the S2 integers, `count` the entries the sum covers), `uniform` the fresh value in [0, 1) the stability test
@@ -273,11 +294,17 @@ impl Climate {
 
     /// Spec FHb, FHd: the assignment pass for the nice file, then the bad file, with the pair held at `hours` kept.
     pub fn assign_chain(&mut self, hours: f32, rng: &mut dyn SkyRng) {
+        let minute = day_start_minutes() + f64::from(hours.rem_euclid(24.0)) * 60.0;
+        self.assign_chain_at(hours, minute.floor() as i64, rng);
+    }
+
+    /// [`Climate::assign_chain`] at a known game minute (the clear-only flag follows the day, spec FJ).
+    pub fn assign_chain_at(&mut self, hours: f32, game_minute: i64, rng: &mut dyn SkyRng) {
         let hours = hours.rem_euclid(24.0);
         let (_, el) = sun_angles(hours);
         let rising = self.rising_at(hours);
         let keep = self.held_pair(el, rising);
-        let clear = (self.clear_only && self.clear_count > 0).then_some(self.clear_count);
+        let clear = (clear_only_flag(game_minute, ZONE_TERM_MINUTES) && self.clear_count > 0).then_some(self.clear_count);
         let mut stored = std::mem::take(&mut self.kf_entries);
         assign_entries(&self.profiles, &mut stored, keep, &self.weights, clear, rng);
         self.kf_entries = stored;
@@ -1243,6 +1270,47 @@ mod tests {
         c.weights = vec![0.0; 3];
         assert!(!c.redraw(13.0, 0));
         assert_eq!(c.variant, 2);
+    }
+
+    /// G12-CLEAR-FLAG (spec FJb, FJc): the clear-only flag is true only in buckets 2, 9, 12, 16, 22, 29, 31 of the 32-day cycle.
+    #[test]
+    fn clear_only_flag_follows_the_stock_day_table() {
+        // Spec FJd worked rows (zones off, zone term -60).
+        assert!(!clear_only_flag(0, -60));
+        assert!(!clear_only_flag(780, -60));
+        assert!(clear_only_flag(2220, -60));
+        assert!(clear_only_flag(2220 + 1439, -60));
+        assert!(!clear_only_flag(2220 + 1440, -60));
+        let on: Vec<usize> = (0..32).filter(|d| clear_only_flag(1440 * (*d as i64 + 32) - 660, -60)).collect();
+        assert_eq!(on, vec![2, 9, 12, 16, 22, 29, 31]);
+        // The cycle repeats every 32 days.
+        assert!(clear_only_flag(2220 + 46080, -60));
+    }
+
+    /// G12-CLEAR-FLAG: on a flagged day the nice file draws only clear entries below 1 degree; on an unflagged day it draws by weight.
+    #[test]
+    fn flagged_day_restricts_night_keyframes_to_clear_entries() {
+        struct Last;
+        impl SkyRng for Last {
+            fn pick(&mut self, _kf: usize, _w: &[u32], count: usize) -> Option<usize> {
+                Some(count - 1)
+            }
+            fn uniform(&mut self) -> f32 {
+                0.9
+            }
+        }
+        let prof = |el: f32| {
+            let mut values = HashMap::new();
+            values.insert("stability".to_string(), vec![vec![0.0]; 6]);
+            values.insert("weight".to_string(), vec![vec![1.0]; 6]);
+            Profile { name: "k".into(), elevation: el, direction: 1, values, strings: HashMap::new() }
+        };
+        let mk = || Climate { profiles: vec![prof(-10.0), prof(20.0)], clear_count: 2, weights: vec![1.0; 6], ..Default::default() };
+        let (mut flagged, mut plain) = (mk(), mk());
+        flagged.assign_chain_at(12.0, 2220, &mut Last);
+        plain.assign_chain_at(12.0, 0, &mut Last);
+        assert_eq!(flagged.kf_entries[0], 1, "below 1 deg: the draw covers only the 2 clear entries");
+        assert_eq!(plain.kf_entries[0], 5, "unflagged day: the whole set");
     }
 
     #[test]
