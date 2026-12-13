@@ -561,15 +561,15 @@ fn lat_rows() -> Vec<LatRow> {
     v
 }
 
-/// The two build-variant ids of the wheel-count branch (D3 item 3): the stock values differ, so the branch is off.
-const BUILD_VARIANT: u64 = 43027;
-const VARIANT_GATE: u64 = 43031;
+/// The wheel-count branch of the lateral step is gated on two build-variant globals being equal; in stock they
+/// never are (D3 item 3), so any two different values close it.
+const GATE_CLOSED: (u64, u64) = (0, 1);
 
 /// (new bristle of wheels 0 and 1, lateral force of wheels 0 and 1)
 fn stock_lat(r: &LatRow) -> [f32; 4] {
     let mut c = SlipLateral {
-        build_variant: BUILD_VARIANT,
-        variant_gate: VARIANT_GATE,
+        build_variant: GATE_CLOSED.0,
+        variant_gate: GATE_CLOSED.1,
         step: LAT_H,
         force: vec![[0.0; 2]; 4],
         velocity: vec![[r.vy, 0.0], [r.vy2, 0.0], [r.vy, 0.0], [r.vy, 0.0]],

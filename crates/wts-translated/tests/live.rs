@@ -33,7 +33,7 @@ fn live_calls_fit_allocate_nothing_and_match_the_wrappers() {
     }
     assert!(live::largest_call_bytes(live::MAX_WHEELS) <= ARENA_BYTES, "{} bytes", live::largest_call_bytes(live::MAX_WHEELS));
     let table: Vec<f32> = (0..21).map(|i| i as f32 * 0.1).collect();
-    let k = LateralConsts { step: 0.0055556, stiffness: 250.0, damping: 80.0, viscous: 0.1, grip: 1.0, side_mask: 0, chassis_type: 0, build_variant: 43027, variant_gate: 43031 };
+    let k = LateralConsts { step: 0.0055556, stiffness: 250.0, damping: 80.0, viscous: 0.1, grip: 1.0, side_mask: 0, chassis_type: 0 };
     let w = [LateralWheel { touching: true, slip: 0.5, load: 30000.0, q: 0.37, mu_k_y: 0.79, z: 0.001 }; 6];
     let (mut z, mut f) = ([0.0f32; 6], [0.0f32; 6]);
     let before = ALLOCS.load(Ordering::SeqCst);
@@ -76,8 +76,8 @@ fn live_calls_fit_allocate_nothing_and_match_the_wrappers() {
     stock_align_torque(1, &[1], &[[0.5, 10.0]], &[[-1000.0, 0.0]], &mut t2).unwrap().unwrap();
     bits(t, t2[0]);
     let mut sl = SlipLateral {
-        build_variant: 43027,
-        variant_gate: 43031,
+        build_variant: 0,
+        variant_gate: 1,
         step: k.step,
         force: vec![[0.0; 2]; 6],
         velocity: vec![[0.5, 0.0]; 6],
@@ -103,4 +103,27 @@ fn live_calls_fit_allocate_nothing_and_match_the_wrappers() {
         bits(z[i], sl.bristle[i]);
         bits(f[i], sl.force[i][0]);
     }
+}
+
+/// Cost of one call's setup (process rule: timings reported before and after the arena change).
+#[test]
+fn call_setup_timing() {
+    if !available() {
+        return;
+    }
+    let n = 200_000;
+    let t = std::time::Instant::now();
+    for i in 0..n {
+        std::hint::black_box(live::damper_force(1000.0, std::hint::black_box(i as f32 * 1e-6), 0.5, 0.7));
+    }
+    let damper = t.elapsed().as_nanos() as f64 / n as f64;
+    let k = LateralConsts { step: 0.0055556, stiffness: 250.0, damping: 80.0, viscous: 0.1, grip: 1.0, side_mask: 0, chassis_type: 0, ..Default::default() };
+    let w = [LateralWheel { touching: true, slip: 0.5, load: 30000.0, q: 0.37, mu_k_y: 0.79, z: 0.001 }; 6];
+    let (mut z, mut f) = ([0.0f32; 6], [0.0f32; 6]);
+    let t = std::time::Instant::now();
+    for _ in 0..n / 10 {
+        live::slip_lateral(std::hint::black_box(&w), &k, &mut z, &mut f);
+    }
+    let lateral = t.elapsed().as_nanos() as f64 / (n / 10) as f64;
+    println!("TIMING damper_force call {damper:.0} ns, slip_lateral (6 wheels) call {lateral:.0} ns");
 }

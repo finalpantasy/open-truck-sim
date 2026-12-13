@@ -404,8 +404,6 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         grip: 1.0,
         chassis_type: 0,
         side_mask: mask,
-        build_variant: translated::BUILD_VARIANT,
-        variant_gate: translated::VARIANT_GATE,
     };
     let mut f_lat = [0.0f32; MAX_WHEELS];
     translated::lateral_step(&lat[..n], &consts, &mut zy_new[..n], &mut f_lat[..n]);

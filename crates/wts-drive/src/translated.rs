@@ -14,11 +14,6 @@ use crate::{mass, phys_rules, tire_slip, wheels};
 pub use wts_translated::live::{LateralConsts, LateralWheel};
 use wts_translated::live;
 
-/// Build-variant ids of the lateral step's wheel-count branch (tire-slip D3 item 3, Round 8 section 1): the live
-/// id and the id the branch is gated on. They differ in stock, so that branch never runs.
-pub const BUILD_VARIANT: u64 = 43027;
-pub const VARIANT_GATE: u64 = 43031;
-
 /// True when the translated stock functions run.
 pub const fn stock_live() -> bool {
     wts_translated::available()
@@ -28,11 +23,17 @@ pub const fn stock_live() -> bool {
 pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
-         wheel radius, tire rho, engine brake, slip q, lateral slip step, align torque)"
+         engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
     }
+}
+
+/// Unexpected stops of the translated functions since start (each falls back to our rule for that call; the first
+/// stop of each function is logged). Expected stops (electric engine brake, the z_cg index check) are not counted.
+pub fn trap_total() -> u32 {
+    live::trap_total()
 }
 
 /// Print [`path`] once per process.
@@ -166,8 +167,6 @@ mod tests {
             grip: 1.0,
             chassis_type: 0,
             side_mask: 0,
-            build_variant: BUILD_VARIANT,
-            variant_gate: VARIANT_GATE,
         };
         let w: Vec<LateralWheel> = (0..4)
             .map(|i| LateralWheel { touching: i != 3, slip: 0.5 + i as f32, load: 30000.0, q: 0.37, mu_k_y: 0.79, z: 0.001 * i as f32 })
