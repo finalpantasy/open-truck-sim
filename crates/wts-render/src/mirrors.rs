@@ -14,7 +14,7 @@
 //! the end is left out). Sun shadows come from the camera's cascades, so only
 //! what those cover is shadowed in a mirror.
 //!
-//! A view whose glass is outside the camera's frustum is not drawn that frame.
+//! A view whose glass is outside the camera's frustum is not drawn that frame unless the app forces it (the requested mirrors of the seat view, R32).
 //! Nothing here allocates per frame: the sheet is made on the first call with
 //! a view and kept.
 
@@ -40,7 +40,7 @@ pub(crate) const EXTRA_CMDS: u64 = MAX_MIRRORS as u64 * MIRROR_PASSES as u64 * M
 /// 5 mirror triangle counts, padding.
 pub(crate) const COUNTS_BYTES: u64 = 192;
 /// The picture sheet at scale 1, pixels. Env `WTS_MIRROR_SCALE` (0.25 to 4) scales both sides.
-const SHEET: (u32, u32) = (768, 896);
+pub const SHEET: (u32, u32) = (512, 768);
 
 /// One mirror view for the coming frames.
 #[derive(Clone, Copy, Debug, Default)]

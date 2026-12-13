@@ -404,11 +404,9 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let f_y = -w.load * (tire_slip::lateral_stiffness_factor(zy_new[i]) * k_y * zy_new[i] + d_y * (zy_new[i] - w.z[1]) + c_y * slip_y[i]) * tire_slip::lateral_scale(0, n);
         w.z[1] = zy_new[i];
         acc.add(side * (f_y * tire_fade), pos + rot * w.mount - up * w.radius);
-        // Self-aligning torque about the contact normal, restoring (`[inferred]` sign).
-        if speed_x[i].abs() >= 1e-4 && slip_y[i].abs() >= 1e-4 {
-            let alpha = (-slip_y[i] / speed_x[i]).atan();
-            acc.torque += normal[i] * (0.1 * f_y * (-18.0 * alpha * alpha).exp() * tire_fade);
-        }
+        // Self-aligning torque about the contact normal, truck-physics GA-4 [code] (oracle tire-align rows): same sign as the
+        // lateral force, slip angle 0 at 0.01 m/s or less along the wheel, no torque at 0.0001 or less either way.
+        acc.torque += normal[i] * (tire_slip::align_torque(slip_y[i], speed_x[i], f_y, true) * tire_fade);
     }
     passed
 }
@@ -433,6 +431,7 @@ pub(crate) fn body_ground(points: &[Vec3; 8], frame_origin: &[f64; 3], pos: Vec3
 
 /// Body corners against the ground: a stiff spring, damper and friction
 /// (ours). Returns whether a corner touched.
+#[allow(dead_code)] // off: no spec rule for body corners (owner order 12-13)
 pub(crate) fn body_contacts(points: &[Vec3; 8], ground: &[Option<(Vec3, Vec3)>; 8], p: &Pose, mass: f32, stiffness: f32, friction: f32, acc: &mut Forces) -> bool {
     let weight = mass * G;
     let k_body = stiffness * weight;
