@@ -338,6 +338,11 @@ struct Consts {
     table_n: usize,
 }
 
+/// Engine (oil) temperature and the cold-idle boost it drives (A 3.4, N4, N6.3): seeded from the air temperature only when this is on.
+/// open: RUN ENGINE-TEMP-READY. The rows are tagged code and TP-03 is closed, but none is a [READY] row of the GA passes, so the air
+/// temperature feeds the brakes alone and the engine temperature stays unset (idle stays at its plain value).
+pub const ENGINE_TEMP_FROM_AIR: bool = false;
+
 /// One truck in the simulation.
 pub struct Truck {
     spec: TruckSpec,
@@ -657,7 +662,7 @@ impl Truck {
             trailer: None,
             air: air_brake::AirState { p: 1.05, peak: 1.05, compressor_on: false, applied: 0.0, park_latch: 0.0, trailer_p: 1.05, held_app: 0.0 },
             diff_lock: false,
-            heat: crate::truck_heat::Heat::new(ambient),
+            heat: crate::truck_heat::Heat::new(ambient.filter(|_| ENGINE_TEMP_FROM_AIR)),
             slip_extra: [0.0; MAX_WHEELS],
             throttle_limit: 1.0,
             anchors: [crate::rest_anchor::RestAnchor::default(); MAX_WHEELS],
@@ -1023,10 +1028,17 @@ impl Truck {
         self.wetness = w;
     }
 
+    /// Whether an air temperature has been given (`set_air_temperature`).
+    pub fn has_air_temperature(&self) -> bool {
+        self.tuning.ambient_c.is_some()
+    }
+
     /// Sets the weather's air temperature, degrees C (`Tuning::ambient_c`), for a caller that has it.
     pub fn set_air_temperature(&mut self, t: f32) {
         self.tuning.ambient_c = Some(t);
-        self.heat.engine_temp.get_or_insert(t);
+        if ENGINE_TEMP_FROM_AIR {
+            self.heat.engine_temp.get_or_insert(t);
+        }
     }
 
     /// Ambient temperature of the brakes (`brake-torque` 3.1): the air temperature, less 6

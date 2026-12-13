@@ -128,12 +128,12 @@ impl BadWeather {
                     if v == 0.0 && a.values.get(key).is_none() { fallback } else { v }
                 };
                 (
-                    lerp("rain_intensity", 0.7).clamp(0.0, 1.0),
-                    lerp("rain_max_wetness", 0.9).clamp(0.0, 1.0),
+                    lerp("rain_intensity", 0.0).clamp(0.0, 1.0),
+                    lerp("rain_max_wetness", 0.0).clamp(0.0, 1.0),
                     lerp("sun_shadow_strength", 1.0).clamp(0.0, 1.0),
                 )
             }
-            None => (0.7, 0.9, 0.25),
+            None => (0.0, 0.0, 0.25), // no keyframes: rain off (open: RUN SW-9-MISSING-KEY)
         };
         // Under overcast rain the stock frame shows almost no hard directional shadow;
         // scale shadow contrast down with diffuse/ambient ratio as well as `sun_shadow_strength`.

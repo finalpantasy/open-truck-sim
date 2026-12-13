@@ -23,7 +23,7 @@ pub fn apply(truck: &mut wts_drive::Truck) {
     truck.set_wetness(f32::from_bits(WETNESS.load(Relaxed)));
     let air = f32::from_bits(AIR.load(Relaxed));
     if air.is_finite() {
-        let first = truck.engine_temperature().is_none();
+        let first = !truck.has_air_temperature();
         truck.set_air_temperature(air);
         if first {
             // Brake temperature starts at the ambient value (brake-torque 3.1): 0 is clamped up to it.
