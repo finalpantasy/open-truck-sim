@@ -2309,7 +2309,10 @@ impl Sim {
             c.s += step;
             c.travelled += step;
             if let Some((w, r)) = self.window {
-                if g.edges[c.edge as usize].length >= 80.0 && (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
+                // 27.78 item 3: "ours cuts roads into 74 to 223 m edges, so about 7 km per 300 s of cruise km sits on edges the row does not
+                // count; that part is a partition artifact". 27.78 item 7: merge consecutive same-road edges into lanes before the 80 m test.
+                // The stock lane is the whole chain (27.19), so the test is on the chain's length, not the edge's.
+                if self.chains.total(c.edge).max(g.edges[c.edge as usize].length) >= 80.0 && (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
                     self.stats.win_long_m += f64::from(step);
                 }
             }
@@ -3704,6 +3707,30 @@ mod tests {
         let chains = crate::route::Chains::build(&g, &|_| 2);
         assert_eq!((chains.total(0), chains.total(2), chains.offset(2)), (2000.0, 2000.0, 1000.0), "lane 0: pieces 0 and 2 are one lane");
         assert_eq!((chains.total(1), chains.total(3), chains.offset(3)), (2000.0, 2000.0, 1000.0), "lane 1: pieces 1 and 3 are one lane");
+    }
+
+    #[test]
+    fn the_window_row_tests_the_stock_lane_not_the_cut_edge_27_78_item_3() {
+        // 27.78 item 3: ours cuts roads into pieces under 80 m that stock books inside its long lane objects. Pieces 0 and 2 are one lane
+        // (chain). Row (piece 60 m): chain 60 + 1000 m counts; the same piece in a chain of 60 + 10 m does not.
+        let run = |second: f32| {
+            let mut g = linked_pieces();
+            let mut edges = g.edges.to_vec();
+            edges[0].length = 60.0;
+            edges[2].length = second;
+            g.edges = edges.into();
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.slots[0] = (1, 2);
+            sim.cars[0] = Car { alive: true, edge: 0, s: 10.0, speed: 13.9, age: 20.0, position: [1400.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim.cars[0].prev_edge = NONE;
+            sim.window = Some(([1400.0, 2004.0], 400.0));
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            sim.step(1.0 / 30.0, &player, &mut out);
+            sim.stats.win_long_m
+        };
+        assert!(run(1000.0) > 0.0, "a 60 m piece of a 1060 m lane counts");
+        assert_eq!(run(10.0), 0.0, "a 60 m piece of a 70 m lane does not");
     }
 
     #[test]
