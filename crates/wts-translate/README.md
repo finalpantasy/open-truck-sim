@@ -25,7 +25,8 @@ Pipeline, one function at a time:
    `f_in(frame, regs)` for translated callers); registers as locals, blocks as `match` arms, flags as booleans,
    read-only constants as literals. Calls go to `rt::hle` native routines, to other translated functions, or stop
    with `Trap::Unmodelled` (`extern`). A load from a writable section is refused unless the manifest names it with
-   `global`: it then reads the layout node `globals`, an input of the call; stores to globals stay refused.
+   `global`: it then reads the layout node `globals`, an input of the call; stores to globals stay refused. A
+   `global <role> ptr <node>` holds a pointer the binder follows like a pointer field (the call links it to <node>).
 6. Typed wrappers (`src/typed.rs`): one struct per manifest function with a field per value argument, scalar,
    array and global, named by role, and `call()`, generated from the manifest alone (they exist, returning
    `None`, without a game).

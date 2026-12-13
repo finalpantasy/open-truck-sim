@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 
 use crate::lift::{End, Lifted};
-use crate::manifest::{elem_size, type_size, ArgKind, FieldKind, FnEntry};
+use crate::manifest::{elem_size, type_size, ArgKind, FieldKind, FnEntry, GLOBALS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sym {
@@ -104,6 +104,10 @@ impl Graph {
 struct Ctx<'a> {
     /// Translated functions by entry address (for direct calls).
     prog: &'a HashMap<u64, Lifted>,
+    /// Mutable globals the manifest names, in slot order (slot `i` at offset `8 i` of the object `globals`).
+    globals: &'a [u64],
+    /// The `globals` object, when the code reads any.
+    groot: Option<usize>,
     g: Graph,
     depth: u32,
 }
@@ -120,6 +124,16 @@ impl Ctx<'_> {
         }
     }
 
+    /// Offset in the `globals` object of a RIP-relative read of a named mutable global.
+    fn global_slot(&self, ins: &Instruction) -> Option<(usize, i64)> {
+        if ins.memory_base() != Register::RIP {
+            return None;
+        }
+        let va = ins.ip_rel_memory_address();
+        let g = self.groot?;
+        self.globals.iter().position(|&x| x == va).map(|i| (g, i as i64 * 8))
+    }
+
     fn base(&self, ins: &Instruction, s: &State) -> Option<Sym> {
         match ins.memory_base() {
             Register::RIP | Register::None => None,
@@ -132,6 +146,10 @@ impl Ctx<'_> {
             return Ok(());
         }
         if !(0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory) {
+            return Ok(());
+        }
+        if let Some((g, off)) = self.global_slot(ins) {
+            self.g.fields[g].entry(off).or_default().insert(ins.memory_size().size() as u32);
             return Ok(());
         }
         let Some(b) = self.base(ins, s) else { return Ok(()) };
@@ -167,6 +185,10 @@ impl Ctx<'_> {
                 s[dst.unwrap()] = gpr(ins.op1_register()).map(|r| s[r]).unwrap_or(Sym::Unk);
             }
             Code::Mov_r64_rm64 => {
+                if let Some((g, off)) = self.global_slot(ins) {
+                    s[dst.unwrap()] = Sym::Val(g, off);
+                    return Ok(());
+                }
                 let b = self.base(ins, s);
                 s[dst.unwrap()] = match b.and_then(|b| self.ptr_of(b)) {
                     Some((n, k)) if no_index => Sym::Val(n, k + disp),
@@ -306,8 +328,13 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
 
 /// Discover the objects `entry`'s code reads through its pointer arguments and bind them to the manifest's nodes.
 /// `prog` holds every translated function by entry address, for calls between them.
-pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry) -> Result<Found, String> {
-    let mut cx = Ctx { prog, g: Graph::default(), depth: 0 };
+/// `globals`: the mutable globals the manifest names, in the order of their first read (they form the object
+/// `globals`, one 8-byte slot each).
+pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry, globals: &[u64]) -> Result<Found, String> {
+    let mut cx = Ctx { prog, globals, groot: None, g: Graph::default(), depth: 0 };
+    if !globals.is_empty() {
+        cx.groot = Some(cx.g.node(None, GLOBALS_ROOT));
+    }
     let mut start = [Sym::Unk; 16];
     for a in &entry.args {
         if let ArgKind::Ptr(_) = a.kind {
@@ -336,10 +363,15 @@ pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry) -> Res
             }
         }
     }
-    bind(&cx.g, entry)
+    bind(&cx.g, entry, cx.groot)
 }
 
-fn bind(g: &Graph, entry: &FnEntry) -> Result<Found, String> {
+/// Graph key of the `globals` object (no register has this number).
+const GLOBALS_ROOT: i64 = 100;
+
+fn bind(g: &Graph, entry: &FnEntry, groot: Option<usize>) -> Result<Found, String> {
+    let gnode = entry.globals_node();
+    let node_of = |name: &str| if name == GLOBALS { gnode.as_ref() } else { entry.node(name) };
     let name = &entry.name;
     let mut found = Found { nodes: Vec::new() };
     let mut bound: HashMap<usize, usize> = HashMap::new();
@@ -349,12 +381,15 @@ fn bind(g: &Graph, entry: &FnEntry) -> Result<Found, String> {
             queue.push((g.index[&(None, a.reg as i64)], node.clone()));
         }
     }
+    if let Some(g) = groot {
+        queue.insert(0, (g, GLOBALS.to_string()));
+    }
     let mut arrays = BTreeSet::new();
     while let Some((n, mname)) = queue.pop() {
         if bound.contains_key(&n) {
             continue;
         }
-        let m = entry.node(&mname).ok_or_else(|| format!("{name}: no node {mname}"))?;
+        let m = node_of(&mname).ok_or_else(|| format!("{name}: no node {mname}"))?;
         if g.is_array(n) {
             return Err(format!("{name}: {mname} is indexed like an array in the code"));
         }
@@ -444,7 +479,7 @@ fn bind(g: &Graph, entry: &FnEntry) -> Result<Found, String> {
     // Resolve pointer fields to node indices.
     let names: Vec<String> = found.nodes.iter().map(|n| n.name.clone()).collect();
     for (ni, node) in found.nodes.iter_mut().enumerate() {
-        let m = entry.node(&names[ni]).unwrap();
+        let m = node_of(&names[ni]).unwrap();
         for (f, mf) in node.fields.iter_mut().zip(&m.fields) {
             if let (FoundKind::Ptr(i), FieldKind::Ptr(child)) = (&mut f.kind, &mf.kind) {
                 *i = names.iter().position(|x| x == child).ok_or_else(|| format!("{name}: node {child} not bound"))?;
@@ -456,14 +491,16 @@ fn bind(g: &Graph, entry: &FnEntry) -> Result<Found, String> {
         let used = !g.fields[n].is_empty() || g.is_array(n);
         if used && !bound.contains_key(&n) && !arrays.contains(&n) {
             let what = match g.keys[n] {
+                (None, GLOBALS_ROOT) => "the mutable globals".to_string(),
                 (None, r) => format!("argument register {r}"),
                 (Some(_), _) => "an object the manifest does not describe".to_string(),
             };
             return Err(format!("{name}: the code reads through {what}"));
         }
     }
-    if found.nodes.len() != entry.nodes.len() {
-        return Err(format!("{name}: {} of {} manifest nodes found in the code", found.nodes.len(), entry.nodes.len()));
+    let listed = entry.nodes.len() + usize::from(groot.is_some());
+    if found.nodes.len() != listed {
+        return Err(format!("{name}: {} of {listed} manifest nodes found in the code", found.nodes.len()));
     }
     Ok(found)
 }

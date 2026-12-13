@@ -209,6 +209,9 @@ pub struct TruckSpec {
     pub air_resistance: Option<f32>,
     /// `max_steering_angle`, degrees.
     pub max_steering_angle: f32,
+    /// Wheelbase the chassis wheel processing stores, metres ([`chassis_wheelbase`]): the anti-slip yaw reference `W`. Not
+    /// [`TruckSpec::wheelbase`] (the steering base length of 7.6).
+    pub chassis_wheelbase: f32,
     pub sway_bar_stiffness: f32,
     pub suspension_class: SuspensionClass,
     /// `tank_size`, liters.
@@ -403,6 +406,16 @@ pub struct TruckChoice<'a> {
 }
 
 impl TruckSpec {
+    /// Distance from the frontmost steered axle to the reference line of the
+    /// steering (the mean of the non-steered axles; spec 7.6), metres.
+    pub fn wheelbase(&self) -> f32 {
+        let rear: Vec<f32> = self.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
+        let steered: Vec<f32> = self.axles.iter().filter(|a| a.steered).map(|a| a.z).collect();
+        let front = steered.iter().copied().fold(f32::MAX, f32::min);
+        let reference = if rear.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { rear.iter().sum::<f32>() / rear.len() as f32 };
+        reference - front
+    }
+
     /// Reads a stock truck from the game files behind `vfs`.
     pub fn load(vfs: &Vfs, choice: &TruckChoice<'_>) -> Result<TruckSpec> {
         let base = format!("def/vehicle/truck/{}", choice.truck);
@@ -685,6 +698,7 @@ impl TruckSpec {
                 [0.0, 0.5 * if cog < 0.0 { 0.9 } else { cog }, axles.first().map_or(0.0, |a| a.z)]
             }
         };
+        let wheelbase = chassis_wheelbase(&axles.iter().map(|a| a.z).collect::<Vec<_>>(), &steerable.iter().map(|s| !s).collect::<Vec<_>>());
         Ok(TruckSpec {
             cabin_joint,
             truck: choice.truck.to_string(),
@@ -698,6 +712,7 @@ impl TruckSpec {
             cog_height: crate::mass::load_cog_height(cog, 0, 1, false, false).0,
             air_resistance: num(&chassis, "air_resistance").ok().filter(|a| *a >= 0.0),
             max_steering_angle: if lock <= 0.0 || lock > 70.0 { 40.0 } else { lock },
+            chassis_wheelbase: wheelbase,
             sway_bar_stiffness: num(&chassis, "sway_bar_stiffness").unwrap_or(1.0),
             suspension_class,
             tank_liters: num(&chassis, "tank_size").unwrap_or(0.0),
@@ -708,17 +723,28 @@ impl TruckSpec {
         })
     }
 
-    /// Distance from the frontmost steered axle to the reference line of the
-    /// steering (the mean of the non-steered axles; spec 7.6), metres.
-    pub fn wheelbase(&self) -> f32 {
-        let rear: Vec<f32> = self.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
-        let steered: Vec<f32> = self.axles.iter().filter(|a| a.steered).map(|a| a.z).collect();
-        let front = steered.iter().copied().fold(f32::MAX, f32::min);
-        let reference = if rear.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { rear.iter().sum::<f32>() / rear.len() as f32 };
-        reference - front
-    }
 }
 
+
+/// Wheelbase the chassis wheel processing stores (the anti-slip yaw reference `W` of truck-physics GA-7.1) `[code]`:
+/// `|z_0 - z_ref|`, `z_0` the first axle's z and `z_ref` the mean z of the axles whose `steerable_axle[]` entry is `false`
+/// (`fixed`, one entry per array element: axles past the array do not count). With none, `z_ref` is the last axle's z,
+/// averaged with the one before it when there are two or more axles. 0 without axles.
+pub fn chassis_wheelbase(axle_z: &[f32], fixed: &[bool]) -> f32 {
+    let Some(&z0) = axle_z.first() else { return 0.0 };
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    for (z, _) in axle_z.iter().zip(fixed).filter(|(_, f)| **f) {
+        sum += z;
+        n += 1;
+    }
+    let z_ref = if n > 0 {
+        sum / n as f32
+    } else {
+        let last = axle_z[axle_z.len() - 1];
+        if axle_z.len() > 1 { (last + axle_z[axle_z.len() - 2]) * 0.5 } else { last }
+    };
+    (z0 - z_ref).abs()
+}
 
 /// Which trailer files to load: paths inside the game's file system.
 #[derive(Debug, Clone)]

@@ -168,6 +168,45 @@ fn damper_force_vs_ours() {
     d.report("damper_force");
 }
 
+// ---- brake fade (brake-torque 3.3; the maximum through a pointer global) ----
+
+fn fade_rows() -> Vec<[f32; 2]> {
+    let mut v = Vec::new();
+    for t_max in [200.0, 100.0, 650.0, 0.0, -50.0] {
+        for t in [-10.0, 0.0, 20.0, 37.0, 100.0, 152.0, 200.0, 250.0, 1e-30, -0.0, 1e30, 649.99] {
+            v.push([t, t_max]);
+        }
+    }
+    v
+}
+
+#[test]
+fn brake_fade_bit_exact_with_stock() {
+    if skip() {
+        return;
+    }
+    let input = fade_rows();
+    let rows: Vec<_> = input.iter().map(|&[t, m]| vec![("T", Val::F32(t)), ("tmax", Val::F32(m))]).collect();
+    let Some(out) = emulate("brake-fade", &rows) else { return };
+    for (&[t, m], r) in input.iter().zip(&out) {
+        assert!(r.error.is_none(), "{t} {m}: {:?}", r.error);
+        assert!(exact(live::brake_fade(t, m).unwrap(), f(r, "P")), "{t} {m}");
+    }
+    println!("brake_fade: {} rows bit exact", input.len());
+}
+
+#[test]
+fn brake_fade_vs_ours() {
+    if skip() {
+        return;
+    }
+    let mut d = Diff::default();
+    for [t, m] in fade_rows() {
+        d.add(live::brake_fade(t, m).unwrap(), wts_drive::brake_torque::fade_factor(t, m), || format!("T {t} max {m}"));
+    }
+    d.report("brake_fade");
+}
+
 // ---- mass: inertia length and z_cg (6.7) ----
 
 /// (wheel count, kerb count, axle z, kerb weights, split)

@@ -52,13 +52,9 @@ mod translate_impl {
         translate_manifest(exe, &m, false)
     }
 
-    /// [`translate`] over a parsed manifest; `raw` skips layout discovery (self-test images, whose functions
-    /// work on registers and a test-mapped memory directly).
-    /// Bind the mutable globals `l` reads (RIP-relative operands in a writable section, in the order of their
-    /// first read) to the manifest's `global` lines and add them as the layout node `globals`. Returns each
-    /// global's address -> where a [`crate::rt::Call`] holds its value. Stores and address-taking stay refused
-    /// by the emitter.
-    fn bind_globals(pe: &Pe, f: &manifest::FnEntry, l: &lift::Lifted, found: &mut bind::Found) -> Result<HashMap<u64, u64>, String> {
+    /// The mutable globals `l` reads (RIP-relative operands in a writable section) in the order of their first read,
+    /// with the read size; checked against the manifest's `global` lines.
+    fn global_reads(pe: &Pe, f: &manifest::FnEntry, l: &lift::Lifted) -> Result<Vec<(u64, u32)>, String> {
         use iced_x86::OpKind;
         let mut seen: Vec<(u64, u32)> = Vec::new();
         for blk in l.blocks.iter().filter(|b| !matches!(b.end, lift::End::Trap)) {
@@ -77,24 +73,43 @@ mod translate_impl {
         if seen.len() != f.globals.len() {
             return Err(format!("{}: the code reads {} mutable globals (writable section), the manifest names {}", f.name, seen.len(), f.globals.len()));
         }
+        for ((_, size), (role, ty)) in seen.iter().zip(&f.globals) {
+            let want = if ty.starts_with("ptr ") { Some(8) } else { manifest::type_size(ty) };
+            if want != Some(*size) {
+                return Err(format!("{}: global {role} is read as {size} bytes, the manifest says {ty}", f.name));
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Where a [`crate::rt::Call`] holds each global `seen` lists (address -> slot address): slot `i` of the layout node
+    /// `globals`, which discovery bound (or, for `raw` self-test images, which is added here with value slots only).
+    /// Stores and address-taking stay refused by the emitter.
+    fn bind_globals(f: &manifest::FnEntry, seen: &[(u64, u32)], found: &mut bind::Found, raw: bool) -> HashMap<u64, u64> {
         let mut out = HashMap::new();
         if seen.is_empty() {
-            return Ok(out);
+            return out;
+        }
+        if !raw {
+            let gi = found.node_index(manifest::GLOBALS) as u64;
+            for (i, (va, _)) in seen.iter().enumerate() {
+                out.insert(*va, crate::rt::NODE_BASE + gi * crate::rt::NODE_STEP + i as u64 * 8);
+            }
+            return out;
         }
         let gi = found.nodes.len() as u64;
         let mut fields = Vec::new();
-        for (i, ((va, size), (role, ty))) in seen.iter().zip(&f.globals).enumerate() {
-            if manifest::type_size(ty) != Some(*size) {
-                return Err(format!("{}: global {role} is read as {size} bytes, the manifest says {ty}", f.name));
-            }
+        for (i, ((va, size), (role, _))) in seen.iter().zip(&f.globals).enumerate() {
             let off = i as u32 * 8;
             fields.push(bind::FoundField { role: role.clone(), off, size: *size, kind: bind::FoundKind::Scalar });
             out.insert(*va, crate::rt::NODE_BASE + gi * crate::rt::NODE_STEP + off as u64);
         }
         found.nodes.push(bind::FoundNode { name: manifest::GLOBALS.into(), size: seen.len() as u32 * 8, fields });
-        Ok(out)
+        out
     }
 
+    /// [`translate`] over a parsed manifest; `raw` skips layout discovery (self-test images, whose functions
+    /// work on registers and a test-mapped memory directly).
     pub fn translate_manifest(exe: &[u8], m: &manifest::Manifest, raw: bool) -> Result<Output, String> {
         let pe = Pe::parse(exe)?;
         let relocs = pe.relocations()?;
@@ -179,8 +194,10 @@ mod translate_impl {
         for f in &m.functions {
             let va = at[&f.name];
             let l = &lifted[&va];
-            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f)? };
-            let globals = bind_globals(&pe, f, l, &mut found)?;
+            let seen = global_reads(&pe, f, l)?;
+            let vas: Vec<u64> = seen.iter().map(|g| g.0).collect();
+            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f, &vas)? };
+            let globals = bind_globals(f, &seen, &mut found, raw);
             code += &emit::function(&pe, f, l, &calls, &found, &globals)?;
             let fp = fp_of(f)?;
             let lifted_n: usize = l.coverage.values().sum();

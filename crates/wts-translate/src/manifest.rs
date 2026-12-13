@@ -16,6 +16,7 @@
 //!   array <role> <elem> <stride> [counted]   a pointer to elements; `counted`: the element count follows it
 //!   global <role> <type>                   a mutable global the code reads (writable section), in the order of
 //!                                          first read; an input like a field (node `globals` of the layout)
+//!   global <role> ptr <node>               a mutable global holding a pointer to the object <node>
 //! extern <name> len=<bytes> hash=<32 hex>  a stock routine called but not translated (`Trap::Unmodelled`)
 //! hle <routine> len=<bytes> hash=<32 hex>  a library routine run natively (see `rt::hle`)
 //! ```
@@ -70,13 +71,22 @@ pub struct FnEntry {
     /// (register number as in [`Arg::reg`], type)
     pub ret: Option<(usize, String)>,
     pub nodes: Vec<Node>,
-    /// Mutable globals the code reads, in the order of their first read (role, type); every one is an input.
+    /// Mutable globals the code reads, in the order of their first read (role, type); every one is an input. A pointer
+    /// global has the type `ptr <node>`.
     pub globals: Vec<(String, String)>,
 }
 
 impl FnEntry {
     pub fn node(&self, name: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.name == name)
+    }
+
+    /// The layout node `globals` the manifest's `global` lines describe (one 8-byte slot each, in their order).
+    pub fn globals_node(&self) -> Option<Node> {
+        (!self.globals.is_empty()).then(|| Node {
+            name: GLOBALS.to_string(),
+            fields: self.globals.iter().map(|(role, ty)| Field { role: role.clone(), kind: global_kind(ty) }).collect(),
+        })
     }
 }
 
@@ -98,6 +108,14 @@ pub const HLE_ROUTINES: &[&str] = &["atanf", "expf"];
 
 /// Name of the layout node that holds a function's mutable globals (reserved for manifest nodes).
 pub const GLOBALS: &str = "globals";
+
+/// Field kind of a `global` line's type (`ptr <node>` or a value type).
+pub fn global_kind(ty: &str) -> FieldKind {
+    match ty.strip_prefix("ptr ") {
+        Some(node) => FieldKind::Ptr(node.to_string()),
+        None => FieldKind::Scalar(ty.to_string()),
+    }
+}
 
 pub fn type_size(ty: &str) -> Option<u32> {
     match ty {
@@ -197,6 +215,10 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
                 f.ret = Some((reg, w[2].to_string()));
             }
+            "global" if w.len() == 4 && w[2] == "ptr" => {
+                let f = last(&mut m.functions, n)?;
+                f.globals.push((ident(w[1], n)?, format!("ptr {}", ident(w[3], n)?)));
+            }
             "global" if w.len() == 3 => {
                 let f = last(&mut m.functions, n)?;
                 type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
@@ -264,9 +286,12 @@ fn check(f: &FnEntry) -> Result<(), String> {
             }
         }
     }
-    for (role, _) in &f.globals {
+    for (role, ty) in &f.globals {
         if !roles.insert(role.clone()) {
             return Err(format!("{}: role {role} used twice", f.name));
+        }
+        if let FieldKind::Ptr(child) = global_kind(ty) {
+            reached.push(child);
         }
     }
     if f.callee && !f.globals.is_empty() {

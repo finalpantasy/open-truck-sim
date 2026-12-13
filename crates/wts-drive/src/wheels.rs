@@ -101,6 +101,8 @@ pub(crate) struct Wheel {
     pub pressure: f32,
     /// Road-wheel angle, radians, positive right.
     pub angle: f32,
+    /// Torque the tire carried in the last sub-step, |F_x * radius|, N m (the anti-slip step reads it).
+    pub tire_torque: f32,
 }
 
 
@@ -179,6 +181,9 @@ pub(crate) struct WheelInput {
     pub parking: bool,
     /// Brake fade factor (5.7): 1 for a trailer.
     pub fade: f32,
+    /// Weather grip factor `W` (5.2) on the tire friction, the viscous term and the brake torque; 1 dry, and 1 for a trailer
+    /// (its own setup holds `W` from when it was attached).
+    pub weather: f32,
     /// Drive torque, added inertia and added viscous drag of each powered wheel (4.4).
     pub drive: (f32, f32, f32),
     /// Anti-slip brake request per wheel (5.7).
@@ -284,8 +289,8 @@ pub(crate) fn suspension(wheels: &mut [Wheel], p: &Pose, view: &CollisionView, c
 }
 
 /// Brakes, tire coefficients and wheel spin with the bristles (section 5).
-/// Returns the torque the powered wheels' tires pass to the road, N m.
-pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &WheelInput, normal: &[Vec3; MAX_WHEELS], acc: &mut Forces) -> f32 {
+/// Each wheel keeps the torque its tire carried (`Wheel::tire_torque`).
+pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &WheelInput, normal: &[Vec3; MAX_WHEELS], acc: &mut Forces) {
     let n = wheels.len();
     let (pos, rot, up, fwd, right) = (p.pos, p.rot, p.up, p.fwd, p.right);
     let (t_wheel, i_add, b_add) = inp.drive;
@@ -293,13 +298,13 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
     let tire_fade = (1.0 - (p.tilt_deg - 70.0) / 15.0).clamp(0.0, 1.0);
     let [k_x, k_y] = c.stiffness;
     let [d_x, d_y] = c.damping;
-    let [c_x, c_y] = c.viscous;
-    let ([mkx, mky], [msx, msy]) = (c.mu_k, c.mu_s);
+    let wf = inp.weather;
+    let [c_x, c_y] = c.viscous.map(|v| v * wf);
+    let ([mkx, mky], [msx, msy]) = (c.mu_k.map(|m| m * wf), c.mu_s.map(|m| m * wf));
     let mut zy_new = [0.0f32; MAX_WHEELS];
     let mut slip_y = [0.0f32; MAX_WHEELS];
     let mut speed_x = [0.0f32; MAX_WHEELS];
     let mut lat = [LateralWheel::default(); MAX_WHEELS];
-    let mut passed = 0.0f32;
     for i in 0..n {
         let w = &mut wheels[i];
         let r = w.radius;
@@ -307,7 +312,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let asked = if w.abs_open { (pedal + inp.extra[i]).clamp(0.0, 1.0) } else { 0.0 };
         w.pressure = if asked > w.pressure { w.pressure + inp.rise * (asked - w.pressure) } else { asked };
         let u_i = brake_torque::wheel_level(w.pressure, w.parking, if inp.parking { 1.0 } else { 0.0 }, inp.parking);
-        let t_b = u_i * w.brake * fade * curve;
+        let t_b = u_i * w.brake * wf * fade * curve;
         let (t_w, inertia, mut b) = if w.powered { (t_wheel, w.inertia + i_add, c.wheel_viscous + b_add) } else { (0.0, w.inertia, c.wheel_viscous) };
         let slow = w.omega.abs() < 0.01;
         if slow {
@@ -380,9 +385,7 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         let f_x = f_latched.unwrap_or_else(|| -load * (k_x * zx_new + d_x * (zx_new - w.z[0]) + c_x * (r * w_new + v_x)));
         w.omega = w_new;
         w.z[0] = zx_new;
-        if w.powered {
-            passed -= f_x * r;
-        }
+        w.tire_torque = (f_x * r).abs();
         acc.add(along * (-f_x * tire_fade), at);
     }
     // Side average (`tire-slip` Round 9 item 5): group = wheels on axles with no steered wheel (wheel i on axle i/2); empty = all.
@@ -421,7 +424,6 @@ pub(crate) fn tires(wheels: &mut [Wheel], p: &Pose, c: &WheelConsts, inp: &Wheel
         // lateral force, slip angle 0 at 0.01 m/s or less along the wheel, no torque at 0.0001 or less either way.
         acc.torque += normal[i] * (translated::align_torque(slip_y[i], speed_x[i], f_y) * tire_fade);
     }
-    passed
 }
 
 /// Ground under a body's corner points, looked up once a step: (point, normal)
@@ -546,7 +548,7 @@ mod tests {
             let mut w = [Wheel { radius: 0.5, radius_data: 0.5, inertia: 1.0e9, contact: true, load, abs_open: true, ..Wheel::default() }];
             // v_x = -10 along the wheel: s_x = -10 + r * omega = -slip.
             w[0].omega = (10.0 - slip) / 0.5;
-            let input = WheelInput { pedal: 0.0, parking: false, fade: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
+            let input = WheelInput { pedal: 0.0, parking: false, fade: 1.0, weather: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
             let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: Vec3::ZERO };
             for _ in 0..600 {
                 tires(&mut w, &pose, &c, &input, &[Vec3::Y; MAX_WHEELS], &mut acc);
