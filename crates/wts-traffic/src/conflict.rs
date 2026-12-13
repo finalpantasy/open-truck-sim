@@ -347,6 +347,10 @@ impl ConflictMap {
             _ => &[],
         }
     }
+    /// Every slot of conflict object `object` (a scan of all slots; for the rare spawn-time question of 6.9).
+    pub fn slots_of(&self, object: u32) -> impl Iterator<Item = &Slot> {
+        self.slots.iter().filter(move |s| s.object == object)
+    }
     pub fn mode(&self, object: u32) -> u32 {
         u32::from(self.objects[object as usize].mode)
     }

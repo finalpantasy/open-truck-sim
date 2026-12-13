@@ -336,6 +336,8 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
     if row && nearest_kind == 6 && speed < 0.5 { prev + dt } else { 0.0 }
 }
 
+#[path = "birth_danger.rs"]
+mod birth_danger;
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
 
@@ -630,7 +632,7 @@ fn lanes_behind_ok(g: &Graph, prev_at: &[u32], prev: &[u32], edge: u32, s: f32, 
 }
 
 /// Danger kind of a lane's traffic rule token (traffic-complete 6.9, RQ-T4): A = `road_block`, D = `single_track`. The curve
-/// item (B), the gate item (C) and the junction conflict object (by mode) are not in our lane graph yet; not tested.
+/// item (B) and the gate item (C) are not in our lane graph yet; not tested. The junction conflict object is tested by `conflict_danger` (birth_danger.rs).
 fn danger_kind(name: &str) -> Option<crate::attempt::Danger> {
     match name {
         "road_block" => Some(crate::attempt::Danger::A),
@@ -1637,7 +1639,7 @@ impl Sim {
                 return Spawn::Fail;
             }
             // 6.5 step 9, path ahead (6.8): not built; the border test waits on C-P2-8. Step 10, danger rules (6.9).
-            if danger_on_path(&self.graph, edge, s - kind.back, s + kind.front) {
+            if danger_on_path(&self.graph, edge, s - kind.back, s + kind.front) || self.conflict_danger(edge, s - kind.back, s + kind.front) {
                 return Spawn::Fail;
             }
             // Stock starts at the lane speed (spec 3.7); ours until spawning is stock: never

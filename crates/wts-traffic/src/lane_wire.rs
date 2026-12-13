@@ -484,7 +484,7 @@ impl Sim {
 
     /// Shared pass: for each live vehicle, the first slot on its chain (from the previous piece, within its look-ahead) that `pick`s, not yet
     /// cleared; counts the vehicles for which `count(d, slot)` holds, d = path distance from the vehicle front to the slot start.
-    fn slot_walk(&self, map: &crate::conflict::ConflictMap, pick: impl Fn(&crate::conflict::Slot) -> bool, count: impl Fn(f32, &crate::conflict::Slot) -> bool) -> u32 {
+    pub(super) fn slot_walk(&self, map: &crate::conflict::ConflictMap, pick: impl Fn(&crate::conflict::Slot) -> bool, count: impl Fn(f32, &crate::conflict::Slot) -> bool) -> u32 {
         let g = &*self.graph;
         let mut n = 0;
         for (j, o) in self.cars.iter().enumerate() {
