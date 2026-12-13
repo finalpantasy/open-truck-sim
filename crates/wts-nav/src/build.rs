@@ -171,6 +171,7 @@ pub(crate) struct RawNode {
 }
 pub(crate) struct RawRoad {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) rflags: u32,
     pub(crate) look: u64,
@@ -186,6 +187,7 @@ pub(crate) struct RawRoad {
 }
 pub(crate) struct RawPrefab {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) model: u64,
     pub(crate) nodes: Vec<u64>,
@@ -194,6 +196,7 @@ pub(crate) struct RawPrefab {
 }
 pub(crate) struct RawFerry {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) port: u64,
     pub(crate) prefab: u64,
@@ -214,10 +217,11 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
     out.nodes.extend(nodes.iter().map(|n| RawNode { uid: n.uid, pos: node_position(n), rot: n.rotation, back: n.backward_item_uid, fwd: n.forward_item_uid, flags: n.flags }));
     for item in items {
         let (uid, hflags) = (item.header.uid, item.header.flags);
+        let kdop = [item.header.kdop.minimums, item.header.kdop.maximums].concat().try_into().unwrap_or([0.0; 10]);
         match &item.data {
-            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0, rtv: r.right_template_variant.0, ltv: r.left_template_variant.0, length: r.length }),
-            ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
-            ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
+            ItemData::Road(r) => out.roads.push(RawRoad { uid, kdop, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0, rtv: r.right_template_variant.0, ltv: r.left_template_variant.0, length: r.length }),
+            ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, kdop, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
+            ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, kdop, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
@@ -953,13 +957,13 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     counts.countries = limits.countries;
 
     let mut items: Vec<ItemInfo> = Vec::with_capacity(item_total + raw.ferries.len());
-    items.extend(raw.roads.iter().map(|r| ItemInfo { uid: r.uid, flags: r.rflags, aux: r.hflags }));
+    items.extend(raw.roads.iter().map(|r| ItemInfo { uid: r.uid, flags: r.rflags, aux: r.hflags, kdop: r.kdop }));
     for p in &raw.prefabs {
         let aux = if p.profile == 0 { NONE } else { defs.names.id(&wts_formats::token_text(p.profile)) };
-        items.push(ItemInfo { uid: p.uid, flags: p.hflags, aux });
+        items.push(ItemInfo { uid: p.uid, flags: p.hflags, aux, kdop: p.kdop });
     }
     for f in &raw.ferries {
-        items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)) });
+        items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)), kdop: f.kdop });
     }
 
     let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
@@ -2015,7 +2019,7 @@ mod node_link_tests {
         RawNode { uid, pos: [0.0; 3], rot: [0.0; 4], back, fwd, flags: 0 }
     }
     fn road(uid: u64) -> RawRoad {
-        RawRoad { uid, hflags: 0, rflags: 0, look: 0, n0: 0, n1: 0, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length: 0.0 }
+        RawRoad { uid, kdop: [0.0; 10], hflags: 0, rflags: 0, look: 0, n0: 0, n1: 0, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length: 0.0 }
     }
 
     /// Two roads joined at node 1; node 0 and node 2 have nothing beyond. Road 100 runs node 0 -> 1,
@@ -2034,7 +2038,7 @@ mod node_link_tests {
 
     #[test]
     fn prefab_and_ferry_edges() {
-        let raw = Raw { roads: vec![road(100)], prefabs: vec![RawPrefab { uid: 300, hflags: 0, model: 0, nodes: vec![], origin: 0, profile: 0 }], ..Raw::default() };
+        let raw = Raw { roads: vec![road(100)], prefabs: vec![RawPrefab { uid: 300, kdop: [0.0; 10], hflags: 0, model: 0, nodes: vec![], origin: 0, profile: 0 }], ..Raw::default() };
         // Prefab 300 sits at node 0 (road 100 beyond it) and node 1 (nothing beyond).
         let nodes = vec![node(10, 300, 100), node(11, 0, 300)];
         let mk = |kind, item, s, e| PEdge { start_node: s, end_node: e, ..blank(kind, item) };

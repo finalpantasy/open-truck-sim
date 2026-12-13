@@ -118,6 +118,10 @@ pub struct Density {
     pub by_lane: HashMap<String, Vec<u16>>,
     /// Traffic Area rule token (`city_area`) -> density rules, and whether it marks the area urban.
     pub by_area: HashMap<String, (Vec<u16>, bool)>,
+    /// Lane type (short unit name, `road.local`) -> its access word (spec 27.29, 27.30): the vehicle types it admits, bits 0 to 19.
+    pub lane_access: HashMap<String, u64>,
+    /// Vehicle type name (`car`, `truck_light`) -> its bit in an access word.
+    pub type_bits: HashMap<String, usize>,
 }
 
 impl Density {
@@ -189,7 +193,10 @@ impl Density {
                 by_lane.insert(u.name.clone(), list);
             }
         }
-        Density { rules, by_lane, by_area }
+        let access = wts_world::access_word::AccessDefs::load(vfs);
+        let lane_access = access.lane_type_table().into_iter().collect();
+        let type_bits = access.vehicles.iter().enumerate().map(|(i, v)| (v.name.clone(), i)).collect();
+        Density { rules, by_lane, by_area, lane_access, type_bits }
     }
 
     pub fn is_empty(&self) -> bool {

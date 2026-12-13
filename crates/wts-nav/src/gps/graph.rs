@@ -595,7 +595,7 @@ mod tests {
         RawNode { uid, pos: [x, 0.0, 0.0], rot: [1.0, 0.0, 0.0, 0.0], back: 0, fwd, flags }
     }
     fn rroad(uid: u64, n0: u64, n1: u64, rflags: u32, length: f32) -> RawRoad {
-        RawRoad { uid, hflags: 0, rflags, look: 1, n0, n1, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length }
+        RawRoad { uid, kdop: [0.0; 10], hflags: 0, rflags, look: 1, n0, n1, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length }
     }
     fn test_defs() -> Defs {
         let mut looks = HashMap::new();
@@ -685,8 +685,8 @@ mod tests {
         raw.nodes = vec![rnode(1, 0.0, cost::NODE_SLOW, 7), rnode(2, 50.0, 0, 0), rnode(3, 0.0, 0, 0)];
         raw.nodes[2].pos = [0.0, 0.0, 80.0];
         raw.roads = vec![rroad(7, 1, 2, 0, 50.0)];
-        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
-        raw.ferries = vec![RawFerry { uid: 5, hflags: 0, port: 0, prefab: 9, node: 3 }];
+        raw.prefabs = vec![RawPrefab { uid: 9, kdop: [0.0; 10], hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
+        raw.ferries = vec![RawFerry { uid: 5, kdop: [0.0; 10], hflags: 0, port: 0, prefab: 9, node: 3 }];
         let g = build_from(&raw, &test_defs());
         let f = g.find_node(3, u16::MAX).unwrap();
         let from_ferry: Vec<_> = g.edges.iter().filter(|e| e.from / 2 == f).collect();
@@ -710,8 +710,8 @@ mod tests {
         raw.nodes[1].fwd = 7;
         raw.nodes[2].pos = [0.0, 0.0, 80.0];
         raw.roads = vec![rroad(7, 2, 1, 0, 50.0)];
-        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
-        raw.ferries = vec![RawFerry { uid: 5, hflags: 0, port: 0, prefab: 9, node: 3 }];
+        raw.prefabs = vec![RawPrefab { uid: 9, kdop: [0.0; 10], hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
+        raw.ferries = vec![RawFerry { uid: 5, kdop: [0.0; 10], hflags: 0, port: 0, prefab: 9, node: 3 }];
         let g = build_from(&raw, &test_defs());
         let (land, f) = (g.find_node(1, u16::MAX).unwrap(), g.find_node(3, u16::MAX).unwrap());
         let lf: Vec<_> = g.edges.iter().filter(|e| e.kind == ekind::LAND_FERRY).collect();
@@ -787,7 +787,7 @@ mod tests {
         let mut raw = Raw::default();
         raw.nodes = vec![rnode(1, 0.0, 0, 9), rnode(2, 0.0, 0, 9)];
         raw.nodes[1].pos = [0.0, 0.0, -10.0];
-        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 40, nodes: vec![1, 2], origin: 0, profile: 0 }];
+        raw.prefabs = vec![RawPrefab { uid: 9, kdop: [0.0; 10], hflags: 0, model: 40, nodes: vec![1, 2], origin: 0, profile: 0 }];
         let g = build_from(&raw, &defs);
         let pi = g.items.iter().position(|it| it.uid == 9).unwrap();
         assert!(g.company.items[pi].skip, "no neighbour on any node: isolated");
