@@ -34,8 +34,8 @@ pub struct RulesInput {
     pub reported: Reports,
     /// The police list is non-empty (FINE-45 a): gates the timer early check.
     pub police_listed: bool,
-    /// Police near at an attempt (FINE-45 b): probability and fine factor. The region lookup is the declared stub
-    /// FINE-POLICE-REGION; until it exists use `set_police_listed`, which makes it equal `police_listed`.
+    /// Police near at an attempt (FINE-45 b): probability and fine factor. Set it with `set_police`
+    /// (region test, FINE-45/50); parked cars use `ListedPolice::parked()` (byte 0), so they are not near inside a state.
     pub police_near_attempt: bool,
     /// The player drives a car: no break rule (R5F-4).
     pub car_mode: bool,
@@ -78,7 +78,8 @@ pub struct Reports {
 }
 
 impl RulesInput {
-    /// Declared stub for FINE-POLICE-REGION: with no region data the attempt value equals the list value (FINE-45).
+    /// None-region shortcut only: the attempt value equals the list value (FINE-45 none-region branch). For real cars,
+    /// including parked ones (`ListedPolice::parked()`), use `set_police`, which applies the region test.
     pub fn set_police_listed(&mut self, listed: bool) {
         self.police_listed = listed;
         self.police_near_attempt = listed;
@@ -167,18 +168,26 @@ pub struct ListedPolice {
 /// Region value of an item whose country record is the none-region.
 pub const NONE_REGION: i32 = -1;
 
-/// FINE-45 (b) and FINE-49: police near at an attempt. `item_region` is the region of the nearest road or prefab found
-/// within 60 m, else 250 m: `Some(NONE_REGION)` is the none-region (every listed car counts), `Some(r)` needs a listed car
-/// whose region byte equals `r` and whose restrictions accept the position, and `None` (no item within range, or an item
-/// without a country record) counts like the none-region: near = list non-empty (FINE-45, FINE-49). An empty list is
-/// never near.
+/// FINE-45 (b), FINE-49, FINE-50: police near at an attempt. `item_region` is the region of the nearest road or prefab
+/// found within 60 m, else 250 m: `Some(NONE_REGION)` is the none-region (list non-empty), `Some(r)` needs a listed car
+/// whose region byte equals `r` and whose restrictions accept the position, and `None` (no item, or an item without a
+/// country record) counts as region 0 (FINE-50), so only a car with byte 0 passes. An empty list is never near.
 pub fn police_near(listed: &[ListedPolice], item_region: Option<i32>) -> bool {
     if listed.is_empty() {
         return false;
     }
-    match item_region {
-        None | Some(NONE_REGION) => true,
-        Some(r) => listed.iter().any(|c| i32::from(c.region_byte) == r && c.restriction_ok),
+    if item_region == Some(NONE_REGION) {
+        return true;
+    }
+    let r = item_region.unwrap_or(0);
+    listed.iter().any(|c| i32::from(c.region_byte) == r && c.restriction_ok)
+}
+
+impl ListedPolice {
+    /// A parked police car (hookup `traffic.parked.police`, `.patrol` or a police model): its region byte is never
+    /// written, so it stays 0 (FINE-50), and it carries no restriction list.
+    pub const fn parked() -> Self {
+        Self { region_byte: 0, restriction_ok: true }
     }
 }
 
@@ -203,8 +212,7 @@ mod police_near_tests {
         assert!(police_near(&l, Some(NONE_REGION)));
         assert!(!police_near(&l, Some(5)));
         assert!(police_near(&l, Some(3)));
-        assert!(police_near(&l, None), "car listed at region 3, no item: near = list non-empty");
-        assert!(police_near(&[car(3, false)], None), "no item: no restriction check");
+        assert!(!police_near(&l, None), "no item counts as region 0: byte 3 fails");
         assert!(police_near(&[car(0, true)], None));
         assert!(!police_near(&[car(3, false)], Some(3)), "restriction rejects the position");
         for r in [None, Some(NONE_REGION), Some(0), Some(3)] {
@@ -216,6 +224,23 @@ mod police_near_tests {
         i.set_police(&[car(3, true)], Some(3));
         assert!(i.police_listed && i.police_near_attempt);
         i.set_police(&[car(3, true)], None);
-        assert!(i.police_listed && i.police_near_attempt);
+        assert!(i.police_listed && !i.police_near_attempt);
+    }
+
+    #[test]
+    // FINE-POLICE-CAR: FINE-50 parked cars carry region byte 0
+    fn parked_car_is_never_near_inside_a_state() {
+        let parked = ListedPolice::parked();
+        assert_eq!(parked.region_byte, 0);
+        assert!(!police_near(&[parked], Some(1)), "item region 1 (a state record)");
+        assert!(!police_near(&[parked], Some(3)));
+        assert!(police_near(&[parked], Some(NONE_REGION)), "none-region: list non-empty");
+        assert!(police_near(&[parked], None), "no item counts as 0");
+        let other = ListedPolice { region_byte: 1, restriction_ok: true };
+        assert!(police_near(&[parked, other], Some(1)), "second car with byte 1");
+        // stock F-POLICE-NEAR-NEG: parked car inside California (id 1): attempt not near, so the fine stays 140 (no x2)
+        let mut i = RulesInput::default();
+        i.set_police(&[parked], Some(1));
+        assert!(i.police_listed && !i.police_near_attempt);
     }
 }
