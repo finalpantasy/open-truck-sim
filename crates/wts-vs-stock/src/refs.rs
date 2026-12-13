@@ -48,8 +48,8 @@ pub fn clock_of(json: &str) -> Option<String> {
 
 /// The pair stock DREW after the clock set, from the first `Active change` line of the launch record (`env_log` in the game.json, spec
 /// render-frame.md FMc): `Active change (t): profile OLD/OLD (mixed p) to profile NEW/NEW (mixed p)`; the old side is the one on screen.
-/// None when the launch has no such line (older refs).
-pub fn drawn_entries(json: &str) -> Option<Vec<(usize, usize)>> {
+/// At 23:00 the pair after "to" (the setting list the second clock set draws, INFERRED, spec FNc). None when the launch has no such line (older refs).
+pub fn drawn_entries(json: &str, clock: &str) -> Option<Vec<(usize, usize)>> {
     let mut lines = json.lines().skip_while(|l| !l.contains("\"env_log\""));
     if lines.next()?.trim_end().ends_with("[]") {
         return None;
@@ -57,7 +57,19 @@ pub fn drawn_entries(json: &str) -> Option<Vec<(usize, usize)>> {
     lines
         .take_while(|l| !l.trim_start().starts_with(']'))
         .find(|l| l.contains("Active change"))
-        .and_then(parse_entries)
+        .and_then(|l| {
+            // 23:00 [INFERRED, spec FNc]: the R-BAR recipe sets the clock twice, so the second set draws the setting list, the pair after
+            // "to". The six 23:00 stills split by its keyframe-32 entry (5.2 at 11; 14.8 to 18.8 at 2, 0, 1), not by the old side.
+            // Sorted by keyframe so the spot reads `32:e,33:e`.
+            if clock == "2300" {
+                let at = l.find(" to profile ")?;
+                let mut p = parse_entries(&l[at + 4..])?;
+                p.sort_unstable();
+                Some(p)
+            } else {
+                parse_entries(l)
+            }
+        })
 }
 
 /// After a clock set from the 10:00 start stock draws the side the flag held before it, but the old logs name only the target pair
@@ -96,7 +108,7 @@ pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
             .find(|l| l.contains("\"sky_entries\""))
             .unwrap_or_default();
         // The pair on screen when the launch logged it (env_log), else the log line's own pair (the fade target after a clock set).
-        let drawn = drawn_entries(&json);
+        let drawn = drawn_entries(&json, &clock);
         let key = key_of(
             &drawn
                 .clone()
@@ -175,11 +187,21 @@ mod tests {
     #[test]
     fn the_drawn_pair_is_the_old_side_of_the_first_active_change() {
         let json = "{\n  \"env_log\": [\n    \"00:00:30.1 : [env] Active change (0.02): profile _desert.nice[8][9]/_desert.nice[9][9] (mixed 0.50) to profile _desert.nice[26][2]/_desert.nice[25][2] (mixed 0.33)\"\n  ],\n  \"sky_entries\": \"00:00:57.5 : [env] Regular weather: profile _desert.nice[26][2]/_desert.nice[25][2] mixed 0.33\"\n}";
-        assert_eq!(drawn_entries(json).unwrap(), vec![(8, 9), (9, 9)]);
+        assert_eq!(drawn_entries(json, "2000").unwrap(), vec![(8, 9), (9, 9)]);
         // an empty or missing env_log never falls through to the sky_entries line (that one is the target)
         let none = json.replace("\"env_log\": [", "\"env_log\": []").lines().filter(|l| !l.contains("Active change") && l.trim() != "],").collect::<Vec<_>>().join("\n");
-        assert!(drawn_entries(&none).is_none());
-        assert!(drawn_entries("{\n  \"sky_entries\": \"Active change profile _a[1][2]/_a[2][3]\"\n}").is_none());
+        assert!(drawn_entries(&none, "2000").is_none());
+        assert!(drawn_entries("{\n  \"sky_entries\": \"Active change profile _a[1][2]/_a[2][3]\"\n}", "2000").is_none());
+    }
+
+    #[test]
+    fn at_2300_the_drawn_pair_is_the_setting_list_after_to() {
+        // entry-2300-d4: rising 1:8,2:2, setting 33:10,32:11 (stock sky 5.2, the dark class of kf32 entry 11)
+        let json = "{\n  \"env_log\": [\n    \"00:00:36.569 : [env] Active change (0.02): profile _desert.nice[1][8]/_desert.nice[2][2] (mixed 0.99) to profile _desert.nice[33][10]/_desert.nice[32][11] (mixed 0.99)\"\n  ]\n}";
+        let p = drawn_entries(json, "2300").unwrap();
+        assert_eq!(p, vec![(32, 11), (33, 10)]);
+        assert_eq!(key_of(&p), "32:11,33:10");
+        assert_eq!(drawn_entries(json, "2000").unwrap(), vec![(1, 8), (2, 2)]);
     }
 
     #[test]
