@@ -18,5 +18,6 @@ fn normal_ticks_trap_nothing() {
         state = truck.tick(scene::input(i, state.speed), &view);
     }
     assert_eq!(wts_drive::translated::trap_total(), 0, "translated functions stopped during a normal drive");
+    assert_eq!(wts_drive::translated::fallback_total(), 0, "a switch point fell back to the clean rule on a guard during a normal drive");
     eprintln!("{} (stock path live: {})", wts_drive::translated::path(), wts_drive::translated::stock_live());
 }
