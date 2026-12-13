@@ -13,177 +13,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
-use glam::{DQuat, DVec3};
-use wts_formats::defs::{definitions, units};
-use wts_formats::map::ItemData;
-use wts_formats::map::items::SignValue;
+use glam::DVec3;
 use wts_formats::vfs::Vfs;
 use wts_nav::{Graph, SECTOR_SIZE, kind, link};
 use wts_rules::enforcement::HudLimit;
-use wts_rules::truck_limit::{CountryLimit, Entry, Latch, Move, lookup_on_lane, rule_applies, truck_limit};
+use wts_rules::truck_limit::{CountryLimit, Entry, Latch, Move, lookup_on_lane, truck_limit};
+use wts_traffic::signs::{PLAYER_TYPE, SignData, SignEntry, Types, project, sector_entries};
 
-/// 9.27.2 item 4: the host item is found within 20 m of the sign.
-const HOST_SEARCH_M: f32 = 20.0;
-/// 9.27.2 item 6: the first lane's point within 10.0 m of the sign (x, z).
-const ATTACH_M: f64 = 10.0;
-/// 9.27.2 item 7: cos 25 degrees between the sign's forward axis and the lane direction.
-const ATTACH_DOT: f64 = 0.906_307_76;
 /// The lane under the truck: stock's nearest-lane fallback reach of the item lookup (rules.md 1.3.1 step 3).
 const REACH_M: f32 = 3.125;
 
-/// One `traffic_rule_data` unit as far as speed rules go.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct RuleUnit {
-    speed: bool,
-    /// `num_params[0]` in the country's unit (mph in ATS), 0 or less = none (`limit_end`).
-    limit: f32,
-    applies: bool,
-    additional: Vec<String>,
-}
-
-fn short(token: &str) -> &str {
-    token.trim().trim_matches('"').rsplit_once("traffic_rule.").map_or(token.trim().trim_matches('"'), |p| p.1)
-}
-
-fn rule_book(vfs: &Vfs) -> HashMap<String, RuleUnit> {
-    units(vfs, "def/world/traffic_rules.sii")
-        .iter()
-        .filter(|u| u.kind == "traffic_rule_data")
-        .map(|u| {
-            let nums: Vec<f32> = u.all("num_params").filter_map(|v| v.trim().parse().ok()).collect();
-            let strs: Vec<&str> = u.all("str_params").collect();
-            let exclude = nums.get(1).is_some_and(|v| *v != 0.0);
-            let r = RuleUnit {
-                speed: u.get("rule").is_some_and(|r| r.trim().trim_matches('"') == "speed_limit"),
-                limit: nums.first().copied().unwrap_or(0.0),
-                applies: rule_applies(&strs, exclude),
-                additional: u.all("additional_rules").map(|a| short(a).to_string()).collect(),
-            };
-            (u.short_name().to_string(), r)
-        })
-        .collect()
-}
-
-/// 9.27.2 item 3: one entry per rule unit and per unit in its `additional_rules`, depth first; speed rules only.
-fn speed_entries(book: &HashMap<String, RuleUnit>, token: &str, to_mps: f32, out: &mut Vec<(f32, bool)>, depth: u32) {
-    let Some(r) = book.get(token) else { return };
-    if r.speed {
-        out.push((if r.limit > 0.0 { r.limit * to_mps } else { 0.0 }, r.applies));
-    }
-    if depth < 8 {
-        for a in &r.additional {
-            speed_entries(book, a, to_mps, out, depth + 1);
-        }
-    }
-}
-
-/// The closest point of a lane to `p` in x, z: (distance along the lane, point, unit direction).
-fn project(g: &Graph, edge: u32, p: [f64; 3]) -> Option<(f32, DVec3, DVec3)> {
-    let e = &g.edges[edge as usize];
-    let o = g.origin(e.sector);
-    let pts: Vec<DVec3> = g.points[e.first_point as usize..e.first_point as usize + usize::from(e.point_count)].iter().map(|q| DVec3::new(o[0] + f64::from(q[0]), f64::from(q[1]), o[1] + f64::from(q[2]))).collect();
-    let mut best: Option<(f64, f32, DVec3, DVec3)> = None;
-    let mut run = 0.0f64;
-    for w in pts.windows(2) {
-        let d = w[1] - w[0];
-        let len = d.length();
-        if len <= 1e-6 {
-            continue;
-        }
-        let t = (((p[0] - w[0].x) * d.x + (p[2] - w[0].z) * d.z) / (d.x * d.x + d.z * d.z).max(1e-12)).clamp(0.0, 1.0);
-        let at = w[0] + d * t;
-        let dist = (p[0] - at.x).hypot(p[2] - at.z);
-        if best.is_none_or(|b| dist < b.0) {
-            best = Some((dist, (run + len * t) as f32, at, d / len));
-        }
-        run += len;
-    }
-    best.map(|b| (b.1, b.2, b.3))
-}
-
-/// The definitions a sign rule needs: `traffic_rules.sii`, the sign templates and the sign models.
-pub(crate) struct SignData {
-    book: HashMap<String, RuleUnit>,
-    templates: std::collections::BTreeMap<String, wts_formats::sii::Unit>,
-    signs: std::collections::BTreeMap<String, wts_formats::sii::Unit>,
-}
-
-impl SignData {
-    pub(crate) fn load(vfs: &Vfs) -> SignData {
-        SignData { book: rule_book(vfs), templates: definitions(vfs, "def/sign", "templates"), signs: wts_formats::defs::WorldDefs::load(vfs).signs }
-    }
-}
-
-/// What the worker hands back.
-
-/// Reads the signs of one sector and attaches their speed rules to road lanes (9.27.2 items 2 to 10).
-pub(crate) fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, sector: (i32, i32), to_mps: f32) -> anyhow::Result<Vec<(u32, f32, f32, bool)>> {
-    let index = wts_world::map::MapIndex::open(vfs, map);
-    let (x0, z0) = (f64::from(sector.0) * SECTOR_SIZE, f64::from(sector.1) * SECTOR_SIZE);
-    let sectors: Vec<_> = index.sectors.iter().filter(|s| (s.x, s.z) == sector).collect();
-    let jobs = wts_jobs::Jobs::new(1);
-    let loaded = wts_world::map::load(vfs, &jobs, map, &sectors)?;
-    let mut out = Vec::new();
-    for item in &loaded.items {
-        let ItemData::Sign(s) = &item.data else { continue };
-        let (Some(p), Some(node)) = (loaded.node_pos(s.node_uid), loaded.node(s.node_uid)) else { continue };
-        if p[0] < x0 || p[0] >= x0 + SECTOR_SIZE || p[2] < z0 || p[2] >= z0 + SECTOR_SIZE {
-            continue;
-        }
-        // 9.27.2 item 2: the item-level record first (the item's rule override, then its template), no fallback to
-        // the model when a template is set; with no template, the model's `traffic_rule`.
-        let over = s.overrides.iter().filter(|o| o.id == u32::MAX).flat_map(|o| o.attributes.iter()).find_map(|a| match (&a.value, a.index) {
-            (SignValue::Text(t), 0) => Some(t.to_string_lossy().to_string()),
-            _ => None,
-        });
-        let template = s.override_template.to_string_lossy().to_string();
-        let rule = if let Some(r) = over.filter(|r| r.contains("traffic_rule.")) {
-            Some(short(&r).to_string())
-        } else if !template.is_empty() {
-            let name = template.split_once('.').map_or(template.as_str(), |p| p.1);
-            data.templates.get(name).and_then(|t| t.get("path")).and_then(|path| units(vfs, path).into_iter().find(|u| u.kind == "sign_template")).and_then(|u| u.get("traffic_rule").map(|r| short(r).to_string()))
-        } else {
-            data.signs.get(&s.model.to_string()).and_then(|u| u.get("traffic_rule")).map(|r| short(r).to_string())
-        };
-        let Some(rule) = rule.filter(|r| !r.is_empty() && r != "null") else { continue };
-        let mut made = Vec::new();
-        speed_entries(&data.book, &rule, to_mps, &mut made, 0);
-        if made.is_empty() {
-            continue;
-        }
-        // Items 4 to 7: the host, the nearest lane within 10 m, facing the lane within 25 degrees.
-        let Some(host) = g.nearest(p, 1.0).filter(|h| h.distance <= HOST_SEARCH_M) else { continue };
-        let he = g.edges[host.edge as usize];
-        if he.kind != kind::ROAD {
-            continue; // prefab lane-pick not built (module doc)
-        }
-        let Some((_, at, dir)) = project(g, host.edge, p) else { continue };
-        if (at.x - p[0]).hypot(at.z - p[2]) > ATTACH_M {
-            continue;
-        }
-        let q = DQuat::from_xyzw(f64::from(node.rotation[1]), f64::from(node.rotation[2]), f64::from(node.rotation[3]), f64::from(node.rotation[0])).normalize();
-        let fwd = (q * DVec3::NEG_Z).normalize_or_zero();
-        if fwd.dot(dir) < ATTACH_DOT {
-            continue;
-        }
-        // Items 5 and 10 (9.28.1 pass 15 item a): the lanes of the same road item and carriageway (same direction).
-        let lo = host.edge.saturating_sub(16);
-        let hi = (host.edge + 16).min(g.edges.len().saturating_sub(1) as u32);
-        for id in lo..=hi {
-            let e = &g.edges[id as usize];
-            if e.item != he.item || e.kind != kind::ROAD {
-                continue;
-            }
-            let Some((s_at, _, d)) = project(g, id, p) else { continue };
-            if d.dot(dir) <= 0.0 {
-                continue;
-            }
-            for &(limit, applies) in &made {
-                out.push((id, s_at.clamp(0.0, e.length), limit, applies));
-            }
-        }
-    }
-    Ok(out)
+/// A sector's entries for the player's table: lane, place, limit in m/s and whether the rule's class mask holds the player.
+fn player_entries(list: Vec<SignEntry>, types: &Types) -> Vec<(u32, f32, f32, bool)> {
+    let tags = types.get(PLAYER_TYPE).map_or(&[][..], |v| v.as_slice());
+    list.into_iter().map(|e| (e.lane, e.s, e.limit_mps, e.classes.holds(PLAYER_TYPE, tags))).collect()
 }
 
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
@@ -279,7 +122,7 @@ fn worker(vfs: Arc<Vfs>, map: String, graph: Arc<Graph>, to_mps: f32, rx: Receiv
                 }
                 match sector_entries(&vfs, &map, &graph, &data, k, to_mps) {
                     Ok(list) => {
-                        read.insert(k, list);
+                        read.insert(k, player_entries(list, &data.types));
                         changed = true;
                     }
                     Err(e) => eprintln!("truck limit: sector {k:?} not read ({e:#}); retried in {RETRY_S} s"),
@@ -523,9 +366,9 @@ mod tests {
         // With the sign rules of the camera's sector.
         let data = SignData::load(&vfs);
         let list = sector_entries(&vfs, "usa", &g, &data, ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32), 0.447_04).unwrap();
-        assert!(list.iter().any(|e| (e.2 - 24.5872).abs() < 1e-3), "no 55 entry read near the camera");
+        assert!(list.iter().any(|e| (e.limit_mps - 24.5872).abs() < 1e-3), "no 55 entry read near the camera");
         let mut signs = TruckLimit::without_worker(&vfs, &g, true);
-        let table = Arc::new(lane_table(&HashMap::from([((4, -5), list)])));
+        let table = Arc::new(lane_table(&HashMap::from([((4, -5), player_entries(list, &data.types))])));
         signs.swap_entries(table.clone());
         let l = drive(&mut signs, &g, start, at_camera);
         assert!((l - 24.5872).abs() < 1e-4, "camera L {l}");

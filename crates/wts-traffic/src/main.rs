@@ -172,7 +172,16 @@ fn main() -> Result<()> {
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_class_free();
             sim.window = Some(([at[0], at[2]], 400.0));
+            if let Ok(v) = std::env::var("OTS_TRAFFIC_PROBE_EDGES") {
+                sim.probe_edges = v.split(',').filter_map(|e| e.trim().parse().ok()).collect();
+            }
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
+            if !(flag(&mut args, "--no-posted") || std::env::var_os("OTS_TRAFFIC_NO_POSTED").is_some()) {
+                // 27.80: the AI latch reads the sign rules of the sectors around the window (ATS: mph).
+                let (list, types) = wts_traffic::signs::square_entries(&vfs, &map, &graph, [at[0], at[2]], 1500.0, 0.447_04);
+                println!("posted rules: {} entries on road lanes", list.len());
+                sim.set_posted(wts_traffic::sim::posted::Table::from_entries(list, types));
+            }
             let no_row = flag(&mut args, "--no-row");
             let cmap = wts_traffic::conflict_build::build_near(&vfs, &defs, &graph, [at[0], at[2]], 1500.0);
             println!("junction objects: {} with {} slots; right of way {}", cmap.objects(), cmap.slots(), if no_row { "off" } else { "on" });
@@ -383,6 +392,10 @@ fn main() -> Result<()> {
             println!("lane changes {} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9));
             println!("window lane changes {} within 400 m of {:.1},{:.1} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.win_lane_changes, at[0], at[2], s.win_multilane_m / 1000.0, s.win_lane_changes as f64 / (s.win_multilane_m / 1000.0).max(1e-9));
             println!("window lane km {:.1} within 400 m over lanes of 80 m or more of any kind", s.win_long_m / 1000.0);
+            println!("window km by speed band (m/s 0 5 10 15 20 25 30+): {}", s.win_band_m.iter().map(|m| format!("{:.1}", m / 1000.0)).collect::<Vec<_>>().join(" "));
+            if s.probe_s > 0.0 {
+                println!("probe lanes mean speed {:.2} m/s over {:.1} km", s.probe_m / s.probe_s, s.probe_m / 1000.0);
+            }
             println!("lane change tasks {}, out of patience {}, ticks with a planned next road lane of another index {}; forced route records {}, sibling route records {}", s.lc_tasks, s.lc_failed, s.lc_delta_ticks, s.route_no_path, s.route_sibling);
             println!("route record held in {} of {} vehicle-ticks (counted with OTS_TRAFFIC_LC_TRACE set): {:.1} %", s.rec_held, s.rec_samples, 100.0 * s.rec_held as f64 / s.rec_samples.max(1) as f64);
             println!("route record held inside OTS_TRAFFIC_REC_BOX: {} vehicle-ticks", s.rec_in_box);

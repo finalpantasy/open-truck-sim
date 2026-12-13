@@ -240,6 +240,8 @@ pub struct Pose {
 
 #[derive(Clone, Copy)]
 struct Car {
+    /// The posted-rule latch R (traffic-complete 27.80), m/s; none until a rule is found behind the spawn place or passed.
+    posted: Option<f32>,
     alive: bool,
     /// Seconds since creation (the 0.5 s collision test of traffic-complete 9.3).
     age: f32,
@@ -342,8 +344,10 @@ fn junction_hold_time(prev: f32, row: bool, nearest_kind: u8, speed: f32, dt: f3
 mod birth_danger;
 #[path = "lane_wire.rs"]
 pub mod lane_wire;
+#[path = "posted.rs"]
+pub mod posted;
 
-const NO_CAR: Car = Car { alive: false, age: 0.0, kill: false, unseen: crate::removal::UNSEEN_START, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
+const NO_CAR: Car = Car { alive: false, posted: None, age: 0.0, kill: false, unseen: crate::removal::UNSEEN_START, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, route_seed: 1, route_sib: NONE, sib_for: NONE, route_forced: false, lc_why: 0, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, row_wait: 0.0, row_only: 0.0, lead: (0, f32::INFINITY), row_marked: false, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0, lc_task: None, lc_child: None, lc_off: 0.0, lc_off0: 0.0, lc_len: 1.0, lc_left: 0.0, held_t: 2.5, held_clock: 0.0, held_mark: false, ot: None, ot_lead: NONE, vtype: u16::MAX, pick: u32::MAX };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -402,6 +406,10 @@ pub struct Stats {
     pub win_multilane_m: f64,
     /// Meters driven in the window on lanes (edges) of 80 m or more of any kind: stock's window km definition (27.77 item 5); measurement only.
     pub win_long_m: f64,
+    /// Meters driven in the window by speed band (m/s: 0, 5, 10, 15, 20, 25, 30 and up), all lanes; and meters and seconds on the probe lanes (`OTS_TRAFFIC_PROBE_EDGES`). Measurement only.
+    pub win_band_m: [f64; 7],
+    pub probe_m: f64,
+    pub probe_s: f64,
     /// Route tasks created, tasks that ran out of patience, and ticks where the planned next road lane had another index.
     pub lc_tasks: u64,
     pub lc_failed: u64,
@@ -484,6 +492,12 @@ pub struct Sim {
     pub(crate) chains: crate::route::Chains,
     /// Country speed limits, when the caller gave them ([`Sim::set_limits`]); else the graph's rural limits.
     limits: Option<Limits>,
+    /// Speed rules of the road lanes for the AI latch (posted.rs); none = the country table alone.
+    posted: Option<Arc<posted::Table>>,
+    /// Diagnostic: lane edges whose mean speed is read (`Stats::probe_m` over `probe_s`).
+    pub probe_edges: Vec<u32>,
+    /// The traffic vehicle type names by the vehicle `vtype` number (the density rules' types), for the speed-rule class sets.
+    type_names: Vec<String>,
     /// Stock spawn density rules (spec A 3), when loaded; else the pool is topped up to `target`.
     density: Option<Density>,
     /// Per graph edge: the density rules its lane type carries (bit i = rule i).
@@ -899,7 +913,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, tree_rank: std::sync::OnceLock::new(), prefab_index: std::sync::OnceLock::new(), prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, posted: None, probe_edges: Vec::new(), type_names: Vec::new(), density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, tree_rank: std::sync::OnceLock::new(), prefab_index: std::sync::OnceLock::new(), prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     /// Makes the pool class-free (27.72 item 6): the car and truck kinds in the pool become the templates a slot takes when a
@@ -1054,6 +1068,7 @@ impl Sim {
                 names.len() as u16 - 1
             }
         }).collect();
+        self.type_names = names.iter().map(|n| n.0.clone()).collect();
         self.type_masks = (0..names.len()).map(|t| self.rule_types.iter().enumerate().filter(|&(_, &v)| usize::from(v) == t).fold(0u32, |m, (r, _)| m | 1 << r)).collect();
         // traffic-complete 3.1: a road lane's access set is the `road` rule's, every type tagged `road`; the types asked are that
         // set (type numbers 0 to 39, lowest first), so a rule whose type lacks the tag gets no point on a road lane. Ours numbers
@@ -1855,7 +1870,9 @@ impl Sim {
             let lanes = class_lane.unwrap_or(NO_LIMITS);
             // 6.5 step 8, lanes behind (traffic-complete 6.7): v0 = the lane speed for this vehicle at the clamped origin, else
             // max_speed on a lane without a speed class.
-            let v0 = if class_lane.is_some() { lane_speed(&lanes, None, kind.max_speed, ch.p) } else { kind.max_speed };
+            let spawn_type = rule.and_then(|(r, _)| self.type_names.get(usize::from(self.rule_types[r])).cloned());
+            let rule0 = self.posted_lookup(edge, s, spawn_type.as_deref());
+            let v0 = if class_lane.is_some() { lane_speed(&lanes, rule0, kind.max_speed, ch.p) } else { kind.max_speed };
             if !lanes_behind_ok(&self.graph, &self.prev_at, &self.prev, edge, s, v0) {
                 return Spawn::Fail;
             }
@@ -1866,7 +1883,7 @@ impl Sim {
             // Stock starts at the lane speed (spec 3.7); ours until spawning is stock: never
             // faster than braking at 2.5 m/s2 stops it 15 m short of the player or of the
             // nearest vehicle (it may stand at the end of a queue on this lane).
-            let ls = lane_speed(&lanes, None, kind.max_speed, ch.p);
+            let ls = lane_speed(&lanes, rule0, kind.max_speed, ch.p);
             let nearest = self.cars.iter().filter(|c| c.alive).map(|c| (c.position[0] - position[0]).hypot(c.position[2] - position[2])).fold(to_player, f64::min);
             let speed = ls.min((2.0 * SPAWN_BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
             // 6.5 step 11, too far: the retry class at the clamped origin. A rule's spawn point is gathered and accepted when the
@@ -1892,7 +1909,7 @@ impl Sim {
             // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, held_t: crate::lane_change::held_full(ch.p), vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
+            self.cars[slot] = Car { alive: true, posted: rule0, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, held_t: crate::lane_change::held_full(ch.p), vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
             if let Some((r, _)) = rule {
                 self.type_spawns[usize::from(self.rule_types[r])].1 += 1;
                 if let Some(v) = self.vehicle_spawns.get_mut(pick as usize) {
@@ -2060,7 +2077,7 @@ impl Sim {
             let reach = (car.speed * 8.0).max(60.0);
             // Looked up once per lane: the class name is parsed in the lookup.
             let lanes = if car.lanes_edge == car.edge { car.lanes } else { self.lane_limits(car.edge, kind_i.truck).unwrap_or(car.lanes) };
-            let ls = lane_speed(&lanes, None, kind_i.max_speed, car.ch.p);
+            let ls = lane_speed(&lanes, car.posted, kind_i.max_speed, car.ch.p);
 
             // ---- what is ahead on the path
             // (gap from the front bumper to the obstacle's rear clearance line, its speed and acceleration)
@@ -2216,6 +2233,7 @@ impl Sim {
             // ---- bends, and the player in the way
             let mut plan = Plan::new(ls, car.speed, &car.ch, kind_i.drive.deceleration_limit);
             let mu = grip(&Env::DAY, false, kind_i.trailer);
+            self.posted_requests(&car, &kind_i, &mut plan);
             for w in pts.windows(3) {
                 let a = [(w[1].position[0] - w[0].position[0]) as f32, (w[1].position[2] - w[0].position[2]) as f32];
                 let b = [(w[2].position[0] - w[1].position[0]) as f32, (w[2].position[2] - w[1].position[2]) as f32];
@@ -2252,7 +2270,7 @@ impl Sim {
             // Every obstacle goes through the stock following rule (spec 6): vehicles and the
             // player with their speed, lights, stop rules and lane ends as standing leaders.
             let mut nearest = (f32::INFINITY, 0u8);
-            let v_free = plan.ts;
+            let v_free = self.preferred_speed(&car, &kind_i, &lanes); // 27.84 item 1: Vpref, not the lane band
             let mut nearest_held = false;
             for &(gap, speed, accel, what) in &obstacles {
                 if what == 0 {
@@ -2299,7 +2317,11 @@ impl Sim {
             let _ = stop_ahead;
 
             // ---- move
+            let passed_rule = self.posted_pass(&car, &kind_i, speed * dt);
             let c = &mut self.cars[i];
+            if let Some(r) = passed_rule {
+                c.posted = r;
+            }
             c.speed = speed;
             c.a = if speed == mover.v { mover.a } else { 0.0 };
             c.lanes = lanes;
@@ -2312,9 +2334,16 @@ impl Sim {
                 // 27.78 item 3: "ours cuts roads into 74 to 223 m edges, so about 7 km per 300 s of cruise km sits on edges the row does not
                 // count; that part is a partition artifact". 27.78 item 7: merge consecutive same-road edges into lanes before the 80 m test.
                 // The stock lane is the whole chain (27.19), so the test is on the chain's length, not the edge's.
+                if (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
+                    self.stats.win_band_m[((speed / 5.0) as usize).min(6)] += f64::from(step);
+                }
                 if self.chains.total(c.edge).max(g.edges[c.edge as usize].length) >= 80.0 && (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
                     self.stats.win_long_m += f64::from(step);
                 }
+            }
+            if self.probe_edges.contains(&c.edge) {
+                self.stats.probe_m += f64::from(step);
+                self.stats.probe_s += f64::from(dt);
             }
             if self.slots[c.edge as usize].1 >= 2 {
                 self.stats.multilane_m += f64::from(step);

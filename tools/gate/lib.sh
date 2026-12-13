@@ -179,6 +179,8 @@ spec_gate() {
     body=$(git -C "$repo" log --format=%B "$range" | tr -d '\r') || return 1
     specs=$( { [ $# -gt 0 ] && printf '%s\n' "$@"; printf '%s\n' "$body" | spec_line_files; } | sort -u | sed '/^$/d')
     [ -n "$why" ] || why=$(printf '%s\n' "$body" | sed -n 's/^No-Spec:[[:space:]]*//p' | head -n 1)
+    # Owner 12-13: an unread value leaves the feature off; a reason that says the work is inferred or guessed is not a reason.
+    if printf "%s\n" "$why" | grep -qiE "inferred|guess"; then echo "REFUSED: the no-spec reason (\"$why\") mentions INFERRED or a guess: read the value from game code, data or a measurement, or leave the feature off"; return 1; fi
     # A batch or partial landing (owner 12-10) names its rule ids in the reason; its commits' Spec: lines are kept
     # as a record and their specs may still be INCOMPLETE (settled rules may land before COMPLETE).
     if [ -n "$specs" ] && [ -n "$why" ]; then

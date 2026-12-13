@@ -87,18 +87,29 @@ pub fn log_stamps(json: &str) -> Option<(f64, f64)> {
 /// Real seconds from the first frame of the stock still's cloud-shadow keys to the screenshot, which is the scroll phase of the cloud
 /// layers in the still (spec render-frame.md FPd: a key starts at offset 0 when it enters the layer list and advances by real time).
 /// Recoverable only when the drawn pair entered the layer list at a clock set the log stamps:
-/// - 13:00: no pair change happened (no Active change line), so the drawn pair's keys have run since the world loaded, a moment no log records.
+/// - 13:00: no pair change happened (no Active change line), so the drawn pair's keys have run since the world loaded: phase = screenshot
+///   stamp - `world` stamp (the player actor's creation, the last load step; open: RUN cloud-world-marker, whether it is the first sky frame). Older launches have no `world`.
 /// - 20:00: the drawn pair is the OLD side of the fade (the launch pair), the same.
 /// - 23:00: the drawn pair is the setting list the second clock set draws (INFERRED, spec FNc): phase = screenshot stamp - second set stamp.
 pub fn cloud_phase_s(json: &str, clock: &str) -> Result<f64, String> {
-    if clock != "2300" {
-        return Err("the pair stock draws is the launch pair: its cloud keys have run since the world loaded, which no log records".into());
-    }
     let (set2, shot) = log_stamps(json).ok_or("the launch has no log_s stamps (recorded before the cloud phase stamps)")?;
-    if shot < set2 {
-        return Err(format!("log stamps out of order (set {set2}, shot {shot})"));
+    if clock == "2300" {
+        if shot < set2 {
+            return Err(format!("log stamps out of order (set {set2}, shot {shot})"));
+        }
+        return Ok(shot - set2);
     }
-    Ok(shot - set2)
+    let world = log_world(json).ok_or("the launch has no log_s world stamp (the launch pair's keys have run since the world loaded)")?;
+    if shot < world {
+        return Err(format!("log stamps out of order (world {world}, shot {shot})"));
+    }
+    Ok(shot - world)
+}
+
+/// The `world` stamp of `log_s` (game-log seconds), None when absent or null.
+pub fn log_world(json: &str) -> Option<f64> {
+    let tail = json.split("\"log_s\":").nth(1)?.split('}').next()?;
+    tail.split("\"world\":").nth(1)?.split([',', '\n']).next()?.trim().parse().ok()
 }
 
 /// After a clock set from the 10:00 start stock draws the side the flag held before it, but the old logs name only the target pair
@@ -246,9 +257,14 @@ mod tests {
         let new = "{\n  \"log_s\": {\n    \"set2\": 60.25,\n    \"shot\": 77.75\n  },\n  \"time\": \"23 0\"\n}";
         assert_eq!(log_stamps(new), Some((60.25, 77.75)));
         assert_eq!(cloud_phase_s(new, "2300").unwrap(), 17.5);
-        // 13:00 and 20:00 draw the launch pair: stamps do not help
-        assert!(cloud_phase_s(new, "1300").unwrap_err().contains("launch pair"));
-        assert!(cloud_phase_s(new, "2000").unwrap_err().contains("launch pair"));
+        // 13:00 and 20:00 draw the launch pair: they count from the world stamp, which a launch without it cannot give
+        assert!(cloud_phase_s(new, "1300").unwrap_err().contains("world"));
+        let w = new.replace("\"set2\"", "\"world\": 22.25,\n    \"set2\"");
+        assert_eq!(log_world(&w), Some(22.25));
+        assert_eq!(log_stamps(&w), Some((60.25, 77.75)));
+        assert_eq!(cloud_phase_s(&w, "1300").unwrap(), 55.5);
+        assert_eq!(cloud_phase_s(&w, "2000").unwrap(), 55.5);
+        assert_eq!(cloud_phase_s(&w, "2300").unwrap(), 17.5);
         // old launches have no stamps; a null stamp is as good as none
         assert!(cloud_phase_s("{\n  \"time\": \"23 0\"\n}", "2300").unwrap_err().contains("no log_s"));
         let nul = new.replace("77.75", "null");

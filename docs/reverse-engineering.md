@@ -27,6 +27,7 @@ One reader covers the whole runtime path of the system, and the spec holds:
   running game. The formula must reproduce it before handoff.
 - **Open items**: never a guess in prose. Each is a named runtime check (what to read, where, and how). The spec
   stays INCOMPLETE until there are none, or the owner accepts the gap in writing.
+- An unread value leaves the feature off (inert or an explicit skip); never a stand-in or plausible number. `just lint` refuses new guess markers (owner, 2026-12-13).
 
 ## 3. Three sources, cross-checked
 - Static: REA, or Ghidra through `A:/dev/wts-re/ghidra/dec.ps1`. Bulk passes are Rust.

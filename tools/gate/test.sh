@@ -104,6 +104,7 @@ land_log "$T/land.log" abc123 plain "$SPEC_NOTE"
 check "spec: the reason is in the land log" 'grep -q "abc123 plain no-spec: gate tooling$" "$T/land.log"'
 out=$(sg plain ""); rc=$?
 check "spec: nothing named is refused" '[ $rc -ne 0 ] && echo "$out" | grep -q "REFUSED: name the spec"'
+check "spec: a reason that says inferred or guess is refused" '! sg plain "values INFERRED from the rows" >/dev/null && ! sg plain "a guess for now" >/dev/null && ! sg says-open "partial: open.md guessed" >/dev/null'
 check "spec: --no-spec cannot hide a Spec: line" '! sg says-open "tooling" >/dev/null'
 check "spec: a partial: reason lands over an INCOMPLETE Spec: line and names it" 'sg says-open "partial: open.md R1 R2" >/dev/null && [ "$SPEC_NOTE" = "no-spec: partial: open.md R1 R2 (specs named: open.md)" ]'
 check "spec: a batch: reason lands over Spec: lines" 'sg says-open "batch: a b c" >/dev/null'
