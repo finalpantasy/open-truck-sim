@@ -242,6 +242,13 @@ pub fn entry_spots(refs: &[Ref], max: usize) -> Vec<String> {
         .collect();
     all.sort();
     all.dedup();
+    // A spot whose rows are all info (stock's drawn entry unknown, spec FMa) is run only when its clock has no judged spot.
+    let judged = |s: &String| refs.iter().any(|r| &r.spot == s && r.lo.is_some() && r.hi.is_some());
+    let all: Vec<String> = all
+        .iter()
+        .filter(|s| judged(s) || !all.iter().any(|o| split_spot(o).0 == split_spot(s).0 && judged(o)))
+        .cloned()
+        .collect();
     let mut out = Vec::new();
     for (clock, _) in CLOCKS {
         let ks: Vec<&String> = all.iter().filter(|s| split_spot(s).0 == clock).collect();
@@ -590,6 +597,20 @@ mod tests {
         );
         assert_eq!(entry_spots(&refs, usize::MAX).len(), 4);
         assert_eq!(clock_arg("1300@16:2,17:8"), "13:00");
+    }
+
+    #[test]
+    fn info_only_entries_are_run_only_when_a_clock_has_no_judged_one() {
+        let mut refs: Vec<Ref> = ["2000@8:9,9:9", "2000@26:0,25:0", "2300@33:0,32:0"]
+            .iter()
+            .map(|s| ref_row(s, "seat_sky", 50.0))
+            .collect();
+        for r in refs.iter_mut().filter(|r| r.spot != "2000@8:9,9:9") {
+            r.lo = None;
+            r.hi = None;
+        }
+        // 20:00 keeps its drawn-entry spot only; 23:00 has nothing judged, so its info spot still runs once info rows show
+        assert_eq!(entry_spots(&refs, 2), vec!["2000@8:9,9:9", "2300@33:0,32:0"]);
     }
 
     #[test]

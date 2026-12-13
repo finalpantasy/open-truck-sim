@@ -46,6 +46,26 @@ pub fn clock_of(json: &str) -> Option<String> {
     Some(format!("{h:02}{m:02}"))
 }
 
+/// The pair stock DREW after the clock set, from the first `Active change` line of the launch record (`env_log` in the game.json, spec
+/// render-frame.md FMc): `Active change (t): profile OLD/OLD (mixed p) to profile NEW/NEW (mixed p)`; the old side is the one on screen.
+/// None when the launch has no such line (older refs).
+pub fn drawn_entries(json: &str) -> Option<Vec<(usize, usize)>> {
+    let mut lines = json.lines().skip_while(|l| !l.contains("\"env_log\""));
+    if lines.next()?.trim_end().ends_with("[]") {
+        return None;
+    }
+    lines
+        .take_while(|l| !l.trim_start().starts_with(']'))
+        .find(|l| l.contains("Active change"))
+        .and_then(parse_entries)
+}
+
+/// After a clock set from the 10:00 start stock draws the side the flag held before it, but the old logs name only the target pair
+/// (spec FMa): at 20:00 and 23:00 the drawn entry of those refs is unknown, so their rows are info only.
+pub fn drawn_entry_unknown(clock: &str, drawn: bool) -> bool {
+    !drawn && (clock == "2000" || clock == "2300")
+}
+
 /// Judged unless the box follows something the entry does not fix: cab geometry (headliner), outside light through the side window,
 /// and the chase corner, which shows trees by day in the stock pictures.
 fn judged(clock: &str, metric: &str) -> bool {
@@ -64,7 +84,7 @@ pub fn tolerance(stock: f64) -> (f64, f64) {
 
 pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
     // (clock, key) -> per metric luma sums and the source folders
-    let mut groups: Vec<(String, String, Vec<String>, Vec<(String, Vec<f64>)>)> = Vec::new();
+    let mut groups: Vec<(String, String, Vec<String>, Vec<(String, Vec<f64>)>, bool)> = Vec::new();
     for d in dirs {
         let d = Path::new(d);
         let json = std::fs::read_to_string(d.join("barstow.game.json"))
@@ -75,10 +95,15 @@ pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
             .lines()
             .find(|l| l.contains("\"sky_entries\""))
             .unwrap_or_default();
+        // The pair on screen when the launch logged it (env_log), else the log line's own pair (the fade target after a clock set).
+        let drawn = drawn_entries(&json);
         let key = key_of(
-            &parse_entries(line)
+            &drawn
+                .clone()
+                .or_else(|| parse_entries(line))
                 .ok_or_else(|| format!("{}: no sky entries logged", d.display()))?,
         );
+        let drawn = drawn.is_some();
         let name = d
             .file_name()
             .map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -86,7 +111,7 @@ pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
             .iter()
             .position(|g| g.0 == clock && g.1 == key)
             .unwrap_or_else(|| {
-                groups.push((clock.clone(), key.clone(), Vec::new(), Vec::new()));
+                groups.push((clock.clone(), key.clone(), Vec::new(), Vec::new(), drawn));
                 groups.len() - 1
             });
         groups[i].2.push(name);
@@ -108,11 +133,12 @@ pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
     }
     groups.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let mut out = Vec::new();
-    for (clock, key, names, metrics) in groups {
+    for (clock, key, names, metrics, drawn) in groups {
+        let unknown = drawn_entry_unknown(&clock, drawn);
         for (m, v) in metrics {
             let mean = v.iter().sum::<f64>() / v.len() as f64;
             let (lo, hi) = tolerance(mean);
-            let (lo, hi) = if judged(&clock, &m) {
+            let (lo, hi) = if judged(&clock, &m) && !unknown {
                 (format!("{lo:.1}"), format!("{hi:.1}"))
             } else {
                 (String::new(), String::new())
@@ -123,9 +149,10 @@ pub fn run(dirs: &[String]) -> Result<Vec<String>, String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push(format!(
-                "render\t{clock}@{key}\t{m}\t{mean:.1}\t{lo}\t{hi}\tluma\tr_setup_done=1, {} launch(es) ({runs}): {}\t2026-12-13",
+                "render\t{clock}@{key}\t{m}\t{mean:.1}\t{lo}\t{hi}\tluma\tr_setup_done=1, {} launch(es) ({runs}): {}{}\t2026-12-13",
                 v.len(),
-                names.join(" ")
+                names.join(" "),
+                if unknown { "; info only: the log names the fade target, not the entry stock drew (spec FMa)" } else { "" }
             ));
         }
     }
@@ -143,6 +170,24 @@ mod tests {
         assert_eq!(p, vec![(16, 7), (17, 9)]);
         assert_eq!(key_of(&p), "16:7,17:9");
         assert!(parse_entries("no pair here").is_none());
+    }
+
+    #[test]
+    fn the_drawn_pair_is_the_old_side_of_the_first_active_change() {
+        let json = "{\n  \"env_log\": [\n    \"00:00:30.1 : [env] Active change (0.02): profile _desert.nice[8][9]/_desert.nice[9][9] (mixed 0.50) to profile _desert.nice[26][2]/_desert.nice[25][2] (mixed 0.33)\"\n  ],\n  \"sky_entries\": \"00:00:57.5 : [env] Regular weather: profile _desert.nice[26][2]/_desert.nice[25][2] mixed 0.33\"\n}";
+        assert_eq!(drawn_entries(json).unwrap(), vec![(8, 9), (9, 9)]);
+        // an empty or missing env_log never falls through to the sky_entries line (that one is the target)
+        let none = json.replace("\"env_log\": [", "\"env_log\": []").lines().filter(|l| !l.contains("Active change") && l.trim() != "],").collect::<Vec<_>>().join("\n");
+        assert!(drawn_entries(&none).is_none());
+        assert!(drawn_entries("{\n  \"sky_entries\": \"Active change profile _a[1][2]/_a[2][3]\"\n}").is_none());
+    }
+
+    #[test]
+    fn evening_refs_without_the_drawn_pair_are_info_only() {
+        assert!(drawn_entry_unknown("2000", false));
+        assert!(drawn_entry_unknown("2300", false));
+        assert!(!drawn_entry_unknown("2000", true), "a launch with env_log is judged at its own entry");
+        assert!(!drawn_entry_unknown("1300", false), "13:00 draws the pair the log names (rising before the flag flips)");
     }
 
     #[test]
