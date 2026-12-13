@@ -136,7 +136,9 @@ impl Sim {
         Own {
             v: c.speed, a: c.a, x: c.s, rear: k.back, front: k.front, length: k.front + k.back, w48: 0.0, safe_distance: k.safe_distance,
             deceleration_limit: k.drive.deceleration_limit, vmax: k.max_speed, safety: c.ch.s, engine_power: k.drive.engine_power, mass: k.drive.mass,
-            state_word: 0, lane_flags: 0, piece_len: self.graph.edges[edge as usize].length,
+            state_word: 0, lane_flags: 0,
+            // 24.2 "current lane piece length" is the stock lane object: the chain from this piece on (x stays the position on the piece), 27.22 item 1.
+            piece_len: if self.chains.total(edge) > 0.0 { self.chains.total(edge) - self.chains.offset(edge) } else { self.graph.edges[edge as usize].length },
         }
     }
 
