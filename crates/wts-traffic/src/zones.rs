@@ -16,6 +16,18 @@ const TELEPORT: f64 = 100.0;
 /// The removal test predicts this far ahead, seconds.
 const PREDICT: f64 = 30.0;
 
+/// The bound of horizontal points on four axes: x, z, (x+z)/2, (x-z)/2, as [min, max] pairs.
+pub fn bound_of(points: &[[f64; 2]]) -> [f64; 8] {
+    let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+    for p in points {
+        for (a, v) in [p[0], p[1], 0.5 * (p[0] + p[1]), 0.5 * (p[0] - p[1])].into_iter().enumerate() {
+            b[2 * a] = b[2 * a].min(v);
+            b[2 * a + 1] = b[2 * a + 1].max(v);
+        }
+    }
+    b
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Zone {
     pub position: [f64; 2],
@@ -128,6 +140,31 @@ impl Zones {
     /// Whether some zone accepts a spawn point at `p` on a lane heading `dir`.
     pub fn accepts(&self, p: [f64; 2], dir: [f32; 2]) -> bool {
         (0..4).any(|i| self.zone_accepts(i, p, dir))
+    }
+
+    /// The accept test of one list (traffic-complete 2.2, 27.36 item 1): the front list is tested by the front pair only
+    /// (F_cam owns the band and cone; the truck zone adds its cone), the back list by the back pair only.
+    pub fn accepts_list(&self, back: bool, p: [f64; 2], dir: [f32; 2]) -> bool {
+        self.zone_accepts(if back { B_CAM } else { F_CAM }, p, dir)
+    }
+
+    /// Whether an item bound (see [`bound_of`]) meets the gather volume of the front or back pair (2.2): the volume of
+    /// either zone of the pair, each the bound of the owner and two corners R to each side and F R ahead (R = remove_max;
+    /// F = 1 front, 1.25 back), widened 0.125 m. Horizontal axes only (our owners have no pitch or roll).
+    pub fn gather_meets(&self, back: bool, item: &[f64; 8]) -> bool {
+        let pair = if back { [B_CAM, B_TRUCK] } else { [F_CAM, F_TRUCK] };
+        pair.iter().any(|&i| {
+            let z = &self.z[i];
+            let (r, f) = (f64::from(z.remove_max), if back { 1.25 } else { 1.0 });
+            let ahead = [f64::from(z.forward[0]), f64::from(z.forward[1])];
+            let side = [-ahead[1], ahead[0]];
+            let corner = |s: f64| [z.position[0] + side[0] * r * s + ahead[0] * r * f, z.position[1] + side[1] * r * s + ahead[1] * r * f];
+            let mut vol = bound_of(&[z.position, corner(1.0), corner(-1.0)]);
+            for (j, v) in vol.iter_mut().enumerate() {
+                *v += if j % 2 == 0 { -0.125 } else { 0.125 };
+            }
+            (0..4).all(|a| item[2 * a] <= vol[2 * a + 1] && vol[2 * a] <= item[2 * a + 1])
+        })
     }
 
     fn zone_accepts(&self, i: usize, p: [f64; 2], dir: [f32; 2]) -> bool {
