@@ -45,10 +45,65 @@ pub const SUPPORTED: &[Code] = &[
     Code::Retnq,
     Code::Nop_rm16,
     Code::Nop_rm32,
+    // Second set (translate-t2): every form here has a hand-encoded test in `selftest.rs`.
+    Code::Add_r64_rm64,
+    Code::Add_rm64_imm8,
+    Code::Add_rm64_imm32,
+    Code::Sub_rm64_imm8,
+    Code::Sub_r32_rm32,
+    Code::And_rm32_imm8,
+    Code::And_rm8_imm8,
+    Code::Or_r64_rm64,
+    Code::Or_rm32_r32,
+    Code::Xor_r8_rm8,
+    Code::Cmp_rm32_imm8,
+    Code::Cmp_rm64_r64,
+    Code::Cmp_rm8_r8,
+    Code::Test_rm32_r32,
+    Code::Test_rm8_r8,
+    Code::Test_rm8_imm8,
+    Code::Inc_rm64,
+    Code::Lea_r32_m,
+    Code::Mov_r32_imm32,
+    Code::Mov_r64_imm64,
+    Code::Mov_r8_imm8,
+    Code::Mov_rm32_imm32,
+    Code::Movzx_r32_rm8,
+    Code::Movsxd_r64_rm32,
+    Code::Shl_rm32_CL,
+    Code::Shr_rm32_1,
+    Code::Shr_rm64_1,
+    Code::Cdq,
+    Code::Cmovbe_r64_rm64,
+    Code::Ja_rel8_64,
+    Code::Jae_rel8_64,
+    Code::Jb_rel8_64,
+    Code::Je_rel8_64,
+    Code::Jne_rel8_64,
+    Code::Jle_rel8_64,
+    Code::Js_rel8_64,
+    Code::Jmp_rel32_64,
+    Code::Addss_xmm_xmmm32,
+    Code::Subss_xmm_xmmm32,
+    Code::Minss_xmm_xmmm32,
+    Code::Maxss_xmm_xmmm32,
+    Code::Sqrtss_xmm_xmmm32,
+    Code::Ucomiss_xmm_xmmm32,
+    Code::Cvtsi2ss_xmm_rm64,
+    Code::Cvttss2si_r64_xmmm32,
 ];
 
 /// Conditions the emitter evaluates from the flags.
-pub const CONDITIONS: &[ConditionCode] = &[ConditionCode::b, ConditionCode::ae, ConditionCode::e, ConditionCode::be];
+pub const CONDITIONS: &[ConditionCode] = &[
+    ConditionCode::b,
+    ConditionCode::ae,
+    ConditionCode::e,
+    ConditionCode::ne,
+    ConditionCode::be,
+    ConditionCode::a,
+    ConditionCode::s,
+    ConditionCode::le,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -86,7 +141,26 @@ impl Lifted {
     }
 }
 
-pub fn lift(pe: &Pe, rva: u32, len: u32) -> Result<Lifted, String> {
+/// Every reachable, non-assertion instruction form of a function and its count, with whether the lifter
+/// supports it (for authoring manifest entries: `wts-translate forms`).
+pub fn forms(pe: &Pe, rva: u32, len: u32) -> Result<BTreeMap<String, (usize, bool)>, String> {
+    let blocks = blocks(pe, rva, len)?;
+    let mut out = BTreeMap::new();
+    for b in blocks.values().filter(|b| b.end != End::Trap) {
+        for ins in &b.insns {
+            let e = out.entry(format!("{:?}", ins.code())).or_insert((0, SUPPORTED.contains(&ins.code())));
+            e.0 += 1;
+        }
+        if let End::Cond { cc, .. } = b.end {
+            if !CONDITIONS.contains(&cc) {
+                out.insert(format!("condition {cc:?}"), (1, false));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn blocks(pe: &Pe, rva: u32, len: u32) -> Result<BTreeMap<u64, Block>, String> {
     let code = pe.slice(rva, len as usize).ok_or("function outside the file")?;
     let begin = pe.image_base + rva as u64;
     let end = begin + len as u64;
@@ -159,6 +233,12 @@ pub fn lift(pe: &Pe, rva: u32, len: u32) -> Result<Lifted, String> {
         }
         blocks.insert(start, Block { start, insns, end: end_kind });
     }
+    Ok(blocks)
+}
+
+pub fn lift(pe: &Pe, rva: u32, len: u32) -> Result<Lifted, String> {
+    let begin = pe.image_base + rva as u64;
+    let blocks = blocks(pe, rva, len)?;
 
     let mut coverage = BTreeMap::new();
     let mut unsupported = BTreeMap::new();

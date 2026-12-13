@@ -1,38 +1,83 @@
 //! The fingerprint manifest: which stock functions to translate, how to recognise them, and what their
-//! input fields mean. It holds lengths, hashes and role names only (see `fingerprint.rs` for the scheme).
+//! arguments and fields mean. It holds lengths, hashes, role names and element sizes only (see `fingerprint.rs`
+//! for the scheme); field offsets are found from the code on the player's machine (`bind.rs`).
 //!
 //! ```text
-//! fn <name> len=<bytes> hash=<32 hex>      a function to translate
-//!   scalar <role> <u32|i32|f32|u64>          fields of the first argument, in the order the code first
-//!   array <role> <elem> <stride>             touches them (checked against the lifted code)
+//! fn <name> [leaf] [callee] len=<bytes> hash=<32 hex>
+//!     leaf: the function has no exception-table entry (a leaf without unwind data); candidates are the
+//!           aligned starts after padding between table entries.
+//!     callee: found only as the target of a listed function's direct call (several identical copies may exist).
+//!   arg <reg> ptr <node>                   a pointer argument to the object <node>
+//!   arg <reg> <type> <role>                a value argument (rcx rdx r8 r9 or xmm0..xmm3)
+//!   ret <rax|xmm0> <type>                  the result register
+//!   node <node>                            the following lines are the fields <node>'s code touches,
+//!   field <role> <type>                      in offset order (the order is checked, the offsets are found)
+//!   ptr <role> <node>                        a pointer to another object
+//!   array <role> <elem> <stride> [counted]   a pointer to elements; `counted`: the element count follows it
+//!   global <role> <type>                   a mutable global the code reads (writable section), in the order of
+//!                                          first read; an input like a field (node `globals` of the layout)
+//! extern <name> len=<bytes> hash=<32 hex>  a stock routine called but not translated (`Trap::Unmodelled`)
 //! hle <routine> len=<bytes> hash=<32 hex>  a library routine run natively (see `rt::hle`)
 //! ```
+//! Types: `u8 u16 u32 i32 u64 f32`; elements also `<type>x<N>` (N values side by side).
 
 use crate::fingerprint::Fingerprint;
 
-/// Manifest for American Truck Simulator (the build the pilot was read from; a build that recompiles a
+/// Manifest for American Truck Simulator (the build the entries were read from; a build that recompiles a
 /// listed function reports it missing).
 pub const ATS: &str = include_str!("../manifest/ats.txt");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scalar {
-    pub role: String,
-    pub ty: String,
+pub enum FieldKind {
+    Scalar(String),
+    Ptr(String),
+    Array { elem: String, stride: u32, counted: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Array {
+pub struct Field {
     pub role: String,
-    pub elem: String,
-    pub stride: u32,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArgKind {
+    Ptr(String),
+    Value(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arg {
+    /// Register number: 0-15 general (`rcx` = 1), 16 + n for `xmm<n>`.
+    pub reg: usize,
+    pub role: String,
+    pub kind: ArgKind,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct FnEntry {
     pub name: String,
     pub fp: Option<Fingerprint>,
-    pub scalars: Vec<Scalar>,
-    pub arrays: Vec<Array>,
+    pub leaf: bool,
+    pub callee: bool,
+    pub args: Vec<Arg>,
+    /// (register number as in [`Arg::reg`], type)
+    pub ret: Option<(usize, String)>,
+    pub nodes: Vec<Node>,
+    /// Mutable globals the code reads, in the order of their first read (role, type); every one is an input.
+    pub globals: Vec<(String, String)>,
+}
+
+impl FnEntry {
+    pub fn node(&self, name: &str) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.name == name)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -44,17 +89,41 @@ pub struct HleEntry {
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub functions: Vec<FnEntry>,
+    pub externs: Vec<(String, Fingerprint)>,
     pub hle: Vec<HleEntry>,
 }
 
+/// Native routines `rt::hle` provides, with their call shape.
 pub const HLE_ROUTINES: &[&str] = &["atanf", "expf"];
+
+/// Name of the layout node that holds a function's mutable globals (reserved for manifest nodes).
+pub const GLOBALS: &str = "globals";
 
 pub fn type_size(ty: &str) -> Option<u32> {
     match ty {
+        "u8" => Some(1),
+        "u16" => Some(2),
         "u32" | "i32" | "f32" => Some(4),
         "u64" => Some(8),
         _ => None,
     }
+}
+
+/// Element size of `<type>` or `<type>x<N>`.
+pub fn elem_size(elem: &str) -> Option<u32> {
+    match elem.split_once('x') {
+        Some((t, n)) => Some(type_size(t)? * n.parse::<u32>().ok().filter(|&n| (1..=16).contains(&n))?),
+        None => type_size(elem),
+    }
+}
+
+/// Register number of `rcx`, `xmm1`, ... (see [`Arg::reg`]).
+pub fn reg_number(r: &str) -> Option<usize> {
+    const G: [&str; 16] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
+    if let Some(i) = G.iter().position(|g| *g == r) {
+        return Some(i);
+    }
+    r.strip_prefix("xmm").and_then(|n| n.parse::<usize>().ok()).filter(|&n| n < 16).map(|n| 16 + n)
 }
 
 fn fp(words: &[&str], line: usize) -> Result<Fingerprint, String> {
@@ -73,6 +142,16 @@ fn fp(words: &[&str], line: usize) -> Result<Fingerprint, String> {
     }
 }
 
+fn last(fs: &mut [FnEntry], line: usize) -> Result<&mut FnEntry, String> {
+    fs.last_mut().ok_or_else(|| format!("manifest line {line}: entry before fn"))
+}
+
+fn ident(s: &str, line: usize) -> Result<String, String> {
+    let ok = s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if ok { Ok(s.to_string()) } else { Err(format!("manifest line {line}: `{s}` is not a lower-case name")) }
+}
+
 pub fn parse(text: &str) -> Result<Manifest, String> {
     let mut m = Manifest::default();
     for (i, raw) in text.lines().enumerate() {
@@ -85,36 +164,150 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         match w[0] {
             "fn" if w.len() >= 2 => {
                 let fp = if w.len() > 2 { Some(fp(&w[2..], n)?) } else { None };
-                m.functions.push(FnEntry { name: w[1].to_string(), fp, ..Default::default() });
+                m.functions.push(FnEntry {
+                    name: ident(w[1], n)?,
+                    fp,
+                    leaf: w.contains(&"leaf"),
+                    callee: w.contains(&"callee"),
+                    ..Default::default()
+                });
             }
+            "extern" if w.len() >= 4 => m.externs.push((ident(w[1], n)?, fp(&w[2..], n)?)),
             "hle" if w.len() >= 4 => {
                 if !HLE_ROUTINES.contains(&w[1]) {
                     return Err(format!("manifest line {n}: no native routine {}", w[1]));
                 }
                 m.hle.push(HleEntry { routine: w[1].to_string(), fp: fp(&w[2..], n)? });
             }
-            "scalar" if w.len() == 3 => {
-                type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
-                let f = m.functions.last_mut().ok_or_else(|| format!("manifest line {n}: field before fn"))?;
-                f.scalars.push(Scalar { role: w[1].into(), ty: w[2].into() });
+            "arg" if w.len() == 4 => {
+
+                let f = last(&mut m.functions, n)?;
+                let reg = reg_number(w[1]).ok_or_else(|| format!("manifest line {n}: unknown register {}", w[1]))?;
+                let (role, kind) = if w[2] == "ptr" {
+                    (ident(w[3], n)?, ArgKind::Ptr(ident(w[3], n)?))
+                } else {
+                    type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
+                    (ident(w[3], n)?, ArgKind::Value(w[2].to_string()))
+                };
+                f.args.push(Arg { reg, role, kind });
             }
-            "array" if w.len() == 4 => {
-                let stride = w[3].parse().map_err(|_| format!("manifest line {n}: bad stride"))?;
-                let f = m.functions.last_mut().ok_or_else(|| format!("manifest line {n}: field before fn"))?;
-                f.arrays.push(Array { role: w[1].into(), elem: w[2].into(), stride });
+            "ret" if w.len() == 3 => {
+                let f = last(&mut m.functions, n)?;
+                let reg = reg_number(w[1]).filter(|&r| r == 0 || r == 16).ok_or_else(|| format!("manifest line {n}: ret is rax or xmm0"))?;
+                type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
+                f.ret = Some((reg, w[2].to_string()));
+            }
+            "global" if w.len() == 3 => {
+                let f = last(&mut m.functions, n)?;
+                type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
+                f.globals.push((ident(w[1], n)?, w[2].to_string()));
+            }
+            "node" if w.len() == 2 && w[1] == GLOBALS => return Err(format!("manifest line {n}: node name {GLOBALS} is reserved")),
+            "node" if w.len() == 2 => {
+                let f = last(&mut m.functions, n)?;
+                f.nodes.push(Node { name: ident(w[1], n)?, fields: Vec::new() });
+            }
+            "field" | "ptr" | "array" => {
+                let f = last(&mut m.functions, n)?;
+                let node = f.nodes.last_mut().ok_or_else(|| format!("manifest line {n}: field before node"))?;
+                let kind = match (w[0], w.len()) {
+                    ("field", 3) => {
+                        type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
+                        FieldKind::Scalar(w[2].to_string())
+                    }
+                    ("ptr", 3) => FieldKind::Ptr(ident(w[2], n)?),
+                    ("array", 4) | ("array", 5) => {
+                        elem_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown element {}", w[2]))?;
+                        let stride = w[3].parse().map_err(|_| format!("manifest line {n}: bad stride"))?;
+                        let counted = match w.get(4) {
+                            None => false,
+                            Some(&"counted") => true,
+                            Some(x) => return Err(format!("manifest line {n}: unknown word {x}")),
+                        };
+                        FieldKind::Array { elem: w[2].to_string(), stride, counted }
+                    }
+                    _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
+                };
+                node.fields.push(Field { role: ident(w[1], n)?, kind });
             }
             _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
         }
     }
+    for f in &m.functions {
+        check(f)?;
+    }
     Ok(m)
+}
+
+/// Roles unique within a function, every node reached from an argument, every referenced node described.
+fn check(f: &FnEntry) -> Result<(), String> {
+    let mut roles = std::collections::BTreeSet::new();
+    let mut reached = Vec::new();
+    for a in &f.args {
+        if let ArgKind::Ptr(node) = &a.kind {
+            reached.push(node.clone());
+        } else if !roles.insert(a.role.clone()) {
+            return Err(format!("{}: role {} used twice", f.name, a.role));
+        }
+    }
+    for node in &f.nodes {
+        for fl in &node.fields {
+            if !roles.insert(fl.role.clone()) {
+                return Err(format!("{}: role {} used twice", f.name, fl.role));
+            }
+            match &fl.kind {
+                FieldKind::Ptr(child) => reached.push(child.clone()),
+                FieldKind::Array { elem, stride, .. } if elem_size(elem).unwrap() > *stride => {
+                    return Err(format!("{}: array {} elements are larger than the stride", f.name, fl.role));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (role, _) in &f.globals {
+        if !roles.insert(role.clone()) {
+            return Err(format!("{}: role {role} used twice", f.name));
+        }
+    }
+    if f.callee && !f.globals.is_empty() {
+        return Err(format!("{}: a callee cannot read globals (they belong to the caller's layout)", f.name));
+    }
+    for node in &f.nodes {
+        if !reached.contains(&node.name) {
+            return Err(format!("{}: node {} is not reached from an argument", f.name, node.name));
+        }
+    }
+    for r in &reached {
+        if f.node(r).is_none() {
+            return Err(format!("{}: node {r} has no description", f.name));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn shipped_manifest_parses() {
-        let m = super::parse(super::ATS).unwrap();
+        let m = parse(ATS).unwrap();
         assert!(!m.functions.is_empty());
         assert!(m.functions.iter().all(|f| f.fp.is_some()));
+    }
+
+    #[test]
+    fn nodes_args_and_checks() {
+        let m = parse(
+            "fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr obj\n  arg xmm1 f32 x\n  ret xmm0 f32\n  node obj\n    field k f32\n    ptr more other\n    array v f32x2 8 counted\n  node other\n    field n u32\n",
+        )
+        .unwrap();
+        let f = &m.functions[0];
+        assert_eq!(f.args[1], Arg { reg: 17, role: "x".into(), kind: ArgKind::Value("f32".into()) });
+        assert_eq!(f.ret, Some((16, "f32".into())));
+        assert_eq!(f.node("obj").unwrap().fields[2].kind, FieldKind::Array { elem: "f32x2".into(), stride: 8, counted: true });
+        assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr obj\n").is_err(), "undescribed node");
+        assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr o\n  node o\n    field a f32\n    field a u32\n").is_err());
+        assert!(parse("fn f len=4 hash=000102030405060708090a0b0c0d0e0f\n  arg rcx ptr o\n  node o\n    array a f32x4 8\n").is_err());
     }
 }

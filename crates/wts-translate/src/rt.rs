@@ -18,6 +18,8 @@ pub const STACK_BASE: u64 = 0x0000_7ffe_0000_0000;
 pub const STACK_SIZE: usize = 0x2000;
 /// Return address pushed before entry; `ret` must pop exactly this value.
 pub const RET_SENTINEL: u64 = 0x0000_7ffe_ffff_fff0;
+/// Return address a translated caller pushes before entering a translated callee (`ret` must pop it back).
+pub const CALL_RETURN: u64 = 0x0000_7ffe_ffff_ffe0;
 /// `rsp` at entry: 16-byte aligned minus the pushed return address, with the caller's 32-byte home area above it.
 pub const ENTRY_RSP: u64 = STACK_BASE + STACK_SIZE as u64 - 0x48;
 
@@ -32,6 +34,9 @@ pub enum Trap {
     Misaligned { addr: u64 },
     /// `ret` popped something other than the entry return address.
     BadReturn,
+    /// The function reached a call to a stock routine the manifest lists as not translated (`extern`): that path
+    /// is not modelled, so the call stops there.
+    Unmodelled,
 }
 
 /// The memory a translated function reads and writes (everything except its own stack).
@@ -88,8 +93,27 @@ impl<'a, M: Mem + ?Sized> Frame<'a, M> {
     pub fn rd32(&mut self, a: u64) -> Result<u32, Trap> {
         self.rd::<4>(a).map(u32::from_le_bytes)
     }
+    pub fn rd8(&mut self, a: u64) -> Result<u8, Trap> {
+        self.rd::<1>(a).map(|b| b[0])
+    }
+    pub fn rd16(&mut self, a: u64) -> Result<u16, Trap> {
+        self.rd::<2>(a).map(u16::from_le_bytes)
+    }
     pub fn rd64(&mut self, a: u64) -> Result<u64, Trap> {
         self.rd::<8>(a).map(u64::from_le_bytes)
+    }
+    /// 16-byte access without an alignment rule (`movups`).
+    pub fn rd128(&mut self, a: u64) -> Result<u128, Trap> {
+        self.rd::<16>(a).map(u128::from_le_bytes)
+    }
+    pub fn wr8(&mut self, a: u64, v: u8) -> Result<(), Trap> {
+        self.wr(a, &[v])
+    }
+    pub fn wr16(&mut self, a: u64, v: u16) -> Result<(), Trap> {
+        self.wr(a, &v.to_le_bytes())
+    }
+    pub fn wr128(&mut self, a: u64, v: u128) -> Result<(), Trap> {
+        self.wr(a, &v.to_le_bytes())
     }
     /// 16-byte access that must be aligned (`movaps` and packed memory operands).
     pub fn rd128a(&mut self, a: u64) -> Result<u128, Trap> {
@@ -153,39 +177,229 @@ pub mod hle {
     }
 }
 
-/// One array field of an input object: a pointer and, 8 bytes after it, its element count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ArrayField {
-    pub role: &'static str,
-    pub ptr: u32,
-    pub len: u32,
-    pub stride: u32,
+/// `minss a, b`: `a` when `a < b`, else `b` (so `b` when either is NaN or both are zero, as the instruction does).
+#[inline]
+pub fn minss(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
 }
 
-/// One plain value field of an input object.
+/// `maxss a, b`: `a` when `a > b`, else `b`.
+#[inline]
+pub fn maxss(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// `cvttss2si` to 64 bits: truncation; NaN and out-of-range give the integer-indefinite value `i64::MIN`.
+#[inline]
+pub fn cvtt_f32_i64(x: f32) -> u64 {
+    const TWO_63: f32 = 9_223_372_036_854_775_808.0;
+    if x.is_nan() || x >= TWO_63 || x < -TWO_63 { i64::MIN as u64 } else { x as i64 as u64 }
+}
+
+/// `cvttss2si` to 32 bits: truncation; NaN and out-of-range give `i32::MIN` (zero-extended into the register).
+#[inline]
+pub fn cvtt_f32_i32(x: f32) -> u64 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 { i32::MIN as u32 as u64 } else { x as i32 as u32 as u64 }
+}
+
+/// Kind of one field of an object a translated function reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScalarField {
+pub enum Kind {
+    /// A plain value.
+    Scalar,
+    /// A pointer to another object (index into [`Layout::nodes`]).
+    Ptr(usize),
+    /// A pointer to elements `stride` bytes apart; `count` is the offset of the element count when it has one.
+    Array { stride: u32, count: Option<u32> },
+}
+
+/// One field: role from the manifest, offset and size found from the lifted code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
     pub role: &'static str,
     pub off: u32,
     pub size: u32,
+    pub kind: Kind,
 }
 
-/// Where a translated function reads its first argument's fields, found from the lifted code and named by the
-/// manifest's roles. Generated code carries the numbers; callers address fields by role only.
+/// One object.
+#[derive(Clone, Copy, Debug)]
+pub struct Node {
+    pub name: &'static str,
+    pub size: u32,
+    pub fields: &'static [Field],
+}
+
+/// One argument register (`reg` 0-15 general, 16 + n for `xmm<n>`); `node` for a pointer argument.
+#[derive(Clone, Copy, Debug)]
+pub struct Arg {
+    pub role: &'static str,
+    pub reg: usize,
+    pub node: Option<usize>,
+}
+
+/// Where a translated function reads its arguments and the objects they point to, found from the lifted code and
+/// named by the manifest's roles. Generated code carries the numbers; callers address everything by role.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    pub object_size: u32,
-    pub scalars: &'static [ScalarField],
-    pub arrays: &'static [ArrayField],
+    pub nodes: &'static [Node],
+    pub args: &'static [Arg],
 }
 
 impl Layout {
-    pub fn array(&self, role: &str) -> &ArrayField {
-        self.arrays.iter().find(|a| a.role == role).unwrap_or_else(|| panic!("no array role {role}"))
+    /// Node index and field of `role`.
+    pub fn field(&self, role: &str) -> Option<(usize, &'static Field)> {
+        self.nodes.iter().enumerate().find_map(|(i, n)| n.fields.iter().find(|f| f.role == role).map(|f| (i, f)))
     }
-    pub fn scalar(&self, role: &str) -> &ScalarField {
-        self.scalars.iter().find(|s| s.role == role).unwrap_or_else(|| panic!("no scalar role {role}"))
+}
+
+/// Base of object `i` in a [`Call`]'s memory and of array `i`.
+pub const NODE_BASE: u64 = 0x0100_0000;
+pub const NODE_STEP: u64 = 0x0010_0000;
+const ARRAY_BASE: u64 = 0x1000_0000;
+const ARRAY_STEP: u64 = 0x0100_0000;
+
+/// One call of a translated function, built by role: maps every object of the layout, links the pointers,
+/// places arrays and values, runs, and reads results back.
+pub struct Call {
+    layout: Layout,
+    pub mem: VecMem,
+    pub regs: Regs,
+    arrays: Vec<(&'static str, u64, usize)>,
+}
+
+impl Call {
+    pub fn new(layout: Layout) -> Call {
+        let mut mem = VecMem::default();
+        let mut regs = Regs::default();
+        for (i, n) in layout.nodes.iter().enumerate() {
+            mem.map(NODE_BASE + i as u64 * NODE_STEP, n.size.max(16) as usize);
+        }
+        for (i, n) in layout.nodes.iter().enumerate() {
+            for f in n.fields {
+                if let Kind::Ptr(c) = f.kind {
+                    mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &(NODE_BASE + c as u64 * NODE_STEP).to_le_bytes());
+                }
+            }
+        }
+        for a in layout.args {
+            if let Some(n) = a.node {
+                regs.gpr[a.reg] = NODE_BASE + n as u64 * NODE_STEP;
+            }
+        }
+        Call { layout, mem, regs, arrays: Vec::new() }
     }
+
+    /// Set a value argument or a scalar field (low `size` bytes of `bits`).
+    pub fn set(&mut self, role: &str, bits: u64) {
+        if let Some(a) = self.layout.args.iter().find(|a| a.role == role && a.node.is_none()) {
+            if a.reg >= 16 {
+                self.regs.xmm[a.reg - 16] = bits as u128;
+            } else {
+                self.regs.gpr[a.reg] = bits;
+            }
+            return;
+        }
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
+        self.mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &bits.to_le_bytes()[..f.size as usize]);
+    }
+
+    /// Place an array's element bytes (whole elements of the stride) and store its pointer and count.
+    pub fn set_array(&mut self, role: &'static str, bytes: &[u8]) {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let Kind::Array { stride, count } = f.kind else { panic!("{role} is not an array") };
+        assert_eq!(bytes.len() % stride as usize, 0, "{role}: not whole elements");
+        let base = ARRAY_BASE + self.arrays.len() as u64 * ARRAY_STEP;
+        self.mem.map(base, bytes.len().max(1));
+        self.mem.put(base, bytes);
+        let at = NODE_BASE + i as u64 * NODE_STEP;
+        self.mem.put(at + f.off as u64, &base.to_le_bytes());
+        if let Some(c) = count {
+            self.mem.put(at + c as u64, &((bytes.len() / stride as usize) as u64).to_le_bytes());
+        }
+        self.arrays.push((role, base, bytes.len()));
+    }
+
+    /// Run `f` (a generated function) on the built call.
+    pub fn run(&mut self, f: impl FnOnce(&mut VecMem, &mut Regs) -> Result<(), Trap>) -> Result<(), Trap> {
+        f(&mut self.mem, &mut self.regs)
+    }
+
+    /// A scalar field's value after the call.
+    pub fn get(&mut self, role: &str) -> u64 {
+        let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
+        let mut b = [0u8; 8];
+        Mem::read(&mut self.mem, NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &mut b[..f.size as usize]).unwrap();
+        u64::from_le_bytes(b)
+    }
+
+    /// An array's element bytes after the call.
+    pub fn array(&mut self, role: &str) -> Vec<u8> {
+        let &(_, base, n) = self.arrays.iter().find(|a| a.0 == role).unwrap_or_else(|| panic!("array {role} not set"));
+        let mut v = vec![0u8; n];
+        Mem::read(&mut self.mem, base, &mut v).unwrap();
+        v
+    }
+}
+
+/// Element and value types the typed wrappers pass: plain numbers and fixed rows of them.
+pub trait Elem: Sized + Copy {
+    const SIZE: usize;
+    fn put(&self, out: &mut Vec<u8>);
+    fn take(b: &[u8]) -> Self;
+    fn to_bits(&self) -> u64 {
+        let mut v = Vec::with_capacity(8);
+        self.put(&mut v);
+        v.resize(8, 0);
+        u64::from_le_bytes(v[..8].try_into().unwrap())
+    }
+    fn from_bits(b: u64) -> Self {
+        Self::take(&b.to_le_bytes()[..Self::SIZE.min(8)])
+    }
+}
+
+macro_rules! elem_num {
+    ($($t:ty),*) => {$(
+        impl Elem for $t {
+            const SIZE: usize = std::mem::size_of::<$t>();
+            fn put(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+            fn take(b: &[u8]) -> Self {
+                <$t>::from_le_bytes(b[..Self::SIZE].try_into().unwrap())
+            }
+        }
+    )*};
+}
+elem_num!(u8, u16, u32, i32, u64, f32);
+
+impl<T: Elem, const N: usize> Elem for [T; N] {
+    const SIZE: usize = T::SIZE * N;
+    fn put(&self, out: &mut Vec<u8>) {
+        for v in self {
+            v.put(out);
+        }
+    }
+    fn take(b: &[u8]) -> Self {
+        std::array::from_fn(|i| T::take(&b[i * T::SIZE..]))
+    }
+}
+
+/// Element bytes of `v` with each element padded to `stride`.
+pub fn elems_to_bytes<T: Elem>(v: &[T], stride: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * stride);
+    for e in v {
+        let at = out.len();
+        e.put(&mut out);
+        out.resize(at + stride, 0);
+    }
+    out
+}
+
+/// Elements back from bytes written with [`elems_to_bytes`].
+pub fn bytes_to_elems<T: Elem>(b: &[u8], stride: usize) -> Vec<T> {
+    b.chunks_exact(stride).map(T::take).collect()
 }
 
 /// Simple [`Mem`]: a list of mapped byte regions.

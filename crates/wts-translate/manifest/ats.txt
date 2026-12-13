@@ -1,13 +1,156 @@
 # Open Truck Sim translator manifest for American Truck Simulator (fingerprint scheme 1, see src/fingerprint.rs).
-# Lengths, hashes and role names only: no game bytes, addresses or patterns.
+# Lengths, hashes, role names and element sizes only: no game bytes, addresses, offsets or patterns.
+# Fields of each object are listed in offset order; the translator finds the offsets and checks the order.
 
-# Tire aligning torque of every wheel (truck-physics spec GA-4; our own rule is wts-drive tire_slip::align_torque).
+# Tire aligning torque of every wheel (truck-physics spec GA-4; our rule: wts-drive tire_slip::align_torque).
 fn tire_align_torque len=752 hash=1b1fd1bde00423de4f99ff753f9481b8
-  scalar count u32
-  array contact i32 4
-  array velocity f32x2 8
-  array force f32x2 8
-  array torque f32 4
+  arg rcx ptr wheels
+  node wheels
+    array force f32x2 8 counted
+    array torque f32 4 counted
+    array velocity f32x2 8 counted
+    array contact i32 4 counted
+    field count u32
+
+# Normalized spring curve C(x) (spec 6.1; ours: wts-drive phys_rules::spring_curve).
+fn spring_curve leaf len=172 hash=360e5c9591b760752533d464bc8971ac
+  arg rcx ptr curve
+  arg xmm1 f32 x
+  ret xmm0 f32
+  node curve
+    array samples f32 4
+    field steps f32
+
+# Damper force from the compression rate (spec 6.3, SP-1; ours: wts-drive phys_rules::damper_force).
+fn damper_force leaf len=130 hash=5c3174f1d8fdfd40bf7a250b2dce6a76
+  arg rcx ptr damper
+  ret xmm0 f32
+  node damper
+    field rebound f32
+    field high_speed f32
+    field coefficient f32
+    field rate f32
+
+# Inertia box length from the first and last wheel (spec 6.7; ours: wts-drive mass::inertia_length).
+fn inertia_length len=71 hash=fe06ce4ab7d505887f82ac40f4684efa
+  arg rcx ptr truck
+  ret xmm0 f32
+  node truck
+    ptr data chassis
+  node chassis
+    array wheels f32x3 12 counted
+
+# Kerb-weighted z of the centre of mass and the axle group masks (spec 6.7; ours: wts-drive mass::z_cg).
+fn z_cg len=427 hash=92b190b78641a55551fee958d270796f
+  arg rcx ptr truck
+  ret xmm0 f32
+  node truck
+    ptr data chassis
+    field split f32
+    field front_mask u32
+    field rear_mask u32
+  node chassis
+    array kerb f32 4 counted
+    array wheels f32x3 12 counted
+
+# One wheel's radius from the vehicle's wheel list (bounds-checked element read; called by tire_rho).
+fn wheel_radius len=90 hash=92b208b1bd2adec158b5ae7743c2490c
+  arg rcx ptr radii
+  arg rdx u64 wheel
+  ret xmm0 f32
+  node radii
+    array radius f32 4 counted
+
+# Wheel spin ratio rho of one wheel (spec 5.7, BT ABS input; ours: wts-drive tire_slip::wheel_ground_ratio).
+fn tire_rho len=290 hash=51a9a2db4612552384608d461ce4e10f
+  arg rcx ptr wheels
+  arg rdx u64 wheel
+  ret xmm0 f32
+  node wheels
+    ptr vehicle vehicle
+    array velocity f32x2 8 counted
+    array omega f32 4 counted
+  node vehicle
+    ptr data vehicle_data
+  node vehicle_data
+    array radius f32 4 counted
+
+# Engine brake torque at the crank (spec 3.8, BT-8; ours: wts-drive brake_torque::diesel_engine_brake). The
+# electric-motor path calls a routine not translated here and stops with Trap::Unmodelled.
+fn engine_brake len=228 hash=09bc90d019fb531a12a7aad240ab3dfb
+  arg rcx ptr powertrain
+  ret xmm0 f32
+  node powertrain
+    ptr vehicle vehicle
+    field cold_boost f32
+    field engine_speed f32
+    field clutch f32
+    ptr engine engine
+  node vehicle
+    field level f32
+  node engine
+    field kind u64
+    field torque f32
+    field idle f32
+    field brake_factor f32
+extern electric_engine_torque len=102 hash=6e4d72b79c527d325b983785e3d6ba10
+
+# Combined slip ratio q of every wheel (tire-slip spec section B; ours: wts-drive tire_slip::slip_ratio_q). Slip
+# speeds: across = first contact velocity value, along = second plus radius times wheel speed.
+fn slip_q len=1543 hash=e4e7d7a535372ce728508909e989fade
+  arg rcx ptr tires
+  arg rdx ptr contact
+  arg r8 ptr spin
+  arg r9 ptr vehicle
+  node tires
+    array kinetic_x f32 4 counted
+    array kinetic_y f32 4 counted
+    array static_x f32 4 counted
+    array static_y f32 4 counted
+    field count u32
+    array q f32 4 counted
+  node contact
+    array velocity f32x2 8 counted
+  node spin
+    array omega f32 4 counted
+  node vehicle
+    ptr data vehicle_data
+  node vehicle_data
+    array radius f32 4 counted
+
+# Lateral bristle step of every wheel (spec D3; ours: wts-drive tire_slip::lateral_deflection, side_average,
+# lateral_force, lateral_scale, lateral_relax_in_air). The two globals are the build-variant ids of the
+# wheel-count branch (D3 item 3): an input, never stored.
+fn slip_lateral len=2657 hash=b69242d96ab1e4268b1b5012b0e546cc
+  arg rcx ptr sim
+  global build_variant u64
+  global variant_gate u64
+  node sim
+    ptr vehicle vehicle
+    ptr tires tires
+    field step f32
+    array force f32x2 8 counted
+    array velocity f32x2 8 counted
+    array contact i32 4 counted
+    array load f32 4 counted
+    field grip f32
+    field count u32
+    field context u8
+    field side_mask u32
+  node tires
+    array kinetic_y f32 4 counted
+    array q f32 4 counted
+    array bristle f32 4 counted
+    array bristle_next f32 4 counted
+    field stiffness f32
+    field damping f32
+    field viscous f32
+  node vehicle
+    ptr data vehicle_data
+    field locator_limit f32
+  node vehicle_data
+    field chassis_type i32
+    array locators f32x3 12 counted
 
 # Library routines the listed functions call, run natively. A routine without its own exception-table entry is
 # hashed over its first `len` bytes from the call target.
