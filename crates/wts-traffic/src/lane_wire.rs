@@ -371,13 +371,18 @@ impl Sim {
         let mut start = -c.s;
         for n in 0..=c.path_len as usize {
             let e = if n == 0 { c.edge } else { c.path[n - 1] };
-            if start - k.front > reach {
+            // 27.67 items 2 and 8: the slot event is active while d < H (500 m at modes 4 and 5), so the slot scan looks that far; the
+            // lane_join rule keeps its own look-ahead.
+            if start - k.front > reach.max(lc::SLOT_HORIZON_MAX) {
                 break;
             }
             let r = g.edges[e as usize].traffic_rule;
-            join |= r != u16::MAX && g.name(u32::from(r)) == "lane_join";
+            join |= start - k.front <= reach && r != u16::MAX && g.name(u32::from(r)) == "lane_join";
             if let Some(map) = map.filter(|_| merge_at.is_none())
-                && let Some(sl) = map.slots_on(e).iter().find(|sl| start + sl.start - k.front > 0.0)
+                && let Some(sl) = map.slots_on(e).iter().find(|sl| {
+                    let d = start + sl.start - k.front;
+                    d > 0.0 && lc::slot_registered(d, map.mode(sl.object), c.speed)
+                })
             {
                 // Turning state (J6): the slot lane piece bends. Stub for the plan entry turn word (edges carry no turn data), judged
                 // with the same straight test as the stop-line check.
@@ -450,7 +455,7 @@ impl Sim {
                 continue;
             }
             let kj = &self.kinds[j];
-            let reach = (o.speed * 8.0).max(60.0);
+            let reach = (o.speed * 8.0).max(60.0).max(lc::SLOT_HORIZON_MAX);
             let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
             let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
             let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
@@ -459,7 +464,8 @@ impl Sim {
                     break;
                 }
                 if let Some(sl) = map.slots_on(e).iter().find(|sl| sl.object == object) {
-                    if sl.edge != own_slot && start + sl.start - kj.front + sl.len + kj.front + kj.back >= 0.0 {
+                    let d = start + sl.start - kj.front;
+                    if sl.edge != own_slot && d + sl.len + kj.front + kj.back >= 0.0 && lc::slot_registered(d, map.mode(object), o.speed) {
                         return Some((j, sl.edge));
                     }
                     break;
@@ -477,9 +483,9 @@ impl Sim {
     }
 
     /// Entries of the slot item (`object`, slot lane `item_edge`) still approaching: registered (path distance to the item start below the
-    /// horizon, 27.34 item 2) and not yet at the start (distance above 0, 27.34 item 3). Counted up to 3.
+    /// horizon, 27.67 item 3) and not yet at the start (distance above 0, 27.34 item 3). Counted up to 3.
     fn slot_approaching(&self, map: &crate::conflict::ConflictMap, object: u32, item_edge: u32) -> u32 {
-        self.slot_walk(map, |sl| sl.object == object && sl.edge == item_edge, |d, _| lc::slot_registered(d, lc::SLOT_PARAM) && lc::slot_entry_approaching(d))
+        self.slot_walk(map, |sl| sl.object == object && sl.edge == item_edge, |d, _| lc::slot_entry_approaching(d))
     }
 
     /// Shared pass: for each live vehicle, the first slot on its chain (from the previous piece, within its look-ahead) that `pick`s, not yet
@@ -492,7 +498,7 @@ impl Sim {
                 continue;
             }
             let kj = &self.kinds[j];
-            let reach = (o.speed * 8.0).max(60.0);
+            let reach = (o.speed * 8.0).max(60.0).max(lc::SLOT_HORIZON_MAX);
             let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
             let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
             let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
@@ -505,7 +511,8 @@ impl Sim {
                     if d + sl.len + kj.front + kj.back < 0.0 {
                         continue;
                     }
-                    n += u32::from(count(d, sl));
+                    // 27.67: only a registered entry (d < H) is a participant.
+                    n += u32::from(lc::slot_registered(d, map.mode(sl.object), o.speed) && count(d, sl));
                     break 'chain;
                 }
                 start += g.edges[e as usize].length;
@@ -528,7 +535,7 @@ impl Sim {
                 continue;
             }
             let kj = &self.kinds[j];
-            let reach = (o.speed * 8.0).max(60.0);
+            let reach = (o.speed * 8.0).max(60.0).max(lc::SLOT_HORIZON_MAX);
             let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
             let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
             let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
@@ -540,6 +547,9 @@ impl Sim {
                     let d = start + sl.start - kj.front;
                     if d + sl.len + kj.front + kj.back < 0.0 {
                         continue;
+                    }
+                    if !lc::slot_registered(d, map.mode(object), o.speed) {
+                        break 'chain;
                     }
                     if first == NONE {
                         first = sl.edge;

@@ -3226,11 +3226,12 @@ mod tests {
     fn bits_43_and_45_on_p2_of_q2_open_a_left_task_and_bit_44_does_not_27_24_j5() {
         // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its item holding an approaching vehicle (bit 43):
         // 13 of 26 passes moved left; O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
-        // 27.34 (a): a vehicle registers on a slot item inside 2p + 3 = 4 m of its start; O 2 m before its slot is registered and approaching: bit 43.
+        // 27.67: a vehicle registers on a mode 4 slot item inside 500 m of its start; O 3.5 m before its slot is registered and approaching: bit 43.
         assert!(run_merge(pair_sim(1, Some(3.5))).1, "O rightmost, 3.5 m before its slot: bits 43 + 45, vehicle 0 moves left");
         assert!(!run_merge(pair_sim(0, Some(3.5))).1, "O leftmost, 3.5 m before its slot: bits 43 + 44, vehicle 0 stays");
-        // 27.34 item 2: 30 m before the slot is outside the horizon: not registered, bit 43 clear, bit 45 alone opens no task.
-        assert!(!pair_sim(1, Some(30.0)).lc_restrict(0).bit(43), "O rightmost, 30 m before its slot: not registered, bit 43 clear");
+        // 27.67: 30 m before the slot is inside the 500 m horizon (registered); 520 m is outside: bit 43 clear, bit 45 alone opens no task.
+        assert!(pair_sim(1, Some(30.0)).lc_restrict(0).bit(43), "O rightmost, 30 m before its slot: registered, bit 43");
+        assert!(!pair_sim(1, Some(520.0)).lc_restrict(0).bit(43), "O rightmost, 520 m before its slot: not registered, bit 43 clear");
         // (b): the only vehicle has reached the slot start (distance <= 0): bit 43 clear, bit 45 only, no task.
         assert!(!run_merge(pair_sim(1, None)).1, "O rightmost, past its slot start: bit 45 only, vehicle 0 stays");
     }
@@ -3242,7 +3243,8 @@ mod tests {
         assert!(pair_sim(1, None).lc_restrict(0).bit(45), "O rightmost: bit 45");
         // O 3.5 m before its slot start: registered and approaching.
         assert!(pair_sim(1, Some(3.5)).lc_restrict(0).bit(43), "approaching inside 4 m (3.5)");
-        assert!(!pair_sim(1, Some(5.0)).lc_restrict(0).bit(43), "5 m: outside the 4 m horizon, not registered");
+        assert!(pair_sim(1, Some(480.0)).lc_restrict(0).bit(43), "480 m: inside the 500 m horizon of a mode 4 item, registered");
+        assert!(!pair_sim(1, Some(520.0)).lc_restrict(0).bit(43), "520 m: outside the 500 m horizon, not registered");
         // No vehicle at all on O's item: no other participant, no bit 43.
         let mut empty = pair_sim(1, None);
         empty.cars[1].alive = false;
@@ -3253,6 +3255,39 @@ mod tests {
         let mut three = pair_sim(1, Some(3.5));
         three.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three participants: no J5 bit");
+    }
+
+    #[test]
+    fn a_slot_event_is_active_inside_500_m_at_modes_4_and_5_else_inside_0_25_v2_plus_50_27_67() {
+        use crate::lane_change::{slot_horizon, slot_registered};
+        assert_eq!((slot_horizon(4, 3.0), slot_horizon(5, 30.0)), (500.0, 500.0), "modes 4 and 5: constant 500 m");
+        assert_eq!(slot_horizon(1, 20.0), 150.0, "other modes: 0.25 * 400 + 50");
+        assert!(slot_registered(149.0, 2, 20.0) && !slot_registered(151.0, 2, 20.0));
+        // Vehicle 0 straight on the right lane (J5 gate: bit 43 needs O registered, bit 41 needs both): its own event is active only inside H.
+        // Mode 4: O (item on edge 2) 60 m before its slot, vehicle 0 on edge 1 at the same lane, 100 m / 400 m / 600 m before its own slot.
+        let own_active = |s: f32, mode: u8| {
+            let mut sim = merge_sim_with(true, false, false);
+            let map = crate::conflict::ConflictMap::from_objects(4, &[(mode, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+            sim.set_conflicts(Some(Arc::new(map)));
+            sim.cars[0].s = s;
+            sim.cars[0].path_len = 1;
+            sim.cars[1].s = 940.0;
+            sim.lc_restrict(0).bit(45)
+        };
+        // Own slot 5 m + (1000 - s) - 2.3 ahead on its chain: s 600 is 402.7 m (inside 500), s 450 is 552.7 m (outside).
+        assert!(own_active(600.0, 4), "mode 4, 402.7 m before the slot: active, J5 bit 45 from O");
+        assert!(!own_active(450.0, 4), "mode 4, 552.7 m before the slot: not active");
+        // The 500 m edge itself (d = 1002.7 - s): the 417.4 m lane's second us_12 registers at the same constant (stock: first bit 41 near s 92).
+        assert!(!own_active(502.0, 4) && own_active(503.5, 4), "mode 4: registers between d 500.7 and 499.2 m");
+        // Mode 1 at 13.9 m/s: H = 98.3 m; 82.7 m ahead is active, 152.7 m is not.
+        let mut sim = merge_sim_with(true, false, true);
+        sim.cars[0].path_len = 1;
+        let map = crate::conflict::ConflictMap::from_objects(4, &[(1, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.set_conflicts(Some(Arc::new(map)));
+        sim.cars[0].s = 920.0;
+        assert!(sim.lc_restrict(0).bit(40), "mode 1, 82.7 m before the slot, speed 13.9: active (H 98 m)");
+        sim.cars[0].s = 850.0;
+        assert!(!sim.lc_restrict(0).bit(40), "mode 1, 152.7 m before the slot: not active (H 98 m)");
     }
 
     #[test]
@@ -3314,6 +3349,8 @@ mod tests {
         for mode in [0, 1, 3, 4, 5] {
             let mut sim = merge_sim_with(true, false, true);
             sim.cars[0].path_len = 1;
+            // 27.67: the slot event must be active; 80 m from the slot is inside 0.25 v^2 + 50 = 98 m at 13.9 m/s (modes 0 to 3).
+            sim.cars[0].s = 920.0;
             let map = crate::conflict::ConflictMap::from_objects(4, &[(mode, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
             sim.set_conflicts(Some(Arc::new(map)));
             let r = sim.lc_restrict(0);

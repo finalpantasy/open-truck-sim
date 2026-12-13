@@ -54,7 +54,7 @@ impl Sim {
     /// The danger kind of slot `own` (the slot on the new vehicle's path) from its object's mode and live state (6.9).
     fn slot_danger(&self, map: &crate::conflict::ConflictMap, own: &crate::conflict::Slot) -> Danger {
         let mode = map.mode(own.object);
-        let entries = self.slot_walk(map, |sl| sl.object == own.object, |d, _| lc::slot_registered(d, lc::SLOT_PARAM));
+        let entries = self.slot_walk(map, |sl| sl.object == own.object, |_, _| true);
         // STUB (27.57 item 4, [OPEN] RT-BORN-COUNTS): mode 2 reads only its own count; ours keeps one count per object
         // (the registered entries), so own and participant counts are the same number here.
         let live = crate::attempt::live_entry(mode, entries, entries);
