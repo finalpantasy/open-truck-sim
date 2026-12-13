@@ -64,6 +64,8 @@ const REACH: f64 = crate::params::REMOVE_DISTANCE_FORWARD as f64 + 150.0;
 const SECOND_REACH: f64 = 1250.0;
 /// Marks a second-source point in `rule_points` (the candidate index in the low bits).
 const SECOND: u32 = 1 << 31;
+/// Marks a prefab point in `rule_points`: `PREFAB | point index << 1 | second-source bit`.
+const PREFAB: u32 = 1 << 30;
 /// The virtual vehicle of the second source drives at 50 km/h (spec 2.2 item 5g).
 const SECOND_SPEED: f32 = 13.888889;
 /// The zones' update cycle, seconds (spec A 0).
@@ -429,6 +431,7 @@ pub struct Sim {
     cand_bound: Vec<[f64; 8]>,
     /// Seconds to the next 1 s rebuild of the spawn points (2.2).
     points_clock: f32,
+    prefab: PrefabSet,
     /// Margin added to every item bound, see [`ITEM_BOUND_MARGIN`].
     bound_margin: f64,
     /// Spawn and remove zones (spec A 1), updated every 0.1 s.
@@ -525,6 +528,20 @@ const PREPARED: usize = 64;
 
 /// Previous lanes of every edge: each continue link `a -> b` read backward, in edge order of `a`. CSR (offsets, list).
 /// Built once when the sim is made, outside the frame. traffic-complete 6.7.
+/// One prefab item near the player: its candidate nodes and its bound (all lanes' polylines).
+struct PrefabItem {
+    nodes: Vec<[f64; 2]>,
+    bound: [f64; 8],
+}
+
+/// The prefab points near the player (27.38): (item index, point), and each lane's merged rule mask.
+#[derive(Default)]
+struct PrefabSet {
+    items: Vec<PrefabItem>,
+    points: Vec<(usize, crate::prefab_points::PPoint)>,
+    lane_rules: std::collections::HashMap<u32, u32>,
+}
+
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
     let n = g.edges.len();
     let mut count = vec![0u32; n + 1];
@@ -745,7 +762,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1001,6 +1018,7 @@ impl Sim {
                 }
             }
         }
+        self.build_prefab(p);
         self.item_bounds();
         self.register_points(true);
         self.stats.candidates = self.candidates.len() as u32;
@@ -1066,17 +1084,29 @@ impl Sim {
     fn attempt_point(&mut self, player: &Player, r: usize, rule: &crate::density::Rule, group: usize, point: usize, index: u8, global: usize) -> crate::timers::Attempt {
         use crate::timers::Attempt;
         let Some(&raw) = self.rule_points[r][group - 1].get(point) else { return Attempt::Fail };
-        let (ci, second) = (raw & !SECOND, raw & SECOND != 0);
-        let edge = self.candidates[ci as usize];
-        let (_, n) = self.slots[edge as usize];
-        let want = n.clamp(1, 8).saturating_sub(index).max(1);
-        let Some(lane) = self.candidates.iter().position(|&c| {
-            let (s, cn) = self.slots[c as usize];
-            self.same_side(c, edge) && s == want && cn == n
-        }) else { return Attempt::Fail };
-        if self.cand_rules[lane] & 1u32 << r == 0 {
-            return Attempt::Fail;
-        }
+        let (edge, s) = if raw & PREFAB != 0 {
+            // 5.3 step 3: the lanes of the point that carry the rule, ascending; index i is the lane at k - 1 - i.
+            let pt = &self.prefab.points[(raw & !PREFAB) as usize >> 1].1;
+            let lanes: Vec<(u32, f32)> = pt.lanes.iter().copied().filter(|l| self.prefab.lane_rules.get(&l.0).is_some_and(|m| m & 1u32 << r != 0)).collect();
+            if lanes.is_empty() {
+                return Attempt::Fail;
+            }
+            lanes[lanes.len() - 1 - usize::from(index).min(lanes.len() - 1)]
+        } else {
+            let (ci, second) = (raw & !SECOND, raw & SECOND != 0);
+            let edge = self.candidates[ci as usize];
+            let (_, n) = self.slots[edge as usize];
+            let want = n.clamp(1, 8).saturating_sub(index).max(1);
+            let Some(lane) = self.candidates.iter().position(|&c| {
+                let (s, cn) = self.slots[c as usize];
+                self.same_side(c, edge) && s == want && cn == n
+            }) else { return Attempt::Fail };
+            if self.cand_rules[lane] & 1u32 << r == 0 {
+                return Attempt::Fail;
+            }
+            let edge = self.candidates[lane];
+            (edge, if second { 0.0 } else { self.spawn_spot(edge) })
+        };
         // traffic-complete 6.1 steps 3 and 4 with 6.5 step 0: a ready prepared vehicle of this rule, else a new one is prepared
         // and the attempt ends "model not ready" (6.2: preparing never loads the model; timer 1.0 s, no token). Ours: the match
         // test of step 3 has no region or trailer input, and the vehicle pick stays at creation.
@@ -1084,8 +1114,6 @@ impl Sim {
             self.prepared.prepare(r);
             return Attempt::ModelNotReady;
         };
-        let edge = self.candidates[lane];
-        let s = if second { 0.0 } else { self.spawn_spot(edge) };
         // 6.1 step 5: a spawn is already pending here.
         if self.pending.pending_at(edge, s, r) {
             return Attempt::Fail;
@@ -1240,6 +1268,92 @@ impl Sim {
         }
     }
 
+    /// Prefab items (2.2 other lane items, 27.38): gathered from the lane polylines near the owner, their points built once per
+    /// candidate rebuild and tested every second (`prefab_exists`).
+    fn build_prefab(&mut self, p: [f64; 2]) {
+        use crate::prefab_points as pp;
+        let g = &*self.graph;
+        let mut by_item: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+        for (si, sector) in g.sectors.iter().enumerate() {
+            let (x0, z0) = (f64::from(sector.x) * wts_nav::SECTOR_SIZE, f64::from(sector.z) * wts_nav::SECTOR_SIZE);
+            if x0 > p[0] + SECOND_REACH || x0 + wts_nav::SECTOR_SIZE < p[0] - SECOND_REACH || z0 > p[1] + SECOND_REACH || z0 + wts_nav::SECTOR_SIZE < p[1] - SECOND_REACH {
+                continue;
+            }
+            debug_assert!(sector.edge_count == 0 || g.edges[sector.edge_start as usize].sector == si as u32);
+            for edge in sector.edge_start..sector.edge_start + sector.edge_count {
+                let e = &g.edges[edge as usize];
+                if e.kind != kind::PREFAB || e.flags & eflag::MAIN == 0 || e.flags & eflag::NOT_ROAD_LANE != 0 || e.point_count < 2 {
+                    continue;
+                }
+                let first = g.points[e.first_point as usize];
+                let unlinked = self.prev_at[edge as usize] == self.prev_at[edge as usize + 1];
+                if (x0 + f64::from(first[0]) - p[0]).hypot(z0 + f64::from(first[2]) - p[1]) < if unlinked { SECOND_REACH } else { REACH } {
+                    by_item.entry(e.item).or_default().push(edge);
+                }
+            }
+        }
+        let mut set = PrefabSet::default();
+        for (_, mut edges) in by_item {
+            edges.sort_by_key(|&e| (g.edges[e as usize].lane, e));
+            let lanes: Vec<pp::PLane> = edges
+                .iter()
+                .map(|&e| {
+                    let o = g.origin(g.edges[e as usize].sector);
+                    pp::PLane { edge: e, pts: g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect(), unlinked_start: self.prev_at[e as usize] == self.prev_at[e as usize + 1] }
+                })
+                .collect();
+            let nodes = pp::nodes_of(&lanes);
+            let points = pp::points_of(&lanes, &nodes);
+            if points.is_empty() {
+                continue;
+            }
+            let mut bound: Option<[f64; 8]> = None;
+            for l in &lanes {
+                let b = crate::zones::bound_of(&l.pts);
+                bound = Some(bound.map_or(b, |mut u| {
+                    (0..4).for_each(|a| (u[2 * a], u[2 * a + 1]) = (u[2 * a].min(b[2 * a]), u[2 * a + 1].max(b[2 * a + 1])));
+                    u
+                }));
+            }
+            let item = set.items.len();
+            for l in &lanes {
+                let first = l.pts[0];
+                let rules = if self.density.is_some() { self.gather_at(first, self.edge_rules.get(l.edge as usize).copied().unwrap_or(0)) } else { 0 };
+                set.lane_rules.insert(l.edge, rules);
+            }
+            set.items.push(PrefabItem { nodes, bound: bound.unwrap_or([0.0; 8]) });
+            for pt in points {
+                set.points.push((item, pt));
+            }
+        }
+        self.prefab = set;
+    }
+
+    /// Per prefab point: [first source, second source] this second. First source: the item's bound meets a list's volume and the
+    /// list's accept test passes at the point's node, which must be the item's candidate node (farthest inside remove_max of the
+    /// list's owner). Second source: the node starts an unlinked lane and any zone keeps a 50 km/h vehicle there (2.2 item 5g).
+    fn prefab_exists(&self) -> Vec<[bool; 2]> {
+        let m = self.bound_margin + 0.125;
+        let chosen: Vec<(Option<bool>, usize)> = self.prefab.items.iter().map(|it| {
+            let mut b = it.bound;
+            for (j, v) in b.iter_mut().enumerate() {
+                *v += if j % 2 == 0 { -m } else { m };
+            }
+            let list = if self.zones.gather_meets(false, &b) { Some(false) } else if self.zones.gather_meets(true, &b) { Some(true) } else { None };
+            let node = list.map_or(0, |back| {
+                let z = &self.zones.z[if back { crate::zones::B_CAM } else { crate::zones::F_CAM }];
+                crate::prefab_points::choose_node(&it.nodes, [z.position[0], z.position[1]], f64::from(z.remove_max))
+            });
+            (list, node)
+        }).collect();
+        self.prefab.points.iter().map(|(item, pt)| {
+            let (list, node) = chosen[*item];
+            let first = list.is_some_and(|back| node == pt.node && self.zones.accepts_list(back, pt.pos, pt.dir));
+            let second = pt.unlinked && self.zones.keeps(pt.pos, [pt.dir[0] * SECOND_SPEED, pt.dir[1] * SECOND_SPEED]);
+            [first, second]
+        }).collect()
+    }
+
     /// 5.1 and 2.2: registers each rule's spawn points again from the candidates: one point per road side, found at its
     /// innermost lane (slot 1), in group min(lane count, 3), only where the point exists (`point_exists`). Run when the
     /// candidates are rebuilt (`force`) and every 1 s as in stock (volumes follow the heading); a rebuild that finds the
@@ -1250,30 +1364,41 @@ impl Sim {
             return;
         }
         let exists: Vec<[bool; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_exists(ci), self.second_point_exists(ci)] } else { [false; 2] }).collect();
-        for (r, t) in self.timers.iter_mut().enumerate() {
+        let pexists = self.prefab_exists();
+        for r in 0..self.timers.len() {
             let bit = 1u32 << r;
-            let mut groups: [Vec<u32>; 3] = Default::default();
+            // Entries of the rule: (key, k lanes). Road point: candidate index; prefab point: PREFAB | point index.
+            let mut entries: Vec<(u32, u8)> = Vec::new();
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
                 if mask & bit != 0 {
                     for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
-                        groups[(usize::from(self.slots[c as usize].1.clamp(1, 8)) - 1).min(2)].push(ci as u32 | if k == 1 { SECOND } else { 0 });
+                        entries.push((ci as u32 | if k == 1 { SECOND } else { 0 }, self.slots[c as usize].1.clamp(1, 8)));
                     }
                 }
+            }
+            for (pi, (_, pt)) in self.prefab.points.iter().enumerate() {
+                let k = pt.lanes.iter().filter(|l| self.prefab.lane_rules.get(&l.0).is_some_and(|m| m & bit != 0)).count();
+                if k > 0 {
+                    for (v, _) in pexists[pi].iter().enumerate().filter(|(_, e)| **e) {
+                        entries.push((PREFAB | (pi as u32) << 1 | v as u32, k.min(8) as u8));
+                    }
+                }
+            }
+            let mut groups: [Vec<u32>; 3] = Default::default();
+            for &(key, k) in &entries {
+                groups[usize::from(k.clamp(1, 3)) - 1].push(key);
             }
             if !force && self.rule_points[r] == groups {
                 continue;
             }
+            let t = &mut self.timers[r];
             t.clear_points();
             for g in &mut self.rule_points[r] {
                 g.clear();
             }
-            for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
-                if mask & bit != 0 {
-                    for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
-                        let group = t.add_point(self.slots[c as usize].1.clamp(1, 8));
-                        self.rule_points[r][group - 1].push(ci as u32 | if k == 1 { SECOND } else { 0 });
-                    }
-                }
+            for &(key, k) in &entries {
+                let group = t.add_point(k);
+                self.rule_points[r][group - 1].push(key);
             }
         }
     }
@@ -3277,6 +3402,51 @@ mod tests {
         assert_eq!(sim.list_of(0), Some(false), "front list first");
         assert!(sim.zones.accepts_list(true, [1060.0, 2000.0], [0.0, -1.0]), "the back pair alone would accept");
         assert!(!sim.point_exists(0));
+    }
+
+    fn prefab_lane(a: [f32; 2], b: [f32; 2]) -> Graph {
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::PREFAB, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
+    }
+
+    /// Prefab lanes are candidates (2.2 other lane items, 2.3, 27.38). Rows, player at (1000, 2000) heading 0: a 60 m prefab lane
+    /// starting 760 m ahead (the item's farthest node inside 800 m; front list, d >= spawn_max) running away is a first-source point; its start is also unlinked
+    /// (a second-source point); registered with the rule as prefab points; a 14 m lane gives no point (15 m rule); a lane 300 m
+    /// east is in no list and, being linked (it has a previous lane), makes no second-source point either.
+    #[test]
+    fn prefab_lanes_make_points_27_38() {
+        let setup = |a: [f32; 2], b: [f32; 2]| {
+            let mut sim = Sim::new(Arc::new(prefab_lane(a, b)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+            let mut density = Density::default();
+            density.rules.push(rule);
+            density.by_lane.insert("lane.a".into(), vec![0]);
+            sim.set_density(density);
+            let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+            player.parts[0].forward = [0.0, -1.0];
+            let truck = ([1000.0, 2000.0], [0.0, -1.0]);
+            sim.zones.update(truck, truck, 0.1);
+            sim.cand_rules.clear();
+            sim.candidates_at = [f64::NAN; 2];
+            sim.refresh_candidates(&player);
+            sim
+        };
+        let sim = setup([1000.0, 1240.0], [1000.0, 1300.0]);
+        assert_eq!(sim.prefab.points.len(), 1, "one node, one direction");
+        let e = sim.prefab_exists();
+        assert!(e[0][0], "first source: front list, 700 m ahead");
+        assert!(e[0][1], "second source: unlinked start inside 800 m");
+        assert_eq!(sim.rule_points[0][0].len(), 2, "both registered, flagged PREFAB: {:?}", sim.rule_points[0]);
+        assert!(sim.rule_points[0][0].iter().all(|k| k & PREFAB != 0));
+        let sim = setup([1000.0, 1286.0], [1000.0, 1300.0]);
+        assert!(sim.prefab.points.is_empty(), "14 m lane: nothing more than 15 m past the node");
+        let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0]);
+        assert!(!sim.prefab_exists()[0][0], "300 m east: in no list");
+        sim.prev_at = vec![0, 1];
+        sim.prev = vec![0];
+        sim.build_prefab([1000.0, 2000.0]);
+        assert!(!sim.prefab_exists()[0][1], "linked start: no second-source point");
     }
 
     /// Second source (traffic-complete 2.2 item 5g, 27.37): an unlinked lane start is a point of its own at the node, accepted when
