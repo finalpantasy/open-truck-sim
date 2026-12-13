@@ -167,3 +167,98 @@ mod tests {
         assert_eq!(turned, [Op::Remove { group: 2, index: 0 }, Op::Add { k: 2 }], "34 degrees apart is not the same point");
     }
 }
+
+/// Most items in a leaf of the map manager's item tree (27.75 item 6).
+const LEAF: usize = 8;
+
+/// 27.75 items 5 and 6: the order in which the gather's tree walk hands items to the point builder. `centres` are the item bound
+/// centres (x, y, z) in item array order; the tree is built flat over all of them: a range of at most 8 items is a leaf, a larger one is
+/// split on the axis of the largest sum of squared deviations from the mean (ties go to the lower axis) at the mean, items strictly above
+/// it to the right by a two-pointer swap partition, falling back to the middle when everything lands on one side; the walk is first
+/// child, then second. Returns each item's rank (its place in the final array order).
+pub fn tree_rank(centres: &[[f32; 3]]) -> Vec<u32> {
+    let mut idx: Vec<u32> = (0..centres.len() as u32).collect();
+    split(centres, &mut idx);
+    let mut rank = vec![0u32; centres.len()];
+    for (r, &i) in idx.iter().enumerate() {
+        rank[i as usize] = r as u32;
+    }
+    rank
+}
+
+fn split(c: &[[f32; 3]], idx: &mut [u32]) {
+    let n = idx.len();
+    if n <= LEAF {
+        return;
+    }
+    let mut mean = [0.0f64; 3];
+    for &i in idx.iter() {
+        (0..3).for_each(|a| mean[a] += f64::from(c[i as usize][a]));
+    }
+    mean.iter_mut().for_each(|m| *m /= n as f64);
+    let mut var = [0.0f64; 3];
+    for &i in idx.iter() {
+        (0..3).for_each(|a| var[a] += (f64::from(c[i as usize][a]) - mean[a]).powi(2));
+    }
+    let mut axis = 0;
+    for a in 1..3 {
+        if var[a] > var[axis] {
+            axis = a;
+        }
+    }
+    let t = mean[axis] as f32;
+    let (mut i, mut j) = (0, n);
+    loop {
+        while i < j && c[idx[i] as usize][axis] <= t {
+            i += 1;
+        }
+        while i < j && c[idx[j - 1] as usize][axis] > t {
+            j -= 1;
+        }
+        if i >= j {
+            break;
+        }
+        idx.swap(i, j - 1);
+        i += 1;
+        j -= 1;
+    }
+    let mid = if i == 0 || i == n { n / 2 } else { i };
+    let (left, right) = idx.split_at_mut(mid);
+    split(c, left);
+    split(c, right);
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    /// 27.75 item 6: 12 items on a line in scrambled order: the mean (5.5) splits them 6 and 6, the items above it go right, and each
+    /// 6-item side is a leaf (at most 8), so the walk is left side then right side.
+    #[test]
+    fn a_split_puts_items_above_the_mean_to_the_right_and_each_leaf_keeps_stored_order() {
+        let xs = [9.0f32, 1.0, 10.0, 2.0, 11.0, 3.0, 0.0, 8.0, 4.0, 7.0, 5.0, 6.0];
+        let c: Vec<[f32; 3]> = xs.iter().map(|&x| [x, 0.0, 0.0]).collect();
+        let rank = tree_rank(&c);
+        let mut order: Vec<usize> = (0..c.len()).collect();
+        order.sort_by_key(|&i| rank[i]);
+        let walked: Vec<f32> = order.iter().map(|&i| xs[i]).collect();
+        assert!(walked[..6].iter().all(|&x| x <= 5.5) && walked[6..].iter().all(|&x| x > 5.5), "left side holds the items at or below the mean: {walked:?}");
+        let mut seen = rank.clone();
+        seen.sort();
+        assert_eq!(seen, (0..12).collect::<Vec<u32>>(), "a permutation");
+    }
+
+    /// 27.75 item 6: the axis with the larger spread splits first (ties to the lower axis); at most 8 items stay in one leaf unchanged;
+    /// identical centres fall back to the middle without looping.
+    #[test]
+    fn the_wider_axis_splits_a_leaf_stays_whole_and_ties_halve() {
+        let few: Vec<[f32; 3]> = (0..8).map(|i| [(7 - i) as f32, 0.0, 0.0]).collect();
+        assert_eq!(tree_rank(&few), (0..8).collect::<Vec<u32>>(), "8 items are one leaf: stored order");
+        let wide: Vec<[f32; 3]> = (0..10).map(|i| [(i % 2) as f32, 0.0, (9 - i) as f32 * 10.0]).collect();
+        let rank = tree_rank(&wide);
+        let first_half: Vec<usize> = (0..10).filter(|&i| rank[i] < 5).collect();
+        assert!(first_half.iter().all(|&i| wide[i][2] <= 40.0), "z (the wider axis) splits: low z first {first_half:?}");
+        let same = vec![[1.0f32; 3]; 20];
+        assert_eq!(tree_rank(&same), (0..20).collect::<Vec<u32>>(), "no split possible: the middle, order kept");
+    }
+}

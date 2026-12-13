@@ -446,6 +446,8 @@ pub struct Sim {
     cand_bound: Vec<[f64; 8]>,
     /// Seconds to the next 1 s rebuild of the spawn points (2.2).
     points_clock: f32,
+    /// Each graph item's place in the gather tree walk (27.75), built on first use.
+    tree_rank: std::sync::OnceLock<Vec<u32>>,
     prefab: PrefabSet,
     /// Spawn and remove zones (spec A 1), updated every 0.1 s.
     zones: Zones,
@@ -537,6 +539,12 @@ pub struct Sim {
 }
 /// The gather bound of map item `item` (27.49 item 1): its stored box, or `union` (its lane polylines on the four horizontal
 /// axes) padded by [`EMPTY_BOX_PAD`] when the map record has none.
+/// Each graph item's place in the gather tree walk (27.75 items 5, 6, 8): the tree is built flat over all items in graph order from the centres of their stored bounds.
+fn gather_ranks(g: &Graph) -> Vec<u32> {
+    let c: Vec<[f32; 3]> = g.items.iter().map(|it| { let k = it.kdop; [(k[0] + k[5]) * 0.5, (k[1] + k[6]) * 0.5, (k[2] + k[7]) * 0.5] }).collect();
+    crate::point_list::tree_rank(&c)
+}
+
 fn item_box(g: &Graph, item: u32, union: [f64; 8]) -> [f64; 8] {
     if let Some(stored) = g.items.get(item as usize).and_then(wts_nav::ItemInfo::horizontal_bound) {
         return stored;
@@ -565,6 +573,8 @@ const PREPARED: usize = 64;
 /// Built once when the sim is made, outside the frame. traffic-complete 6.7.
 /// One prefab item near the player: its candidate nodes and its bound (all lanes' polylines).
 struct PrefabItem {
+    /// The graph item (its place in the map manager order, 27.75 item 8).
+    graph_item: u32,
     nodes: Vec<[f64; 2]>,
     bound: [f64; 8],
 }
@@ -799,7 +809,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, tree_rank: std::sync::OnceLock::new(), prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     /// Makes the pool class-free (27.72 item 6): the car and truck kinds in the pool become the templates a slot takes when a
@@ -1515,7 +1525,7 @@ impl Sim {
                     }
                 }
             }
-            set.items.push(PrefabItem { nodes, bound: item_box(g, g.edges[edges[0] as usize].item, bound.unwrap_or([0.0; 8])) });
+            set.items.push(PrefabItem { graph_item: g.edges[edges[0] as usize].item, nodes, bound: item_box(g, g.edges[edges[0] as usize].item, bound.unwrap_or([0.0; 8])) });
             for pt in points {
                 set.points.push((item, pt));
             }
@@ -1558,19 +1568,21 @@ impl Sim {
         }
         let exists: Vec<[u8; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_copies(ci), u8::from(self.second_point_exists(ci))] } else { [0; 2] }).collect();
         let pexists = self.prefab_exists();
+        let rank = self.tree_rank.get_or_init(|| gather_ranks(&self.graph));
+        let at_rank = |item: u32| rank.get(item as usize).copied().unwrap_or(u32::MAX);
         // Where each road point is (first source at its spawn spot, second source at the lane start), once per candidate.
         let road_at: Vec<[Option<([f64; 2], f64)>; 2]> = (0..self.candidates.len()).map(|ci| std::array::from_fn(|k| (exists[ci][k] > 0).then(|| self.road_place(ci, k == 1)))).collect();
         for r in 0..self.timers.len() {
             let bit = 1u32 << r;
             // Entries of the rule: (point, k lanes). Road point: candidate index; prefab point: PREFAB | point index.
-            let mut entries: Vec<(Entry, u8)> = Vec::new();
+            let mut keyed: Vec<(u32, (Entry, u8))> = Vec::new();
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
                 if mask & bit != 0 {
                     for (k, n) in exists[ci].iter().copied().enumerate() {
                         let Some((pos, heading)) = road_at[ci][k] else { continue };
                         for _ in 0..n {
                             let src = if k == 1 { SECOND } else { 0 };
-                            entries.push((Entry { key: ci as u32 | src, pos, heading, src }, self.slots[c as usize].1.clamp(1, 8)));
+                            keyed.push((at_rank(self.graph.edges[c as usize].item), (Entry { key: ci as u32 | src, pos, heading, src }, self.slots[c as usize].1.clamp(1, 8))));
                         }
                     }
                 }
@@ -1581,11 +1593,14 @@ impl Sim {
                     for (v, n) in pexists[pi].iter().copied().enumerate() {
                         for _ in 0..n {
                             let key = PREFAB | (pi as u32) << 1 | v as u32;
-                            entries.push((Entry { key, pos: pt.pos, heading: f64::from(pt.dir[0]).atan2(f64::from(pt.dir[1])), src: PREFAB | v as u32 }, k.min(8) as u8));
+                            keyed.push((at_rank(self.prefab.items[self.prefab.points[pi].0].graph_item), (Entry { key, pos: pt.pos, heading: f64::from(pt.dir[0]).atan2(f64::from(pt.dir[1])), src: PREFAB | v as u32 }, k.min(8) as u8)));
                         }
                     }
                 }
             }
+            // 27.75 item 8: new points are appended in the gather tree's walk order (stable within one item).
+            keyed.sort_by_key(|e| e.0);
+            let entries: Vec<(Entry, u8)> = keyed.into_iter().map(|e| e.1).collect();
             for op in self.rule_lists[r].update(&entries) {
                 match op {
                     Op::Remove { group, index } => self.timers[r].remove_point(group, index),
@@ -1596,6 +1611,13 @@ impl Sim {
             }
             for g in 0..3 {
                 self.rule_points[r][g] = self.rule_lists[r].keys(g + 1);
+            }
+            if std::env::var_os("OTS_TRAFFIC_GROUP_TRACE").is_some() && self.time % 20.0 < 1.0 && self.time > 1.0 {
+                // One line per rule and group: the persistent list in order, each entry as its place (27.73 item 5, 27.75 item 8).
+                for (g, list) in self.rule_lists[r].groups.iter().enumerate() {
+                    let at: Vec<String> = list.iter().map(|e| format!("({:.0},{:.0})", e.pos[0], e.pos[1])).collect();
+                    println!("group t={:.0} rule {r} g{} n={} {}", self.time, g + 1, list.len(), at.join(" "));
+                }
             }
         }
     }
@@ -4567,6 +4589,21 @@ mod tests {
         let close = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p - q).abs() <= 0.01);
         assert!(close(&a, &[27.479, 38.71, 44.8]), "3-lane record: ours {a:?}");
         assert!(close(&b, &[30.0, 44.8]), "2-lane record: ours {b:?}");
+    }
+
+    /// 27.75 item 8 / 27.73 item 3 (RT-GATHER-LEAF-ORDER): stock's group 3 at spot a was created X, 189973, us_12, then 190030. The tree walk over
+    /// the graph's items (flat mean-split tree, 8 per leaf, graph order as the array) puts the neighbour item 298234 (the shared X place) first,
+    /// then road 189973, us_12 (298267), the X item 298266 and 190030 last. So the walk reproduces stock's order when X is created by 298234's
+    /// node (27.62 item 3: 298266's lanes are appended to it); ours registers 298266's own point, so ours' group 3 reads 189973, us_12, X, 190030.
+    /// Open: RT-GATHER-ARRAY (the real array holds more kinds of item than the graph) and the cross-item point reuse. Skips without the game install.
+    #[test]
+    fn the_gather_walk_visits_the_shared_x_place_before_189973_and_us_12_27_75() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache for the game install (set WTS_GAME)"); return };
+        let rank = gather_ranks(&graph);
+        let r = |item: usize| rank[item];
+        assert!(r(298234) < r(189973) && r(189973) < r(298267) && r(298267) < r(190030), "walk ranks 298234 {} 189973 {} us_12 {} 190030 {}", r(298234), r(189973), r(298267), r(190030));
+        assert!(r(298266) > r(189973), "ours' own X point (298266) comes after 189973 in the walk: {} against {}", r(298266), r(189973));
     }
 
     /// 27.55: stock's prefab spawn point sits on the prefab item's own map node (2.2 other lane items: node 0, or the farthest later
