@@ -70,7 +70,7 @@ uvec2 decide(uint i) {
     for (uint m = 0u; m < F.mirror_n.x; ++m) {
         if (((F.mirror_n.w >> m) & 1u) == 0u || seen == 1u) continue;
         // The vehicle cube (mirror_face.w 99, src/mirrors.rs) leaves out the seated truck's own cab.
-        if (F.mirror_face[m].w > 1.5 && seen != 0u) continue;
+        if (F.mirror_face[m].w > 50.0 && seen != 0u) continue;
         float dm = max(length(c - F.mirror_eye[m].xyz) - r, 0.05);
         float ps = F.mirror_eye[m].w;
         bool cube = m == F.cube_info.x;

@@ -108,7 +108,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 mirror_inv_vp[5];
     vec4 mirror_planes[25]; // five per view, as `planes`
     vec4 mirror_eye[5];     // xyz: the view's eye relative to the main camera; w: projection scale (px per unit at 1 m)
-    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: 0 the far mirror, 1 the driver's
+    vec4 mirror_face[5];    // xyz: centre of the mirror glass relative to the main camera; w: glass kind (bit 0 the driver side, bit 1 the round lower glass; 99 the cube)
     vec4 mirror_uv[5];      // mesh UV to the picture sheet: xy scale, zw offset
     vec4 mirror_rect[5];    // the view's part of the sheet, half a texel in: min xy, max zw
     uvec4 flare_n;      // x: flares drawn this frame
