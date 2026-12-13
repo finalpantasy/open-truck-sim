@@ -24,7 +24,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread)"
+         fade has a switch, off while the air temperature is unread; effective throttle)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -134,6 +134,47 @@ pub fn lateral_step_clean(w: &[LateralWheel], k: &LateralConsts, z_out: &mut [f3
     }
 }
 
+
+/// Effective throttle 3.5: `(u_eff, cut after)`. `omega` is the engine speed in rad/s (`i.rpm` in rev/min) and `curve`
+/// the torque table (the stock function also computes the 3.6 torque from it, which this switch does not use). AdBlue
+/// level and the secondary-map test are passed as the callbacks' results (`i.adblue_left`, no secondary map). Clean:
+/// `drivetrain_engine::effective_throttle` (always for an electric engine, whose governor gains the stock setup
+/// fills is unread).
+pub fn effective_throttle(e: &drivetrain_engine::ThrottleEngine, i: &drivetrain_engine::ThrottleIn, omega: f32, curve: &[f32]) -> (f32, bool) {
+    if e.electric || curve.is_empty() || i.gear < 0 {
+        return drivetrain_engine::effective_throttle(e, i);
+    }
+    live::effective_throttle(&live::ThrottleCall {
+        step: i.h,
+        omega,
+        engine_speed: omega,
+        k_neutral: i.k_neutral,
+        k_gear: i.k_gear,
+        clutch: i.clutch_pedal,
+        throttle: i.prev,
+        stalled: !i.running,
+        cut: i.cut,
+        running: i.running,
+        gear: i.gear as u32,
+        speed: i.speed_ms,
+        pedal: i.pedal,
+        adblue: i.adblue_left,
+        kind: wts_formats::token("diesel"),
+        turbo: if e.turbo { wts_formats::token("turbocharger") } else { 0 },
+        idle_rpm: i.idle_eff,
+        limit_rpm: e.rpm_limit,
+        limit_hyst: e.hysteresis,
+        neutral_limit_rpm: e.rpm_limit_neutral,
+        neutral_hyst: e.hysteresis_neutral,
+        volume: e.volume,
+        no_adblue_limit: e.no_adblue_power_limit,
+        max_torque: 1.0,
+        curve,
+        ..Default::default()
+    })
+    .map(|(_, u, cut)| (u, cut))
+    .unwrap_or_else(|| drivetrain_engine::effective_throttle(e, i))
+}
 /// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
 pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
     live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
@@ -162,6 +203,40 @@ mod tests {
         assert!((q - tire_slip::slip_ratio_q(2.0 - 0.5, 0.5, &fr)).abs() < 1e-5);
         assert!((engine_brake(Kind::Diesel, 200.0, 0.0, 1.0, 650.0, 0.0, 2500.0, 0.5, 0.0) - 1250.0).abs() < 0.01);
         assert_eq!(engine_brake(Kind::Electric, 200.0, 0.0, 1.0, 650.0, 0.0, 2500.0, 0.5, 0.0), 0.0, "electric: clean rule, X stub 0");
+        let te = drivetrain_engine::ThrottleEngine {
+            electric: false,
+            turbo: true,
+            volume: 14.9,
+            rpm_limit: 2000.0,
+            rpm_limit_neutral: 1600.0,
+            hysteresis: 0.0,
+            hysteresis_neutral: 0.0,
+            no_adblue_power_limit: 1.0,
+        };
+        let ti = drivetrain_engine::ThrottleIn {
+            gear: 1,
+            speed_ms: 10.0,
+            pedal: 1.0,
+            rpm: 1500.0,
+            idle_eff: 650.0,
+            k_neutral: 0.05,
+            k_gear: 0.1,
+            cut: false,
+            prev: 0.5,
+            clutch_pedal: 0.0,
+            adblue_left: 1.0,
+            running: true,
+            h: wheels::H,
+        };
+        let (u, cut) = effective_throttle(&te, &ti, 1500.0 / wheels::RPM, &[0.0, 0.5, 1.0, 1.0]);
+        let (uc, cutc) = drivetrain_engine::effective_throttle(&te, &ti);
+        assert_eq!(cut, cutc);
+        if stock_live() {
+            assert!((u - uc).abs() < 1e-5, "turbo lag: stock {u}, ours {uc}");
+        } else {
+            assert_eq!(u.to_bits(), uc.to_bits());
+        }
+        assert_eq!(live::trap_total(), 0);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub enum Target {
     Hle(String),
     Fn(String),
     Extern,
+    /// A manifest callback (index): its result comes from the node `callbacks`.
+    Callback(usize),
 }
 
 fn g(r: Register) -> Result<usize, String> {
@@ -56,6 +58,7 @@ fn mask(bits: u32) -> String {
 
 struct Ctx<'a> {
     pe: &'a Pe<'a>,
+    m: &'a crate::manifest::Manifest,
     calls: &'a HashMap<u64, Target>,
     /// Mutable globals the manifest models: address -> where the call holds the value.
     globals: &'a HashMap<u64, u64>,
@@ -384,13 +387,24 @@ fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
         }
         // ---- calls and returns ----
         M::Call if ins.code() == Code::Call_rel32_64 => match c.calls.get(&ins.near_branch_target()) {
+            Some(Target::Hle(r)) if r == "modff" => "{ let (fr, i) = hle::modff(lo_f32(x[0])); f.wr32(g[2], i.to_bits())?; x[0] = fr.to_bits() as u128; }".to_string(),
             Some(Target::Hle(r)) => format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));"),
+            Some(Target::Callback(i)) => {
+                let at = crate::rt::CALLBACKS_ADDR + *i as u64 * 8;
+                match c.m.callbacks[*i].ret.as_ref().map(|r| (r.0, crate::manifest::type_size(&r.1).unwrap())) {
+                    None => String::new(),
+                    Some((0, z)) => format!("g[0] = f.rd{}({at:#x})? as u64;", z * 8),
+                    Some((_, z)) => format!("x[0] = f.rd{}({at:#x})? as u128;", z * 8),
+                }
+            }
             Some(Target::Fn(name)) => format!(
                 "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
             ),
             Some(Target::Extern) => "return Err(Trap::Unmodelled);".into(),
             None => return Err("call to a routine the manifest does not list".into()),
         },
+        // A virtual call: the slot is read (a fault stays a fault); no vtable role resolves it yet, so it stops.
+        M::Call if ins.code() == Code::Call_rm64 => format!("{{ let _t = {}; return Err(Trap::Unmodelled); }}", c.load(ins, 64, false)?),
         M::Ret if ins.code() == Code::Retnq => "{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); if v != ra { return Err(Trap::BadReturn); } \
                   regs.gpr = g; regs.xmm = x; return Ok(()); }"
             .to_string(),
@@ -412,8 +426,9 @@ pub fn function(
     calls: &HashMap<u64, Target>,
     found: &Found,
     globals: &HashMap<u64, u64>,
+    m: &crate::manifest::Manifest,
 ) -> Result<String, String> {
-    let c = Ctx { pe, calls, globals };
+    let c = Ctx { pe, m, calls, globals };
     let name = &entry.name;
     let mut o = String::new();
     let up = name.to_uppercase();

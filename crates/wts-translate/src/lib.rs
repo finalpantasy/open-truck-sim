@@ -52,13 +52,29 @@ mod translate_impl {
         translate_manifest(exe, &m, false)
     }
 
-    /// The mutable globals `l` reads (RIP-relative operands in a writable section) in the order of their first read,
-    /// with the read size; checked against the manifest's `global` lines.
-    fn global_reads(pe: &Pe, f: &manifest::FnEntry, l: &lift::Lifted) -> Result<Vec<(u64, u32)>, String> {
-        use iced_x86::OpKind;
-        let mut seen: Vec<(u64, u32)> = Vec::new();
+    /// The mutable globals `l` reads (RIP-relative operands in a writable section), and those of the translated
+    /// functions it calls, in the order of their first read with the read size.
+    fn global_reads_of(
+        pe: &Pe,
+        l: &lift::Lifted,
+        lifted: &HashMap<u64, lift::Lifted>,
+        calls: &HashMap<u64, Target>,
+        at: &BTreeMap<String, u64>,
+        seen: &mut Vec<(u64, u32)>,
+        depth: u32,
+    ) -> Result<(), String> {
+        use iced_x86::{Code, OpKind};
+        if depth > 8 {
+            return Err("direct calls nest deeper than 8".into());
+        }
         for blk in l.blocks.iter().filter(|b| !matches!(b.end, lift::End::Trap)) {
             for ins in &blk.insns {
+                if ins.code() == Code::Call_rel32_64 {
+                    if let Some(Target::Fn(n)) = calls.get(&ins.near_branch_target()) {
+                        global_reads_of(pe, &lifted[&at[n]], lifted, calls, at, seen, depth + 1)?;
+                    }
+                    continue;
+                }
                 let mem = (0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory);
                 if !mem || ins.memory_base() != iced_x86::Register::RIP {
                     continue;
@@ -70,6 +86,20 @@ mod translate_impl {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// [`global_reads_of`] checked against the manifest's `global` lines of `f`.
+    fn global_reads(
+        pe: &Pe,
+        f: &manifest::FnEntry,
+        l: &lift::Lifted,
+        lifted: &HashMap<u64, lift::Lifted>,
+        calls: &HashMap<u64, Target>,
+        at: &BTreeMap<String, u64>,
+    ) -> Result<Vec<(u64, u32)>, String> {
+        let mut seen = Vec::new();
+        global_reads_of(pe, l, lifted, calls, at, &mut seen, 0).map_err(|e| format!("{}: {e}", f.name))?;
         if seen.len() != f.globals.len() {
             return Err(format!("{}: the code reads {} mutable globals (writable section), the manifest names {}", f.name, seen.len(), f.globals.len()));
         }
@@ -82,30 +112,56 @@ mod translate_impl {
         Ok(seen)
     }
 
-    /// Where a [`crate::rt::Call`] holds each global `seen` lists (address -> slot address): slot `i` of the layout node
-    /// `globals`, which discovery bound (or, for `raw` self-test images, which is added here with value slots only).
-    /// Stores and address-taking stay refused by the emitter.
-    fn bind_globals(f: &manifest::FnEntry, seen: &[(u64, u32)], found: &mut bind::Found, raw: bool) -> HashMap<u64, u64> {
+    /// The callbacks (manifest index) `l` and the translated functions it calls reach, in manifest order.
+    fn callbacks_of(l: &lift::Lifted, lifted: &HashMap<u64, lift::Lifted>, calls: &HashMap<u64, Target>, at: &BTreeMap<String, u64>, out: &mut Vec<usize>, depth: u32) {
+        if depth > 8 {
+            return;
+        }
+        for t in &l.calls {
+            match calls.get(t) {
+                Some(Target::Callback(i)) if !out.contains(i) => out.push(*i),
+                Some(Target::Fn(n)) => callbacks_of(&lifted[&at[n]], lifted, calls, at, out, depth + 1),
+                _ => {}
+            }
+        }
+        out.sort();
+    }
+
+    /// Where a [`crate::rt::Call`] holds each global `seen` lists (address -> slot address in the node `globals` at
+    /// its fixed address; `slots` gives each global's manifest-wide slot). For `raw` self-test images the node is
+    /// added here with value slots only. Stores and address-taking stay refused by the emitter.
+    fn bind_globals(f: &manifest::FnEntry, seen: &[(u64, u32)], slots: &HashMap<u64, u32>, found: &mut bind::Found, raw: bool) -> HashMap<u64, u64> {
         let mut out = HashMap::new();
         if seen.is_empty() {
             return out;
         }
-        if !raw {
-            let gi = found.node_index(manifest::GLOBALS) as u64;
-            for (i, (va, _)) in seen.iter().enumerate() {
-                out.insert(*va, crate::rt::NODE_BASE + gi * crate::rt::NODE_STEP + i as u64 * 8);
+        for (va, _) in seen {
+            out.insert(*va, crate::rt::GLOBALS_ADDR + slots[va] as u64 * 8);
+        }
+        if raw {
+            let mut fields = Vec::new();
+            for ((va, size), (role, _)) in seen.iter().zip(&f.globals) {
+                fields.push(bind::FoundField { role: role.clone(), off: slots[va] * 8, size: *size, kind: bind::FoundKind::Scalar });
             }
-            return out;
+            let top = fields.iter().map(|f| f.off + 8).max().unwrap_or(16);
+            found.nodes.push(bind::FoundNode { name: manifest::GLOBALS.into(), size: top.next_multiple_of(16), fields });
         }
-        let gi = found.nodes.len() as u64;
-        let mut fields = Vec::new();
-        for (i, ((va, size), (role, _))) in seen.iter().zip(&f.globals).enumerate() {
-            let off = i as u32 * 8;
-            fields.push(bind::FoundField { role: role.clone(), off, size: *size, kind: bind::FoundKind::Scalar });
-            out.insert(*va, crate::rt::NODE_BASE + gi * crate::rt::NODE_STEP + off as u64);
-        }
-        found.nodes.push(bind::FoundNode { name: manifest::GLOBALS.into(), size: seen.len() as u32 * 8, fields });
         out
+    }
+
+    /// Add the node `callbacks` (one slot per callback with a result, at `8 * manifest index`) to `found`.
+    fn bind_callbacks(m: &manifest::Manifest, reach: &[usize], found: &mut bind::Found) {
+        let mut fields = Vec::new();
+        for &i in reach {
+            if let Some((_, ty)) = &m.callbacks[i].ret {
+                let size = manifest::type_size(ty).unwrap();
+                fields.push(bind::FoundField { role: m.callbacks[i].name.clone(), off: i as u32 * 8, size, kind: bind::FoundKind::Scalar });
+            }
+        }
+        if !fields.is_empty() {
+            let top = fields.iter().map(|f| f.off + 8).max().unwrap();
+            found.nodes.push(bind::FoundNode { name: manifest::CALLBACKS.into(), size: top.next_multiple_of(16), fields });
+        }
     }
 
     /// [`translate`] over a parsed manifest; `raw` skips layout discovery (self-test images, whose functions
@@ -165,6 +221,11 @@ mod translate_impl {
                         found.push(Target::Extern);
                     }
                 }
+                for (i, c) in m.callbacks.iter().enumerate() {
+                    if matches(c.fp)? {
+                        found.push(Target::Callback(i));
+                    }
+                }
                 for g in &m.functions {
                     if matches(fp_of(g)?)? {
                         found.push(Target::Fn(g.name.clone()));
@@ -190,15 +251,36 @@ mod translate_impl {
             }
         }
 
+        // Manifest-wide slots of the mutable globals (so a translated callee reads a global at one place whoever
+        // calls it): in manifest order, each function's globals in the order of first read.
+        let mut slots: HashMap<u64, u32> = HashMap::new();
+        let mut reads: HashMap<String, Vec<(u64, u32)>> = HashMap::new();
+        for f in &m.functions {
+            let seen = global_reads(&pe, f, &lifted[&at[&f.name]], &lifted, &calls, &at)?;
+            let mut last = None;
+            for (va, _) in &seen {
+                let n = slots.len() as u32;
+                let s = *slots.entry(*va).or_insert(n);
+                if last.is_some_and(|l| s < l) {
+                    return Err(format!("{}: reads its globals in another order than an earlier function", f.name));
+                }
+                last = Some(s);
+            }
+            reads.insert(f.name.clone(), seen);
+        }
+
         let mut code = String::from("use wts_translate::rt::*;\n\n");
         for f in &m.functions {
             let va = at[&f.name];
             let l = &lifted[&va];
-            let seen = global_reads(&pe, f, l)?;
-            let vas: Vec<u64> = seen.iter().map(|g| g.0).collect();
-            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f, &vas)? };
-            let globals = bind_globals(f, &seen, &mut found, raw);
-            code += &emit::function(&pe, f, l, &calls, &found, &globals)?;
+            let seen = &reads[&f.name];
+            let gs: Vec<(u64, u32)> = seen.iter().map(|g| (g.0, slots[&g.0])).collect();
+            let mut found = if raw { bind::Found { nodes: Vec::new() } } else { bind::discover(&lifted, l, f, &gs)? };
+            let globals = bind_globals(f, seen, &slots, &mut found, raw);
+            let mut reach = Vec::new();
+            callbacks_of(l, &lifted, &calls, &at, &mut reach, 0);
+            bind_callbacks(m, &reach, &mut found);
+            code += &emit::function(&pe, f, l, &calls, &found, &globals, m)?;
             let fp = fp_of(f)?;
             let lifted_n: usize = l.coverage.values().sum();
             writeln!(
@@ -222,14 +304,16 @@ mod translate_impl {
             let mut natives: Vec<String> = Vec::new();
             let mut direct: Vec<String> = Vec::new();
             let mut externs = 0;
+            let mut callbacks: Vec<String> = Vec::new();
             for t in &l.calls {
                 match &calls[t] {
                     Target::Hle(r) => natives.push(r.clone()),
                     Target::Fn(n) => direct.push(n.clone()),
                     Target::Extern => externs += 1,
+                    Target::Callback(i) => callbacks.push(m.callbacks[*i].name.clone()),
                 }
             }
-            for v in [&mut natives, &mut direct] {
+            for v in [&mut natives, &mut direct, &mut callbacks] {
                 v.sort();
                 v.dedup();
             }
@@ -239,6 +323,13 @@ mod translate_impl {
             }
             if externs > 0 {
                 writeln!(report, "  calls not translated (Trap::Unmodelled): {externs}").unwrap();
+            }
+            if !callbacks.is_empty() {
+                writeln!(report, "  callbacks (result from the caller): {}", callbacks.join(", ")).unwrap();
+            }
+            let vcalls: usize = l.blocks.iter().filter(|b| b.end != lift::End::Trap).flat_map(|b| &b.insns).filter(|i| i.code() == iced_x86::Code::Call_rm64).count();
+            if vcalls > 0 {
+                writeln!(report, "  virtual calls (resolved by vtable role, else Trap::Unmodelled): {vcalls}").unwrap();
             }
             writeln!(report, "  coverage (instruction form: count):").unwrap();
             for (k, v) in &l.coverage {

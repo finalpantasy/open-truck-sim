@@ -177,6 +177,17 @@ pub mod hle {
     pub fn expf(x: f32) -> f32 {
         x.exp()
     }
+    /// Single-precision sine.
+    pub fn sinf(x: f32) -> f32 {
+        x.sin()
+    }
+    /// Single-precision `modff`: `(fraction, integer part)`, both with the sign of `x` (a whole or infinite
+    /// `x` has a signed zero fraction; NaN gives NaN twice).
+    pub fn modff(x: f32) -> (f32, f32) {
+        let i = x.trunc();
+        let fr = if x.is_infinite() || x == i { 0.0f32.copysign(x) } else { x - i };
+        (fr, i)
+    }
 }
 
 /// `minss a, b`: `a` when `a < b`, else `b` (so `b` when either is NaN or both are zero, as the instruction does).
@@ -258,6 +269,21 @@ impl Layout {
 /// Base of object `i` in a [`Call`]'s memory and of array `i`.
 pub const NODE_BASE: u64 = 0x0100_0000;
 pub const NODE_STEP: u64 = 0x0010_0000;
+/// Fixed address of the node `globals` (one 8-byte slot per mutable global of the whole manifest, so translated
+/// callees read them at the same place whoever calls them).
+pub const GLOBALS_ADDR: u64 = 0x00e0_0000;
+/// Fixed address of the node `callbacks` (one 8-byte slot per manifest callback, holding the result its call
+/// returns).
+pub const CALLBACKS_ADDR: u64 = 0x00d0_0000;
+
+/// Address of node `i` of a layout: the fixed address of `globals` and `callbacks`, else by index.
+pub fn node_addr(n: &Node, i: usize) -> u64 {
+    match n.name {
+        "globals" => GLOBALS_ADDR,
+        "callbacks" => CALLBACKS_ADDR,
+        _ => NODE_BASE + i as u64 * NODE_STEP,
+    }
+}
 const ARRAY_BASE: u64 = 0x1000_0000;
 const ARRAY_STEP: u64 = 0x0100_0000;
 
@@ -356,7 +382,7 @@ impl Call {
     pub fn new(layout: Layout) -> Call {
         let mut c = Call { layout, mem: ArenaMem::default(), regs: Regs::default(), arrays: [("", 0, 0); CALL_ARRAYS], n_arrays: 0, full: false };
         for (i, n) in layout.nodes.iter().enumerate() {
-            c.full |= c.mem.map(NODE_BASE + i as u64 * NODE_STEP, n.size.max(16) as usize).is_err();
+            c.full |= c.mem.map(node_addr(n, i), n.size.max(16) as usize).is_err();
         }
         if c.full {
             return c;
@@ -364,14 +390,14 @@ impl Call {
         for (i, n) in layout.nodes.iter().enumerate() {
             for f in n.fields {
                 if let Kind::Ptr(k) = f.kind {
-                    let at = NODE_BASE + i as u64 * NODE_STEP + f.off as u64;
-                    c.full |= c.mem.put(at, &(NODE_BASE + k as u64 * NODE_STEP).to_le_bytes()).is_err();
+                    let at = node_addr(n, i) + f.off as u64;
+                    c.full |= c.mem.put(at, &node_addr(&layout.nodes[k], k).to_le_bytes()).is_err();
                 }
             }
         }
         for a in layout.args {
             if let Some(n) = a.node {
-                c.regs.gpr[a.reg] = NODE_BASE + n as u64 * NODE_STEP;
+                c.regs.gpr[a.reg] = node_addr(&layout.nodes[n], n);
             }
         }
         c
@@ -389,7 +415,7 @@ impl Call {
         }
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
-        self.full |= self.mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+        self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
     }
 
     /// Set an `f32` value argument or field.
@@ -408,7 +434,7 @@ impl Call {
             self.full = true;
             return Err(Trap::Full);
         }
-        let at = NODE_BASE + i as u64 * NODE_STEP;
+        let at = node_addr(&self.layout.nodes[i], i);
         self.mem.put(at + f.off as u64, &base.to_le_bytes())?;
         if let Some(c) = count {
             self.mem.put(at + c as u64, &(n as u64).to_le_bytes())?;
@@ -440,7 +466,7 @@ impl Call {
     pub fn get(&mut self, role: &str) -> u64 {
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         let mut b = [0u8; 8];
-        let _ = Mem::read(&mut self.mem, NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &mut b[..f.size as usize]);
+        let _ = Mem::read(&mut self.mem, node_addr(&self.layout.nodes[i], i) + f.off as u64, &mut b[..f.size as usize]);
         u64::from_le_bytes(b)
     }
 

@@ -20,15 +20,71 @@ use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 use crate::lift::{End, Lifted};
 use crate::manifest::{elem_size, type_size, ArgKind, FieldKind, FnEntry, GLOBALS};
 
+/// One possible value of a register when it is known exactly (see [`Sym::Alt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum One {
+    Addr(usize, i64),
+    Val(usize, i64),
+    Const(i64),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sym {
     Addr(usize, i64),
     Val(usize, i64),
     Elem(usize),
+    /// A small integer (an immediate), kept so that `pointer + constant` stays a field address.
+    Const(i64),
+    /// The stack pointer of the analysed function at entry plus `k`.
+    Stk(i64),
+    /// One of two values (two paths that join, for example a field chosen by a flag).
+    Alt(One, One),
     Unk,
 }
 
-type State = [Sym; 16];
+impl Sym {
+    fn one(self) -> Option<One> {
+        match self {
+            Sym::Addr(n, k) => Some(One::Addr(n, k)),
+            Sym::Val(n, o) => Some(One::Val(n, o)),
+            Sym::Const(k) => Some(One::Const(k)),
+            _ => None,
+        }
+    }
+    fn of(o: One) -> Sym {
+        match o {
+            One::Addr(n, k) => Sym::Addr(n, k),
+            One::Val(n, k) => Sym::Val(n, k),
+            One::Const(k) => Sym::Const(k),
+        }
+    }
+    /// The values this symbol may hold (one, or the two of an `Alt`).
+    fn alts(self) -> Vec<Sym> {
+        match self {
+            Sym::Alt(a, b) => vec![Sym::of(a), Sym::of(b)],
+            s => vec![s],
+        }
+    }
+    /// Join of per-alternative results: equal ones collapse, two exact ones become an `Alt`.
+    fn join(v: &[Sym]) -> Sym {
+        match v {
+            [a] => *a,
+            [a, b] if a == b => *a,
+            [a, b] => match (a.one(), b.one()) {
+                (Some(x), Some(y)) => Sym::Alt(x, y),
+                _ => Sym::Unk,
+            },
+            _ => Sym::Unk,
+        }
+    }
+}
+
+/// Register symbols plus the 8-byte stack slots holding a known value (by offset from the entry stack pointer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct State {
+    r: [Sym; 16],
+    stk: BTreeMap<i64, Sym>,
+}
 
 fn gpr(r: Register) -> Option<usize> {
     let f = r.full_register();
@@ -104,8 +160,8 @@ impl Graph {
 struct Ctx<'a> {
     /// Translated functions by entry address (for direct calls).
     prog: &'a HashMap<u64, Lifted>,
-    /// Mutable globals the manifest names, in slot order (slot `i` at offset `8 i` of the object `globals`).
-    globals: &'a [u64],
+    /// Mutable globals the manifest names: (address, manifest-wide slot); slot `i` at offset `8 i` of `globals`.
+    globals: &'a [(u64, u32)],
     /// The `globals` object, when the code reads any.
     groot: Option<usize>,
     g: Graph,
@@ -131,13 +187,21 @@ impl Ctx<'_> {
         }
         let va = ins.ip_rel_memory_address();
         let g = self.groot?;
-        self.globals.iter().position(|&x| x == va).map(|i| (g, i as i64 * 8))
+        self.globals.iter().find(|x| x.0 == va).map(|x| (g, x.1 as i64 * 8))
     }
 
     fn base(&self, ins: &Instruction, s: &State) -> Option<Sym> {
         match ins.memory_base() {
             Register::RIP | Register::None => None,
-            b => gpr(b).map(|r| if r == 4 { Sym::Unk } else { s[r] }),
+            b => gpr(b).map(|r| s.r[r]),
+        }
+    }
+
+    /// Stack offset of a memory operand based on the stack pointer (no index).
+    fn stack_at(&self, ins: &Instruction, s: &State) -> Option<i64> {
+        match self.base(ins, s) {
+            Some(Sym::Stk(k)) if ins.memory_index() == Register::None => Some(k + ins.memory_displacement64() as i64),
+            _ => None,
         }
     }
 
@@ -152,76 +216,147 @@ impl Ctx<'_> {
             self.g.fields[g].entry(off).or_default().insert(ins.memory_size().size() as u32);
             return Ok(());
         }
-        let Some(b) = self.base(ins, s) else { return Ok(()) };
+        let Some(base) = self.base(ins, s) else { return Ok(()) };
         let size = ins.memory_size().size() as u32;
         let disp = ins.memory_displacement64() as i64;
         let indexed = ins.memory_index() != Register::None;
-        if let Sym::Elem(c) = b {
-            self.g.elem[c] = true;
-            if indexed {
-                self.g.scales[c].insert(ins.memory_index_scale());
+        for b in base.alts() {
+            if let Sym::Elem(c) = b {
+                self.g.elem[c] = true;
+                if indexed {
+                    self.g.scales[c].insert(ins.memory_index_scale());
+                }
+                continue;
             }
-            return Ok(());
-        }
-        match (self.ptr_of(b), indexed) {
-            (Some((n, k)), false) => {
-                self.g.fields[n].entry(k + disp).or_default().insert(size);
+            match (self.ptr_of(b), indexed) {
+                (Some((n, k)), false) => {
+                    self.g.fields[n].entry(k + disp).or_default().insert(size);
+                }
+                (Some((n, 0)), true) if matches!(b, Sym::Val(..)) => {
+                    self.g.scales[n].insert(ins.memory_index_scale());
+                }
+                (Some(_), true) => return Err(format!("indexed access inside an object ({:?})", ins.code())),
+                (None, _) => {}
             }
-            (Some((n, 0)), true) if matches!(b, Sym::Val(..)) => {
-                self.g.scales[n].insert(ins.memory_index_scale());
-            }
-            (Some(_), true) => return Err(format!("indexed access inside an object ({:?})", ins.code())),
-            (None, _) => {}
         }
         Ok(())
+    }
+
+    /// Forget stack slots a store of `size` bytes at `at` overlaps.
+    fn clobber(s: &mut State, at: i64, size: i64) {
+        s.stk.retain(|&k, _| k + 8 <= at || k >= at + size);
     }
 
     fn transfer(&mut self, ins: &Instruction, s: &mut State, rec: bool) -> Result<(), String> {
         let disp = ins.memory_displacement64() as i64;
         let no_index = ins.memory_index() == Register::None;
         let dst = (ins.op_count() > 0 && ins.op0_kind() == OpKind::Register).then(|| gpr(ins.op0_register())).flatten();
+        // A store to the stack: remember an 8-byte register value, forget what it overwrites.
+        if ins.op_count() > 0 && ins.op0_kind() == OpKind::Memory && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test) {
+            if let Some(at) = self.stack_at(ins, s) {
+                Self::clobber(s, at, ins.memory_size().size() as i64);
+                if ins.code() == Code::Mov_rm64_r64 {
+                    if let Some(r) = gpr(ins.op1_register()) {
+                        if s.r[r] != Sym::Unk {
+                            s.stk.insert(at, s.r[r]);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         match ins.code() {
             Code::Mov_r64_rm64 | Code::Mov_rm64_r64 if ins.op1_kind() == OpKind::Register && dst.is_some() => {
-                s[dst.unwrap()] = gpr(ins.op1_register()).map(|r| s[r]).unwrap_or(Sym::Unk);
+                s.r[dst.unwrap()] = gpr(ins.op1_register()).map(|r| s.r[r]).unwrap_or(Sym::Unk);
             }
             Code::Mov_r64_rm64 => {
                 if let Some((g, off)) = self.global_slot(ins) {
-                    s[dst.unwrap()] = Sym::Val(g, off);
+                    s.r[dst.unwrap()] = Sym::Val(g, off);
                     return Ok(());
                 }
-                let b = self.base(ins, s);
-                s[dst.unwrap()] = match b.and_then(|b| self.ptr_of(b)) {
-                    Some((n, k)) if no_index => Sym::Val(n, k + disp),
+                if let Some(at) = self.stack_at(ins, s) {
+                    s.r[dst.unwrap()] = s.stk.get(&at).copied().unwrap_or(Sym::Unk);
+                    return Ok(());
+                }
+                let v = match self.base(ins, s) {
+                    Some(b) if no_index => {
+                        let mut out = Vec::new();
+                        for a in b.alts() {
+                            out.push(match self.ptr_of(a) {
+                                Some((n, k)) => Sym::Val(n, k + disp),
+                                None => Sym::Unk,
+                            });
+                        }
+                        Sym::join(&out)
+                    }
                     _ => Sym::Unk,
                 };
+                s.r[dst.unwrap()] = v;
+            }
+            Code::Mov_r32_imm32 | Code::Mov_r64_imm64 | Code::Mov_rm64_imm32 if dst.is_some() => {
+                let v = ins.immediate(1) as i64;
+                s.r[dst.unwrap()] = if v.unsigned_abs() < 0x1_0000 { Sym::Const(v) } else { Sym::Unk };
             }
             Code::Lea_r64_m => {
-                let b = self.base(ins, s);
-                s[dst.unwrap()] = match b {
-                    Some(Sym::Elem(c)) => Sym::Elem(c),
-                    Some(b @ Sym::Val(..)) if !no_index => match self.ptr_of(b) {
-                        Some((c, _)) => Sym::Elem(c),
-                        None => Sym::Unk,
-                    },
-                    Some(b) if no_index => match self.ptr_of(b) {
-                        Some((n, k)) => Sym::Addr(n, k + disp),
-                        None => Sym::Unk,
-                    },
-                    _ => Sym::Unk,
+                let v = match self.base(ins, s) {
+                    Some(Sym::Stk(k)) if no_index => Sym::Stk(k + disp),
+                    Some(b) => {
+                        let mut out = Vec::new();
+                        for a in b.alts() {
+                            out.push(match a {
+                                Sym::Elem(c) => Sym::Elem(c),
+                                a @ Sym::Val(..) if !no_index => match self.ptr_of(a) {
+                                    Some((c, _)) => Sym::Elem(c),
+                                    None => Sym::Unk,
+                                },
+                                a if no_index => match self.ptr_of(a) {
+                                    Some((n, k)) => Sym::Addr(n, k + disp),
+                                    None => Sym::Unk,
+                                },
+                                _ => Sym::Unk,
+                            });
+                        }
+                        Sym::join(&out)
+                    }
+                    None => Sym::Unk,
                 };
+                s.r[dst.unwrap()] = v;
             }
             Code::Add_rm64_imm8 | Code::Add_rm64_imm32 | Code::Sub_rm64_imm8 | Code::Sub_rm64_imm32 if dst.is_some() => {
                 let d = dst.unwrap();
                 let imm = ins.immediate(1) as i64;
                 let imm = if ins.mnemonic() == Mnemonic::Sub { imm.wrapping_neg() } else { imm };
-                s[d] = match s[d] {
-                    Sym::Elem(c) => Sym::Elem(c),
-                    v if d != 4 => match self.ptr_of(v) {
-                        Some((n, k)) => Sym::Addr(n, k + imm),
-                        None => Sym::Unk,
-                    },
-                    _ => Sym::Unk,
-                };
+                let mut out = Vec::new();
+                for a in s.r[d].alts() {
+                    out.push(match a {
+                        Sym::Elem(c) => Sym::Elem(c),
+                        Sym::Stk(k) => Sym::Stk(k + imm),
+                        Sym::Const(k) => Sym::Const(k + imm),
+                        v => match self.ptr_of(v) {
+                            Some((n, k)) => Sym::Addr(n, k + imm),
+                            None => Sym::Unk,
+                        },
+                    });
+                }
+                s.r[d] = Sym::join(&out);
+            }
+            // pointer + constant (either order), for each alternative of each side
+            Code::Add_r64_rm64 if ins.op1_kind() == OpKind::Register && dst.is_some() => {
+                let d = dst.unwrap();
+                let src = gpr(ins.op1_register()).map(|r| s.r[r]).unwrap_or(Sym::Unk);
+                let mut out = Vec::new();
+                for a in s.r[d].alts() {
+                    for b in src.alts() {
+                        out.push(match (a, b) {
+                            (Sym::Const(k), p) | (p, Sym::Const(k)) => match self.ptr_of(p) {
+                                Some((n, o)) => Sym::Addr(n, o + k),
+                                None => Sym::Unk,
+                            },
+                            _ => Sym::Unk,
+                        });
+                    }
+                }
+                s.r[d] = Sym::join(&out);
             }
             Code::Call_rel32_64 => {
                 let t = ins.near_branch_target();
@@ -230,21 +365,51 @@ impl Ctx<'_> {
                         return Err("direct calls nest deeper than 8".into());
                     }
                     self.depth += 1;
-                    let mut start = *s;
-                    start[4] = Sym::Unk;
+                    let mut start = s.clone();
+                    start.r[4] = match s.r[4] {
+                        Sym::Stk(k) => Sym::Stk(k - 8),
+                        _ => Sym::Unk,
+                    };
                     let after = analyze(self, callee, start, rec)?;
                     self.depth -= 1;
                     for r in VOLATILE {
-                        s[r] = after.map(|a| a[r]).unwrap_or(Sym::Unk);
+                        s.r[r] = after.as_ref().map(|a| a.r[r]).unwrap_or(Sym::Unk);
                     }
                 } else {
                     for r in VOLATILE {
-                        s[r] = Sym::Unk;
+                        s.r[r] = Sym::Unk;
                     }
                 }
             }
-            Code::Cdq | Code::Cqo => s[2] = Sym::Unk,
-            Code::Cdqe => s[0] = Sym::Unk,
+            Code::Call_rm64 => {
+                for r in VOLATILE {
+                    s.r[r] = Sym::Unk;
+                }
+            }
+            Code::Push_r64 => {
+                s.r[4] = match s.r[4] {
+                    Sym::Stk(k) => {
+                        Self::clobber(s, k - 8, 8);
+                        Sym::Stk(k - 8)
+                    }
+                    _ => Sym::Unk,
+                };
+            }
+            Code::Pop_r64 => {
+                let v = match s.r[4] {
+                    Sym::Stk(k) => s.stk.get(&k).copied().unwrap_or(Sym::Unk),
+                    _ => Sym::Unk,
+                };
+                s.r[4] = match s.r[4] {
+                    Sym::Stk(k) => Sym::Stk(k + 8),
+                    _ => Sym::Unk,
+                };
+                if let Some(d) = dst {
+                    s.r[d] = v;
+                }
+            }
+            Code::Cdq | Code::Cqo => s.r[2] = Sym::Unk,
+            Code::Cdqe => s.r[0] = Sym::Unk,
             _ => {
                 let reads_only = matches!(
                     ins.mnemonic(),
@@ -252,11 +417,8 @@ impl Ctx<'_> {
                 );
                 if let Some(d) = dst {
                     if !reads_only {
-                        s[d] = Sym::Unk;
+                        s.r[d] = Sym::Unk;
                     }
-                }
-                if matches!(ins.mnemonic(), Mnemonic::Push | Mnemonic::Pop) {
-                    s[4] = Sym::Unk;
                 }
             }
         }
@@ -272,8 +434,31 @@ fn successors(e: End) -> Vec<u64> {
     }
 }
 
+fn merge1(a: Sym, b: Sym) -> Sym {
+    if a == b {
+        return a;
+    }
+    let mut v: Vec<Sym> = a.alts();
+    for x in b.alts() {
+        if !v.contains(&x) {
+            v.push(x);
+        }
+    }
+    Sym::join(&v)
+}
+
 fn merge(a: &State, b: &State) -> State {
-    std::array::from_fn(|r| if a[r] == b[r] { a[r] } else { Sym::Unk })
+    let r = std::array::from_fn(|i| merge1(a.r[i], b.r[i]));
+    let mut stk = BTreeMap::new();
+    for (k, v) in &a.stk {
+        if let Some(w) = b.stk.get(k) {
+            let m = merge1(*v, *w);
+            if m != Sym::Unk {
+                stk.insert(*k, m);
+            }
+        }
+    }
+    State { r, stk }
 }
 
 /// Fixed point of register states over `l`'s blocks from `start`; with `rec`, then records every access. Returns
@@ -288,17 +473,17 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
         if b.end == End::Trap {
             continue;
         }
-        let mut s = at[bi].unwrap();
+        let mut s = at[bi].clone().unwrap();
         for ins in &b.insns {
             cx.transfer(ins, &mut s, false)?;
         }
         for t in successors(b.end) {
             let ti = idx[&t];
             let merged = match &at[ti] {
-                None => s,
+                None => s.clone(),
                 Some(old) => merge(old, &s),
             };
-            if at[ti] != Some(merged) {
+            if at[ti].as_ref() != Some(&merged) {
                 at[ti] = Some(merged);
                 work.push(ti);
             }
@@ -309,7 +494,7 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
         if b.end == End::Trap {
             continue;
         }
-        let Some(mut s) = at[bi] else { continue };
+        let Some(mut s) = at[bi].clone() else { continue };
         for ins in &b.insns {
             if rec {
                 cx.record(ins, &s)?;
@@ -328,26 +513,27 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
 
 /// Discover the objects `entry`'s code reads through its pointer arguments and bind them to the manifest's nodes.
 /// `prog` holds every translated function by entry address, for calls between them.
-/// `globals`: the mutable globals the manifest names, in the order of their first read (they form the object
-/// `globals`, one 8-byte slot each).
-pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry, globals: &[u64]) -> Result<Found, String> {
+/// `globals`: the mutable globals the manifest names (address, manifest-wide slot), in the order of their first
+/// read (they form the object `globals`, one 8-byte slot each).
+pub fn discover(prog: &HashMap<u64, Lifted>, l: &Lifted, entry: &FnEntry, globals: &[(u64, u32)]) -> Result<Found, String> {
     let mut cx = Ctx { prog, globals, groot: None, g: Graph::default(), depth: 0 };
     if !globals.is_empty() {
         cx.groot = Some(cx.g.node(None, GLOBALS_ROOT));
     }
-    let mut start = [Sym::Unk; 16];
+    let mut start = State { r: [Sym::Unk; 16], stk: BTreeMap::new() };
+    start.r[4] = Sym::Stk(0);
     for a in &entry.args {
         if let ArgKind::Ptr(_) = a.kind {
             if a.reg >= 16 {
                 return Err(format!("{}: pointer argument in an XMM register", entry.name));
             }
-            start[a.reg] = Sym::Addr(cx.g.node(None, a.reg as i64), 0);
+            start.r[a.reg] = Sym::Addr(cx.g.node(None, a.reg as i64), 0);
         }
     }
     // Registers that are not arguments still get a root, so the code reading through them is reported.
     for r in [1usize, 2, 8, 9] {
         if !entry.args.iter().any(|a| a.reg == r) {
-            start[r] = Sym::Addr(cx.g.node(None, r as i64), 0);
+            start.r[r] = Sym::Addr(cx.g.node(None, r as i64), 0);
         }
     }
     analyze(&mut cx, l, start, true).map_err(|e| format!("{}: {e}", entry.name))?;

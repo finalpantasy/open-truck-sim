@@ -91,6 +91,12 @@ pub const SUPPORTED: &[Code] = &[
     Code::Ucomiss_xmm_xmmm32,
     Code::Cvtsi2ss_xmm_rm64,
     Code::Cvttss2si_r64_xmmm32,
+    // Third set (translate-t5).
+    Code::Cmp_rm8_imm8,
+    Code::Mov_rm8_imm8,
+    Code::Jne_rel32_64,
+    Code::Cmovae_r64_rm64,
+    Code::Call_rm64,
 ];
 
 /// Conditions the emitter evaluates from the flags.

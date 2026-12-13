@@ -237,11 +237,33 @@ pub const CASES: &[Case] = &[
         refs: &[(4, Ref::Data(0)), (15, Ref::Data(8)), (22, Ref::Data(16))],
         translate: true,
     },
+    // Third set (translate-t5).
+    branch32!("cmp8_imm_jne32", [0x80, 0xf9, 0x05], 0x85), // cmp cl,5; jne rel32 (eax = 1 when cl != 5)
+    case("mov8_imm", &[0xc6, 0xc1, 0x7e, 0x48, 0x89, 0xc8, 0xc3]), // mov cl,0x7e; mov rax,rcx; ret
+    // cmp rcx,rdx; mov rax,r8; cmovae rax,r9; ret (rax = r9 when rcx >= rdx unsigned, else r8)
+    case("cmovae64", &[0x48, 0x39, 0xd1, 0x4c, 0x89, 0xc0, 0x49, 0x0f, 0x43, 0xc1, 0xc3]),
+    // sub rsp,0x28; call qword [rcx+0x28]; add rsp,0x28; ret: a virtual call no vtable role resolves.
+    case("call_virtual", &[0x48, 0x83, 0xec, 0x28, 0xff, 0x51, 0x28, 0x48, 0x83, 0xc4, 0x28, 0xc3]),
+    // A call whose result the caller supplies (callback `cb_value`, xmm0 f32), and one to modff (x in xmm0, [rdx]).
+    Case {
+        name: "call_callback",
+        code: &[0x48, 0x83, 0xec, 0x48, 0xe8, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x48, 0xc3],
+        refs: &[(5, Ref::Case("cb_value"))],
+        translate: true,
+    },
+    Case {
+        name: "call_modff",
+        code: &[0x48, 0x83, 0xec, 0x58, 0xe8, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x58, 0xc3],
+        refs: &[(5, Ref::Case("native_modff"))],
+        translate: true,
+    },
     // int3 path: an index check (ecx < edx stops).
     case("assert", &[0x39, 0xd1, 0x73, 0x01, 0xcc, 0xc3]), // cmp ecx,edx; jae +1; int3; ret
     // Call targets that are never translated: a test double for a native routine and an extern.
     Case { name: "native_atanf", code: &[0x0f, 0x28, 0xc0, 0x90, 0xc3], refs: &[], translate: false },
     Case { name: "not_translated", code: &[0x0f, 0x28, 0xc9, 0x90, 0xc3], refs: &[], translate: false },
+    Case { name: "cb_value", code: &[0x0f, 0x28, 0xd2, 0x90, 0xc3], refs: &[], translate: false },
+    Case { name: "native_modff", code: &[0x0f, 0x28, 0xdb, 0x90, 0xc3], refs: &[], translate: false },
 ];
 
 pub const IMAGE_BASE: u64 = 0x1_4000_0000;
@@ -272,7 +294,7 @@ pub fn image_with(extra: &[(&[u8], &[(usize, Ref)])]) -> (Vec<u8>, Vec<u32>) {
     }
     assert!(o < TEXT_VA + 0x2000, "text section full");
     let sec = |va: u32| -> usize { (va - TEXT_VA) as usize + 0x400 };
-    let mut b = vec![0u8; sec(PDATA_VA) + 0x200];
+    let mut b = vec![0u8; sec(PDATA_VA) + 0x400];
     b[0..2].copy_from_slice(b"MZ");
     b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
     b[0x40..0x44].copy_from_slice(b"PE\0\0");
@@ -290,7 +312,7 @@ pub fn image_with(extra: &[(&[u8], &[(usize, Ref)])]) -> (Vec<u8>, Vec<u32>) {
         (".text", TEXT_VA, 0x2000u32, 0x6000_0020u32),
         (".rdata", RDATA_VA, 0x200, 0x4000_0040),
         (".data", DATA_VA, 0x200, 0xc000_0040),
-        (".pdata", PDATA_VA, 0x200, 0x4000_0040),
+        (".pdata", PDATA_VA, 0x400, 0x4000_0040),
     ]
     .into_iter()
     .enumerate()
@@ -339,6 +361,8 @@ pub fn manifest(img: &[u8], at: &[u32], extra: &[(&'static str, usize)]) -> Resu
         match c.name {
             "native_atanf" => m.hle.push(HleEntry { routine: "atanf".into(), fp: f }),
             "not_translated" => m.externs.push((c.name.into(), f)),
+            "native_modff" => m.hle.push(HleEntry { routine: "modff".into(), fp: f }),
+            "cb_value" => m.callbacks.push(crate::manifest::CallbackEntry { name: c.name.into(), fp: f, ret: Some((16, "f32".into())) }),
             "global_read" => m.functions.push(FnEntry {
                 name: c.name.into(),
                 fp: Some(f),
