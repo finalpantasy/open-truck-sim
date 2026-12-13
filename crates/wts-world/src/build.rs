@@ -254,6 +254,9 @@ pub(crate) struct Batch {
     pub(crate) uv: Vec<[f32; 2]>,
     /// Vertex colour (RGBA bytes), per vertex, or empty (detail plants only).
     pub(crate) col: Vec<[u8; 4]>,
+    /// UV sets 1 and 2 of layered materials, per vertex, or empty.
+    pub(crate) uv1: Vec<[f32; 2]>,
+    pub(crate) uv2: Vec<[f32; 2]>,
     pub(crate) idx: Vec<u32>,
 }
 
@@ -335,8 +338,8 @@ impl Built {
             return (out, names);
         }
         let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, ..Default::default() }).collect();
-        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
+        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, uv1: &x.uv1, uv2: &x.uv2 }).collect();
+        let mesh = if extras.iter().any(|e| !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
         (mesh, self.batches.keys().cloned().collect())
     }
 }
@@ -656,52 +659,6 @@ pub(crate) fn bend_template_recipe_sel(a: &Node, b: &Node, length: f64, template
         // (`asphalt_*.tobj` as base and as over), so they would change nothing and cost 24 bytes a vertex.
         let piece = memo.get_plain(template, i);
         for k in (0..copies).filter(|k| sel.has(*k as u32)) {
-            out.bent.add(mat, params, &piece, k as u32);
-        }
-    }
-}
-
-/// Bends a road's railing (barrier, wall, guardrail) along one side of it.
-///
-/// Source: the road item's three railing slots per side (model token and
-/// offset; SCS modding wiki map format, TruckLib `Road`) and the
-/// `railing_model` units in `def/world/railing*.sii`. Our own rules, which the
-/// public sources leave open: the offset counts outward from the line the road template is laid from
-/// (centre line plus the look's `road_offset`: on the I-40 Colorado River bridge that puts
-/// the side rail on the deck edge and the deck under the whole road); a model with sized parts (`center5m`, `center15m`) repeats
-/// its 15 m centre part on a road of 12 m or more, else its 5 m one, stretched
-/// to fill the length. Not built yet: the `start`/`end` parts where a railing
-/// stops, and the `col` parts (bridge columns).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look: u64, side: Side, offset: f32, memo: &PieceMemo, out: &mut Built) {
-    let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
-    let names: Vec<String> = model.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
-    let want = if length >= 12.0 && names.iter().any(|n| n == "center15m") { "center15m" } else { "center5m" };
-    let sized = names.iter().any(|n| n == want);
-    let shown: Vec<usize> = (0..model.pieces.len()).filter(|i| !sized || names[model.pieces[*i].part] == want).collect();
-    let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
-    for p in shown.iter().flat_map(|i| &model.pieces[*i].positions) {
-        z_lo = z_lo.min(p[2]);
-        z_hi = z_hi.max(p[2]);
-    }
-    if z_lo >= z_hi {
-        return;
-    }
-    let span = (z_hi - z_lo).max(0.5);
-    let copies = ((length / f64::from(span)).round() as usize).clamp(1, 4000);
-    let params = out.bent.add_params(BendParams {
-        kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
-        copies: copies as u32,
-        z_hi,
-        div: span,
-        offset,
-        curve: CurveRec::from_nodes(a, b).with_node_roll(a, b),
-        ..Default::default()
-    });
-    for i in shown {
-        let Some(mat) = mats.get(model.pieces[i].material) else { continue };
-        let piece = memo.get(model, i);
-        for k in 0..copies {
             out.bent.add(mat, params, &piece, k as u32);
         }
     }
@@ -1188,6 +1145,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Side profiles (right, left: token, coefficient) of the road that ends at each node.
     let mut road_ends = HashMap::new();
     let mut end_looks: HashMap<u64, (u64, [u64; 2])> = HashMap::new();
+    // Every road item's railing slots, flags and look by item uid: the cap rule and the ramp test read the item linked at a node
+    // (roads-complete A3-RAIL rows 6 and 10).
+    let mut rail_links: HashMap<u64, crate::road_rail::Link> = HashMap::new();
+    let mut road_item_ids: HashMap<(u64, u64), u64> = HashMap::new();
     {
         wts_trace::zone!("world collect");
         for item in &map.items {
@@ -1195,6 +1156,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
                 // The look of the road that ends at each node: its template looks (hand-over, roads-complete R1.6).
                 end_looks.insert(r.node1_uid, (r.road_look.0, [r.right_template_look.0, r.left_template_look.0]));
+                let pairs = [0, 1, 2].map(|i| (r.railings[i].right.model.0, r.railings[i].right.offset.0, r.railings[i].left.model.0, r.railings[i].left.offset.0));
+                rail_links.insert(item.header.uid, crate::road_rail::Link { slots: crate::road_rail::StoredSlots::from_pairs(pairs), item_flags: item.header.flags, road_flags: r.road_flags, look: r.road_look.0 });
+                road_item_ids.insert((r.node0_uid, r.node1_uid), item.header.uid);
             }
         }
         for item in &map.items {
@@ -1447,8 +1411,6 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wts_trace::zone!("world templates");
         template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
     };
-    // Road railings are off: the offset reference, the 15 m / 5 m pick and the stretch are unread (roads-complete A3-7, RUN A3-RAIL).
-    let skip_railings = true;
     // Railing models of the roads' railing slots, with the look each definition names.
     let railing_tokens: Vec<String> = roads.iter().flat_map(|(r, ..)| r.railings.iter().flat_map(|p| [p.right.model, p.left.model])).filter(|t| t.0 != 0).map(|t| t.to_string()).collect::<HashSet<_>>().into_iter().collect();
     if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
@@ -1586,15 +1548,30 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     solid = half;
                 }
             }
-            if !skip_railings {
-                for pair in &r.railings {
-                    for (side, rail, h) in [(Side::Right, &pair.right, half[0]), (Side::Left, &pair.left, half[1])] {
-                        let Some((model, look)) = railings.get(&rail.model.to_string()).and_then(Option::as_ref) else { continue };
-                        if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
-                            eprintln!("RAIL {} side {} offset {:.2} half {:.2} road_offset {:.2} at {:.0} {:.0}", rail.model, if side == Side::Left { 'L' } else { 'R' }, rail.offset.to_f64(), h, offset, dpos(a).x, dpos(a).z);
+            // Road railings (roads-complete A3-RAIL rows 1 to 9). An item where the look-change ramp would apply (row 10,
+            // road_rail::RAMP_READ) and an item with no piece (row 11, road_rail::EDGE_READ) place nothing.
+            {
+                use crate::road_rail as rr;
+                let uid = road_item_ids.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
+                let item_flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
+                let pairs = [0, 1, 2].map(|i| (r.railings[i].right.model.0, r.railings[i].right.offset.0, r.railings[i].left.model.0, r.railings[i].left.offset.0));
+                let placed = rr::placements(&rr::StoredSlots::from_pairs(pairs), item_flags, r.road_flags);
+                let linked = |n: &Node| [n.backward_item_uid, n.forward_item_uid].into_iter().find(|u| *u != 0 && *u != uid).and_then(|u| rail_links.get(&u));
+                let (prev, next) = (linked(a), linked(b));
+                let look_offset = |token: u64| defs.road_looks.get(&token.to_string()).and_then(|l| l.get("road_offset")).and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                if let (false, true, Some(n)) = (placed.is_empty(), rr::heights_usable(r.right_road_height.0, r.left_road_height.0), rr::piece_count(r.length, item_flags, r.road_flags)) {
+                    let ramp = rr::ramp_applies(prev.is_some(), r.road_look.0, prev.map_or(0, |p| p.look), offset, prev.map_or(0.0, |p| look_offset(p.look)), n);
+                    if !ramp || rr::RAMP_READ {
+                        let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);
+                        let (prev_slots, next_slots) = (prev.map(|l| l.placements()), next.map(|l| l.placements()));
+                        let suffix = rr::size_suffix(item_flags, r.road_flags);
+                        for p in &placed {
+                            let name = wts_formats::token_text(p.model);
+                            let Some((model, look)) = railings.get(&name).and_then(Option::as_ref) else { continue };
+                            let scheme = defs.railing_models.get(&name).and_then(|u| u.get("variation_scheme")).map(rr::parse_scheme);
+                            let rail = rr::Rail { model, look: *look, scheme: scheme.as_deref(), item_id: uid, suffix, e: f64::from(offset), height: if p.on_a { r.right_road_height.to_f64() } else { r.left_road_height.to_f64() } };
+                            rr::build(&curve, p, &rail, !rr::cap_off(p, prev_slots.as_deref()), !rr::cap_off(p, next_slots.as_deref()), n, &|m| layer_streams(vfs, m), &mut rails);
                         }
-                        let layered = model.desc.materials.get(model.look_index(*look)).is_some_and(|ms| ms.iter().any(|m| is_layered(vfs, m))) && model.pieces.iter().any(|p| !(p.colors.is_empty() && p.uv1.is_empty() && p.uv2.is_empty()));
-                        bend_railing(a, b, length, model, *look, side, offset + rail.offset.to_f64() as f32, memo, if layered { &mut rails } else { &mut out });
                     }
                 }
             }
