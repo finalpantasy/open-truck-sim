@@ -50,8 +50,6 @@ const GAIN_NIGHT: f32 = 0.18;
 const GAIN_DAY: f32 = 0.05;
 /// The flare's facing direction in its locator's frame (the lights' cone axis, crate::maplights).
 const AXIS: Vec3 = Vec3::NEG_Z;
-/// Scene light units per candela one metre away (the map lights' lux scale).
-const CANDELA: f32 = crate::maplights::LUX;
 /// Map flares farther than this are left out, metres (units without `fade_distance`).
 const FAR: f32 = 450.0;
 /// The texture slot is not asked for yet.
@@ -223,7 +221,7 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
             let c = text(u, "diffuse_color").and_then(crate::maplights::floats3)?;
             let range = num(u, "range").filter(|r| *r > 0.0)?;
             let half = |k: &str, d: f32| (num(u, k).unwrap_or(d).clamp(0.0, 360.0).to_radians() * 0.5).cos();
-            Some(LampLight { color: crate::maplights::hue_sat(c).map(|v| v * CANDELA), range, cos_inner: half("inner_angle", 0.0), cos_outer: half("outer_angle", 180.0) })
+            Some(LampLight { color: crate::maplights::record_colour([c[0], c[1], c[2]], 1.0), range, cos_inner: half("inner_angle", 0.0), cos_outer: half("outer_angle", 180.0) })
         })
         .flatten();
     if model.is_none() && light.is_none() {

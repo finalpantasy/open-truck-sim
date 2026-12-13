@@ -1144,7 +1144,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None
     }; // traffic hook 3 of 7
     crate::reflection::ensure(&mut f.renderer, &vfs); // reflection quality hook: the static cube at quality 1
-    let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye); // mirrors hook
+    let mut mirrors = mirrors::Mirrors::new(&shape.mirror_glass, shape.eye, crate::reflection::cube_centre(&truck_name)); // mirrors hook
     let mut dash = dash::Dash::new(&vfs); // dash screen hook
     let mut gps_screen = gps::Gps::new(&vfs, c.game.join("bin/win_x64/eurotrucks2.exe").is_file()); // GPS screen hook
     let TruckDraw { mut wheels, mut outside, mut inside, mut steering_wheel, mut cab, mut wipers, mut eye, fov: mut eye_fov, pitch_down: mut eye_pitch, .. } = shape;
@@ -1886,7 +1886,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             if let Some(d) = m.take_swap() { // company truck hook (company_truck.rs): its parts in the frame its chunk went in
                 service_owned = false; // a company truck replaced the driven one: repaired free (service_repair.rs DMG-65)
-                (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
+                (mirrors, flares) = (mirrors::Mirrors::new(&d.mirror_glass, d.eye, None), crate::flares::Flares::new(&truck_vfs, &d.lamps, trailer.as_ref().map_or(&[], |t| &t.lamps)));
                 flares.prepare(&mut f.renderer);
                 TruckDraw { wheels, outside, inside, steering_wheel, cab, wipers, eye, fov: eye_fov, pitch_down: eye_pitch, .. } = d;
                 if let Some(w) = &mut wipers { w.init_gpu(&truck_vfs, &mut f.renderer, weather.is_rain()); }

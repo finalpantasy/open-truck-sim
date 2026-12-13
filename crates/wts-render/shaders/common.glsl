@@ -523,30 +523,6 @@ vec3 env_radiance(vec3 dir) {
     return mix(sky, ground, smoothstep(-0.01, 0.01, -dir.y));
 }
 
-// What a vehicle's shiny surface sees towards `dir` (materials with ENV_VEHICLE). The stock
-// game renders a cube map of the scene around the truck; this stands in for it and is ours:
-// the sky, a band of far scenery over the horizon (darker than the haze, as hills, trees and
-// buildings are), and the road surface below. A flat chrome face that looks at the horizon
-// then shows scenery, not haze, and a rounded one shows the sky over a dark ground.
-// `soft` is a blurred map (the game's `fuzzy`, `soft` and `brushed` cubes): no cloud shapes
-// and a wide change from sky to ground.
-vec3 env_vehicle(vec3 dir, bool soft) {
-    vec3 up = normalize(vec3(dir.x, max(dir.y, 0.0), dir.z));
-    vec3 light = F.sun_color.rgb * max(F.sun.y, 0.0) + F.sky_amb.rgb;
-    vec3 sky;
-    if (soft) {
-        sky = fog_color(up) + F.sky_top.rgb * smoothstep(0.0, 0.6, up.y);
-        sky = mix(sky, F.sun_color.rgb * 0.47 + F.sky_amb.rgb * 0.6, 0.25 * smoothstep(0.0, 0.3, up.y));
-    } else {
-        sky = sky_radiance(up, 0.0);
-    }
-    vec3 scenery = mix(vec3(0.045, 0.043, 0.036) * light, fog_color(up), 0.3);
-    vec3 ground = vec3(0.07, 0.068, 0.064) * light;
-    float w = soft ? 0.30 : 0.02;
-    sky = mix(sky, scenery, 0.85 * (1.0 - smoothstep(soft ? 0.05 : 0.035, soft ? 0.35 : 0.09, dir.y)));
-    return mix(sky, ground, smoothstep(-w, w, -dir.y - (soft ? 0.0 : 0.02)));
-}
-
 // Scene-linear radiance to display-linear (the target is sRGB-encoded): the stock game's
 // tone curve, from our behaviour spec of its day frame. It works on the luminance of the
 // exposed colour in log2 steps (toe, straight middle, shoulder reaching white at 11.52; built
