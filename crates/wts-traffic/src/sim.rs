@@ -1467,7 +1467,7 @@ impl Sim {
             if std::env::var_os("OTS_TRAFFIC_POINT_TRACE").is_some() {
                 let uid = g.items[g.edges[edges[0] as usize].item as usize].uid;
                 for p in &points {
-                    eprintln!("points item {uid} node {} dir {:.2},{:.2} k {} lanes {:?} len {:?}", p.node, p.dir[0], p.dir[1], p.lanes.len(), p.lanes, p.lane_len);
+                    eprintln!("points item {} uid {uid} node {} dir {:.2},{:.2} k {} lanes {:?} len {:?}", g.edges[edges[0] as usize].item, p.node, p.dir[0], p.dir[1], p.lanes.len(), p.lanes, p.lane_len);
                 }
             }
             if points.is_empty() {
