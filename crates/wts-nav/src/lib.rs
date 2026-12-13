@@ -168,10 +168,35 @@ pub struct Edge {
     /// Country id from the map node the lane starts at (`country_id` in
     /// `def/country`), 0 for none.
     pub country: u8,
+    /// `reserved[0]` holds the [`nlink`] bits (stock's node-link flags); `reserved[1]` is unused.
     pub reserved: [u8; 2],
 }
 
+/// [`Edge::node_links`] bits: whether the map item the lane belongs to has an item beyond its
+/// end nodes. The map stores, for each node, the item on its backward side and the item on its
+/// forward side (`backward_item_uid`, `forward_item_uid`; SCS modding wiki, map format `.base`
+/// node record; read the same way by ts-map and the SCS Blender Tools map importers). One of
+/// the two is the lane's own item; "unlinked" means the other one is 0.
+pub mod nlink {
+    /// The node the lane starts at has no item beyond the lane's own item.
+    pub const START_UNLINKED: u8 = 1;
+    /// The node the lane ends at has no item beyond the lane's own item.
+    pub const END_UNLINKED: u8 = 2;
+}
+
 impl Edge {
+    /// The [`nlink`] bits.
+    pub fn node_links(&self) -> u8 {
+        self.reserved[0]
+    }
+    /// The start node has no item beyond the lane's own (stock's "unlinked" lane start).
+    pub fn start_unlinked(&self) -> bool {
+        self.reserved[0] & nlink::START_UNLINKED != 0
+    }
+    /// The end node has no item beyond the lane's own.
+    pub fn end_unlinked(&self) -> bool {
+        self.reserved[0] & nlink::END_UNLINKED != 0
+    }
     /// Priority value of a prefab curve (the four `PRIORITY_MASK` bits).
     pub fn priority(&self) -> u32 {
         (self.curve_flags & curve::PRIORITY_MASK) >> curve::PRIORITY_SHIFT
@@ -202,6 +227,22 @@ pub struct ItemInfo {
     /// Road: the item header's flag word, raw. Prefab: name index of the map
     /// item's semaphore profile (`u32::MAX` for none). Ferry: name index of the port.
     pub aux: u32,
+    /// The item's stored bounding volume from the map file (`ItemHeader.kdop`; SCS modding wiki, map format item header; read
+    /// the same way by ts-map and the SCS Blender Tools importers): five minimums then five maximums on the axes
+    /// x, y, z, (x+z)/2 and (x-z)/2, world metres. All zero for an item without one.
+    pub kdop: [f32; 10],
+}
+
+impl ItemInfo {
+    /// The stored box on the four horizontal axes (x, z, (x+z)/2, (x-z)/2) as [min, max] pairs, the layout the gather tests use;
+    /// `None` when the item stores no box (all zero).
+    pub fn horizontal_bound(&self) -> Option<[f64; 8]> {
+        let k = self.kdop.map(f64::from);
+        if k.iter().all(|&v| v == 0.0) {
+            return None;
+        }
+        Some([k[0], k[5], k[2], k[7], k[3], k[8], k[4], k[9]])
+    }
 }
 
 /// A prefab exit map point (nav flag 0x400) in world space (job-offers-answers.md 11.9).

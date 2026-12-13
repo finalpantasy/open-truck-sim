@@ -271,7 +271,18 @@ impl Mix {
     /// traffic-complete 7.2 (storage pick: weighted start, random direction, walk, variants).
     pub fn pick(&self, vtype: u16, tags: &str, ctx: &Ctx, r1: f32, r2: f32, r3: f32) -> Option<Pick> {
         let t = self.types.get(usize::from(vtype))?;
-        let weights = t.weights.get(&ctx.country)?;
+        // 7.2 item 3: no country found at the spot (country 0) means no table: a uniform start, and (item 5) only entries whose own
+        // spawn_ratio is above 0 are tried. A country that is found but has no table gives no vehicle.
+        let no_country = ctx.country == 0 && !t.weights.contains_key(&0);
+        let uniform: Vec<f32>;
+        let weights = match t.weights.get(&ctx.country) {
+            Some(w) => w,
+            None if no_country => {
+                uniform = vec![1.0; t.list.len()];
+                &uniform
+            }
+            None => return None,
+        };
         let total: f32 = weights.iter().sum();
         if total <= 0.0 || t.list.is_empty() {
             return None;
@@ -293,7 +304,7 @@ impl Mix {
         let step = if r2 < 0.5 { 1 } else { n - 1 };
         for k in 0..n {
             let i = (at + k * step) % n;
-            if k > 0 && weights[i] <= 0.0 {
+            if no_country && self.vehicles[t.list[i] as usize].own_ratio.is_none_or(|r| r <= 0.0) || !no_country && k > 0 && weights[i] <= 0.0 {
                 continue;
             }
             let base = &self.vehicles[t.list[i] as usize];
@@ -386,6 +397,22 @@ mod tests {
         assert!(m.pick(0, "", &Ctx { country: 2, ..Ctx::default() }, 0.5, 0.0, 0.0).is_none());
     }
 
+
+    #[test]
+    fn a_spot_with_no_country_picks_uniformly_among_entries_with_their_own_ratio_27_44() {
+        // traffic-complete 7.2 items 3 and 5: no country at the spot (country 0): no table, start floor(N r), walk, only entries
+        // whose own spawn_ratio is above 0. Stock spawned 62 vehicles per 300 s on such a lane (27.43 B, country 0 in the map data).
+        let mut m = mix_of(3, vec![1.0, 1.0, 1.0]);
+        m.vehicles[1].own_ratio = Some(1.0);
+        m.vehicles[0].own_ratio = Some(0.0);
+        let none = Ctx { country: 0, ..Ctx::default() };
+        assert_eq!(m.pick(0, "", &none, 0.1, 0.0, 0.0).unwrap().vehicle, 1, "start 0 has ratio 0: the walk goes on to entry 1");
+        assert_eq!(m.pick(0, "", &none, 0.9, 0.0, 0.0).unwrap().vehicle, 1, "start 2 has no ratio: wraps to 0 (0) and on to 1");
+        assert_eq!(m.pick(0, "", &none, 0.5, 0.9, 0.0).unwrap().vehicle, 1, "start 1, walking down");
+        m.vehicles[1].own_ratio = None;
+        assert!(m.pick(0, "", &none, 0.5, 0.0, 0.0).is_none(), "no entry with a ratio: no vehicle");
+        assert!(m.pick(0, "", &Ctx { country: 2, ..Ctx::default() }, 0.5, 0.0, 0.0).is_none(), "a country without a table still gives none");
+    }
     #[test]
     fn variants_follow_prefer_variant() {
         let mut m = mix_of(3, vec![1.0, 0.0, 0.0]);

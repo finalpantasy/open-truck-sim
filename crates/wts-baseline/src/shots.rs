@@ -61,6 +61,11 @@ fn hold_steer(pipe: &mut Pipe, secs: f64, steer: f64) -> Result<Value> {
     }
 }
 
+/// Without this the game runs its first-run hardware auto setup and picks graphics values per GPU (r_interior_shadow,
+/// r_ssao, r_aa, r_sun_shadow_quality; FLi), so stills would depend on the machine. With it the config keeps the engine
+/// defaults. `vs-stock render` refuses stock refs whose recorded config lacks it.
+const ENGINE_DEFAULT_GFX: &str = "r_setup_done=1";
+
 struct Args {
     runner: PathBuf,
     repo: String,
@@ -162,6 +167,7 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
         .args(["--cfg", &format!("r_mode_width={}", a.size.0), "--cfg", &format!("r_mode_height={}", a.size.1)])
         .args(["--cfg", "r_scale_x=1", "--cfg", "r_scale_y=1", "--cfg", "r_vsync=0", "--cfg", "t_limit_fps_inactive=1000"])
         .args(["--cfg", "g_traffic=0", "--cfg", "g_developer=1", "--cfg", "g_console=1"])
+        .args(["--cfg", ENGINE_DEFAULT_GFX])
         .arg("--out")
         .arg(a.run_dir.join("reports").join(format!("{}.json", first.id)));
     let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().with_context(|| format!("start {}", a.runner.display()))?;
@@ -192,6 +198,13 @@ fn launch(a: &Args, map: &str, todo: &[Spot]) -> Result<usize> {
     };
     let status = child.wait()?;
     let _ = drain.join();
+    // Record the launch cvars and the config the game left, next to the pictures (`vs-stock render` checks both).
+    let cvars = format!(
+        "r_mode_width={}\nr_mode_height={}\nr_scale_x=1\nr_scale_y=1\nr_vsync=0\nt_limit_fps_inactive=1000\ng_traffic=0\ng_developer=1\ng_console=1\n{ENGINE_DEFAULT_GFX}\n",
+        a.size.0, a.size.1
+    );
+    let _ = std::fs::write(a.out.join("launch-cvars.txt"), cvars);
+    let _ = std::fs::copy(home.join("American Truck Simulator").join("config.cfg"), a.out.join("config.cfg"));
     eprintln!("  rw-run exit {status}");
     Ok(done)
 }
@@ -370,4 +383,12 @@ fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Resul
     std::fs::copy(&png, a.out.join(format!("{name}.game.png")))?;
     let _ = std::fs::remove_file(&png);
     Ok(())
+}
+
+#[cfg(test)]
+mod launch_cfg_tests {
+    #[test]
+    fn stock_launch_keeps_engine_default_graphics() {
+        assert_eq!(super::ENGINE_DEFAULT_GFX, "r_setup_done=1");
+    }
 }

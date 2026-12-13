@@ -18,14 +18,17 @@ const TRUCK: [&str; 4] = [
     "def/vehicle/truck_desktop/peterbilt_389.sii",
 ];
 /// Fixed boxes (x0, y0, x1, y1; end exclusive) at 1280x720: (camera, name, box).
-pub const BOXES: [(&str, &str, [u32; 4]); 7] = [
-    ("seat", "sky", [500, 248, 640, 268]),
-    ("seat", "headliner", [480, 165, 780, 190]),
-    ("seat", "roof", [420, 30, 860, 80]),
-    ("seat", "pillar", [110, 200, 170, 400]),
-    ("seat", "road_left", [380, 375, 540, 415]),
-    ("chase", "sky_corner", [0, 0, 160, 80]),
-    ("chase", "road", [200, 420, 400, 520]),
+/// A box is one or more rects pooled by pixel count (a mask is the rects around the excluded region).
+pub const BOXES: [(&str, &str, &[[u32; 4]]); 7] = [
+    ("seat", "sky", &[[500, 248, 640, 268]]),
+    ("seat", "headliner", &[[480, 165, 780, 190]]),
+    // Roof minus the fatigue toast (x 520-760, y 30-90 in the stock 13:00 and 20:00 stills): left and right of it, both sides.
+    ("seat", "roof", &[[420, 30, 510, 80], [770, 30, 860, 80]]),
+    // Left side window (mirror arm, ground, trees), not the A-pillar: follows outside light, so info only in the ref file.
+    ("seat", "window_left", &[[110, 200, 170, 400]]),
+    ("seat", "road_left", &[[380, 375, 540, 415]]),
+    ("chase", "sky_corner", &[[0, 0, 160, 80]]),
+    ("chase", "road", &[[200, 420, 400, 520]]),
 ];
 
 /// Box scaled to a picture `width` wide (round half to even, as the python tool did).
@@ -36,20 +39,31 @@ fn scaled(b: [u32; 4], width: u32) -> [usize; 4] {
 
 /// Mean Rec.709 luma and mean (R, G, B) of a box of an RGB or RGBA picture. None when the box is empty or outside.
 pub fn measure(px: &[u8], w: usize, h: usize, chans: usize, b: [u32; 4]) -> Option<(f64, [f64; 3])> {
-    let [x0, y0, x1, y1] = scaled(b, w as u32);
-    if x1 > w || y1 > h || x0 >= x1 || y0 >= y1 || px.len() < w * h * chans {
+    measure_rects(px, w, h, chans, &[b])
+}
+
+/// Same over several rects pooled by pixel count (keep them apart: overlaps count twice). None when a rect is empty or outside, or there are none.
+pub fn measure_rects(px: &[u8], w: usize, h: usize, chans: usize, rects: &[[u32; 4]]) -> Option<(f64, [f64; 3])> {
+    if rects.is_empty() || px.len() < w * h * chans {
         return None;
     }
     let mut sum = [0.0f64; 3];
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let p = (y * w + x) * chans;
-            for c in 0..3 {
-                sum[c] += f64::from(px[p + c]);
+    let mut n = 0.0;
+    for b in rects {
+        let [x0, y0, x1, y1] = scaled(*b, w as u32);
+        if x1 > w || y1 > h || x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = (y * w + x) * chans;
+                for c in 0..3 {
+                    sum[c] += f64::from(px[p + c]);
+                }
             }
         }
+        n += ((x1 - x0) * (y1 - y0)) as f64;
     }
-    let n = ((x1 - x0) * (y1 - y0)) as f64;
     let m = sum.map(|v| v / n);
     Some((0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2], m))
 }
@@ -118,7 +132,42 @@ fn repeats() -> usize {
     std::env::var("OTS_VS_RENDER_REPEAT").ok().and_then(|v| v.parse().ok()).filter(|n| (1..=9).contains(n)).unwrap_or(1)
 }
 
+/// The stock stills must come from engine-default graphics: the launch recorded `r_setup_done=1` (else the game's first-run
+/// auto setup picks values per GPU, FLi) and the config the game left holds the engine defaults of the cvars that setup changes.
+pub fn stock_launch_ok(launch: &str, config: &str) -> Result<(), String> {
+    if !launch.lines().any(|l| l.trim() == "r_setup_done=1") {
+        return Err("launch-cvars.txt missing or without r_setup_done=1 (first-run auto setup makes stills GPU dependent)".into());
+    }
+    for (k, v) in [("r_interior_shadow", "1"), ("r_ssao", "2"), ("r_aa", "6"), ("r_sun_shadow_quality", "3")] {
+        let want = format!("uset {k} \"{v}\"");
+        if !config.lines().any(|l| l.trim() == want) {
+            return Err(format!("config.cfg missing or without {want} (engine default)"));
+        }
+    }
+    Ok(())
+}
+
+/// `vs-stock measure seat|chase PNG...`: the harness's own box luma and RGB per picture (to remeasure stock refs).
+pub fn measure_cli(cam: &str, files: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        let (px, w, h, ch) = read_png(Path::new(f))?;
+        let mut line = f.clone();
+        for (_, bn, b) in BOXES.iter().filter(|b| b.0 == cam) {
+            let (l, c) = measure_rects(&px, w, h, ch, b).ok_or_else(|| format!("{f} is {w}x{h}: box {bn} does not fit"))?;
+            line.push_str(&format!(" {bn} {l:.1} ({:.0},{:.0},{:.0})", c[0], c[1], c[2]));
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
+    for id in ["barstow-1300", "barstow-2000", "barstow-2300"] {
+        let d = Path::new(&crate::table::root()).join("render").join(id);
+        let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        stock_launch_ok(&read("launch-cvars.txt"), &read("config.cfg")).map_err(|e| format!("stock refs {}: {e}", d.display()))?;
+    }
     let reps = repeats();
     // Every clock and repeat is its own launch (the spread we look for is launch to launch), side by side:
     // spira-tool's queue admits as many as the GPU and CPU budget allows.
@@ -174,7 +223,7 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
                 let tag = name(label, k);
                 let (px, w, h, ch) = read_png(&dir.join(format!("{tag}-{cam}.png")))?;
                 for (i, (_, bn, b)) in BOXES.iter().filter(|b| b.0 == cam).enumerate() {
-                    let (l, rgb) = measure(&px, w, h, ch, *b)
+                    let (l, rgb) = measure_rects(&px, w, h, ch, b)
                         .ok_or_else(|| format!("{tag}-{cam}.png is {w}x{h}: box {bn} does not fit"))?;
                     if per.len() <= i {
                         per.push((format!("{cam}_{bn}"), Vec::new(), [0.0; 3]));
@@ -194,6 +243,16 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_refs_must_come_from_engine_default_graphics() {
+        let cfg = "uset r_interior_shadow \"1\"\nuset r_ssao \"2\"\nuset r_aa \"6\"\nuset r_sun_shadow_quality \"3\"\n";
+        assert!(stock_launch_ok("g_traffic=0\nr_setup_done=1\n", cfg).is_ok());
+        assert!(stock_launch_ok("g_traffic=0\n", cfg).is_err(), "no r_setup_done");
+        assert!(stock_launch_ok("", cfg).is_err(), "no launch record");
+        let auto = cfg.replace("r_interior_shadow \"1\"", "r_interior_shadow \"0\"");
+        assert!(stock_launch_ok("r_setup_done=1\n", &auto).is_err(), "auto-setup value in the config");
+    }
 
     #[test]
     fn boxes_scale_with_width_and_round_half_to_even() {
@@ -247,5 +306,41 @@ mod tests {
         assert_eq!(r[0].verdict().name(), "info");
         assert!(r[0].detail.contains("info only"), "{}", r[0].detail);
         assert_eq!(r[1].verdict().name(), "PASS"); // spread 0.7%
+    }
+
+    #[test]
+    fn masked_box_pools_only_its_rects_and_skips_the_toast() {
+        // 1280x720, grey 100 everywhere, the toast (x 520..760, y 30..90) white: the roof box must not see it.
+        let (w, h) = (1280usize, 720usize);
+        let mut px = vec![100u8; w * h * 3];
+        for y in 30..90 {
+            for x in 520..760 {
+                let p = (y * w + x) * 3;
+                px[p..p + 3].fill(255);
+            }
+        }
+        let roof = BOXES.iter().find(|b| b.1 == "roof").unwrap().2;
+        let (l, m) = measure_rects(&px, w, h, 3, roof).unwrap();
+        assert_eq!(m, [100.0; 3]);
+        assert!((l - 100.0).abs() < 1e-9);
+        // the unmasked box would have been lifted by it
+        let (l0, _) = measure(&px, w, h, 3, [420, 30, 860, 80]).unwrap();
+        assert!(l0 > 120.0);
+        // pooled by pixel count, not by rect: a 10x10 rect of 0 and a 30x10 rect of 200 give 150
+        let mut q = vec![0u8; w * h * 3];
+        for y in 0..10 {
+            for x in 20..50 {
+                q[(y * w + x) * 3..(y * w + x) * 3 + 3].fill(200);
+            }
+        }
+        let (_, m) = measure_rects(&q, w, h, 3, &[[0, 0, 10, 10], [20, 0, 50, 10]]).unwrap();
+        assert_eq!(m, [150.0; 3]);
+        assert!(measure_rects(&q, w, h, 3, &[]).is_none());
+    }
+
+    #[test]
+    fn side_window_is_named_for_its_content_and_pillar_is_gone() {
+        assert!(BOXES.iter().any(|b| b.0 == "seat" && b.1 == "window_left" && b.2 == [[110, 200, 170, 400]]));
+        assert!(!BOXES.iter().any(|b| b.1 == "pillar"));
     }
 }

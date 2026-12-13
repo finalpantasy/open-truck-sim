@@ -205,8 +205,16 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
-            let heading_arg = take(&mut args, "--heading");
+            // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (stock's sign: 0 looks along -Z, +90 along -X), or snapped to nearest MAIN lane.
+            let mut heading_arg = take(&mut args, "--heading");
+            // `--stock-pose`: the player stands as in the stock captures (spec 27.41): the spot's settled heading and the cab camera
+            // as the traffic camera zone origin (0.4 m west, 1.44 m ahead of the truck origin).
+            let mut cab_camera = None;
+            if flag(&mut args, "--stock-pose") {
+                let (h, off) = wts_traffic::pose::spot_pose([at[0], at[2]]).unwrap_or((0.0, wts_traffic::pose::CAB_OFFSET));
+                heading_arg = Some(format!("{h}"));
+                cab_camera = Some((h, off));
+            }
             let (base_pos, f) = if snap || heading_arg.is_none() {
                 if let Some(hit) = graph.nearest_with([at[0], at[1], at[2]], 1.0, wts_nav::eflag::MAIN) {
                     let mut pts = [wts_nav::query::LanePoint::default(); 8];
@@ -224,11 +232,13 @@ fn main() -> Result<()> {
                     (hit.position, dir)
                 } else {
                     let h: f64 = heading_arg.map_or(Ok(0.0), |r| r.parse())?;
-                    ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                    ([at[0], at[1], at[2]], wts_traffic::pose::forward_of(h))
                 }
             } else {
                 let h: f64 = heading_arg.unwrap().parse()?;
-                ([at[0], at[1], at[2]], [h.to_radians().sin() as f32, -h.to_radians().cos() as f32])
+                // `--stock-pose`: the truck stands where stock's settles after the teleport (27.52, `memwatch zones` truck origin).
+                let settle = if cab_camera.is_some() { wts_traffic::pose::spot_settle([at[0], at[2]]) } else { [0.0; 2] };
+                ([at[0] + settle[0], at[1], at[2] + settle[1]], wts_traffic::pose::forward_of(h))
             };
             let tractor = Part { position: base_pos, forward: f, front: 2.0, back: 6.5, half_width: 1.3 };
             let mut tf = f;
@@ -276,6 +286,16 @@ fn main() -> Result<()> {
             }
             let trailer = Part { position: [base_pos[0] - f64::from(f[0]) * 3.25 - f64::from(tf[0]) * 6.85, base_pos[1], base_pos[2] - f64::from(f[1]) * 3.25 - f64::from(tf[1]) * 6.85], forward: tf, front: 8.1, back: 8.2, half_width: 1.3 };
             let player = Player { position: base_pos, speed: 0.0, parts: [tractor, trailer], count: 2 };
+            if let Some((h, off)) = cab_camera {
+                let w = wts_traffic::pose::turned_offset(h, off);
+                let fwd = f;
+                sim.set_camera([base_pos[0] + w[0], base_pos[1] + 2.29, base_pos[2] + w[1]], [fwd[0], 0.0, fwd[1]]);
+                // The owners' stored orientations at the spot (27.52): the cab camera's pitch widens the gather volume.
+                if let Some((cq, tq)) = wts_traffic::pose::spot_tilt([at[0], at[2]]) {
+                    sim.set_owner_tilt(Some(cq), Some(tq));
+                }
+                println!("stock pose: heading {h:.3} deg, camera zone origin {:.2},{:.2}", base_pos[0] + w[0], base_pos[2] + w[1]);
+            }
             let mut poses = [Pose::default(); MAX_VEHICLES];
             let steps = (seconds / STEP) as u64;
             let (mut worst, mut sum) = (0u128, 0u128);
@@ -357,6 +377,8 @@ fn main() -> Result<()> {
             }
             println!("{steps} steps of {:.1} ms: mean {:.1} us, worst {:.1} us per step", STEP * 1e3, sum as f64 / steps.max(1) as f64 / 1e3, worst as f64 / 1e3);
             println!("spawned {}, taken out: far {}, lane end {}, stuck {}; most alive {}; most standing at a signal {}; stop rules served {}; smallest bumper gap {:.2} m; vehicle-steps moving {moving}; spawn lanes {}; mean lateral offset above 5 m/s {:+.3} m", s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_alive, s.peak_at_red, s.stop_rules_served, s.min_gap, s.candidates, s.lat_sum / s.lat_n.max(1) as f64);
+            let live = s.live_sum as f64 / s.live_steps.max(1) as f64;
+            println!("mean live {live:.1}; lives ended {} from t 20 s; mean life by Little's law {:.1} s (live / removals per s), mean age at removal {:.1} s (censored)", s.life_n, live * (seconds - 20.0) / s.life_n.max(1) as f64, s.life_sum / s.life_n.max(1) as f64);
             println!("lane changes {} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9));
             println!("window lane changes {} within 400 m of {:.1},{:.1} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.win_lane_changes, at[0], at[2], s.win_multilane_m / 1000.0, s.win_lane_changes as f64 / (s.win_multilane_m / 1000.0).max(1e-9));
             println!("lane change tasks {}, out of patience {}, ticks with a planned next road lane of another index {}; forced route records {}, sibling route records {}", s.lc_tasks, s.lc_failed, s.lc_delta_ticks, s.route_no_path, s.route_sibling);
@@ -434,7 +456,7 @@ fn main() -> Result<()> {
             let edge: u32 = args.first().context("lane EDGE")?.parse()?;
             let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?).context("lane graph cache (run ots play or wts-nav build once)")?;
             let e = graph.edges.get(edge as usize).context("no such lane")?;
-            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore);
+            println!("lane {edge}: kind {} item {} lane {} length {:.1} m, {} km/h, signal {}, start unlinked {}, end unlinked {}", e.kind, e.item, e.lane, e.length, e.speed_kph, e.semaphore, e.start_unlinked(), e.end_unlinked());
             for k in 0..e.point_count as usize {
                 let p = graph.point(edge, k);
                 println!("  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);

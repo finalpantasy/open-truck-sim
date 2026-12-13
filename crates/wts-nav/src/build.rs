@@ -20,6 +20,10 @@
 //! - Left-hand traffic: road item header flag bit 15; train instead of ferry:
 //!   ferry item header flag bit 0; a node's country ids: flag bytes 1 and 2
 //!   (facts from the map-docs wiki; ts-map reads the same ferry bit).
+//! - Node links: each map node stores the item on its backward and forward side
+//!   (`backward_item_uid`, `forward_item_uid`; SCS modding wiki map format pages,
+//!   same fields in ts-map and truckermudgeon/maps); a lane end is unlinked when
+//!   the side that is not its own item is 0 ([`nlink`]).
 //! - Ferry links: `def/ferry/connection/*.sii`, units `conn.<from>.<to>`.
 //! - Speed limits: `def/country/<name>/speed_limits.sii`, class chosen from
 //!   the lane type name (order of the substring tests from truckermudgeon/maps
@@ -38,7 +42,7 @@ use wts_formats::ppd;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::{CELL_SIZE, CELLS, Cell, Edge, Graph, ItemInfo, LookInfo, NONE, SECTOR_SIZE, SectorInfo, Seg, eflag, kind, link};
+use crate::{CELL_SIZE, CELLS, Cell, Edge, Graph, ItemInfo, LookInfo, NONE, SECTOR_SIZE, SectorInfo, Seg, eflag, kind, link, nlink};
 
 /// Lane width in meters (ts-map `Consts.LaneWidth`).
 pub const LANE_WIDTH: f64 = 4.5;
@@ -167,6 +171,7 @@ pub(crate) struct RawNode {
 }
 pub(crate) struct RawRoad {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) rflags: u32,
     pub(crate) look: u64,
@@ -182,6 +187,7 @@ pub(crate) struct RawRoad {
 }
 pub(crate) struct RawPrefab {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) model: u64,
     pub(crate) nodes: Vec<u64>,
@@ -190,6 +196,7 @@ pub(crate) struct RawPrefab {
 }
 pub(crate) struct RawFerry {
     pub(crate) uid: u64,
+    pub(crate) kdop: [f32; 10],
     pub(crate) hflags: u32,
     pub(crate) port: u64,
     pub(crate) prefab: u64,
@@ -210,10 +217,11 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
     out.nodes.extend(nodes.iter().map(|n| RawNode { uid: n.uid, pos: node_position(n), rot: n.rotation, back: n.backward_item_uid, fwd: n.forward_item_uid, flags: n.flags }));
     for item in items {
         let (uid, hflags) = (item.header.uid, item.header.flags);
+        let kdop = [item.header.kdop.minimums, item.header.kdop.maximums].concat().try_into().unwrap_or([0.0; 10]);
         match &item.data {
-            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0, rtv: r.right_template_variant.0, ltv: r.left_template_variant.0, length: r.length }),
-            ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
-            ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
+            ItemData::Road(r) => out.roads.push(RawRoad { uid, kdop, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0, rtv: r.right_template_variant.0, ltv: r.left_template_variant.0, length: r.length }),
+            ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, kdop, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
+            ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, kdop, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
@@ -949,17 +957,18 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     counts.countries = limits.countries;
 
     let mut items: Vec<ItemInfo> = Vec::with_capacity(item_total + raw.ferries.len());
-    items.extend(raw.roads.iter().map(|r| ItemInfo { uid: r.uid, flags: r.rflags, aux: r.hflags }));
+    items.extend(raw.roads.iter().map(|r| ItemInfo { uid: r.uid, flags: r.rflags, aux: r.hflags, kdop: r.kdop }));
     for p in &raw.prefabs {
         let aux = if p.profile == 0 { NONE } else { defs.names.id(&wts_formats::token_text(p.profile)) };
-        items.push(ItemInfo { uid: p.uid, flags: p.hflags, aux });
+        items.push(ItemInfo { uid: p.uid, flags: p.hflags, aux, kdop: p.kdop });
     }
     for f in &raw.ferries {
-        items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)) });
+        items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)), kdop: f.kdop });
     }
 
     let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
-    let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index);
+    let node_links = edge_node_links(&raw, &nodes, &edges);
+    let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index, &node_links);
     graph.snap_nodes = snap_pos.into();
     graph.exits = exits.into();
     mark_main(&mut graph);
@@ -1185,8 +1194,29 @@ fn snap_nodes(raw: &Raw, nodes: &[RawNode], edges: &[PEdge]) -> (Vec<u32>, Vec<[
     (index, pos)
 }
 
+/// Per edge, the [`nlink`] bits: a bit is set when the lane's start (end) node has no item
+/// beyond the lane's own item. A node keeps the item on each side (`back`, `fwd`); one of them is
+/// the lane's own item, so the other being 0 means nothing is joined there. Ferry and train
+/// links have no map node here and get no bits.
+fn edge_node_links(raw: &Raw, nodes: &[RawNode], edges: &[PEdge]) -> Vec<u8> {
+    let own_uid = |item: u32| -> Option<u64> {
+        let i = item as usize;
+        raw.roads.get(i).map(|r| r.uid).or_else(|| raw.prefabs.get(i.wrapping_sub(raw.roads.len())).map(|p| p.uid))
+    };
+    let unlinked = |node: u32, own: u64| nodes.get(node as usize).is_some_and(|n| if n.back == own { n.fwd } else { n.back } == 0);
+    edges
+        .iter()
+        .map(|e| {
+            let Some(own) = own_uid(e.item).filter(|_| e.kind < kind::FERRY) else { return 0 };
+            let start = if unlinked(e.start_node, own) { nlink::START_UNLINKED } else { 0 };
+            let end = if unlinked(e.end_node, own) { nlink::END_UNLINKED } else { 0 };
+            start | end
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u32, u32)>, items: Vec<ItemInfo>, defs: Defs, limits: &Limits, snap_index: &[u32]) -> Graph {
+fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u32, u32)>, items: Vec<ItemInfo>, defs: Defs, limits: &Limits, snap_index: &[u32], node_links: &[u8]) -> Graph {
     wts_trace::zone!("nav assemble");
     // Edges ordered by sector, then by build order.
     let keys: Vec<(i32, i32)> = edges.iter().map(|e| sector_of(pts[e.pt0 as usize])).collect();
@@ -1257,7 +1287,7 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
             semaphore: e.semaphore,
             truck_kph: truck,
             country: e.country,
-            reserved: [0; 2],
+            reserved: [node_links[old as usize], 0],
         });
         let s = g.sectors.to_mut().last_mut().expect("sector pushed");
         s.edge_count += 1;
@@ -1979,6 +2009,43 @@ pub fn road_lanes(look: &wts_formats::sii::Unit, left_hand: bool, a: ([f64; 3], 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod node_link_tests {
+    use super::*;
+
+    fn node(uid: u64, back: u64, fwd: u64) -> RawNode {
+        RawNode { uid, pos: [0.0; 3], rot: [0.0; 4], back, fwd, flags: 0 }
+    }
+    fn road(uid: u64) -> RawRoad {
+        RawRoad { uid, kdop: [0.0; 10], hflags: 0, rflags: 0, look: 0, n0: 0, n1: 0, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length: 0.0 }
+    }
+
+    /// Two roads joined at node 1; node 0 and node 2 have nothing beyond. Road 100 runs node 0 -> 1,
+    /// road 200 runs node 1 -> 2. Lane edges: A on road 100, B on road 200, C road 200 reversed.
+    #[test]
+    fn start_node_without_a_beyond_item_sets_the_flag_and_a_joined_node_clears_it() {
+        let raw = Raw { roads: vec![road(100), road(200)], ..Raw::default() };
+        let nodes = vec![node(10, 0, 100), node(11, 100, 200), node(12, 200, 0)];
+        let mk = |item, s, e| PEdge { start_node: s, end_node: e, ..blank(kind::ROAD, item) };
+        let edges = vec![mk(0, 0, 1), mk(1, 1, 2), mk(1, 2, 1)];
+        let bits = edge_node_links(&raw, &nodes, &edges);
+        assert_eq!(bits[0], nlink::START_UNLINKED, "A: starts at a free node, ends at a joined one");
+        assert_eq!(bits[1], nlink::END_UNLINKED, "B: starts at a joined node, ends at a free one");
+        assert_eq!(bits[2], nlink::START_UNLINKED, "C: reversed, starts at the free node");
+    }
+
+    #[test]
+    fn prefab_and_ferry_edges() {
+        let raw = Raw { roads: vec![road(100)], prefabs: vec![RawPrefab { uid: 300, kdop: [0.0; 10], hflags: 0, model: 0, nodes: vec![], origin: 0, profile: 0 }], ..Raw::default() };
+        // Prefab 300 sits at node 0 (road 100 beyond it) and node 1 (nothing beyond).
+        let nodes = vec![node(10, 300, 100), node(11, 0, 300)];
+        let mk = |kind, item, s, e| PEdge { start_node: s, end_node: e, ..blank(kind, item) };
+        let edges = vec![mk(kind::PREFAB, 1, 0, 1), mk(kind::PREFAB, 1, 1, 0), mk(kind::FERRY, 2, NONE, NONE)];
+        let bits = edge_node_links(&raw, &nodes, &edges);
+        assert_eq!(bits, vec![nlink::END_UNLINKED, nlink::START_UNLINKED, 0]);
+    }
 }
 
 #[cfg(test)]
