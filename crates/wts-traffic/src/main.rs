@@ -436,6 +436,7 @@ fn main() -> Result<()> {
                 let p = graph.point(edge, k);
                 println!("  {:.1},{:.1},{:.1}", p[0], p[1], p[2]);
             }
+            println!("rule {} lane_type {}", if e.traffic_rule == u16::MAX { "-" } else { graph.name(u32::from(e.traffic_rule)) }, e.lane_type);
             println!("continued by {:?}", graph.successors(edge).iter().map(|&v| wts_nav::link::edge(v)).collect::<Vec<_>>());
             println!("continues {:?}", (0..graph.edges.len() as u32).filter(|&o| graph.successors(o).iter().any(|&v| wts_nav::link::edge(v) == edge && wts_nav::link::kind(v) == wts_nav::link::CONTINUE)).collect::<Vec<_>>());
         }

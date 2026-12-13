@@ -57,7 +57,7 @@ impl Chains {
         for e in 0..n as u32 {
             for &v in g.successors(e) {
                 let t = link::edge(v) as usize;
-                if t < n {
+                if t < n && link::kind(v) == link::CONTINUE {
                     preds[t] = preds[t].saturating_add(1);
                 }
             }
@@ -66,10 +66,13 @@ impl Chains {
         let mut next = vec![u32::MAX; n];
         let mut has_prev = vec![false; n];
         for e in 0..n as u32 {
-            if g.edges[e as usize].succ_count != 1 || !road(e) {
+            // Lateral links (change left / right) to the neighbor lane are not successors of the lane (27.22 item 1: the 182.2 m lane
+            // is three road pieces, each linked to its neighbors).
+            let mut cont = g.successors(e).iter().copied().filter(|&v| link::kind(v) == link::CONTINUE);
+            let (Some(v), None) = (cont.next(), cont.next()) else { continue };
+            if !road(e) {
                 continue;
             }
-            let v = g.successors(e)[0];
             let t = link::edge(v);
             if link::kind(v) == link::CONTINUE && t != e && (t as usize) < n && road(t) && preds[t as usize] == 1 && count(e) == count(t) {
                 next[e as usize] = t;
