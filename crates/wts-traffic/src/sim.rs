@@ -1425,33 +1425,51 @@ impl Sim {
             }
             let mut all: Vec<u32> = (lo..=hi).filter(|&i| of_item(i)).map(|i| i as u32).collect();
             all.sort_by_key(|&e| (g.edges[e as usize].lane, e));
-            let world = |e: u32| -> Vec<[f64; 2]> {
+            let world = |e: u32| -> Vec<[f64; 3]> {
                 let o = g.origin(g.edges[e as usize].sector);
-                g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2])]).collect()
+                g.local_points(e).iter().map(|q| [o[0] + f64::from(q[0]), o[1] + f64::from(q[2]), f64::from(q[1])]).collect()
             };
-            let lanes: Vec<pp::PLane> = pp::chains(&all, |e| g.successors(e).iter().filter(|&&l| link::kind(l) == link::CONTINUE).map(|&l| link::edge(l)).collect())
+            let continues = |e: u32| -> Vec<u32> { g.successors(e).iter().filter(|&&l| link::kind(l) == link::CONTINUE).map(|&l| link::edge(l)).collect() };
+            let mut lanes: Vec<pp::PLane> = pp::chains(&all, continues)
                 .into_iter()
                 .map(|chain| {
-                    let (mut pts, mut parts, mut start): (Vec<[f64; 2]>, Vec<(u32, f64)>, f64) = (Vec::new(), Vec::new(), 0.0);
+                    let (mut pts, mut ys, mut parts, mut start): (Vec<[f64; 2]>, Vec<f64>, Vec<(u32, f64)>, f64) = (Vec::new(), Vec::new(), Vec::new(), 0.0);
                     for &e in &chain {
                         parts.push((e, start));
-                        for p in world(e) {
+                        for q in world(e) {
+                            let p = [q[0], q[1]];
                             if pts.last().is_none_or(|l| (l[0] - p[0]).hypot(l[1] - p[1]) > 1e-6) {
                                 if let Some(l) = pts.last() {
                                     start += (l[0] - p[0]).hypot(l[1] - p[1]);
                                 }
                                 pts.push(p);
+                                ys.push(q[2]);
                             }
                         }
                     }
-                    pp::PLane { edge: chain[0], parts, pts, unlinked_start: g.edges[chain[0] as usize].start_unlinked() }
+                    let last = *chain.last().unwrap();
+                    pp::PLane { edge: chain[0], parts, pts, ys, unlinked_start: g.edges[chain[0] as usize].start_unlinked(), succ: continues(last).into_iter().filter(|s| all.contains(s)).map(|s| (s, 0.0)).collect() }
                 })
                 .collect();
-            let nodes: Vec<[f64; 2]> = g.prefab_nodes_of(g.items[g.edges[edges[0] as usize].item as usize].uid).iter().map(|n| [n.pos[0], n.pos[2]]).collect();
+            // 2.3 item 3: a successor's length is that of the lane it starts (a successor not continued from this chain heads its own).
+            let head_len: Vec<(u32, f32)> = lanes.iter().map(|l| (l.edge, l.pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f64>() as f32)).collect();
+            for l in &mut lanes {
+                for s in &mut l.succ {
+                    s.1 = head_len.iter().find(|h| h.0 == s.0).map_or(0.0, |h| h.1);
+                }
+            }
+            let nodes3: Vec<[f64; 3]> = g.prefab_nodes_of(g.items[g.edges[edges[0] as usize].item as usize].uid).iter().map(|n| [n.pos[0], n.pos[1], n.pos[2]]).collect();
+            let nodes: Vec<[f64; 2]> = nodes3.iter().map(|n| [n[0], n[2]]).collect();
             if nodes.is_empty() {
                 continue;
             }
-            let points = pp::points_of(&lanes, &nodes);
+            let points = pp::points_of(&lanes, &nodes3);
+            if std::env::var_os("OTS_TRAFFIC_POINT_TRACE").is_some() {
+                let uid = g.items[g.edges[edges[0] as usize].item as usize].uid;
+                for p in &points {
+                    eprintln!("points item {uid} node {} dir {:.2},{:.2} k {} lanes {:?} len {:?}", p.node, p.dir[0], p.dir[1], p.lanes.len(), p.lanes, p.lane_len);
+                }
+            }
             if points.is_empty() {
                 continue;
             }
