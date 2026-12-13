@@ -16,9 +16,6 @@ use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo,
 
 /// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-/// `OTS_TRAFFIC_J5_TRACE`: one line per vehicle pass of a J5 slot event (first sight, and again when bit 43 first shows), for the 27.68 check.
-static J5_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-static J5_SEEN: std::sync::Mutex<Vec<(u32, u32, i32, bool)>> = std::sync::Mutex::new(Vec::new());
 static REC_BOX: std::sync::OnceLock<Option<[f32; 4]>> = std::sync::OnceLock::new();
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
@@ -417,18 +414,6 @@ impl Sim {
             && let Some((po, qo)) = self.item_lane_nibbles(o_slot)
         {
             let other_count = self.slot_entries_approaching(map, object, o_slot, i);
-            if *J5_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_J5_TRACE").is_some()) {
-                let born = ((self.time as f32 - c.age) * 10.0).round() as i32;
-                let mut seen = J5_SEEN.lock().unwrap();
-                for with43 in [false, true] {
-                    let key = (i as u32, c.edge, born, with43);
-                    if (with43 && other_count == 0) || seen.contains(&key) {
-                        continue;
-                    }
-                    seen.push(key);
-                    println!("j5 pass t {:.1}: slot {i} at {:.1},{:.1} v {:.1} P{p}/Q{q} edge {} len {:.1} item {} own {own_slot} o {o_slot} oP{po}/oQ{qo} entries {other_count} bit43 {}", self.time, c.position[0], c.position[2], c.speed, c.edge, g.edges[c.edge as usize].length, g.edges[c.edge as usize].item, u8::from(other_count > 0));
-                }
-            }
             bits = lc::slot_junction(bits, &lc::SlotEvent {
                 participants: map.items(object), first_contested: true, mode: map.mode(object), d: 1.0, own_yes: true, other_yes: true,
                 own: (u32::from(p), u32::from(q)), other: (u32::from(po), u32::from(qo)), turn_word: 1, other_count, other_active: true, speed: c.speed,
