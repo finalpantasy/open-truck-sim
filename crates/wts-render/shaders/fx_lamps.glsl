@@ -86,12 +86,13 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
         float cut = F.lamp_amb[i].w;
         uint fl = cut < 0.0 ? 0u : uint(cut * (1.0 / 1024.0));
         cut -= 1024.0 * float(fl);
-        float cone, fall;
+        float cone, fall, amb_fall;
         if (cut < 0.0) {
             // A vehicle lamp (negative cut range, ours): the colour is the light one metre away, and it
             // thins with the square of the distance, fading out over the range past the cut.
             cone = co < -1.5 ? 1.0 : smoothstep(co, max(F.lamp_dir[i].w, co + 0.01), dot(-Ll, F.lamp_dir[i].xyz));
             fall = (1.0 - smoothstep(abs(cut), F.lamp_pos[i].w, sqrt(d2))) * min(1.0 / max(d2, 0.01), 16.0);
+            amb_fall = fall;
         } else {
             // A map light follows the stock light pass (spec render-frame.md L1): inverse-square 1 / (d^2 + 1) or the linear
             // ramp, times the window (1 - min(1, (D / range)^4))^2, where D is the distance along the cone axis for a
@@ -104,10 +105,12 @@ vec3 map_lights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, float dist,
             float win = 1.0 - min(1.0, u2 * u2);
             fall = ((fl & 4u) != 0u ? 1.0 : (fl & 1u) != 0u ? 1.0 / (d2 + 1.0) : clamp(1.0 - Dd / rng, 0.0, 1.0)) * win * win;
             cone = co < -1.5 ? 1.0 : clamp((dot(-Ll, F.lamp_dir[i].xyz) - co) / max(F.lamp_dir[i].w - co, 1e-3), 0.0, 1.0);
+            // The ambient row has no distance term and no N.L (spec render-frame.md 9.12 NC2/NC5): window x cone only.
+            amb_fall = win * win * cone;
         }
         float nl = max(dot(n, Ll), 0.0);
         if (cut > 0.0) lamp_ground += (F.lamp_col[i].rgb * max(Ll.y, 0.0) * cone + F.lamp_amb[i].rgb) * fall;
-        body += c.rgb * F.lamp_amb[i].rgb * fall;
+        body += c.rgb * F.lamp_amb[i].rgb * amb_fall;
         // Within arm's reach of the camera (the cab from the seat) the directional light fades out (no shadows here);
         // no extra fill is added: a fill fitted to a stock picture is not a rule (RD3-S1b; stock lamps in the cab: RD3-S1c).
         fall *= lamp_reach;
