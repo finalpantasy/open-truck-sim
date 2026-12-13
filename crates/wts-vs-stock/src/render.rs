@@ -325,6 +325,10 @@ pub fn collapse(rows: Vec<Row>) -> Vec<Row> {
         .collect()
 }
 
+/// Owner order 12-13. open: RUN cloud-axis, the axis order and sign of the cloud picture are not read (spec FPc), so the sun-lit rows of a clouded spot stay
+/// info until the order is read from stock code or measured in stock; then set this true (the recovered phase already goes to ours).
+pub const CLOUD_AXIS_SETTLED: bool = false;
+
 /// Boxes lit by the sun term, the only ones a cloud shadow darkens (the sky, headliner and window boxes do not follow it).
 pub const SUN_LIT: [&str; 3] = ["seat_roof", "seat_road_left", "chase_road"];
 
@@ -501,7 +505,11 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
     let unknown: Vec<(String, String)> = spots
         .iter()
         .filter_map(|s| {
-            let why = spot_phase(refs, s).err()?;
+            let why = if CLOUD_AXIS_SETTLED {
+                spot_phase(refs, s).err()?
+            } else {
+                "the cloud picture's axis order and sign are not read yet (open: RUN cloud-axis, spec FPc); no picture fit may settle them".to_string()
+            };
             let log = std::fs::read_to_string(dir.join(format!("{}.log", name(s, 0)))).unwrap_or_default();
             (cloud_layers_in_log(&log) > 0).then(|| (s.clone(), why))
         })
