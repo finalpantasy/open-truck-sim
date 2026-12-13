@@ -36,7 +36,8 @@ use crate::drivetrain_stall::{self, StallIn};
 use crate::drivetrain_window::{self, WindowIn, WindowSpec};
 use crate::state::{MAX_WHEELS, ReplayHash, TrailerState, TruckState};
 use crate::trailer::{self, Body, Trailer};
-use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, sign, spring_curve};
+use crate::translated::{self, spring_curve};
+use crate::wheels::{self, DT, Forces, G, H, Pose, RPM, Wheel, WheelConsts, WheelInput, approach, sign};
 
 pub mod contact; // collision hook: the truck against world obstacles (truck/contact.rs)
 pub use crate::wheels::{STEP_US, SUBSTEPS};
@@ -464,6 +465,7 @@ impl Truck {
     /// Puts a truck with its origin at `position` (world), facing `heading`
     /// (a direction on the ground plane, x and z), standing still in Drive.
     pub fn new(spec: TruckSpec, tuning: Tuning, position: [f64; 3], heading: [f64; 2]) -> Truck {
+        translated::log_path();
         let frame_origin = position.map(f64::floor);
         let pos = Vec3::new((position[0] - frame_origin[0]) as f32, (position[1] - frame_origin[1]) as f32, (position[2] - frame_origin[2]) as f32);
         // The chassis looks along -Z: a yaw of `a` turns that to (-sin a, 0, -cos a).
@@ -485,10 +487,10 @@ impl Truck {
         let cog = mass::truck_y_cg(spec.cog_height, k_cls, t);
         let kerb: Vec<f32> = spec.axles.iter().map(|x| x.kerb_load_kg).collect();
         let axle_z: Vec<f32> = spec.axles.iter().map(|x| x.z).collect();
-        let z_cg = mass::z_cg(&kerb, &axle_z, 2 * spec.axles.len()).filter(|z| z.is_finite()).unwrap_or(0.0);
+        let z_cg = translated::z_cg(&kerb, &axle_z, 2 * spec.axles.len()).filter(|z| z.is_finite()).unwrap_or(0.0);
         let a = ((t - 0.5) * k_cls * spec.cog_height).abs();
         // ocv-mass-inertia-length: first wheel to last wheel; axles carry one z, so the axle span for stock trucks.
-        let len = mass::inertia_length(&axle_z);
+        let len = translated::inertia_length(&axle_z);
         let inertia = mass::chassis_inertia(mass, len, a, z_cg);
         let inertia = Vec3::new(inertia[0], inertia[1], inertia[2]);
 
@@ -1727,7 +1729,7 @@ impl Truck {
         let kind = if e.electric { EngineKind::Electric } else { EngineKind::Diesel };
         // `brake-torque` BT-8: 0 when the clutch pedal is above 0 (p > 0 here). Gaps: the cold boost needs an engine temperature the truck lacks (0 now), and
         // the electric helper `T_e` is open (9.3). Fade is unclamped, K_b is max(0, intensity) and the ambient floor is in the tick: already in.
-        let t_brake = drivetrain_engine::engine_brake(kind, rpm_e, p, self.engine_brake_eff, e.rpm_idle, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
+        let t_brake = translated::engine_brake(kind, self.engine_omega, p, self.engine_brake_eff, e.rpm_idle, 0.0, c.t_max, e.engine_brake, ELECTRIC_BRAKE_X);
         let t_net = t_engine - t_brake;
 
         // 4.4: what the driven wheels get. The guard of 4.4 (first reading,

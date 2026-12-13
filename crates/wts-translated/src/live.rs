@@ -1,0 +1,411 @@
+//! Allocation-free entry points for the running simulation: each runs one translated stock function on a
+//! [`Call`] (fixed memory, no heap) and returns `None` when the crate was built without the player's executable
+//! or the function stopped (`Trap`), so the caller falls back to its own rule. `wts-drive` holds the one switch
+//! point per function; these take plain numbers and slices.
+//!
+//! A stop that is not an expected one (the electric engine brake's untranslated routine, the z_cg index check)
+//! is counted per function ([`traps`]) and the first one of each function is logged.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[allow(unused_imports)]
+use wts_translate::rt::{f32_at, put_f32, Call, Trap};
+
+#[cfg(stock_translated)]
+use crate::generated as g;
+
+/// Most wheels one batch call takes (the stock arrays hold one element per wheel).
+pub const MAX_WHEELS: usize = 16;
+
+/// The live functions, for the trap counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fun {
+    SpringCurve,
+    DamperForce,
+    ZCg,
+    InertiaLength,
+    TireRho,
+    EngineBrake,
+    SlipQ,
+    SlipLateral,
+    AlignTorque,
+}
+
+pub const FUNS: [Fun; 9] =
+    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque];
+
+static TRAPS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
+static LOGGED: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+
+/// Unexpected stops of `f` since start.
+pub fn traps(f: Fun) -> u32 {
+    TRAPS[f as usize].load(Ordering::Relaxed)
+}
+
+/// Unexpected stops of every live function since start.
+pub fn trap_total() -> u32 {
+    FUNS.iter().map(|&f| traps(f)).sum()
+}
+
+/// `Ok` as `Some`; an unexpected `Err` is counted (and logged the first time for that function).
+#[allow(dead_code)]
+fn settle<T>(f: Fun, r: Result<T, Trap>, expected: impl Fn(Trap) -> bool) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(t) => {
+            if !expected(t) {
+                TRAPS[f as usize].fetch_add(1, Ordering::Relaxed);
+                if !LOGGED[f as usize].swap(true, Ordering::Relaxed) {
+                    eprintln!("translated {f:?} stopped ({t:?}); our rule answers this call (further stops are counted, not logged)");
+                }
+            }
+            None
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn none(_: Trap) -> bool {
+    false
+}
+
+#[cfg(stock_translated)]
+fn xmm0(c: &Call) -> f32 {
+    f32::from_bits(c.regs.xmm[0] as u32)
+}
+
+/// Spring curve 6.1 over the 21-sample `table` (`steps` intervals from 0 to 1).
+pub fn spring_curve(table: &[f32], steps: f32, x: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::SPRING_CURVE_LAYOUT);
+            let b = c.array_mut("samples", table.len())?;
+            for (i, v) in table.iter().enumerate() {
+                put_f32(b, i * 4, *v);
+            }
+            c.set_f32("steps", steps);
+            c.set_f32("x", x);
+            c.run(|m, r| g::spring_curve(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::SpringCurve, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (table, steps, x);
+        None
+    }
+}
+
+/// Damper force 6.3: `coefficient` c, compression `rate` v_c, `rebound` r_reb, `high_speed` s_hi.
+pub fn damper_force(coefficient: f32, rate: f32, rebound: f32, high_speed: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::DAMPER_FORCE_LAYOUT);
+            c.set_f32("coefficient", coefficient);
+            c.set_f32("rate", rate);
+            c.set_f32("rebound", rebound);
+            c.set_f32("high_speed", high_speed);
+            c.run(|m, r| g::damper_force(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::DamperForce, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (coefficient, rate, rebound, high_speed);
+        None
+    }
+}
+
+/// Fill the chassis wheel list (`f32x3` locators, z third) with two wheels per axle at `axle_z`.
+#[cfg(stock_translated)]
+fn put_wheels(c: &mut Call, axle_z: &[f32], n_wheels: usize) -> Result<(), Trap> {
+    let b = c.array_mut("wheels", n_wheels)?;
+    for w in 0..n_wheels {
+        put_f32(b, w * 12 + 8, axle_z[w / 2]);
+    }
+    Ok(())
+}
+
+/// `z_cg` (11.4): kerb-weighted mean axle z over `n_wheels / 2` axles. `None` also when the stock index check
+/// stops (fewer kerb weights than axles; expected, not counted).
+pub fn z_cg(kerb: &[f32], axle_z: &[f32], n_wheels: usize) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        if axle_z.len() < n_wheels / 2 {
+            return None;
+        }
+        let r = (|| {
+            let mut c = Call::new(g::Z_CG_LAYOUT);
+            let b = c.array_mut("kerb", kerb.len())?;
+            for (i, v) in kerb.iter().enumerate() {
+                put_f32(b, i * 4, *v);
+            }
+            put_wheels(&mut c, axle_z, n_wheels)?;
+            c.set_f32("split", 0.0);
+            c.run(|m, r| g::z_cg(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::ZCg, r, |t| t == Trap::Assert)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (kerb, axle_z, n_wheels);
+        None
+    }
+}
+
+/// Inertia box length (11.7) of a chassis with two wheels per axle at `axle_z`.
+pub fn inertia_length(axle_z: &[f32]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        if axle_z.is_empty() {
+            return None;
+        }
+        let r = (|| {
+            let mut c = Call::new(g::INERTIA_LENGTH_LAYOUT);
+            put_wheels(&mut c, axle_z, 2 * axle_z.len())?;
+            c.run(|m, r| g::inertia_length(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::InertiaLength, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = axle_z;
+        None
+    }
+}
+
+/// Wheel to ground speed ratio (tire-slip Round 4 section 6) of one wheel; reads the radius through the
+/// translated wheel-radius accessor.
+pub fn tire_rho(v_along: f32, omega: f32, radius: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::TIRE_RHO_LAYOUT);
+            c.set("wheel", 0);
+            put_f32(c.array_mut("velocity", 1)?, 4, v_along);
+            put_f32(c.array_mut("omega", 1)?, 0, omega);
+            put_f32(c.array_mut("radius", 1)?, 0, radius);
+            c.run(|m, r| g::tire_rho(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::TireRho, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (v_along, omega, radius);
+        None
+    }
+}
+
+/// Engine brake torque at the crank (3.8, BT-8). `kind` is the engine `type` token, `engine_speed` in rad/s,
+/// `idle` in rev/min, `cold_boost` the cold-start addition to idle. `None` for an electric engine (its motor
+/// torque routine is not translated; expected, not counted).
+#[allow(clippy::too_many_arguments)]
+pub fn engine_brake(kind: u64, engine_speed: f32, clutch: f32, level: f32, idle: f32, cold_boost: f32, torque: f32, brake_factor: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::ENGINE_BRAKE_LAYOUT);
+            c.set("kind", kind);
+            c.set_f32("engine_speed", engine_speed);
+            c.set_f32("clutch", clutch);
+            c.set_f32("level", level);
+            c.set_f32("idle", idle);
+            c.set_f32("cold_boost", cold_boost);
+            c.set_f32("torque", torque);
+            c.set_f32("brake_factor", brake_factor);
+            c.run(|m, r| g::engine_brake(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::EngineBrake, r, |t| t == Trap::Unmodelled)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (kind, engine_speed, clutch, level, idle, cold_boost, torque, brake_factor);
+        None
+    }
+}
+
+/// Combined slip ratio q (tire-slip B) of one wheel: contact velocity `across` and `along`, wheel speed, radius,
+/// kinetic and static friction `[x, y]`.
+pub fn slip_q(across: f32, along: f32, omega: f32, radius: f32, kinetic: [f32; 2], stat: [f32; 2]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::SLIP_Q_LAYOUT);
+            put_f32(c.array_mut("kinetic_x", 1)?, 0, kinetic[0]);
+            put_f32(c.array_mut("kinetic_y", 1)?, 0, kinetic[1]);
+            put_f32(c.array_mut("static_x", 1)?, 0, stat[0]);
+            put_f32(c.array_mut("static_y", 1)?, 0, stat[1]);
+            c.set("count", 1);
+            c.array_mut("q", 1)?;
+            let v = c.array_mut("velocity", 1)?;
+            put_f32(v, 0, across);
+            put_f32(v, 4, along);
+            put_f32(c.array_mut("omega", 1)?, 0, omega);
+            put_f32(c.array_mut("radius", 1)?, 0, radius);
+            c.run(|m, r| g::slip_q(m, r))?;
+            Ok(f32_at(c.array_bytes("q"), 0))
+        })();
+        settle(Fun::SlipQ, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (across, along, omega, radius, kinetic, stat);
+        None
+    }
+}
+
+/// Per-wheel inputs of the lateral bristle step (tire-slip D3).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LateralWheel {
+    pub touching: bool,
+    /// Lateral slip speed `v_y`.
+    pub slip: f32,
+    pub load: f32,
+    pub q: f32,
+    pub mu_k_y: f32,
+    /// Bristle `z_y` before the step.
+    pub z: f32,
+}
+
+/// Coefficients of the lateral step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LateralConsts {
+    pub step: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    pub viscous: f32,
+    /// Weather grip `W` on the viscous term.
+    pub grip: f32,
+    pub chassis_type: i32,
+    /// Side-average group mask (0 = every wheel).
+    pub side_mask: u32,
+}
+
+/// Lateral bristle step of every wheel (tire-slip D3): writes each wheel's new bristle to `z_out` and lateral
+/// force to `force_out`. At most [`MAX_WHEELS`] wheels. The step's wheel-count branch is gated on two build-variant
+/// globals being equal; in stock they never are (D3 item 3), so they are fed as two different values (gate closed).
+pub fn slip_lateral(w: &[LateralWheel], k: &LateralConsts, z_out: &mut [f32], force_out: &mut [f32]) -> Option<()> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let n = w.len();
+            if n > MAX_WHEELS {
+                return Err(Trap::Full);
+            }
+            let mut c = Call::new(g::SLIP_LATERAL_LAYOUT);
+            // Gate closed: any two different values.
+            c.set("build_variant", 0);
+            c.set("variant_gate", 1);
+            c.set_f32("step", k.step);
+            c.set_f32("grip", k.grip);
+            c.set("count", n as u64);
+            c.set("context", 0);
+            c.set("side_mask", k.side_mask as u64);
+            c.set_f32("stiffness", k.stiffness);
+            c.set_f32("damping", k.damping);
+            c.set_f32("viscous", k.viscous);
+            c.set_f32("locator_limit", 0.0);
+            c.set("chassis_type", k.chassis_type as u32 as u64);
+            c.array_mut("locators", 0)?;
+            c.array_mut("force", n)?;
+            c.array_mut("bristle_next", n)?;
+            let b = c.array_mut("velocity", n)?;
+            for (i, x) in w.iter().enumerate() {
+                put_f32(b, i * 8, x.slip);
+            }
+            let b = c.array_mut("contact", n)?;
+            for (i, x) in w.iter().enumerate() {
+                b[i * 4..i * 4 + 4].copy_from_slice(&(x.touching as i32).to_le_bytes());
+            }
+            for (role, get) in [
+                ("load", (|x: &LateralWheel| x.load) as fn(&LateralWheel) -> f32),
+                ("kinetic_y", |x| x.mu_k_y),
+                ("q", |x| x.q),
+                ("bristle", |x| x.z),
+            ] {
+                let b = c.array_mut(role, n)?;
+                for (i, x) in w.iter().enumerate() {
+                    put_f32(b, i * 4, get(x));
+                }
+            }
+            c.run(|m, r| g::slip_lateral(m, r))?;
+            for i in 0..n {
+                z_out[i] = f32_at(c.array_bytes("bristle"), i * 4);
+                force_out[i] = f32_at(c.array_bytes("force"), i * 8);
+            }
+            Ok(())
+        })();
+        settle(Fun::SlipLateral, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (w, k, z_out, force_out);
+        None
+    }
+}
+
+/// Self-aligning torque (GA-4) of one touching wheel: contact velocity `across` and `along`, lateral force.
+pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::TIRE_ALIGN_TORQUE_LAYOUT);
+            c.set("count", 1);
+            c.array_mut("contact", 1)?[..4].copy_from_slice(&1i32.to_le_bytes());
+            let v = c.array_mut("velocity", 1)?;
+            put_f32(v, 0, across);
+            put_f32(v, 4, along);
+            put_f32(c.array_mut("force", 1)?, 0, lateral_force);
+            c.array_mut("torque", 1)?;
+            c.run(|m, r| g::tire_align_torque(m, r))?;
+            Ok(f32_at(c.array_bytes("torque"), 0))
+        })();
+        settle(Fun::AlignTorque, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (across, along, lateral_force);
+        None
+    }
+}
+
+/// Bytes of the largest call memory any shipped layout needs (with `wheels` wheels per array); a test keeps it
+/// within the arena. 0 without a translation.
+pub fn largest_call_bytes(wheels: usize) -> usize {
+    #[cfg(not(stock_translated))]
+    let _ = wheels;
+    #[allow(unused_mut)]
+    let mut most = 0;
+    #[cfg(stock_translated)]
+    for l in [
+        g::SPRING_CURVE_LAYOUT,
+        g::DAMPER_FORCE_LAYOUT,
+        g::Z_CG_LAYOUT,
+        g::INERTIA_LENGTH_LAYOUT,
+        g::TIRE_RHO_LAYOUT,
+        g::ENGINE_BRAKE_LAYOUT,
+        g::SLIP_Q_LAYOUT,
+        g::SLIP_LATERAL_LAYOUT,
+        g::TIRE_ALIGN_TORQUE_LAYOUT,
+    ] {
+        let mut n = 0;
+        for node in l.nodes {
+            n += (node.size.max(16) as usize).next_multiple_of(16);
+            for f in node.fields {
+                if let wts_translate::rt::Kind::Array { stride, .. } = f.kind {
+                    n += (wheels * stride as usize).max(1).next_multiple_of(16);
+                }
+            }
+        }
+        most = most.max(n);
+    }
+    most
+}

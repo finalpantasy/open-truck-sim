@@ -21,7 +21,8 @@ use crate::data::{AxleSpec, PhysicsSii, SuspensionClass, TrailerSpec};
 use crate::state::{MAX_WHEELS, TrailerState};
 use crate::accessory_fields;
 use crate::mass;
-use crate::wheels::{self, Forces, G, H, Pose, Wheel, WheelConsts, WheelInput, spring_curve};
+use crate::translated::spring_curve;
+use crate::wheels::{self, Forces, G, H, Pose, Wheel, WheelConsts, WheelInput};
 
 /// Share of the pivot's position error taken out per sub-step (ours).
 const PIVOT_PULL: f32 = 0.2;
