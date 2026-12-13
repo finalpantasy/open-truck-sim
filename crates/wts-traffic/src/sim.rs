@@ -1328,6 +1328,14 @@ impl Sim {
     /// 2.2 / 27.36: the point of candidate `ci` exists only when its item bound meets the gather volume of a zone pair and the
     /// pair's own accept test passes at the candidate point (`spawn_spot`). The front list goes first; an item in it leaves the
     /// back list whether or not its point is accepted. No list is tested by the other pair.
+    /// 27.61: the records of candidate `ci`'s point: the zones of its list's pair whose volume meets the item (0, 1 or 2), when the point exists.
+    fn point_copies(&self, ci: usize) -> u8 {
+        match self.list_of(ci) {
+            Some(back) if self.point_exists(ci) => self.zones.gather_count(back, &self.cand_bound[ci]),
+            _ => 0,
+        }
+    }
+
     fn point_exists(&self, ci: usize) -> bool {
         let Some(back) = self.list_of(ci) else { return false };
         let edge = self.candidates[ci];
@@ -1481,21 +1489,21 @@ impl Sim {
     /// Per prefab point: [first source, second source] this second. First source: the item's bound meets a list's volume and the
     /// list's accept test passes at the point's node, which must be the item's candidate node (farthest inside remove_max of the
     /// list's owner). Second source: the node starts an unlinked lane and any zone keeps a 50 km/h vehicle there (2.2 item 5g).
-    fn prefab_exists(&self) -> Vec<[bool; 2]> {
-        let chosen: Vec<(Option<bool>, usize)> = self.prefab.items.iter().map(|it| {
+    fn prefab_exists(&self) -> Vec<[u8; 2]> {
+        let chosen: Vec<(Option<bool>, usize, u8)> = self.prefab.items.iter().map(|it| {
             let b = it.bound;
             let list = if self.zones.gather_meets(false, &b) { Some(false) } else if self.zones.gather_meets(true, &b) { Some(true) } else { None };
             let node = list.map_or(0, |back| {
                 let z = &self.zones.z[if back { crate::zones::B_CAM } else { crate::zones::F_CAM }];
                 crate::prefab_points::choose_node(&it.nodes, [z.position[0], z.position[1]], f64::from(z.remove_max))
             });
-            (list, node)
+            (list, node, list.map_or(0, |back| self.zones.gather_count(back, &b)))
         }).collect();
         self.prefab.points.iter().map(|(item, pt)| {
-            let (list, node) = chosen[*item];
-            let first = list.is_some_and(|back| node == pt.node && self.zones.accepts_list(back, pt.pos, pt.dir));
+            let (list, node, copies) = chosen[*item];
+            let first = if list.is_some_and(|back| node == pt.node && self.zones.accepts_list(back, pt.pos, pt.dir)) { copies } else { 0 };
             let second = pt.unlinked && self.zones.keeps(pt.pos, [pt.dir[0] * SECOND_SPEED, pt.dir[1] * SECOND_SPEED]);
-            [first, second]
+            [first, u8::from(second)]
         }).collect()
     }
 
@@ -1508,7 +1516,7 @@ impl Sim {
         if self.timers.is_empty() {
             return;
         }
-        let exists: Vec<[bool; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_exists(ci), self.second_point_exists(ci)] } else { [false; 2] }).collect();
+        let exists: Vec<[u8; 2]> = (0..self.candidates.len()).map(|ci| if self.slots[self.candidates[ci] as usize].0 == 1 { [self.point_copies(ci), u8::from(self.second_point_exists(ci))] } else { [0; 2] }).collect();
         let pexists = self.prefab_exists();
         for r in 0..self.timers.len() {
             let bit = 1u32 << r;
@@ -1516,16 +1524,20 @@ impl Sim {
             let mut entries: Vec<(u32, u8)> = Vec::new();
             for (ci, (&c, &mask)) in self.candidates.iter().zip(&self.cand_rules).enumerate() {
                 if mask & bit != 0 {
-                    for (k, _) in exists[ci].iter().enumerate().filter(|(_, e)| **e) {
+                    for (k, n) in exists[ci].iter().copied().enumerate() {
+                    for _ in 0..n {
                         entries.push((ci as u32 | if k == 1 { SECOND } else { 0 }, self.slots[c as usize].1.clamp(1, 8)));
+                    }
                     }
                 }
             }
             for (pi, (_, pt)) in self.prefab.points.iter().enumerate() {
                 let k = pt.lanes.iter().filter(|l| self.prefab.lane_rules.get(&l.0).is_some_and(|m| m & bit != 0)).count();
                 if k > 0 {
-                    for (v, _) in pexists[pi].iter().enumerate().filter(|(_, e)| **e) {
+                    for (v, n) in pexists[pi].iter().copied().enumerate() {
+                        for _ in 0..n {
                         entries.push((PREFAB | (pi as u32) << 1 | v as u32, k.min(8) as u8));
+                    }
                     }
                 }
             }
@@ -2511,8 +2523,8 @@ mod tests {
         for _ in 0..(30 * 40) {
             sim.step(1.0 / 30.0, &player, &mut out);
         }
-        // the lane is isolated: its middle (first source) and its unlinked start (second source, 27.37) are two points
-        assert_eq!(sim.timers[0].group_points(1), 2);
+        // the lane is isolated: its middle (first source, in both zone volumes of the pair: two records, 27.61) and its unlinked start (second source, 27.37) are three points
+        assert_eq!(sim.timers[0].group_points(1), 3);
         assert!(sim.type_spawns[0].1 > 0, "the rule never spawned");
     }
 
@@ -3778,6 +3790,22 @@ mod tests {
         assert!(!sim.point_exists(0), "90 m behind inside the 40 degree cone refuses");
     }
 
+    /// 27.61 items 2 and 3 (RT-REC-DOUBLE): a pair's list is the camera zone's gather plus the truck zone's gather, with no merge, so an
+    /// item whose bound meets both volumes has two records; one volume, one; the front list leaves only an item of the back list.
+    #[test]
+    fn an_item_in_both_zone_volumes_of_a_pair_has_two_points_27_61() {
+        let (mut sim, _) = gather_sim([1000.0, 2180.0], [1000.0, 2120.0]);
+        assert_eq!(sim.point_copies(0), 2, "150 m behind, camera and truck at one place: both back volumes meet");
+        let cam = ([1000.0, 2000.0], [0.0, -1.0]);
+        sim.zones.update(cam, ([1000.0, 1600.0], [0.0, -1.0]), 0.1);
+        assert_eq!(sim.point_copies(0), 1, "truck 400 m ahead: only the camera's back volume meets");
+        let (sim, _) = gather_sim([1000.0, 2120.0], [1000.0, 2060.0]);
+        assert_eq!(sim.point_copies(0), 0, "refused by the cone: no records");
+        let (sim, _) = gather_sim([1000.0, 1400.0], [1000.0, 1340.0]);
+        assert_eq!(sim.list_of(0), Some(false));
+        assert_eq!(sim.point_copies(0), 2, "front list, both front volumes");
+    }
+
     /// Row: an item in the front list leaves the back list. A 190 m lane 60 m east running through both volumes: the back pair
     /// would accept its middle (d 60, beside the player, same way), the front pair refuses (d < 80), so no point exists.
     #[test]
@@ -3852,17 +3880,17 @@ mod tests {
         let sim = setup([1000.0, 1240.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert_eq!(sim.prefab.points.len(), 1, "one node, one direction");
         let e = sim.prefab_exists();
-        assert!(e[0][0], "first source: front list, 700 m ahead");
-        assert!(e[0][1], "second source: unlinked start inside 800 m");
-        assert_eq!(sim.rule_points[0][0].len(), 2, "both registered, flagged PREFAB: {:?}", sim.rule_points[0]);
+        assert!(e[0][0] > 0, "first source: front list, 700 m ahead");
+        assert!(e[0][1] > 0, "second source: unlinked start inside 800 m");
+        assert_eq!(sim.rule_points[0][0].len(), 3, "first source twice (27.61) and second source registered, flagged PREFAB: {:?}", sim.rule_points[0]);
         assert!(sim.rule_points[0][0].iter().all(|k| k & PREFAB != 0));
         let sim = setup([1000.0, 1286.0], [1000.0, 1300.0], wts_nav::nlink::START_UNLINKED);
         assert!(sim.prefab.points.is_empty(), "14 m lane: nothing more than 15 m past the node");
         let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], wts_nav::nlink::START_UNLINKED);
-        assert!(!sim.prefab_exists()[0][0], "300 m east: in no list");
+        assert!(sim.prefab_exists()[0][0] == 0, "300 m east: in no list");
         let mut sim = setup([1300.0, 2000.0], [1300.0, 1940.0], 0);
         sim.build_prefab([1000.0, 2000.0]);
-        assert!(!sim.prefab_exists()[0][1], "linked start: no second-source point");
+        assert!(sim.prefab_exists()[0][1] == 0, "linked start: no second-source point");
     }
 
     /// RT-LINK (spec 27.45 item 4): "unlinked" is the item's node flag (`Edge::start_unlinked`), not lane geometry. A lane with no previous
@@ -4002,7 +4030,7 @@ mod tests {
         let mut out = [Pose::default(); MAX_VEHICLES];
         player.parts[0].forward = [0.0, -1.0];
         sim.step(0.1, &player, &mut out);
-        assert_eq!(sim.rule_points[0][0].len(), 2, "behind: the gather point and the unlinked-start point (27.37)");
+        assert_eq!(sim.rule_points[0][0].len(), 3, "behind: the gather point twice (27.61) and the unlinked-start point (27.37)");
         player.parts[0].forward = [0.0, 1.0];
         for _ in 0..12 {
             sim.step(0.1, &player, &mut out);
