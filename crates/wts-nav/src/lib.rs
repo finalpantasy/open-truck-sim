@@ -227,6 +227,22 @@ pub struct ItemInfo {
     /// Road: the item header's flag word, raw. Prefab: name index of the map
     /// item's semaphore profile (`u32::MAX` for none). Ferry: name index of the port.
     pub aux: u32,
+    /// The item's stored bounding volume from the map file (`ItemHeader.kdop`; SCS modding wiki, map format item header; read
+    /// the same way by ts-map and the SCS Blender Tools importers): five minimums then five maximums on the axes
+    /// x, y, z, (x+z)/2 and (x-z)/2, world metres. All zero for an item without one.
+    pub kdop: [f32; 10],
+}
+
+impl ItemInfo {
+    /// The stored box on the four horizontal axes (x, z, (x+z)/2, (x-z)/2) as [min, max] pairs, the layout the gather tests use;
+    /// `None` when the item stores no box (all zero).
+    pub fn horizontal_bound(&self) -> Option<[f64; 8]> {
+        let k = self.kdop.map(f64::from);
+        if k.iter().all(|&v| v == 0.0) {
+            return None;
+        }
+        Some([k[0], k[5], k[2], k[7], k[3], k[8], k[4], k[9]])
+    }
 }
 
 /// A prefab exit map point (nav flag 0x400) in world space (job-offers-answers.md 11.9).

@@ -47,10 +47,9 @@ const RECORD_RURAL_EXTRA: f32 = 500.0;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
 const CANDIDATES: usize = 8192;
-/// The road item's bound reaches this far past its lane centers (road half-width and lane offsets). UNREAD: the real item
-/// bound is not read from stock; spec 27.36 item 3 measured only that the 59.7 m item at 100..150 m needs 5..7 m past its
-/// lane centers to meet the wedge. 7 m is the top of that range; replace it with the read value.
-const ITEM_BOUND_MARGIN: f64 = 7.0;
+/// Pad around an item whose map record stores no box (all zero): the stock point bound, 10.125 m (spec 27.49 item 1). Items with
+/// a stored box use it as it is (`wts_nav::ItemInfo::horizontal_bound`).
+const EMPTY_BOX_PAD: f64 = 10.125;
 
 /// Braking the spawn speed is chosen for (ours: the spawn rules are not stock yet), m/s2.
 const SPAWN_BRAKE: f32 = 2.5;
@@ -442,8 +441,6 @@ pub struct Sim {
     /// Seconds to the next 1 s rebuild of the spawn points (2.2).
     points_clock: f32,
     prefab: PrefabSet,
-    /// Margin added to every item bound, see [`ITEM_BOUND_MARGIN`].
-    bound_margin: f64,
     /// Spawn and remove zones (spec A 1), updated every 0.1 s.
     zones: Zones,
     zone_clock: f32,
@@ -528,6 +525,19 @@ pub struct Sim {
     hour: f32,
     pub stats: Stats,
 }
+/// The gather bound of map item `item` (27.49 item 1): its stored box, or `union` (its lane polylines on the four horizontal
+/// axes) padded by [`EMPTY_BOX_PAD`] when the map record has none.
+fn item_box(g: &Graph, item: u32, union: [f64; 8]) -> [f64; 8] {
+    if let Some(stored) = g.items.get(item as usize).and_then(wts_nav::ItemInfo::horizontal_bound) {
+        return stored;
+    }
+    let mut b = union;
+    for (j, v) in b.iter_mut().enumerate() {
+        *v += if j % 2 == 0 { -EMPTY_BOX_PAD } else { EMPTY_BOX_PAD };
+    }
+    b
+}
+
 
 fn xorshift(state: &mut u32) -> u32 {
     let mut x = *state;
@@ -777,7 +787,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1277,8 +1287,9 @@ impl Sim {
         da[0] * db[0] + da[1] * db[1] >= 0.0
     }
 
-    /// The bound of each candidate's item (2.2 gather): the lane polylines of every candidate lane of the item, over the
-    /// four horizontal axes. Stock's item bound is the item's own (road width included); [`ITEM_BOUND_MARGIN`] stands in for it.
+    /// The bound of each candidate's item (2.2 gather, 27.49 item 1): the box the map file stores for the item, ten f32 on the axes x, y,
+    /// z, (x+z)/2, (x-z)/2 (`ItemHeader.kdop`; here the four horizontal ones, as our zones carry no height), the editor's 0.125 m pad
+    /// already in it. An item with no stored box gets its lane polylines plus [`EMPTY_BOX_PAD`].
     fn item_bounds(&mut self) {
         let g = &*self.graph;
         let mut by_item: std::collections::HashMap<u32, [f64; 8]> = std::collections::HashMap::new();
@@ -1289,7 +1300,7 @@ impl Sim {
             let b = crate::zones::bound_of(&pts);
             by_item.entry(e.item).and_modify(|u| (0..4).for_each(|a| (u[2 * a], u[2 * a + 1]) = (u[2 * a].min(b[2 * a]), u[2 * a + 1].max(b[2 * a + 1])))).or_insert(b);
         }
-        self.cand_bound = self.candidates.iter().map(|&c| by_item[&g.edges[c as usize].item]).collect();
+        self.cand_bound = self.candidates.iter().map(|&c| item_box(g, g.edges[c as usize].item, by_item[&g.edges[c as usize].item])).collect();
     }
 
     /// 2.2 / 27.36: the point of candidate `ci` exists only when its item bound meets the gather volume of a zone pair and the
@@ -1314,13 +1325,9 @@ impl Sim {
     }
 
     /// The list a candidate's item is gathered into: `Some(false)` the front list (tested first), `Some(true)` the back list
-    /// (items of the front list leave it), `None` neither: the item bound (margin included) misses both volumes.
+    /// (items of the front list leave it), `None` neither: the item bound misses both volumes.
     fn list_of(&self, ci: usize) -> Option<bool> {
-        let m = self.bound_margin + 0.125;
-        let mut item = self.cand_bound[ci];
-        for (j, v) in item.iter_mut().enumerate() {
-            *v += if j % 2 == 0 { -m } else { m };
-        }
+        let item = self.cand_bound[ci];
         if self.zones.gather_meets(false, &item) {
             Some(false)
         } else if self.zones.gather_meets(true, &item) {
@@ -1383,7 +1390,7 @@ impl Sim {
                 let rules = if self.density.is_some() { self.gather_at(first, self.edge_rules.get(l.edge as usize).copied().unwrap_or(0), self.road_asked) } else { 0 };
                 set.lane_rules.insert(l.edge, rules);
             }
-            set.items.push(PrefabItem { nodes, bound: bound.unwrap_or([0.0; 8]) });
+            set.items.push(PrefabItem { nodes, bound: item_box(g, g.edges[edges[0] as usize].item, bound.unwrap_or([0.0; 8])) });
             for pt in points {
                 set.points.push((item, pt));
             }
@@ -1395,12 +1402,8 @@ impl Sim {
     /// list's accept test passes at the point's node, which must be the item's candidate node (farthest inside remove_max of the
     /// list's owner). Second source: the node starts an unlinked lane and any zone keeps a 50 km/h vehicle there (2.2 item 5g).
     fn prefab_exists(&self) -> Vec<[bool; 2]> {
-        let m = self.bound_margin + 0.125;
         let chosen: Vec<(Option<bool>, usize)> = self.prefab.items.iter().map(|it| {
-            let mut b = it.bound;
-            for (j, v) in b.iter_mut().enumerate() {
-                *v += if j % 2 == 0 { -m } else { m };
-            }
+            let b = it.bound;
             let list = if self.zones.gather_meets(false, &b) { Some(false) } else if self.zones.gather_meets(true, &b) { Some(true) } else { None };
             let node = list.map_or(0, |back| {
                 let z = &self.zones.z[if back { crate::zones::B_CAM } else { crate::zones::F_CAM }];
@@ -3486,19 +3489,37 @@ mod tests {
         assert!(!sim.point_exists(0), "B_cam: d 300 > remove_max 250");
     }
 
-    /// Row: a 20 m lane along the wedge edge 5 m outside the 45 degree front wedge (112 m ahead-right): the point exists in the
-    /// front list only when the item bound reaches the wedge (margin 7 m: yes, 0: no). F_cam then refuses it (cone below 600 m).
+    /// Row: a 12 m lane along the wedge edge 5 m outside the 45 degree front wedge (112 m ahead-right): the item is gathered only
+    /// when its stored box (27.49) reaches the wedge. A box tight on the lane: not gathered; the same box 6 m wider on x and z:
+    /// gathered in the front list; no stored box: the 10.125 m point bound reaches it. F_cam then refuses it (cone below 600 m).
     #[test]
-    fn the_item_bound_decides_the_gather_27_36() {
+    fn the_stored_box_decides_the_gather_27_36() {
         let (a, b) = (83.07f32, 76.0f32);
-        let (mut sim, _) = gather_sim([1000.0 + a, 2000.0 - b], [1000.0 + a + 8.6, 2000.0 - b - 8.6]);
-        sim.bound_margin = 0.0;
-        sim.item_bounds();
-        assert_eq!(sim.list_of(0), None, "bound +0: outside the wedge");
-        sim.bound_margin = 7.0;
-        assert_eq!(sim.list_of(0), Some(false), "bound +7: in the front list");
+        let (p, q) = ([1000.0 + a, 2000.0 - b], [1000.0 + a + 8.6, 2000.0 - b - 8.6]);
+        let tight = |pad: f32| {
+            let on = |f: fn([f32; 2]) -> f32| (f(p).min(f(q)) - pad, f(p).max(f(q)) + pad);
+            let (x, z, s, d) = (on(|v| v[0]), on(|v| v[1]), on(|v| (v[0] + v[1]) / 2.0), on(|v| (v[0] - v[1]) / 2.0));
+            // minimums then maximums on x, y, z, (x+z)/2, (x-z)/2
+            [x.0, -1.0, z.0, s.0, d.0, x.1, 1.0, z.1, s.1, d.1]
+        };
+        let gather = |kdop: [f32; 10]| {
+            let mut g = one_lane(p, q);
+            g.items = vec![wts_nav::ItemInfo { uid: 1, flags: 0, aux: 0, kdop }].into();
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+            player.parts[0].forward = [0.0, -1.0];
+            let truck = ([1000.0, 2000.0], [0.0, -1.0]);
+            sim.zones.update(truck, truck, 0.1);
+            sim.refresh_candidates(&player);
+            sim
+        };
+        assert_eq!(gather(tight(0.0)).list_of(0), None, "stored box tight on the lane: outside the wedge");
+        let sim = gather(tight(6.0));
+        assert_eq!(sim.list_of(0), Some(false), "stored box 6 m wider: in the front list");
         assert!(!sim.point_exists(0), "F_cam refuses it inside 600 m off the 50 degree cone (27.36 item 2)");
+        assert_eq!(gather([0.0; 10]).list_of(0), Some(false), "no stored box: the 10.125 m point bound");
     }
+
 
     /// Rows: 150 m behind inside the back wedge, same way as the player: registered and accepted; 90 m behind (inside the 40
     /// degree cone, d < 100): refused.
@@ -3916,5 +3937,46 @@ mod tests {
         }
         let a_went = sim.cars[0].edge != 0 || sim.cars[0].s > 996.0;
         assert!(a_went, "the winner A drove on within 20 s: edge {} s {:.1} v {:.2}", sim.cars[0].edge, sim.cars[0].s, sim.cars[0].speed);
+    }
+
+    /// 27.49 items 1 and 2: the gather bound of a road item is the box the map file stores (ten f32, the kdop), not the lane
+    /// polylines plus a margin. Real map item (usa; nodes (-95138.9, 12154.5) to (-95373.7, 12194.1), 238.1 m) at the three
+    /// stock spots, level camera at the truck + (-0.4, -1.45), heading 0: the stored box (z pads -14.8 / +12.5 m) meets the front
+    /// volume at the ring spot and at spot c and misses it at spot a (27.43, 27.47 item 2; stock: gathered, gathered, not).
+    /// Skips without the game install.
+    #[test]
+    fn the_stored_item_box_decides_the_gather_27_49() {
+        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let Some(graph) = wts_nav::cache::path_for(std::path::Path::new(&game)).ok().and_then(|p| wts_nav::cache::load(&p).ok()) else { eprintln!("SKIP: no lane graph cache for the game install (set WTS_GAME)"); return };
+        let graph = Arc::new(graph);
+        let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 10.0;
+        let item = (0..graph.edges.len() as u32)
+            .find(|&e| {
+                let ed = &graph.edges[e as usize];
+                let (n, last) = (graph.point(e, 0), graph.point(e, ed.point_count as usize - 1));
+                ed.kind == kind::ROAD && (ed.length - 238.1).abs() < 6.0 && ((near([n[0], n[2]], [-95138.9, 12154.5]) && near([last[0], last[2]], [-95373.7, 12194.1])) || (near([n[0], n[2]], [-95373.7, 12194.1]) && near([last[0], last[2]], [-95138.9, 12154.5])))
+            })
+            .map(|e| graph.edges[e as usize].item)
+            .expect("the 238.1 m road item is in the graph");
+        // The stored box is wider than the node extents by the stock pads (27.49 item 2): z -14.8 / +12.5 m.
+        let k = graph.items[item as usize].kdop;
+        assert!((k[2] - (12154.5 - 14.8)).abs() < 1.0 && (k[7] - (12194.1 + 12.5)).abs() < 1.0, "stored z box {} .. {}", k[2], k[7]);
+        let mut sim = Sim::new(graph.clone(), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let mut listed = Vec::new();
+        for (name, truck, want) in [("ring", [-95820.0, 12720.0], true), ("c", [-95500.0, 12760.0], true), ("a", [-95700.0, 12500.0], false)] {
+            sim.candidates_at = [f64::NAN; 2];
+            let mut player = Player { position: [truck[0], 0.0, truck[1]], ..Player::default() };
+            player.parts[0].forward = [0.0, -1.0];
+            sim.zones.update(([truck[0] - 0.4, truck[1] - 1.45], [0.0, -1.0]), (truck, [0.0, -1.0]), 0.1);
+            sim.refresh_candidates(&player);
+            let lists: Vec<Option<bool>> = (0..sim.candidates.len()).filter(|&ci| graph.edges[sim.candidates[ci] as usize].item == item).map(|ci| sim.list_of(ci)).collect();
+            assert!(!lists.is_empty(), "{name}: the item is a candidate");
+            let ci = (0..sim.candidates.len()).find(|&ci| graph.edges[sim.candidates[ci] as usize].item == item).unwrap();
+            assert_eq!(Some(sim.cand_bound[ci]), graph.items[item as usize].horizontal_bound(), "{name}: the gather bound is the stored box, not the lane polylines plus a margin");
+            listed.push((name, lists[0].is_some(), want));
+        }
+        for (name, got, want) in &listed {
+            assert_eq!(got, want, "{name}: item gathered {got}, stock {want}; all {listed:?}");
+        }
     }
 }
