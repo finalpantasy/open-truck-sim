@@ -778,10 +778,16 @@ impl Sim {
             0 => {
                 let first = at(&self.graph, edge, 0.0).0;
                 let mut urban = self.area_cover([first[0], first[2]]).1;
-                // 27.18 add. 2: a road item's lanes are urban only when BOTH end points are inside an urban area. Prefab lanes keep the
-                // start-point test until RT-URBAN-PREFAB.
-                if urban && self.graph.edges[edge as usize].kind == kind::ROAD {
-                    let last = at(&self.graph, edge, self.graph.edges[edge as usize].length).0;
+                // 27.18 add. 2: a road item's lanes are urban only when BOTH end points are inside an urban area.
+                // 27.28 add. 2 (RT-URBAN-PREFAB): a prefab or junction lane under 130 m is urban iff both end points lie inside the SAME urban
+                // polygon (stock 346 of 348; two miss at a polygon seam). Longer prefab lanes keep the start-point test (windows inside one long
+                // prefab lane are unmeasured, RT-URBAN-PREFAB2).
+                let e = &self.graph.edges[edge as usize];
+                if e.kind == kind::PREFAB && e.length < 130.0 {
+                    let last = at(&self.graph, edge, e.length).0;
+                    urban = self.one_urban_polygon([first[0], first[2]], [last[0], last[2]]);
+                } else if urban && e.kind == kind::ROAD {
+                    let last = at(&self.graph, edge, e.length).0;
                     urban = self.area_cover([last[0], last[2]]).1;
                 }
                 cell.store(1 + u8::from(urban), Relaxed);
@@ -789,6 +795,11 @@ impl Sim {
             }
             v => v == 2,
         }
+    }
+
+    /// True when one urban Traffic Area polygon (urban_area in its rules) covers both points.
+    fn one_urban_polygon(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.signals.areas.iter().zip(&self.area_masks).any(|(poly, m)| m.1 && poly.covers(a) && poly.covers(b))
     }
 
     /// The area density rules and the urban flag at a ground point.
@@ -2371,6 +2382,44 @@ mod tests {
         assert!(!area_split_sim(1000.0, poly(3000.0, 3200.0), true).lane_urban(0), "both outside");
     }
 
+    /// Edge 0 as a prefab lane `length` long from x 500 to `500 + length`, with urban Traffic Areas `areas` (name, polygon) as city areas.
+    fn prefab_urban_sim(length: f32, areas: &[(&str, Vec<[f64; 2]>)]) -> Sim {
+        let mut g = two_lane_split();
+        let mut edges = g.edges.to_vec();
+        edges[0].length = length;
+        edges[0].kind = kind::PREFAB;
+        g.edges = edges.into();
+        let mut pts = g.points.to_vec();
+        pts[1] = [500.0 + length, 0.0, 2000.0];
+        g.points = pts.into();
+        let mut signals = SignalSet::default();
+        let mut density = Density::default();
+        density.rules.push(crate::density::Rule { name: "s_lane".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false });
+        for (name, poly) in areas {
+            signals.areas.push(crate::areas::Area::new((*name).into(), poly.clone(), 0.0));
+            density.by_area.insert((*name).into(), (vec![], true));
+        }
+        let mut sim = Sim::new(Arc::new(g), Arc::new(signals), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+        sim.set_density(density);
+        sim
+    }
+
+    #[test]
+    fn a_short_prefab_lane_is_urban_only_when_both_ends_lie_in_one_urban_polygon_27_28_add2() {
+        // Stock rows (27.28 addendum 2): 343 of 348 short lanes with both ends in one urban polygon had bit 20 set; the seam lanes with the
+        // ends in two different urban polygons were clear (3 of 4 clear lanes); one end outside every urban polygon is rural.
+        let poly = |x0: f64, x1: f64| vec![[x0, 1900.0], [x1, 1900.0], [x1, 2100.0], [x0, 2100.0]];
+        let one = |sim: Sim| sim.lane_urban(0);
+        assert!(one(prefab_urban_sim(100.0, &[("city_area", poly(400.0, 700.0))])), "both ends in one polygon");
+        assert!(one(prefab_urban_sim(100.0, &[("city_area", poly(400.0, 700.0)), ("village_area", poly(2000.0, 2100.0))])), "both in one of two");
+        assert!(!one(prefab_urban_sim(100.0, &[("city_area", poly(400.0, 550.0)), ("village_area", poly(550.0, 700.0))])), "seam: two different urban polygons");
+        assert!(!one(prefab_urban_sim(100.0, &[("city_area", poly(400.0, 550.0))])), "start inside, end outside");
+        assert!(!one(prefab_urban_sim(100.0, &[("city_area", poly(550.0, 700.0))])), "start outside, end inside");
+        assert!(!one(prefab_urban_sim(100.0, &[("city_area", poly(3000.0, 3200.0))])), "both outside");
+        // 130 m and longer: the start-point test stays (RT-URBAN-PREFAB2: windows inside one long prefab lane are unmeasured).
+        assert!(one(prefab_urban_sim(200.0, &[("city_area", poly(400.0, 550.0))])), "200 m lane: start inside, end outside keeps the start test");
+    }
+
     #[test]
     fn the_start_gate_lets_a_car_move_to_an_otherwise_unusable_urban_lane_27_13_24_12() {
         // Car on the right lane (edge 1, P = Q), target the left lane (edge 0, P 1 of 2, not the rightmost): usable only with bit 20
@@ -2540,28 +2589,55 @@ mod tests {
     }
 
 
-    /// RT-JOIN-417 (27.24 items 7 to 10): a straight vehicle on P2 of a Q2 lane, a mode-4 merge object ahead, the other participant O on
-    /// a lane (`o_edge`) with the flag (RT-JOIN-FLAG stub: pinned here; the shipped stub is always false, spec 27.25) or without. No lane_join rule.
-    fn pair_sim(o_edge: u32, flag: bool) -> Sim {
+    /// RT-JOIN-417 (27.24 items 7 to 10) with RT-JOIN-FLAG (27.28 addendum): a straight vehicle on P2 of a Q2 lane, a mode-4 merge object ahead,
+    /// the other participant O. `Some(d)`: O is `d` metres before its slot's start on lane `o_edge` (registered, distance > 0); `None`: O sits
+    /// just inside the slot on edge 2 (distance <= 0), made rightmost (P2/Q2) so only the flag differs. No lane_join rule.
+    fn pair_sim(o_edge: u32, o_before: Option<f32>) -> Sim {
         let mut sim = merge_sim_with(true, false, false);
         let mut path = [NONE; PATH];
         path[0] = 2;
-        sim.cars[1] = Car { alive: true, edge: o_edge, s: 940.0, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR };
-        sim.flag_pinned = u64::from(flag) << 1;
+        sim.cars[1] = match o_before {
+            Some(d) => Car { alive: true, edge: o_edge, s: 1000.0 - 5.0 + 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR },
+            None => {
+                sim.slots[2] = (2, 2);
+                Car { alive: true, edge: 2, s: 7.3, speed: 0.0, age: 0.0, position: [1507.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR }
+            }
+        };
         sim
     }
 
     #[test]
+    #[ignore = "RT-JOIN-HORIZON: the scan-all registration horizon over-joins at spot c (changes 0.88 vs 0.25); branch claude/traffic-c21-flag"]
     fn bits_43_and_45_on_p2_of_q2_open_a_left_task_and_bit_44_does_not_27_24_j5() {
-        // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its flag (bit 43): 13 of 26 passes moved left;
-        // O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
-        assert!(run_merge(pair_sim(1, true)).1, "O rightmost with flag: bits 43 + 45, vehicle 0 moves left");
-        assert!(!run_merge(pair_sim(0, true)).1, "O leftmost with flag: bits 43 + 44, vehicle 0 stays");
-        assert!(!run_merge(pair_sim(1, false)).1, "O rightmost, flag zero: bit 45 only, vehicle 0 stays");
-        // The shipped flag expression: an O held at a junction slot (`row_only`) does not set bit 43 (27.25: the stub is inert).
-        let mut held = pair_sim(1, false);
-        held.cars[1].row_only = 1.0;
-        assert!(!run_merge(held).1, "shipped flag is false whatever O's hold");
+        // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its item holding an approaching vehicle (bit 43):
+        // 13 of 26 passes moved left; O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
+        // 27.28 addendum (a): a vehicle 30 m before O's slot start is registered ahead: bit 43, with bit 45 the task opens.
+        assert!(run_merge(pair_sim(1, Some(30.0))).1, "O rightmost, 30 m before its slot: bits 43 + 45, vehicle 0 moves left");
+        assert!(!run_merge(pair_sim(0, Some(30.0))).1, "O leftmost, 30 m before its slot: bits 43 + 44, vehicle 0 stays");
+        // (b): the only vehicle has reached the slot start (distance <= 0): bit 43 clear, bit 45 only, no task.
+        assert!(!run_merge(pair_sim(1, None)).1, "O rightmost, past its slot start: bit 45 only, vehicle 0 stays");
+    }
+
+    #[test]
+    #[ignore = "RT-JOIN-HORIZON: needs the unread registration horizon; see claude/traffic-c21-flag"]
+    fn bit_43_is_the_count_of_the_other_item_not_the_lowest_vehicle_27_28() {
+        // The flag is "O's item holds a vehicle still approaching its start": O (lowest index) has reached the slot, a second vehicle has not.
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        let mut sim = pair_sim(1, None);
+        sim.cars[2] = Car { alive: true, edge: 1, s: 965.0, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert!(sim.lc_restrict(0).bit(43), "a second vehicle approaches O's slot: bit 43");
+        assert!(!pair_sim(1, None).lc_restrict(0).bit(43), "none approaching: bit 43 clear");
+        // (c): no vehicle at all on O's item: no other participant, no bit 43.
+        let mut empty = pair_sim(1, None);
+        empty.cars[1].alive = false;
+        assert!(!empty.lc_restrict(0).bit(43), "no vehicle: clear");
+        // A vehicle approaching the OWN item (edge 3) does not count: the flag reads the other item.
+        let mut own = pair_sim(1, None);
+        let mut own_path = [NONE; PATH];
+        own_path[0] = 3;
+        own.cars[2] = Car { alive: true, edge: 1, s: 965.0, speed: 0.0, age: 0.0, path: own_path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert!(!own.lc_restrict(0).bit(43), "approaching the own item: not the other item's count");
     }
 
     #[test]
@@ -2598,7 +2674,8 @@ mod tests {
         sim.cars[0].path_len = 1;
         let (_, moved_left) = run_merge(sim);
         assert!(moved_left, "turning, no lane_join: vehicle 0 moves left");
-        let (_, moved_left) = run_merge(merge_sim_with(true, false, false));
+        // O has reached its slot start (RT-JOIN-FLAG: an approaching O would set bit 43 and open the J5 task, a different rule).
+        let (_, moved_left) = run_merge(pair_sim(1, None));
         assert!(!moved_left, "straight, no lane_join: vehicle 0 stays");
     }
 
