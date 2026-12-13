@@ -813,8 +813,12 @@ pub struct LeavesFade {
 }
 
 impl LeavesFade {
-    /// The band of `class` (0 trees, 1 grass), or `None` when the data do not give it.
+    /// The band of `class` (0 trees; grass, class 1, is off), or `None` when the data do not give it.
     pub fn load(vfs: &Vfs, class: usize) -> Option<Self> {
+        // The grass band (class 1) and the tuft fade are off: which draws use them is unread (VEG-C4, roadside-vegetation A3-3).
+        if class != 0 {
+            return None;
+        }
         let mut out = None;
         for u in wts_formats::defs::units(vfs, "def/game_data.sii") {
             let x = |k: &str| u.get(k).and_then(|v| v.trim().trim_start_matches('(').trim_end_matches(')').split(',').nth(class).and_then(|n| n.trim().parse::<f64>().ok()));

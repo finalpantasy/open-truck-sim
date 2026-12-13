@@ -58,12 +58,9 @@
 //! a road running +z), at height equal to the node's, and the left side of a
 //! road running +z has +x values.
 //!
-//! # Approximated
+//! # Missing profile
 //!
-//! - Heights between vertices are linear; the game's row interpolation is
-//!   not known.
-//! - A missing profile gives height 0 (flat), as the game's default `profile0`
-//!   is flat.
+//! A profile token that does not resolve builds no ground on that side (the lookup-failure path is unread, roads-complete A3-10).
 
 use wts_formats::sii::Unit;
 use wts_formats::map::common::QuadInfo;

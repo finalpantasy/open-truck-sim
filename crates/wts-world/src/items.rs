@@ -7,7 +7,7 @@
 //! `def/world/building_scheme`, `building_model`, `curve_model`, `sign` and
 //! `far_model` (unit fields as listed in the game's own def files).
 //!
-//! What is built:
+//! What is built (Buildings items and `fixed_step` curve pieces are off until their rules are read, see the flags below):
 //! - Buildings: the scheme's model (first of `models[]`, picked per copy by the
 //!   item's random seed when several) is set on the Hermite curve between the two
 //!   nodes, upright, its `-Z` axis along the curve, as many copies as fit (the
@@ -24,6 +24,14 @@
 //!
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Off until the rule is read from the game (owner 2026-12-13: an unread value leaves the feature off).
+/// Buildings items and their railing layout have no spec (roads-complete A3-6, RUN A3-BLD).
+const BUILDINGS_ITEMS: bool = false;
+/// Curve pieces with a `fixed_step`: the scale by the layout factor is unread (world-content-2 21.4 item 7, WC2-LAYOUT).
+const FIXED_STEP_PIECES: bool = false;
+/// The height offsets blended inside one bent piece (roads-complete A3-5, RUN A3-HOFS).
+const PIECE_HEIGHT_OFFSETS: bool = false;
 
 use glam::{DQuat, DVec3, Vec3};
 use wts_formats::defs::WorldDefs;
@@ -448,7 +456,7 @@ fn bend_curve(
     // lists do not follow our copy count (a list can be older than the item's length), so they are not
     // tied to copies.
     let heights = &sub.height_offsets;
-    let profiled = heights.iter().chain([&sub.initial_height_offset]).any(|h| h.abs() > 1e-4);
+    let profiled = PIECE_HEIGHT_OFFSETS && heights.iter().chain([&sub.initial_height_offset]).any(|h| h.abs() > 1e-4);
     let height_at = |t: f64| -> f64 {
         let x = t.clamp(0.0, 1.0) * heights.len() as f64;
         let i = (x.floor() as usize).min(heights.len().saturating_sub(1));
@@ -531,6 +539,9 @@ fn bend_curve(
             let Some(own) = part_extent(p.part) else { continue };
             put(p.part, (p.from / layout_len, p.to / layout_len), own);
         }
+        return;
+    }
+    if !FIXED_STEP_PIECES {
         return;
     }
     // `fixed_step` above 0 (spec world-content-2 21.4): one piece per step, each standing at its start parameter
@@ -656,7 +667,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         match &item.data {
             ItemData::Buildings(b) => {
                 let (Some(a), Some(c)) = (map.node(b.node_uids[0]), map.node(b.node_uids[1])) else { continue };
-                if area.holds_curve(node_position(a), node_position(c)) {
+                if BUILDINGS_ITEMS && area.holds_curve(node_position(a), node_position(c)) {
                     buildings.push(Bld { b, a, c });
                 }
             }
@@ -1480,6 +1491,12 @@ pub mod item_rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_curve_and_building_rules_stay_off() {
+        // Owner 2026-12-13: unread rules leave the feature off (roads-complete A3-5, A3-6, WC2-LAYOUT).
+        assert!(!BUILDINGS_ITEMS && !FIXED_STEP_PIECES && !PIECE_HEIGHT_OFFSETS);
+    }
 
     #[test]
     fn part_length_is_the_extent_times_stretch_coef() {

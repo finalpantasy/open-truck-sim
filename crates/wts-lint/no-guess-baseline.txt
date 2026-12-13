@@ -133,7 +133,6 @@ crates/wts-world/src/build.rs:/// The ground material to draw stand-in pieces wi
 crates/wts-world/src/build.rs:/// The ground stand-in pieces of road templates and road edges. Their material
 crates/wts-world/src/build.rs:/// True when the material at `mat` samples the ground stand-in texture. Read
 crates/wts-world/src/collide.rs:/// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
-crates/wts-world/src/content.rs:/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
 crates/wts-world/src/curve_coll.rs://! `center1_c`) fits this pairing; the engine's own name test was not read [inferred].
 crates/wts-world/src/prefab_corner.rs://! pitch = asin(dir.y), roll 0, so local x stays horizontal. Placement and the ground stand-in share this one transform.
 crates/wts-world/src/sidewalk.rs:// The corner model's ground stand-in pieces take this node's ground, or any painted

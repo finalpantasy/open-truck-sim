@@ -395,11 +395,18 @@ fn tinted(material: &str, color: Option<u32>) -> String {
     }
 }
 
+/// Item overrides (text 0-8, image 0-5, frame 0-2) are off: their numbering comes from the kinds of values the map stores, not
+/// from code, and the alignment values 1/2/3 are unread (roads-complete A3-14, RUN A3-SIGN). The template's own values stand.
+const ITEM_OVERRIDES: bool = false;
+
 /// Applies the map item's overrides of one item. The numbers, by item kind (docs/signs.md):
 /// text 0 text, 1 font, 2 size, 3 colour, 4 opacity, 5 horizontal align, 6 vertical align,
 /// 7 line spacing, 8 letter spacing; image 0 atlas, 1 image number, 2 colour, 3 opacity,
 /// 4 mirrored, 5 upside down; frame 0 frame, 1 colour, 2 opacity.
 fn apply(item: &mut Item, sign: &Sign, area: &str, problems: &mut Vec<String>) {
+    if !ITEM_OVERRIDES {
+        return;
+    }
     for o in sign.overrides.iter().filter(|o| o.id == item.id && o.area_name.to_string() == area) {
         for a in &o.attributes {
             let ok = match (&mut item.kind, a.index, &a.value) {
@@ -740,18 +747,12 @@ pub fn resolve(vfs: &Vfs, sign: &Sign, pmd: &str) -> Resolved {
             out.problems.push(format!("model {pmd} has no area {area_name}"));
             continue;
         };
-        // A board with its own panel: the panel model stands on the area, and the sheet lies on
-        // the panel's own area (the one of the board's size, else `board1`).
-        let mut on = a.clone();
+        // A board with its own panel: the panel model stands on the area.
+        let on = a.clone();
         if let Some(token) = &b.model {
             match d.board_models.get(token).and_then(|u| placed(u, a.position, a.rotation)) {
                 Some(p) => {
-                    if let Some(inner) = areas(vfs, d, &p.pmd) {
-                        let fits = |x: &&Area| x.size.is_some_and(|s| (s[0] - b.width).abs() < 0.02 && (s[1] - b.height).abs() < 0.02);
-                        if let Some(i) = inner.values().find(fits).or_else(|| inner.get("board1")).or_else(|| inner.values().next()) {
-                            on = Area { position: a.position + a.rotation * (i.position * a.scale), rotation: a.rotation * i.rotation, scale: a.scale * i.scale, size: i.size };
-                        }
-                    }
+                    // The sheet stays on the binding area: the panel area pick (size within 0.02 m, else `board1`) is unread (A3-14).
                     out.models.push(p);
                 }
                 None => out.problems.push(format!("board model {token} is not defined")),

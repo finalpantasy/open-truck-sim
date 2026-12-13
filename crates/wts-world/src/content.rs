@@ -835,8 +835,7 @@ fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
 
 /// Whether a trailer fits the `allowed_trailer[]` lines of a hookup (`world-content-2.md` 7.2). A line is a unit name
 /// (`traffic.trailer.x`) or a type word followed by tags (`truck context`, `truck_semi basic`; a `!` tag must be absent).
-/// A trailer tagged `context` is taken only by a line that lists `context` [inferred: the depot trailers are for the
-/// custom slot]. The type word selects the trailers of its `storage_path` file (`type_files`, 16c); `truck`, the group of
+/// A trailer tagged `context` is taken only by a line that lists `context` (the tag filter for parked trailers is unread, RUN A3-CTX: the depot trailers are not added to other lines). The type word selects the trailers of its `storage_path` file (`type_files`, 16c); `truck`, the group of
 /// all remaining truck trailers, takes the trailers of no other listed type file (`semi`, `long`) [spec 16c].
 fn trailer_allowed(lines: &[String], v: &Vehicle, type_files: &HashMap<String, String>) -> bool {
     let in_file = |f: &str| v.tags.iter().any(|t| t.strip_prefix("file:") == Some(f));

@@ -43,7 +43,7 @@
 //! dark asphalt, not the model's first look).
 //!
 //! Edge overrides (roads-complete R5.6) replace the outer edge on their copies; variant overrides are in build.rs.
-//! Approximated:
+//! Not built (unread):
 //! a road side's `sidewalk` material token is not applied to the edge model;
 //! prefab node terrain has no terrain profile (unmoved vertices are flat) and
 //! is only built where the node has a corner model. A corner with a variant
@@ -612,6 +612,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            if profile.is_none() {
+                return;
+            }
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
             outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
             if !built.is_empty() {
@@ -727,6 +730,9 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
             // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            if profile.is_none() {
+                continue;
+            }
             // Spec item-collision-and-curves 8 (overnight answer): a node with a corner model starts its ground's first
             // column on the corner descriptor's own node-0 terrain outline for the shown variant, placed with the corner's
             // transform, row k on point k; the prefab's outline is not used. Taken when the stored grid has one row per
