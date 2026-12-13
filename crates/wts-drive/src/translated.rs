@@ -283,14 +283,15 @@ pub fn weather_grip(wet: f32, speed: f32, wet_grip: f32) -> f32 {
     live::weather_grip(wet, speed, &[wet_grip], &[0.0], &[0.0]).unwrap_or_else(|| tire_slip::weather_grip(wet, speed, wet_grip, 0.0))
 }
 
-/// One frame of road wetness (weather-driving 1.2) from the mixed rain level and wetness ceiling, one climate profile
-/// (no transition). Clean: `wts_world::weather::step_wetness`. The truck's wetness stays dry while the binding is
-/// open (sky-weather-complete SW-9): only the world weather state reads this.
+/// One frame of road wetness `w' = clamp(w + (wetting rain - drying) dt, 0, ceiling)` (truck-physics GA-7.5a, sky-weather-complete SW-9
+/// closed): `rain` is the weather sample's `rain_intensity` and `max_wet` its `rain_max_wetness`, plain 0..1 file values (nice
+/// weather gives 0 and 0), `dt` the real frame seconds. The app feeds it (`weather.rs`) and the truck reads the result as the
+/// tires' `wet` input (`weather_grip`). Clean: `wts_world::weather::step_wetness`.
 ///
 /// Constant inputs of the translated call and their source:
 /// - `transition` 0, `crossfade` 0 and the next profile equal to the current one: `weather.rs` keeps one climate
-///   profile today, so no transition exists to feed. A real weather crossfade is not handled. Open: RUN WET-XFADE
-///   (the stock crossfade weight and profile pair during a transition).
+///   profile today. Stock data makes the crossfade the identity: every climate profile holds wetting 0.4 and drying 0.01, so
+///   old and new rates are equal whatever the weight (truck-physics GA-7.5a, WET-XFADE closed as inert data).
 /// - `rain_level` 100, gust timers 1e12, flash state, list count and sound timers 0 (in `live::road_wetness_step`):
 ///   inert because they drive only the rain-sound level, gusts, lightning tint, particle list and sound restart of
 ///   the same stock routine, which nothing here reads back; the wetness arithmetic reads none of them. They are the
@@ -465,5 +466,37 @@ mod tests {
             }
         }
         assert_eq!(trap_total(), before, "the translated road wetness step stopped");
+    }
+    // truck-physics GA-7.5a: w' = clamp(w + (wetting rain - drying) dt, 0, ceiling), file values unscaled, real frame seconds.
+    #[test]
+    fn wetness_reaches_the_ceiling_under_rain_and_dries_to_zero() {
+        use wts_world::weather::{DRYING_FACTOR, WETTING_FACTOR};
+        let (traps, fallbacks) = (trap_total(), fallback_total());
+        let mut w = 0.0f32;
+        for _ in 0..600 {
+            w = road_wetness_step(w, WETTING_FACTOR, DRYING_FACTOR, 1.0, 0.8, 0.016);
+            assert!(w <= 0.8 + 1e-6);
+        }
+        assert!((w - 0.8).abs() < 1e-6, "rain 1 holds wetness at the ceiling: {w}");
+        // Measured live (stock, rain 0.27655, ceiling 0.35764): 0.4 x 0.2766 - 0.01 > 0, so w sits at the ceiling.
+        let w = road_wetness_step(0.0, WETTING_FACTOR, DRYING_FACTOR, 0.27655, 0.35764, 10.0);
+        assert!((w - 0.35764).abs() < 1e-6, "{w}");
+        // Nice weather gives rain 0 and ceiling 0: wetness is 0 in the same frame.
+        assert_eq!(road_wetness_step(0.9, WETTING_FACTOR, DRYING_FACTOR, 0.0, 0.0, 0.016), 0.0);
+        // Rain gone with the ceiling still up: the drying rate takes it down at 0.01 per second.
+        let mut w = 0.5f32;
+        for _ in 0..120 {
+            w = road_wetness_step(w, WETTING_FACTOR, DRYING_FACTOR, 0.0, 0.8, 0.5);
+        }
+        assert_eq!(w, 0.0, "60 s at 0.01 per second dries 0.5");
+        assert_eq!(trap_total(), traps, "the translated wetness step stopped");
+        assert_eq!(fallback_total(), fallbacks, "the wetness step fell back to the clean rule");
+    }
+
+    #[test]
+    fn wet_road_lowers_the_tire_grip_factor() {
+        let dry = weather_grip(0.0, 20.0, 1.0);
+        let wet = weather_grip(1.0, 20.0, 1.0);
+        assert!(wet < dry, "wet {wet} dry {dry}");
     }
 }

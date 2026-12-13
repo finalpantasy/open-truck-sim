@@ -232,6 +232,11 @@ pub fn climate_bad_weather_factor(name: &str) -> f32 {
     }
 }
 
+/// open: RUN SW-11. The old-to-new mix of two weather samples during a change (cosine-eased weight of weather-driving 1.3 or the plain
+/// weight of sky-weather-complete W6) is not chosen: with this off every sample (rain, ceiling, air temperature) comes from the
+/// current state alone, which is what a sample outside a change is under either weight.
+pub const OLD_NEW_MIX_CHOSEN: bool = false;
+
 /// C2 stock `wetting_factor` (data).
 pub const WETTING_FACTOR: f32 = 0.4;
 /// C2 stock `drying_factor` (data).
@@ -246,7 +251,7 @@ pub fn initial_wetness(state: Weather) -> f32 {
 }
 
 /// sky-weather-complete R2, R3: one frame of wetness (R3 worked example in the tests). `rain` and `max_wet` are the mixed keyframe
-/// values; their field binding is sky-weather-complete SW-9 (open).
+/// values (SW-9 closed: `rain_intensity` and `rain_max_wetness`, plain 0..1).
 pub fn step_wetness(wet: f32, wetting: f32, drying: f32, rain: f32, max_wet: f32, dt: f32) -> f32 {
     (wet + (wetting * rain - drying) * dt).clamp(0.0, max_wet.max(0.0))
 }
