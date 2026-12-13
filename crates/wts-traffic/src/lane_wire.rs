@@ -16,6 +16,9 @@ use crate::lane_change::{self as lc, ChangeTask, ChildIn, Checks, Found, LaneNo,
 
 /// `OTS_TRAFFIC_LC_TRACE` set: one line per lane change (where, lane P/Q before and after), read once.
 static LC_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// `OTS_TRAFFIC_J5_TRACE`: one line per vehicle pass of a J5 slot event (first sight, and again when bit 43 first shows), for the 27.68 check.
+static J5_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static J5_SEEN: std::sync::Mutex<Vec<(u32, u32, i32, bool)>> = std::sync::Mutex::new(Vec::new());
 static REC_BOX: std::sync::OnceLock<Option<[f32; 4]>> = std::sync::OnceLock::new();
 
 /// Diagnostic reason tags past `lc::WHY_*`: the route rule by the record it read, and the two overtake moves.
@@ -403,53 +406,60 @@ impl Sim {
         // Bit 41 was set 0.1 to 0.2 s after bit 40 on every entrant of that lane, occupied merge or not (27.22 item 2); its writer is not read
         // (27.22 item 7), so the lane entered from a `lane_join` prefab lane carries it as a stand-in.
         let mut bits = if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits };
-        // J4/J5 (27.24 items 7 to 10, RT-JOIN-417): a straight vehicle on a lane with Q >= 2 and a mode 4 or 5 object ahead takes bits 43, 44
-        // and 45 from the other participant O. Bits 44 and 45 are live gates (44 blocks a move left, 45 a move right, 25.5 rule 3) for every
-        // such vehicle; only bit 43 (O's flag) is the stub. Not read: J4's list-shape test on the participant list (literal first = last entry).
+        // J4/J5 (27.24 items 7 to 10, 27.68): a straight vehicle on a lane with Q >= 2 and a mode 4 or 5 object ahead takes bits 43, 44 and 45
+        // from the other participant item O. The gate is static (27.68 item 1 and 3): the object holds exactly two slot ITEMS, O is the other
+        // one, contested and active hold. Only bit 43 is dynamic (27.68 item 6): another vehicle holds an approaching entry on O.
         if q >= 2
             && let Some((map, object, false, own_slot)) = merge_at
             && matches!(map.mode(object), 4 | 5)
-            && let Some((o, o_slot)) = self.other_participant(map, object, i, own_slot)
+            && map.items(object) == 2
+            && let Some(o_slot) = map.other_item(object, own_slot)
+            && let Some((po, qo)) = self.item_lane_nibbles(o_slot)
         {
-            // O's lane nibbles are measured only for a road lane; `lane_slots` gives every other edge the placeholder (1, 1), which would
-            // read as "rightmost" (bit 45) without being measured, so J5 is skipped then.
-            let oe = &g.edges[self.cars[o].edge as usize];
-            if !(oe.kind == kind::ROAD && oe.flags & eflag::NOT_ROAD_LANE == 0 && oe.point_count >= 2) {
-                return bits;
+            let other_count = self.slot_entries_approaching(map, object, o_slot, i);
+            if *J5_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_J5_TRACE").is_some()) {
+                let born = ((self.time as f32 - c.age) * 10.0).round() as i32;
+                let mut seen = J5_SEEN.lock().unwrap();
+                for with43 in [false, true] {
+                    let key = (i as u32, c.edge, born, with43);
+                    if (with43 && other_count == 0) || seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key);
+                    println!("j5 pass t {:.1}: slot {i} at {:.1},{:.1} v {:.1} P{p}/Q{q} edge {} len {:.1} item {} own {own_slot} o {o_slot} oP{po}/oQ{qo} entries {other_count} bit43 {}", self.time, c.position[0], c.position[2], c.speed, c.edge, g.edges[c.edge as usize].length, g.edges[c.edge as usize].item, u8::from(other_count > 0));
+                }
             }
-            let (po, qo) = self.slots[self.cars[o].edge as usize];
-            // J5 bit 43 (27.34): the other participant's slot item holds at least one entry still approaching (path distance to the item start
-            // above 0 and below the registration horizon 2p + 3 m, p = 0.5 on every live item: 4.0 m). Entries are the vehicles whose chain reaches
-            // that slot. The old always-false stub is gone; the test seam can still pin a count.
-            let other_count = self.slot_approaching(map, object, o_slot) + u32::from(self.test_flag(o));
-            // 27.31 item 2: J5 sets bits only for the first contested slot event (the first slot ahead on the chain: `merge_at`) of an object with
-            // exactly two participant vehicles (this one and O); d > 0 holds for `merge_at`; "contested" and O "active" are the participant stub.
-            let participants = self.participant_vehicles(map, object);
             bits = lc::slot_junction(bits, &lc::SlotEvent {
-                participants, first_contested: true, mode: map.mode(object), d: 1.0, own_yes: true, other_yes: true,
+                participants: map.items(object), first_contested: true, mode: map.mode(object), d: 1.0, own_yes: true, other_yes: true,
                 own: (u32::from(p), u32::from(q)), other: (u32::from(po), u32::from(qo)), turn_word: 1, other_count, other_active: true, speed: c.speed,
             });
         }
         bits
     }
 
-    #[cfg(test)]
-    fn test_flag(&self, o: usize) -> bool {
-        self.flag_pinned >> o & 1 == 1
-    }
-
-    #[cfg(not(test))]
-    fn test_flag(&self, _o: usize) -> bool {
-        false
-    }
-
-    /// The other participant O of the pair at conflict object `object` for vehicle `me` (25.4 J4): the lowest-index other vehicle (not the
-    /// nearest or the list's recorded entry: with 3 or more participants O depends on slot index; RT-JOIN-ACT scope). Its scan is a second
-    /// O(vehicles x chain) pass, not counted by `merge_scans` and not behind the lane_join gate: small at 50 vehicles. Another vehicle whose lane chain
-    /// reaches a slot of the object on a different slot lane than `own_slot` within its look-ahead and has not cleared it (the same
-    /// "has a participant" stub as [`Sim::slot_participants`], RT-JOIN-ACT).
-    fn other_participant(&self, map: &crate::conflict::ConflictMap, object: u32, me: usize, own_slot: u32) -> Option<(usize, u32)> {
+    /// Lane nibbles (P, Q) of a slot item's lane O (27.68 item 3: bit 45 = P == Q, bit 44 = P == 1). A road lane has them measured; a prefab
+    /// curve takes those of the road lane that feeds it (the first previous lane, up to 4 steps back; declared stub, prefab curve nibbles are
+    /// unread). None when no road lane is found: J5 is skipped then (the placeholder (1, 1) would read as rightmost).
+    fn item_lane_nibbles(&self, edge: u32) -> Option<(u8, u8)> {
         let g = &*self.graph;
+        let mut e = edge;
+        for _ in 0..4 {
+            let oe = &g.edges[e as usize];
+            if oe.kind == kind::ROAD && oe.flags & eflag::NOT_ROAD_LANE == 0 && oe.point_count >= 2 {
+                return Some(self.slots[e as usize]);
+            }
+            e = *self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize].first()?;
+        }
+        None
+    }
+
+    /// J5 bit 43 count (27.68 item 6, 27.67 item 7): vehicles other than `me` that hold an APPROACHING entry on the slot item of lane `o_item`.
+    /// One entry per vehicle per object, on the first slot item of the object its chain reaches inside the horizon H (27.28 item 4a: the
+    /// registration refuses a vehicle already registered on a sibling item); the entry is approaching while the distance to that item's start
+    /// is above 0. Counted up to 3.
+    fn slot_entries_approaching(&self, map: &crate::conflict::ConflictMap, object: u32, o_item: u32, me: usize) -> u32 {
+        let g = &*self.graph;
+        let mut n = 0;
         for (j, o) in self.cars.iter().enumerate() {
             if !o.alive || j == me {
                 continue;
@@ -459,33 +469,26 @@ impl Sim {
             let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
             let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
             let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
-            for e in chain {
+            'chain: for e in chain {
                 if start - kj.front > reach {
                     break;
                 }
-                if let Some(sl) = map.slots_on(e).iter().find(|sl| sl.object == object) {
+                for sl in map.slots_on(e).iter().filter(|sl| sl.object == object) {
                     let d = start + sl.start - kj.front;
-                    if sl.edge != own_slot && d + sl.len + kj.front + kj.back >= 0.0 && lc::slot_registered(d, map.mode(object), o.speed) {
-                        return Some((j, sl.edge));
+                    if d + sl.len + kj.front + kj.back < 0.0 {
+                        continue;
                     }
-                    break;
+                    // The first item reached holds the entry (sibling-exclusive); it counts only on O, registered (d < H) and approaching.
+                    n += u32::from(sl.edge == o_item && lc::slot_registered(d, map.mode(object), o.speed) && lc::slot_entry_approaching(d));
+                    break 'chain;
                 }
                 start += g.edges[e as usize].length;
             }
+            if n >= 3 {
+                return 3;
+            }
         }
-        None
-    }
-
-    /// Vehicles whose chain reaches a slot of `object` within their look-ahead and have not cleared it (counted up to 3): the participant
-    /// count of 27.31 item 2 (J5 needs exactly two).
-    fn participant_vehicles(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
-        self.slot_walk(map, |sl| sl.object == object, |_, _| true)
-    }
-
-    /// Entries of the slot item (`object`, slot lane `item_edge`) still approaching: registered (path distance to the item start below the
-    /// horizon, 27.67 item 3) and not yet at the start (distance above 0, 27.34 item 3). Counted up to 3.
-    fn slot_approaching(&self, map: &crate::conflict::ConflictMap, object: u32, item_edge: u32) -> u32 {
-        self.slot_walk(map, |sl| sl.object == object && sl.edge == item_edge, |d, _| lc::slot_entry_approaching(d))
+        n
     }
 
     /// Shared pass: for each live vehicle, the first slot on its chain (from the previous piece, within its look-ahead) that `pick`s, not yet

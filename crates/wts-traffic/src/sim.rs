@@ -426,9 +426,6 @@ pub struct Sim {
     spawn_chain: Option<(Vec<(u32, f32)>, f32)>,
     #[cfg(test)]
     pub birth_log: Vec<String>,
-    /// Test seam for the J5 flag (RT-JOIN-FLAG stub): vehicles whose wait flag reads nonzero whatever their state.
-    #[cfg(test)]
-    pub flag_pinned: u64,
     /// Merge-object participant scans made for the lane-join word (an O(vehicles) scan each); counted for the test of C9-FIX 2.
     #[cfg(test)]
     pub merge_scans: std::sync::atomic::AtomicU64,
@@ -795,7 +792,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -3155,6 +3152,7 @@ mod tests {
         }
         let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
         let map = crate::conflict::ConflictMap::from_objects(4, &[(4, &[(2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]);
+        sim.slots[2] = (2, 2);
         sim.set_conflicts(Some(Arc::new(map)));
         let path = |e: u32| {
             let mut p = [NONE; PATH];
@@ -3213,7 +3211,10 @@ mod tests {
         let mut path = [NONE; PATH];
         path[0] = 2;
         sim.cars[1] = match o_before {
-            Some(d) => Car { alive: true, edge: o_edge, s: 1000.0 + 5.0 - 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR },
+            Some(d) => {
+                sim.slots[2] = if o_edge == 0 { (1, 2) } else { (2, 2) };
+                Car { alive: true, edge: o_edge, s: 1000.0 + 5.0 - 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR }
+            },
             None => {
                 sim.slots[2] = (2, 2);
                 Car { alive: true, edge: 2, s: 7.3, speed: 0.0, age: 0.0, position: [1507.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR }
@@ -3249,12 +3250,60 @@ mod tests {
         let mut empty = pair_sim(1, None);
         empty.cars[1].alive = false;
         assert!(!empty.lc_restrict(0).bit(43), "no vehicle: clear");
-        // 27.31 item 2: a third participant on the object switches J5 off, even with an approaching entry.
+        // 27.68 item 1: the shape is the object's slot items, not vehicles: a third VEHICLE changes nothing, a third ITEM switches J5 off.
         let mut path = [NONE; PATH];
         path[0] = 2;
+        let mut third = pair_sim(1, Some(3.5));
+        third.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert!(third.lc_restrict(0).bit(43), "a third vehicle: still two items, bit 43");
         let mut three = pair_sim(1, Some(3.5));
-        three.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
-        assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three participants: no J5 bit");
+        three.set_conflicts(Some(Arc::new(crate::conflict::ConflictMap::from_objects(4, &[(4, &[(1, 5.0, 10.0, 12), (2, 5.0, 10.0, 12), (3, 5.0, 10.0, 12)])]))));
+        assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three slot items: no J5 bit");
+    }
+
+    #[test]
+    fn a_pass_vehicle_alone_never_sets_bit_43_on_its_own_object_27_68() {
+        // Vehicle 0 alone: O is a static item, so bit 45 (P == Q) is there, bit 43 is not (27.68 item 6).
+        let alone = pair_sim(1, None);
+        let mut alone = { let mut s = alone; s.cars[1].alive = false; s };
+        assert!(alone.lc_restrict(0).bit(45) && !alone.lc_restrict(0).bit(43), "alone: bit 45, no bit 43");
+        // Its own chain reaching BOTH items (path 2 then 3, own item first = edge 2... here edge 3 first): the old per-item count registered it on
+        // both and made O look occupied. One entry, on the first item reached: the pass vehicle never counts, wherever its chain goes.
+        let mut path = [NONE; PATH];
+        path[0] = 3;
+        path[1] = 2;
+        alone.cars[0].path = path;
+        alone.cars[0].path_len = 2;
+        assert!(!alone.lc_restrict(0).bit(43), "own chain through both items: still no bit 43");
+        // Same on the other order.
+        path[0] = 2;
+        path[1] = 3;
+        alone.cars[0].path = path;
+        assert!(!alone.lc_restrict(0).bit(43), "own chain through both items, O first: still no bit 43");
+    }
+
+    #[test]
+    fn a_vehicle_on_the_o_chain_inside_the_horizon_sets_bit_43_one_entry_per_object_27_68() {
+        // pair_sim: vehicle 0's own item is on edge 3, O's on edge 2. Vehicle 1 on edge 1, 100 m before the slot of edge 2.
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        let mut sim = pair_sim(1, Some(100.0));
+        assert!(sim.lc_restrict(0).bit(43), "a vehicle on O's chain inside 500 m: bit 43");
+        // Sibling-exclusive: the same vehicle whose chain reaches the own item FIRST holds its entry there, not on O (27.28 item 4a).
+        path[0] = 3;
+        path[1] = 2;
+        sim.cars[1].path = path;
+        sim.cars[1].path_len = 2;
+        assert!(!sim.lc_restrict(0).bit(43), "its first item is the own one: no entry on O, bit 43 clear");
+        // Past the first item's start but still inside it: its entry stays there, still none on O.
+        sim.cars[1].edge = 3;
+        sim.cars[1].s = 8.0;
+        sim.cars[1].path_len = 0;
+        assert!(!sim.lc_restrict(0).bit(43), "inside the own item: bit 43 clear");
+        // Another vehicle beyond the horizon does not count; one 400 m away does.
+        let far = pair_sim(1, Some(520.0));
+        assert!(!far.lc_restrict(0).bit(43) && far.lc_restrict(0).bit(45), "520 m: bit 45 only");
+        assert!(pair_sim(1, Some(400.0)).lc_restrict(0).bit(43), "400 m: bit 43");
     }
 
     #[test]
@@ -3311,9 +3360,14 @@ mod tests {
             }
             right
         };
+        // 27.68 item 1: O is the object's other slot item, static: it blocks the move right whether or not a vehicle is near it.
         let mut no_o = right_sim(1);
         no_o.cars[1].alive = false;
-        assert!(moved_right(no_o), "no other participant: keep right moves vehicle 0");
+        assert!(!moved_right(no_o), "no vehicle near O, O's lane rightmost: bit 45 still blocks");
+        let mut left_o = right_sim(1);
+        left_o.cars[1].alive = false;
+        left_o.slots[3] = (1, 2);
+        assert!(moved_right(left_o), "O's lane leftmost: bit 44 only, keep right moves vehicle 0");
         assert!(!moved_right(right_sim(1)), "O rightmost: bit 45 blocks the move right");
     }
 
