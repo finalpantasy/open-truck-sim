@@ -988,20 +988,28 @@ pub fn join_bits(p: u8, q: u8, join: bool, merge: Option<(u32, u32)>) -> Restric
     Restrict(w)
 }
 
-/// Item parameter p of a junction slot item: 0.5 on all 37 live items of the snapshot (27.34 item 2).
-pub const SLOT_PARAM: f32 = 0.5;
-
-/// Registration horizon of a slot item, 2p + 3 m (27.34 item 2): a vehicle registers on the item when its path distance to the item start
-/// is below it.
+/// Registration horizon of a STOP-LINE item, 2p + 3 m (27.34 item 2, re-assigned by 27.67 item 3: the helper belongs to the stop-line
+/// class, not to slot items; kept for the oracle rows).
 /// traffic-complete 27.34
 pub fn slot_register_horizon(p: f32) -> f32 {
     2.0 * p + 3.0
 }
 
-/// A vehicle at path distance `d` from a slot item's start is registered on it (d below the horizon; a vehicle inside, d <= 0, stays).
-/// traffic-complete 27.34
-pub fn slot_registered(d: f32, p: f32) -> bool {
-    d < slot_register_horizon(p)
+/// Longest slot horizon: the constant of modes 4 and 5 (27.67 item 3). Look-ahead of every slot scan.
+pub const SLOT_HORIZON_MAX: f32 = 500.0;
+
+/// Horizon H of a slot item (27.67 item 3): the conflict object's mode 4 or 5 gives 500 m, every other mode 0.25 v^2 + 50 m (v = the vehicle's
+/// speed, m/s).
+/// traffic-complete 27.67
+pub fn slot_horizon(mode: u32, v: f32) -> f32 {
+    if matches!(mode, 4 | 5) { SLOT_HORIZON_MAX } else { 0.25 * v * v + 50.0 }
+}
+
+/// A vehicle at path distance `d` from a slot item's start is registered (the slot event is active, flag 27) while d is below the horizon;
+/// a vehicle inside the item (d <= 0) stays until the caller drops the passed item (27.67 items 2 and 8).
+/// traffic-complete 27.67
+pub fn slot_registered(d: f32, mode: u32, v: f32) -> bool {
+    d < slot_horizon(mode, v)
 }
 
 /// The registration method accepts every call; the entry state is "approaching" when d > 0, else "inside" (27.34 item 3).

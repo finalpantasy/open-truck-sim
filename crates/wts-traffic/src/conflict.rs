@@ -330,6 +330,9 @@ pub struct Slot {
 #[derive(Clone, Copy, Debug)]
 pub struct Object {
     pub mode: u8,
+    /// Slot items of the object (27.68 item 1: the J4/J5 shape test counts these, a static shape) and the lanes of its first two.
+    pub items: u8,
+    pub first_two: [u32; 2],
 }
 
 #[derive(Default)]
@@ -353,6 +356,19 @@ impl ConflictMap {
     }
     pub fn mode(&self, object: u32) -> u32 {
         u32::from(self.objects[object as usize].mode)
+    }
+    /// Slot items of `object` (27.68 item 1: J4/J5 need exactly two, a static shape that does not change with traffic).
+    pub fn items(&self, object: u32) -> u32 {
+        u32::from(self.objects[object as usize].items)
+    }
+    /// The other slot item's lane of an object with exactly two items, seen from the item on lane `own` (27.68 item 1).
+    pub fn other_item(&self, object: u32, own: u32) -> Option<u32> {
+        let o = &self.objects[object as usize];
+        if o.items != 2 {
+            return None;
+        }
+        let [a, b] = o.first_two;
+        if a == own { Some(b) } else if b == own { Some(a) } else { None }
     }
     pub fn objects(&self) -> usize {
         self.objects.len()
@@ -409,7 +425,8 @@ impl ConflictMap {
                     let start = r.pos.max(0.0);
                     raw.push(Slot { edge, object, start, len: r.radius.max(0.0), class });
                 }
-                objects.push(Object { mode: mode_of(recs[members[0]].flags, &classes) });
+                let pair = [entries[0].0, entries.get(1).map_or(u32::MAX, |e| e.0)];
+                objects.push(Object { mode: mode_of(recs[members[0]].flags, &classes), items: entries.len().min(255) as u8, first_two: pair });
             }
         }
         raw.sort_by_key(|s| s.edge);
@@ -428,7 +445,7 @@ impl ConflictMap {
         let mut raw = Vec::new();
         let mut objects = Vec::new();
         for (o, (mode, slots)) in objs.iter().enumerate() {
-            objects.push(Object { mode: *mode });
+            objects.push(Object { mode: *mode, items: slots.len().min(255) as u8, first_two: [slots.first().map_or(u32::MAX, |s| s.0), slots.get(1).map_or(u32::MAX, |s| s.0)] });
             for &(edge, start, len, class) in *slots {
                 raw.push(Slot { edge, object: o as u32, start, len, class });
             }

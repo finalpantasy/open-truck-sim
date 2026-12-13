@@ -164,8 +164,14 @@ impl Zones {
     /// F = 1 front, 1.25 back), widened 0.125 m. Horizontal axes only; the corners turn with the owner's full orientation
     /// (`tilt`, pitch and roll included) when it is known, else with its level forward axis.
     pub fn gather_meets(&self, back: bool, item: &[f64; 8]) -> bool {
+        self.gather_count(back, item) > 0
+    }
+
+    /// How many zones of the pair gather the item (0, 1 or 2; 27.61): the pair's list is the first zone's gather plus the second
+    /// zone's, with no merge, so an item in both volumes has two records. (The second zone's skip flag is not modelled.)
+    pub fn gather_count(&self, back: bool, item: &[f64; 8]) -> u8 {
         let pair = if back { [B_CAM, B_TRUCK] } else { [F_CAM, F_TRUCK] };
-        pair.iter().any(|&i| {
+        pair.iter().filter(|&&i| {
             let z = &self.z[i];
             let (r, f) = (f64::from(z.remove_max), if back { 1.25 } else { 1.0 });
             let corner = |s: f64| match self.tilt[i / 2] {
@@ -187,7 +193,7 @@ impl Zones {
                 *v += if j % 2 == 0 { -0.125 } else { 0.125 };
             }
             (0..4).all(|a| item[2 * a] <= vol[2 * a + 1] && vol[2 * a] <= item[2 * a + 1])
-        })
+        }).count() as u8
     }
 
     fn zone_accepts(&self, i: usize, p: [f64; 2], dir: [f32; 2]) -> bool {
