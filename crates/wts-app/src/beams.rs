@@ -26,6 +26,9 @@ pub const K_MAIN_VIEW: f32 = 1.0;
 pub const FRONT_ROOF_READ: bool = false;
 /// open: RUN RA5-GOBO (the submit call's last argument). While false a record never carries the interior-fragment gobo bit.
 pub const GOBO_READ: bool = false;
+/// open: RUN RA5-PARK-TWIN (whether the refracted twin of a parking-only word is scaled, or built at all). While false the
+/// twin is dropped (range 0) in parking-only mode.
+pub const PARK_TWIN_READ: bool = false;
 
 /// The mask a block without a mask name uses (RA5-8).
 pub const NORM_MASK: &str = "/material/custom/trucklight_mask_norm.tobj";
@@ -222,8 +225,11 @@ pub fn build(unit: &HeadUnit, word: u8, k: f32) -> Option<[SpotLight; 4]> {
         return None;
     }
     let (b, s) = choose(unit, word)?;
-    let [la, lb] = lamp(unit, b, s, -1.0);
-    let [ra, rb] = lamp(unit, b, s, 1.0);
+    let [la, mut lb] = lamp(unit, b, s, -1.0);
+    let [ra, mut rb] = lamp(unit, b, s, 1.0);
+    if s != 1.0 && !PARK_TWIN_READ {
+        (lb.range, rb.range) = (0.0, 0.0);
+    }
     let mut r = [la, lb, ra, rb];
     for l in &mut r {
         l.diffuse = l.diffuse.map(|x| x * k);
@@ -334,8 +340,9 @@ mod tests {
             assert!(near(park[0].diffuse[i], low[0].diffuse[i] * 0.1) && near(park[0].specular[i], low[0].specular[i] * 0.1) && near(park[0].ambient[i], low[0].ambient[i] * 0.1));
         }
         assert_eq!((park[0].tan_h, park[0].aspect), (low[0].tan_h, low[0].aspect));
-        // the refracted twin: fraction of A's (already parking scaled) rows
-        assert!(near(park[1].diffuse[0], park[0].diffuse[0] * 0.01));
+        // the refracted twin is dropped in parking-only mode (open: RUN RA5-PARK-TWIN)
+        assert_eq!((park[1].range, park[3].range), (0.0, 0.0));
+        assert!(low[1].range > 0.0 && low[3].range > 0.0);
     }
 
     /// RA5-REFRACT: colours = fraction x A, own cone, position (side x, offset_yz), pitch added to the first rotation component.
