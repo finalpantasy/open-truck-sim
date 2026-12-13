@@ -24,7 +24,7 @@ pub fn path() -> String {
     if stock_live() {
         "drive physics: stock functions translated from the player's executable (spring curve, damper, z_cg, inertia length, \
          engine brake, slip q, lateral slip step, align torque; tire rho with wheel radius has a switch but no caller yet; brake \
-         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step)"
+         fade has a switch, off while the air temperature is unread; effective throttle, brake temperature, anti-slip step, weather grip)"
             .into()
     } else {
         format!("drive physics: clean implementations (no translation: {})", wts_translated::STATUS.trim())
@@ -244,6 +244,12 @@ pub fn anti_slip_step(i: &crate::anti_slip::AsrIn, w: &[crate::anti_slip::AsrWhe
     crate::anti_slip::step(i, w, q)
 }
 
+/// Weather grip factor `W` (tire-slip Round 4 section 2) from world wetness, speed m/s and the tires' mean `wet_grip`,
+/// with tire state 0 (one zero entry in each wear list: tire wear is not modelled). Clean: `tire_slip::weather_grip`.
+pub fn weather_grip(wet: f32, speed: f32, wet_grip: f32) -> f32 {
+    live::weather_grip(wet, speed, &[wet_grip], &[0.0], &[0.0]).unwrap_or_else(|| tire_slip::weather_grip(wet, speed, wet_grip, 0.0))
+}
+
 /// Self-aligning torque GA-4 of a touching wheel. Clean: `tire_slip::align_torque`.
 pub fn align_torque(across: f32, along: f32, lateral_force: f32) -> f32 {
     live::align_torque(across, along, lateral_force).unwrap_or_else(|| tire_slip::align_torque(across, along, lateral_force, true))
@@ -355,5 +361,24 @@ mod tests {
             }
         }
         assert_eq!(trap_total(), before, "the translated anti-slip step stopped");
+    }
+
+    #[test]
+    fn weather_grip_switch_follows_the_build() {
+        let before = trap_total();
+        for wet in [0.0f32, 0.3, 1.0] {
+            for speed in [0.0f32, -12.0, 27.0] {
+                for wg in [0.6f32, 1.0, 1.5] {
+                    let got = weather_grip(wet, speed, wg);
+                    let clean = tire_slip::weather_grip(wet, speed, wg, 0.0);
+                    if stock_live() {
+                        assert!((got - clean).abs() <= 1e-6, "{wet} {speed} {wg}: translated {got}, clean {clean}");
+                    } else {
+                        assert_eq!(got.to_bits(), clean.to_bits());
+                    }
+                }
+            }
+        }
+        assert_eq!(trap_total(), before, "the translated weather grip stopped");
     }
 }

@@ -408,9 +408,57 @@ fn wheel_spin_speed callee len=430 hash=c54749c2ac30900da9bf6f9020968fdd
   node vehicle_data
     array radius f32 4 counted
 
+# Weather grip factor of the tires (tire-slip Round 4; ours: wts-drive tire_slip::weather_grip). The tire wear means
+# are cached callees; each tire handle is looked up by a stock routine whose result the caller supplies (one tire
+# object), and its class is checked against two class descriptors whose parent links are read from the executable.
+fn weather_grip len=674 hash=fd981227d842d44a0531b911b5772a15
+  arg rcx ptr vehicle
+  ret xmm0 f32
+  class exact_class
+  class tire_class
+  global game ptr game
+  node vehicle
+    ptr data vehicle_data
+    field speed f32
+  node game
+    ptr world world
+  node world
+    field wetness f32
+  node vehicle_data
+    ptr tires tire_list
+    array wear_a f32 4 counted
+    array wear_b f32 4 counted
+    field wear_a_mean f32
+    field wear_b_mean f32
+    field grip f32
+  node tire_list
+    array handles u64 8 counted
+  node tire
+    ptr vtable tire_vtable
+    field flags u32
+    field wet_grip f32
+  node tire_vtable
+    vfn class_fn class_of
+
+# Mean of one tire wear list, cached in the vehicle data (called by weather_grip).
+fn wear_mean_a leaf callee len=241 hash=799ea0864f953351eee864fcd84b06bb
+  arg rcx ptr vehicle_data
+  ret xmm0 f32
+  node vehicle_data
+    array wear_a f32 4 counted
+    field wear_a_mean f32
+
+fn wear_mean_b leaf callee len=241 hash=1eec15ac94cb7ce4b9c8a0e5b04c0e9a
+  arg rcx ptr vehicle_data
+  ret xmm0 f32
+  node vehicle_data
+    array wear_b f32 4 counted
+    field wear_b_mean f32
+
 callback class_of virtual ret rax class
 callback not_player virtual ret rax u8
 callback angular_velocity virtual out rdx f32x3
 callback setting_int len=214 hash=a335a685d8f51134ecc4463034b077b8 ret rax u32 key rcx
 callback full_brake_torque len=463 hash=00582ff7a9b608aa2c1d7fdf5da542e6 ret xmm0 f32 index rdx
 hle tanf len=730 hash=f1ff7147bf834dfd93e49c7ac861774c
+callback tire_of len=185 hash=f2ec0e7b117c682cb99f25dbc42599b9 ret rax ptr tire

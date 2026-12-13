@@ -167,3 +167,51 @@ fn anti_slip_step_bit_exact_with_stock() {
     }
     println!("anti_slip_step: {} rows bit exact (6 requests, 2 brake levels, throttle limit)", input.len());
 }
+
+// ---- weather grip (tire-slip Round 4 section 2) ----
+
+/// The sweeps of oracle cases ocv-wdrv-grip and ocv-dmg-grip: (wet, spd, wg, xa, xb).
+fn grip_rows(wet: &[f32], spd: &[f32], wg: &[f32], xa: &[f32], xb: &[f32]) -> Vec<[f32; 5]> {
+    let mut v = Vec::new();
+    for &a in wet {
+        for &b in spd {
+            for &c in wg {
+                for &d in xa {
+                    for &e in xb {
+                        v.push([a, b, c, d, e]);
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn weather_grip_bit_exact_with_stock() {
+    if skip() {
+        return;
+    }
+    let cases = [
+        ("ocv-wdrv-grip", grip_rows(&[0.0, 0.1, 0.25, 0.5, 0.75, 1.0], &[0.0, 10.0, 25.0], &[0.6, 1.0, 1.3, 1.7], &[0.0, 0.2], &[0.0, 0.3])),
+        ("ocv-dmg-grip", grip_rows(&[0.0, 0.25, 0.5, 1.0], &[0.0, 5.0, 10.0, 26.8, 40.0], &[0.3, 0.6, 1.0, 1.5, 2.0], &[0.0, 0.1, 0.25, 0.5], &[0.0, 0.1, 0.25, 0.5])),
+    ];
+    for (case, input) in cases {
+        let names = ["wet", "spd", "wg", "xa", "xb"];
+        let rows: Vec<_> = input.iter().map(|r| names.iter().zip(r).map(|(&n, &x)| (n, Val::F32(x))).collect()).collect();
+        let Some(out) = emulate(case, &rows) else { return };
+        let mut distinct = std::collections::BTreeSet::new();
+        for (r, o) in input.iter().zip(&out) {
+            assert!(o.error.is_none(), "{case} {r:?}: {:?}", o.error);
+            let ours = live::weather_grip(r[0], r[1], &[r[2]], &[r[3]], &[r[4]]).unwrap_or_else(|| panic!("{case} {r:?}: translated call stopped"));
+            assert!(exact(ours, f(o, "W")), "{case} {r:?}: ours {ours}, stock {}", o.cols["W"]);
+            // Two equal tires, and empty wear lists for zero wear, give the same bits.
+            assert!(exact(live::weather_grip(r[0], r[1], &[r[2]; 2], &[r[3]], &[r[4]]).unwrap(), ours), "{case} {r:?}: two tires");
+            if r[3] == 0.0 && r[4] == 0.0 {
+                assert!(exact(live::weather_grip(r[0], r[1], &[r[2]], &[], &[]).unwrap(), ours), "{case} {r:?}: empty wear lists");
+            }
+            distinct.insert(ours.to_bits());
+        }
+        println!("weather_grip {case}: {} rows bit exact ({} distinct W)", input.len(), distinct.len());
+    }
+}

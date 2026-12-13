@@ -423,6 +423,15 @@ impl Ctx<'_> {
                     s.r[d] = v;
                 }
             }
+            // Zeroing a register (a null pointer joined with an object by a cmov below).
+            Code::Xor_r32_rm32 | Code::Xor_r64_rm64 if ins.op1_kind() == OpKind::Register && dst.is_some() && gpr(ins.op1_register()) == dst => {
+                s.r[dst.unwrap()] = Sym::Const(0);
+            }
+            // A conditional move: either value.
+            _ if format!("{:?}", ins.mnemonic()).starts_with("Cmov") && ins.op1_kind() == OpKind::Register && dst.is_some() => {
+                let src = gpr(ins.op1_register()).map(|r| s.r[r]).unwrap_or(Sym::Unk);
+                s.r[dst.unwrap()] = merge1(&self.g, s.r[dst.unwrap()], src);
+            }
             Code::Cdq | Code::Cqo => s.r[2] = Sym::Unk,
             Code::Cdqe => s.r[0] = Sym::Unk,
             _ => {
@@ -449,7 +458,7 @@ fn successors(e: End) -> Vec<u64> {
     }
 }
 
-fn merge1(a: Sym, b: Sym) -> Sym {
+fn merge1(g: &Graph, a: Sym, b: Sym) -> Sym {
     if a == b {
         return a;
     }
@@ -459,15 +468,30 @@ fn merge1(a: Sym, b: Sym) -> Sym {
             v.push(x);
         }
     }
+    // A pointer walking an array: the loaded pointer joined with itself advanced (or an element of it).
+    if let [x, y] = v[..] {
+        let walk = |p: Sym, q: Sym| match (p, q) {
+            (Sym::Val(n, o), Sym::Addr(c, k)) if k != 0 => g.index.get(&(Some(n), o)) == Some(&c),
+            (Sym::Val(n, o) | Sym::Addr(n, o), Sym::Elem(c)) => g.index.get(&(Some(n), o)) == Some(&c) || matches!(p, Sym::Addr(m, _) if m == c),
+            _ => false,
+        };
+        if walk(x, y) || walk(y, x) {
+            let c = match (x, y) {
+                (Sym::Elem(c), _) | (_, Sym::Elem(c)) | (Sym::Addr(c, _), _) | (_, Sym::Addr(c, _)) => c,
+                _ => unreachable!(),
+            };
+            return Sym::Elem(c);
+        }
+    }
     Sym::join(&v)
 }
 
-fn merge(a: &State, b: &State) -> State {
-    let r = std::array::from_fn(|i| merge1(a.r[i], b.r[i]));
+fn merge(g: &Graph, a: &State, b: &State) -> State {
+    let r = std::array::from_fn(|i| merge1(g, a.r[i], b.r[i]));
     let mut stk = BTreeMap::new();
     for (k, v) in &a.stk {
         if let Some(w) = b.stk.get(k) {
-            let m = merge1(*v, *w);
+            let m = merge1(g, *v, *w);
             if m != Sym::Unk {
                 stk.insert(*k, m);
             }
@@ -496,7 +520,7 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
             let ti = idx[&t];
             let merged = match &at[ti] {
                 None => s.clone(),
-                Some(old) => merge(old, &s),
+                Some(old) => merge(&cx.g, old, &s),
             };
             if at[ti].as_ref() != Some(&merged) {
                 at[ti] = Some(merged);
@@ -519,7 +543,7 @@ fn analyze(cx: &mut Ctx, l: &Lifted, start: State, rec: bool) -> Result<Option<S
         if b.end == End::Ret {
             ret = Some(match ret {
                 None => s,
-                Some(r) => merge(&r, &s),
+                Some(r) => merge(&cx.g, &r, &s),
             });
         }
     }

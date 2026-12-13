@@ -33,11 +33,12 @@ pub enum Fun {
     EffectiveThrottle,
     BrakeTemperature,
     AntiSlip,
+    WeatherGrip,
 }
 
-pub const FUNS: [Fun; 13] = [
+pub const FUNS: [Fun; 14] = [
     Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
-    Fun::AntiSlip,
+    Fun::AntiSlip, Fun::WeatherGrip,
 ];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
@@ -425,6 +426,7 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::EFFECTIVE_THROTTLE_LAYOUT,
         g::BRAKE_TEMPERATURE_STEP_LAYOUT,
         g::ANTI_SLIP_STEP_LAYOUT,
+        g::WEATHER_GRIP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
@@ -687,6 +689,47 @@ pub fn anti_slip_step(v: &AntiSlipCall, wheels: &mut [AntiSlipWheel], powered: &
     #[cfg(not(stock_translated))]
     {
         let _ = (v, wheels, powered, brake);
+        None
+    }
+}
+
+/// Weather grip factor `W` (tire-slip Round 4 section 2) of a vehicle at world wetness `wet` (0..1) and speed
+/// `speed` (m/s): `wet_grip` holds the `wet_grip` of each of its tires (stock adds them up and divides by the count,
+/// so the mean of two tires passed as one gives the same bits), `wear_a`/`wear_b` the two tire-state lists whose
+/// means stock caches. Each call starts with the caches cleared, as after a stock change of the tires.
+pub fn weather_grip(wet: f32, speed: f32, wet_grip: &[f32], wear_a: &[f32], wear_b: &[f32]) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            if wet_grip.len() > MAX_WHEELS || wear_a.len() > MAX_WHEELS || wear_b.len() > MAX_WHEELS || wet_grip.iter().any(|&x| x != wet_grip[0]) {
+                // One tire object stands for every handle: tires with different values are not modelled.
+                return Err(Trap::Unmodelled);
+            }
+            let mut c = Call::new(g::WEATHER_GRIP_LAYOUT);
+            c.set("class_of", g::CLASS_EXACT_CLASS);
+            c.set("tire_of", 1);
+            c.set("flags", u32::MAX as u64);
+            c.set_f32("wet_grip", wet_grip.first().copied().unwrap_or(0.0));
+            c.set_f32("wetness", wet);
+            c.set_f32("speed", speed);
+            for role in ["wear_a_mean", "wear_b_mean", "grip"] {
+                c.set_f32(role, -1.0);
+            }
+            c.array_mut("handles", wet_grip.len())?.fill(1);
+            for (role, v) in [("wear_a", wear_a), ("wear_b", wear_b)] {
+                let b = c.array_mut(role, v.len())?;
+                for (k, &x) in v.iter().enumerate() {
+                    put_f32(b, k * 4, x);
+                }
+            }
+            c.run(|m, r| g::weather_grip(m, r))?;
+            Ok(f32::from_bits(c.regs.xmm[0] as u32))
+        })();
+        settle(Fun::WeatherGrip, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (wet, speed, wet_grip, wear_a, wear_b);
         None
     }
 }

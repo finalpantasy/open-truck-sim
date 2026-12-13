@@ -663,7 +663,7 @@ impl Truck {
             anchors: [crate::rest_anchor::RestAnchor::default(); MAX_WHEELS],
             torque_sent: 0.0,
             wetness: tuning.wetness,
-            weather: crate::tire_slip::weather_grip(tuning.wetness, 0.0, spec.tires.wet_grip, 0.0),
+            weather: crate::translated::weather_grip(tuning.wetness, 0.0, spec.tires.wet_grip),
             spec,
             tuning,
             c,
@@ -1497,7 +1497,7 @@ impl Truck {
             t.begin_step(&self.frame_origin, view, self.tuning.abs);
         }
         // Weather grip factor `W` (5.2, GA-7.5) from the road wetness, the speed and the tires (wear X = 0), once a step.
-        self.weather = crate::tire_slip::weather_grip(self.wetness, self.linvel.dot(pose.fwd), self.spec.tires.wet_grip, 0.0);
+        self.weather = crate::translated::weather_grip(self.wetness, self.linvel.dot(pose.fwd), self.spec.tires.wet_grip);
         // Anti-slip, one evaluation a step (5.7, GA-7.1, N1; `anti_slip::step`): slip and yaw requests per wheel and the
         // throttle limit, from the last sub-step's tire torques and drive torque.
         if self.tuning.anti_slip && !self.diff_lock {
