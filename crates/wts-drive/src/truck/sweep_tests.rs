@@ -74,14 +74,19 @@ fn s7_4_absolute_steering_moves_toward_the_axis_at_the_rate_and_ignores_centerin
     t.set_steering_mode(SteeringMode::Absolute);
     one_tick(&mut t, Controls { steer: 1.0, ..Controls::default() });
     assert!((t.steering() - 0.6 / 60.0).abs() < 1e-5, "steer {}", t.steering());
-    // Axis beyond 1 is clamped; with an unlimited rate the value jumps to the target.
+    // Axis beyond 1 is clamped; the default rate is the stock profile's 2.4 steering units a second (GA-2 [code]+[data]).
+    assert_eq!(Tuning::default().wheel_rate, 2.4);
     let mut t = fresh(Tuning::default());
     t.set_steering_mode(SteeringMode::Absolute);
     one_tick(&mut t, Controls { steer: 3.0, ..Controls::default() });
+    assert!((t.steering() - 2.4 / 60.0).abs() < 1e-5, "steer {}", t.steering());
+    for _ in 0..60 {
+        one_tick(&mut t, Controls { steer: 3.0, ..Controls::default() });
+    }
     assert_eq!(t.steering(), 1.0);
-    // No centering: with the axis released the value goes straight to 0.
+    // No centering: with the axis released the value goes straight toward 0 at the same rate.
     one_tick(&mut t, Controls { steer: 0.0, ..Controls::default() });
-    assert_eq!(t.steering(), 0.0);
+    assert!((t.steering() - (1.0 - 2.4 / 60.0)).abs() < 1e-5, "steer {}", t.steering());
 }
 
 // truck-physics-complete 7, 7.5
@@ -111,7 +116,8 @@ fn s7_5_self_centering_is_zero_at_rest_and_capped_by_the_ratio_coefficient_at_sp
 fn s7_6_angles_follow_the_value_only_not_speed_and_rear_axles_stay_straight() {
         // truck-physics-complete TP18, 7
     let angles = |kmh: f32| {
-        let mut t = rolling(Tuning::default(), kmh);
+        // The rate is not under test here: unlimited, so one tick reaches full lock.
+        let mut t = rolling(Tuning { wheel_rate: f32::INFINITY, ..Tuning::default() }, kmh);
         t.set_steering_mode(SteeringMode::Absolute);
         let s = one_tick(&mut t, Controls { steer: 1.0, ..Controls::default() });
         (s.steer_angle, t.wheels[0].angle, t.wheels[1].angle, t.wheels[2].angle, t.wheels[5].angle)

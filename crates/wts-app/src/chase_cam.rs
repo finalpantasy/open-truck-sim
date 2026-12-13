@@ -13,10 +13,11 @@
 //! Field of view: 48.517 degrees vertical, the unit's `camera_fov: 62` as the horizontal angle of a
 //! 4:3 picture ([`crate::cameras::vertical_fov`]).
 //!
-//! Inferred, not read (spec sections 3 and 12): the trailer term's two inputs. The spec has
-//! `(A + B) * max(0, dot(view, trailer axis))^2` with A and B two lengths of the trailer that add to
-//! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
-//! (`TrailerDraw::length`).
+//! The trailer term is `(A + B) * max(0, dot(view, trailer axis))^2` (spec sections 3 and 12, chase-camera N7 [code+data+measured]):
+//! A is the front z of the first trailer's collision box, B the distance from its origin to the last trailer's origin plus that
+//! trailer's rear z. A single trailer: A + B is the collision length along z (bottom_dump 45 ft 13.418 m, ch_53_f reefer 16.627 m;
+//! `TrailerDraw::length`, from `TrailerSpec::collision_z`). A trailer with no collision box gives 0. Chains of trailers are not
+//! modelled: the camera sees the first trailer only.
 //!
 //! Mouse and wheel (spec sections 5, 6.8 and the RE answers on mouse and zoom): 0.0396 degrees a mouse
 //! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
@@ -81,7 +82,7 @@ pub type Place = ([f64; 3], f64, f64, f32);
 pub struct Trailer {
     /// The trailer's long axis pointing forward, in the world.
     pub forward: DVec3,
-    /// Spec's A + B: the trailer's length from the kingpin to its tail, metres (inferred).
+    /// A + B (chase-camera N7): the first trailer's collision length along z, metres.
     pub length: f64,
 }
 
