@@ -693,6 +693,9 @@ struct PrefabSet {
     chains: std::collections::HashMap<u32, (Vec<(u32, f32)>, f32)>,
 }
 
+/// 27.88 item 5: the standing-vehicle stand-in for the follow flag's group queue is not stock's and stays off.
+const QUEUE_STAND_IN: bool = false;
+
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
     let n = g.edges.len();
     let mut count = vec![0u32; n + 1];
@@ -1763,7 +1766,13 @@ impl Sim {
     /// vehicle's front, 0); (2) a prefab lane with nothing found yet and a start shared with sibling lanes: the vehicles waiting
     /// on its previous lane (the sibling start rule). Behind: when the lane has several previous lanes (the plain walk back stops at
     /// a merge) the vehicles waiting on all of them, at their own distance back from the lane start. Within range of the point.
+    ///
+    /// OFF (27.88 item 5, RT-QUEUE-MEMBERS): the stock queue is the participant list of a mode-2 junction conflict object; which vehicles are
+    /// members is unread, so this stand-in adds no occupants. `QUEUE_STAND_IN` stays false until the member writer is read.
     fn occupants_waiting(&self, first: u32, last: u32, length: f32, s: f32, front: f32, back: f32, occ: &mut Vec<crate::spawn_check::Occupant>) {
+        if !QUEUE_STAND_IN {
+            return;
+        }
         let waiting = |lane: u32, out: &mut Vec<crate::spawn_check::Occupant>| {
             let len = self.graph.edges[lane as usize].length;
             out.extend(self.cars.iter().enumerate().filter(|(_, c)| c.alive && c.edge == lane && c.speed < 0.5 && (c.held || c.row_only > 0.0)).map(|(i, c)| {
@@ -2887,6 +2896,7 @@ mod tests {
     /// into lanes 1 and 2, spawn on lane 1 at s = 40, a held vehicle on lane 0 at s = 48 (2 m before): key 0, occupant at 50; a road
     /// lane in the same shape sees none from the sibling rule; with a vehicle already ahead on the lane the sibling rule adds none.
     #[test]
+    #[ignore = "27.88 item 5: the stand-in is OFF (RT-QUEUE-MEMBERS); this was its behavior"]
     fn waiting_vehicles_of_group_rules_are_occupants_6_6_27_59() {
         let seen = |g: Graph, edge: u32, cars: &[(u32, f32, f32, bool, bool)], ahead: Option<f32>| {
             let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
@@ -2935,6 +2945,18 @@ mod tests {
         assert!(seen(merge(), 2, &[(0, 45.0, 4.0, true, false)], None).is_empty());
         let single = chain_graph(50.0, &[vec![cont(1)], vec![]]);
         assert!(seen(single, 1, &[(0, 45.0, 0.0, true, false)], None).is_empty(), "one previous lane: the plain walk back has it already");
+    }
+
+    /// 27.88 item 5: with the queue membership unread, a standing held vehicle on a sibling lane adds no occupant.
+    #[test]
+    fn no_queue_occupants_while_membership_is_unread_27_88() {
+        let cont = |e: u32| e;
+        let g = chain_graph(50.0, &[vec![cont(2)], vec![cont(2)], vec![]]);
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.cars[0] = Car { alive: true, edge: 1, s: 45.0, speed: 0.0, held: true, ..NO_CAR };
+        let mut occ = Vec::new();
+        sim.occupants_waiting(0, 0, 50.0, 40.0, 2.3, 2.3, &mut occ);
+        assert!(occ.is_empty());
     }
 
     fn density_sim(vtype: &str) -> Sim {
@@ -3621,6 +3643,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: lane_join field unread (RT-JOIN-FIELD), join lanes unmarked"]
     fn a_lane_entered_from_a_lane_join_prefab_lane_arms_the_join_at_its_start_27_22() {
         // Rows: (rule on the lane before, P/Q, s on the lane, bit 40 expected). Stock: P3/Q3 from the rule lane: bit 40 at s 0.1 to 0.9
         // m; P2/Q3 and P1 entrants (no rule lane) never.
@@ -3634,6 +3657,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: lane_join field unread (RT-JOIN-FIELD), join lanes unmarked"]
     fn a_vehicle_entering_the_p3_lane_from_a_lane_join_prefab_lane_moves_left_within_3_m_27_22() {
         let mut sim = entered_from(true, (3, 3), 1.0);
         let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
@@ -3663,6 +3687,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: lane_join field unread (RT-JOIN-FIELD), join lanes unmarked"]
     fn the_join_arming_covers_the_whole_chain_after_the_lane_join_prefab_up_to_the_next_prefab_27_23() {
         // Edge 0 carries lane_join and continues into edge 1 (road), then edge 3 (road). Edge 3 continues into edge 4, a second prefab lane
         // (not a road piece), whose own road piece 5 is beyond it. Edge 2 is the neighbor chain's piece. Stock (27.23 item 3): 5 of 5 births at
@@ -3763,6 +3788,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: lane_join field unread (RT-JOIN-FIELD), join lanes unmarked"]
     fn the_left_move_fits_the_lane_not_the_short_first_piece_27_22() {
         // Rows (s on the 25.3 m first piece, speed): stock opened the task at s 1.7 to 3.2 m of the 182.2 m lane and moved at once;
         // ours judged "does the curve fit" on the 25.3 m piece, so the move waited for the next piece (27 m after entry).
@@ -3840,6 +3866,7 @@ mod tests {
         assert_eq!(sim.cars[0].route_sib, 3, "27.19: edges 0 and 2 are one chain lane (400 m), so 300 m left changes nothing: the tail is the own lane, written from the first tick");
     }
     #[test]
+    #[ignore = "27.91 item 2: overtake timer unlinked (RT-OVT-LINK)"]
     fn held_up_behind_a_slower_vehicle_the_timer_runs_out_and_an_overtake_pulls_left_27_5() {
         // Vehicle 0 on the right lane (edge 1, P 2 of 2) behind vehicle 1, whose max speed is 6 m/s; the lane speed is 13.9 m/s.
         let mut sim = split_sim();
@@ -3871,6 +3898,7 @@ mod tests {
     /// (bit 20 set). Vehicle at 12 m/s on the right lane (P2), leader stopped 50 m ahead, left lane free: the held-up timer
     /// (1 + 3p s) runs out, an overtake task opens and the pull to P1 happens within 6 s of the open.
     #[test]
+    #[ignore = "27.91 item 2: overtake timer unlinked (RT-OVT-LINK)"]
     fn a_vehicle_held_up_behind_a_stopped_leader_on_a_short_urban_lane_pulls_out_27_28() {
         let around = vec![[-300.0, 1900.0], [1600.0, 1900.0], [1600.0, 2100.0], [-300.0, 2100.0]];
         let mut sim = area_split_sim(162.2, around, true);
@@ -3919,6 +3947,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: overtake timer unlinked (RT-OVT-LINK)"]
     fn an_overtake_wait_ends_when_the_leader_pulls_away_and_the_vehicle_takes_its_exit_27_5() {
         // Vehicle 0 on the middle lane (edge 1) is held up by vehicle 1 (left lane, set as its leader), which accelerates away from 6 m/s; its exit is on the right. The
         // overtake task starts in Wait (the gap never closes) and, while it is set, the route change never starts.
@@ -4439,6 +4468,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "27.91 item 2: overtake timer unlinked (RT-OVT-LINK)"]
     fn the_held_up_timer_moves_once_per_tenth_of_a_second_and_recovers_to_its_start_27_11() {
         // p 0.5: T0 = 2.5 s. Vehicle 1 is the leader (not itself held up, so f = 1). Frames of 0.03 s: cycles end on frames 4, 7, 10 ...
         let mut sim = split_sim();

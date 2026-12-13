@@ -27,7 +27,7 @@ pub fn level_of(prio: u32) -> u32 {
     prio & 0xffff
 }
 fn rank(class: u32) -> i32 {
-    // INFERRED: a class above 6 does not occur in stock data; it ranks lowest.
+    // Unreached for arbitration: a class above 6 is `neg` (27.91 item 1).
     RANK.get(class as usize).copied().unwrap_or(0)
 }
 
@@ -126,7 +126,8 @@ impl Participant {
         self.e - self.r - self.w
     }
     fn neg(&self) -> bool {
-        self.prio & NO_PRIORITY != 0
+        // 27.91 item 1 (TF5, open RT-CONFLICT-QUERIES): the rank table has classes 0 to 6; a class above 6 takes no part (no decision, as for bit 31).
+        self.prio & NO_PRIORITY != 0 || class_of(self.prio) as usize >= RANK.len()
     }
 }
 
@@ -380,8 +381,8 @@ impl ConflictMap {
     /// Builds the objects from the records of each prefab (`records(def)`: records of the prefab whose model token is
     /// `def`) and the lane graph. `class_of_edge` gives a curve's priority class (0 when unknown).
     ///
-    /// INFERRED (open, 22.7): records of one item with the same sibling count (flag bits 4 to 7, at least 2) whose
-    /// curve points lie within the larger radius of each other form one object; a record's slot runs from
+    /// Records are grouped only by the file shape below (a record with sibling count n starts a group of n records, data); no distance
+    /// grouping of same-sibling records (27.91 item 1, open RT-CONFLICT-QUERIES). A record's slot runs from
     /// `pos - radius` to `pos + radius` on its curve; the mode comes from the flag bits of traffic.md 10 (bit 16
     /// queue-only: mode 2, bit 17 crossing: 3 when the curves' classes differ else 4, bit 18: mode 1, none: 0).
     pub fn build<'a>(g: &Graph, records: &dyn Fn(u16) -> Option<&'a [IntersectionRecord]>, class_of_edge: &dyn Fn(u32) -> u8) -> ConflictMap {
@@ -647,6 +648,8 @@ mod tests {
 
     #[test]
     fn rank_table() {
+        let hi = |c: u32| Participant { prio: c << 16, ..p(0, 5.0, 1.0) };
+        assert_eq!(arbitrate_45(&hi(7), &p(0, 5.0, 1.0)), Verdict::Nobody, "27.91 item 1: a class above 6 takes no part");
         // Class 2 (major) outranks 0, 1; class 3 (light) outranks 2; class 4 outranks all; 5 and 6 lowest.
         assert!(cmp(2 << 16, 0) > 0 && cmp(0, 1 << 16) > 0 && cmp(3 << 16, 2 << 16) > 0);
         assert!(cmp(4 << 16, 3 << 16) > 0 && cmp(0, 5 << 16) > 0 && cmp(5 << 16, 6 << 16) > 0);

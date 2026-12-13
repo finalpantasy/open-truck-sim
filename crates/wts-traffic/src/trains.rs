@@ -233,6 +233,15 @@ pub struct Approach {
     pub rear: f64,
 }
 
+/// 27.91 item 7 (TF11, open RT-CROSSING-LAMP): what each profile interval means is inferred, so none is acted on: the crossing's lamps and gates act
+/// only while a train is inside the crossing item (the approach distances are 0), with no hold delay.
+const INTERVAL_MEANING_READ: bool = false;
+
+/// The intervals the crossing state machine runs on.
+pub fn acting_intervals(read: &Intervals) -> Intervals {
+    if INTERVAL_MEANING_READ { *read } else { Intervals { green_clear: 0.0, orange_to_red: 0.0, red: 0.0, orange_to_green: 0.0, hold_s: 0.0 } }
+}
+
 /// The next state of a crossing at time `now` for the trains near it. The reading of the four distances
 /// (`world-content-2.md` 20.4, inferred): the lights come on and the state is orange when a front is within
 /// `orange_to_red`, the barriers go down when a front is within `red`, they stay down until the rear is
@@ -1098,7 +1107,7 @@ impl TrainSim {
                     self.scratch.push(a);
                 }
             }
-            let next = next_gate(self.states[ci], now, &self.scratch, &self.map.crossings[ci].intervals);
+            let next = next_gate(self.states[ci], now, &self.scratch, &acting_intervals(&self.map.crossings[ci].intervals));
             if next.gate == GateState::Red && self.states[ci].gate != GateState::Red {
                 self.stats.crossings_closed += 1;
             }
@@ -1141,6 +1150,15 @@ mod tests {
             out.push((t, s.gate));
         }
         out
+    }
+
+    /// 27.91 item 7: with the interval meaning unread the crossing acts only while the train is inside it.
+    #[test]
+    fn unread_interval_meaning_acts_only_inside_the_crossing_27_91() {
+        let iv = acting_intervals(&Intervals::default());
+        let s0 = CrossState { gate: GateState::Green, since: 0.0, clear_since: None };
+        assert_eq!(next_gate(s0, 1.0, &[Approach { front: 300.0, rear: 500.0 }], &iv).gate, GateState::Green, "a train 300 m out lights nothing");
+        assert_eq!(next_gate(s0, 1.0, &[Approach { front: 0.0, rear: 100.0 }], &iv).gate, GateState::Red, "the front is at the crossing");
     }
 
     /// A 200 m train at 20 m/s: orange at 550 m before, red at 350, up after the rear is 20 m past and 4 s later,

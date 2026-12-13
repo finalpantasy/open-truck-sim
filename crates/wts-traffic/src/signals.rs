@@ -388,8 +388,8 @@ impl SignalSet {
                 let head_rot = rot * dquat(s.rotation);
                 let model = defs.semaphore_pmd(profile, s.id, &state_here).unwrap_or("").to_string();
                 let first_lens = set.lenses.len() as u32;
-                // A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
-                if !model.is_empty() && !model.contains("no_lamp") {
+                // 27.91 item 7 (TF11, open RT-NO-LAMP): no head is left unlit by its model name; a head lights from its own model's lens data.
+                if !model.is_empty() {
                     let local = heads.entry(model.clone()).or_insert_with(|| match head_lenses(vfs, &model) {
                         Ok((l, odd)) => {
                             set.odd_groups += odd;

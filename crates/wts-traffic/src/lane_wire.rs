@@ -43,6 +43,11 @@ fn why_name(w: u8) -> &'static str {
 /// The held-up timer's manager cycle, seconds (traffic-complete 27.11 item 2).
 const HELD_CYCLE: f32 = 0.1;
 
+/// 27.91 item 2 (TF6, open RT-JOIN-FIELD): the plan-word field a `lane_join` rule writes is unread, so no join lane is marked and no bit 41 stand-in is set.
+pub(super) const JOIN_FIELD_READ: bool = false;
+/// 27.91 item 2 (TF6, open RT-OVT-LINK): the held-up timer's link to the overtake attribute is inferred; unlinked, the timer never runs and no overtake opens.
+pub(super) const OVERTAKE_TIMER_LINKED: bool = false;
+
 /// The lanes of every road item, in graph order, with their side bit (24.11 step 1).
 #[derive(Default)]
 pub struct Roads {
@@ -108,7 +113,7 @@ impl Roads {
 
     /// See [`Roads::join_lane`]: the lane is on the stretch after a `lane_join` prefab (up to the next prefab) and armed for the rule from its first metre.
     pub fn on_join_lane(&self, edge: u32) -> bool {
-        self.join_lane.get(edge as usize).copied().unwrap_or(false)
+        JOIN_FIELD_READ && self.join_lane.get(edge as usize).copied().unwrap_or(false)
     }
 
     /// The neighbor lane of `edge` by dir (24.11): the lookup result and the edge, or None.
@@ -559,6 +564,9 @@ impl Sim {
     /// p), a link the spec marks as inferred from the attribute order (traffic-complete 27.11 item 1). When the timer runs out an overtake task opens if the leader is a vehicle on
     /// the own lane chain.
     pub(super) fn held_update(&mut self, i: usize, nearest: (f32, u8), held: bool, ts: f32, v_free: f32, dt: f32) {
+        if !OVERTAKE_TIMER_LINKED {
+            return;
+        }
         let c = self.cars[i];
         let lead = (nearest.1 >= CAR).then(|| usize::from(nearest.1 - CAR)).filter(|&j| j < self.cars.len());
         // The leader mark is read every step; the timer moves once per 0.1 s manager cycle with dt 0.1 (27.11 item 2).
