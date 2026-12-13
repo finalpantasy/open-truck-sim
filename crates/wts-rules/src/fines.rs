@@ -294,6 +294,19 @@ mod tests {
 
     /// Measured in stock at level 6, standing, no police, by console report.
     #[test]
+    // FINE-POLICE-CAR / stock F-POLICE-NEAR-NEG: parked car in a state, level 6: 140, never 280
+    fn parked_police_car_keeps_the_fine_at_140() {
+        use crate::input::ListedPolice;
+        let d = spec_defs();
+        let amount = |near: bool| fine_amount(&d, OffenceKind::SpeedingCamera, 6, near, 0.0);
+        let mut i = RulesInput::default();
+        i.set_police(&[ListedPolice::parked()], Some(1));
+        assert_eq!(amount(i.police_near_attempt), 140);
+        i.set_police(&[ListedPolice { region_byte: 1, restriction_ok: true }], Some(1));
+        assert_eq!(amount(i.police_near_attempt), 280, "a car whose byte matches is near: doubled");
+    }
+
+    #[test]
     // tolls-enforcement-complete A2, O1
     fn reported_offences_match_the_stock_measurement() {
         // rules-complete.md A1, A2, A3 (camera 140, skipped weighing 480, skipped inspection 2040 at level 6)
