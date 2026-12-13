@@ -204,8 +204,12 @@ fn lanes_at(lanes: &[PLane], n3: [f64; 3], d: [f64; 2]) -> Vec<(usize, f64)> {
     let mut hits: Vec<Hit> = lanes.iter().enumerate().filter_map(|(i, l)| first_hit(i, l, n3, d, perp)).collect();
     hits.sort_by(|a, b| a.d2.total_cmp(&b.d2));
     hits.truncate(MAX_HITS);
-    let start = [-CROSS_HALF * perp[0], -CROSS_HALF * perp[1]];
-    let side = |h: &Hit| usize::from(start[0] * (h.at[0] - n[0]) + start[1] * (h.at[1] - n[1]) <= 0.0);
+    // RT-CROSS-SIDE (open): which end of the cross-line is "side 0" is not read (the decompile builds the end points from the node rotation in a form
+    // that does not reduce to a plain perpendicular without the frame of the lane points), so the split is by the sign of the lateral offset, which
+    // does not need the sign, and side 0 is the nearest hit's side (a hit on the point joins it).
+    let lateral = |h: &Hit| (h.at[0] - n[0]) * perp[0] + (h.at[1] - n[1]) * perp[1];
+    let reference = hits.iter().map(lateral).find(|l| l.abs() > 1e-6).unwrap_or(0.0);
+    let side = |h: &Hit| usize::from(lateral(h).abs() > 1e-6 && lateral(h) * reference < 0.0);
     if let Some(&near) = hits.first() {
         let ns = side(&near);
         let clear = hits.iter().find(|h| side(h) != ns && h.dir[0] * near.dir[0] + h.dir[1] * near.dir[1] < SAME_DIR_DOT).map(|h| side(h));
@@ -334,7 +338,7 @@ mod tests {
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
         assert_eq!(pts.len(), 2);
         let p = toward(&pts, 1.0);
-        assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out), side 0 (+x) first, then the point's own side (27.85 item 7)");
+        assert_eq!(edges(p), vec![2, 1, 3], "k = 3 (the 5 m high lane is out); side 0 = the nearest hit's side (RT-CROSS-SIDE open): the lane on the point, then x = -3.5 ties with +3.5 by lane order");
         assert_eq!(p.lanes[0].1, 5.0, "offset: the crossing is 5 m along the lane");
         assert_eq!(edges(toward(&pts, -1.0)), vec![4]);
     }
@@ -398,7 +402,7 @@ mod tests {
             lane(3, &[[9.2, -5.0], [9.2, 52.0]], false, &[]),
         ];
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
-        assert_eq!(edges(toward(&pts, 1.0)), vec![2, 1], "side 0 (+x): lane 2, then lane 3 is 4.7 m on and ends it; lane 1 on the point is side 1");
+        assert_eq!(edges(toward(&pts, 1.0)), vec![1, 2], "lane 1 on the point, lane 2 4.5 m on; lane 3 is 4.7 m past lane 2 and ends the side");
     }
 
     /// 27.85 item 6: the far side is cleared when its first hit runs 15 degrees or more off the nearest hit's direction.
