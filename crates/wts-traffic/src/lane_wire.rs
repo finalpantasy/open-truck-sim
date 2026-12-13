@@ -260,11 +260,14 @@ impl Sim {
         let e = self.lc_eval(i, dir, false, 2.0, 2.0);
         let Some(t) = e.target else {
             // not a same-direction lane: the gate still sees the lookup result and the score (-1 or worse)
-            return lc::gate(&rs, &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false });
+            return lc::gate(&rs, &lc::GateIn { dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: e.found, target_usable: false, own_usable: false, near_end: false, route_target: false, route_own: false, route_next: false, route_next_other: self.lc_route_next(i).is_some() });
         };
         let k = &self.kinds[i];
         let (pt, qt) = self.slots[t as usize];
         let (po, qo) = self.slots[c.edge as usize];
+        // Oracle rows (27.31): a route record on the own road item that is not the target lane (lane number compared) blocks the move.
+        let rn = self.lc_route_next(i);
+        let route_next_other = rn.is_some_and(|n| self.slots[n as usize].0 != pt);
         let usable = |p: u8, q: u8, urban: bool| lc::lane_usable(u32::from(p), u32::from(q), urban, rs, c.ch.p, k.trailer, k.max_speed);
         let remaining = g.edges[c.edge as usize].length - c.s;
         // A forced change (6.11): the route continues through the sibling, not the own lane. Otherwise (27.12) the route step test does
@@ -275,7 +278,7 @@ impl Sim {
         let reaches = |e: u32| if forced { e != c.edge } else { g.successors(e).iter().any(|&v| link::kind(v) == link::CONTINUE) };
         lc::gate(&rs, &lc::GateIn {
             dir, score: e.score, state_bit29: false, speed: c.speed, lane_found: true, target_usable: usable(pt, qt, self.lane_urban(t)), own_usable: usable(po, qo, self.lane_urban(c.edge)),
-            near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: self.lc_route_next(i).is_some(),
+            near_end: remaining < 400.0, route_target: reaches(t), route_own: reaches(c.edge), route_next: rn.is_some() && !route_next_other, route_next_other,
         })
     }
 
@@ -401,7 +404,7 @@ impl Sim {
         if q >= 2
             && let Some((map, object, false, own_slot)) = merge_at
             && matches!(map.mode(object), 4 | 5)
-            && let Some(o) = self.other_participant(map, object, i, own_slot)
+            && let Some((o, o_slot)) = self.other_participant(map, object, i, own_slot)
         {
             // O's lane nibbles are measured only for a road lane; `lane_slots` gives every other edge the placeholder (1, 1), which would
             // read as "rightmost" (bit 45) without being measured, so J5 is skipped then.
@@ -410,14 +413,17 @@ impl Sim {
                 return bits;
             }
             let (po, qo) = self.slots[self.cars[o].edge as usize];
-            // RT-JOIN-FLAG (OPEN; spec 27.25 items 1 and 2): J5 reads a separate per-slot int whose writer is not located, and the wait-word
-            // reading of 27.24 item 10 is NOT supported. The model is "a per-slot nonzero flag"; the shipped stub is an unread placeholder, the most
-            // inert choice: always false, so bit 43 never fires in the app (the test seam pins it to test the wiring). No rule is invented.
-            let flag = self.test_flag(o);
-            // J5 reads the turn word's bit 0 (straight) of the plan entry: set for a straight vehicle, the only case here.
-            if let Some(w) = lc::junction_event(bits, true, true, flag, u32::from(po), u32::from(qo), u32::from(p), u32::from(q), map.mode(object), c.speed) {
-                bits = w;
-            }
+            // J5 bit 43 (27.34): the other participant's slot item holds at least one entry still approaching (path distance to the item start
+            // above 0 and below the registration horizon 2p + 3 m, p = 0.5 on every live item: 4.0 m). Entries are the vehicles whose chain reaches
+            // that slot. The old always-false stub is gone; the test seam can still pin a count.
+            let other_count = self.slot_approaching(map, object, o_slot) + u32::from(self.test_flag(o));
+            // 27.31 item 2: J5 sets bits only for the first contested slot event (the first slot ahead on the chain: `merge_at`) of an object with
+            // exactly two participant vehicles (this one and O); d > 0 holds for `merge_at`; "contested" and O "active" are the participant stub.
+            let participants = self.participant_vehicles(map, object);
+            bits = lc::slot_junction(bits, &lc::SlotEvent {
+                participants, first_contested: true, mode: map.mode(object), d: 1.0, own_yes: true, other_yes: true,
+                own: (u32::from(p), u32::from(q)), other: (u32::from(po), u32::from(qo)), turn_word: 1, other_count, other_active: true, speed: c.speed,
+            });
         }
         bits
     }
@@ -437,7 +443,7 @@ impl Sim {
     /// O(vehicles x chain) pass, not counted by `merge_scans` and not behind the lane_join gate: small at 50 vehicles. Another vehicle whose lane chain
     /// reaches a slot of the object on a different slot lane than `own_slot` within its look-ahead and has not cleared it (the same
     /// "has a participant" stub as [`Sim::slot_participants`], RT-JOIN-ACT).
-    fn other_participant(&self, map: &crate::conflict::ConflictMap, object: u32, me: usize, own_slot: u32) -> Option<usize> {
+    fn other_participant(&self, map: &crate::conflict::ConflictMap, object: u32, me: usize, own_slot: u32) -> Option<(usize, u32)> {
         let g = &*self.graph;
         for (j, o) in self.cars.iter().enumerate() {
             if !o.alive || j == me {
@@ -454,7 +460,7 @@ impl Sim {
                 }
                 if let Some(sl) = map.slots_on(e).iter().find(|sl| sl.object == object) {
                     if sl.edge != own_slot && start + sl.start - kj.front + sl.len + kj.front + kj.back >= 0.0 {
-                        return Some(j);
+                        return Some((j, sl.edge));
                     }
                     break;
                 }
@@ -462,6 +468,53 @@ impl Sim {
             }
         }
         None
+    }
+
+    /// Vehicles whose chain reaches a slot of `object` within their look-ahead and have not cleared it (counted up to 3): the participant
+    /// count of 27.31 item 2 (J5 needs exactly two).
+    fn participant_vehicles(&self, map: &crate::conflict::ConflictMap, object: u32) -> u32 {
+        self.slot_walk(map, |sl| sl.object == object, |_, _| true)
+    }
+
+    /// Entries of the slot item (`object`, slot lane `item_edge`) still approaching: registered (path distance to the item start below the
+    /// horizon, 27.34 item 2) and not yet at the start (distance above 0, 27.34 item 3). Counted up to 3.
+    fn slot_approaching(&self, map: &crate::conflict::ConflictMap, object: u32, item_edge: u32) -> u32 {
+        self.slot_walk(map, |sl| sl.object == object && sl.edge == item_edge, |d, _| lc::slot_registered(d, lc::SLOT_PARAM) && lc::slot_entry_approaching(d))
+    }
+
+    /// Shared pass: for each live vehicle, the first slot on its chain (from the previous piece, within its look-ahead) that `pick`s, not yet
+    /// cleared; counts the vehicles for which `count(d, slot)` holds, d = path distance from the vehicle front to the slot start.
+    fn slot_walk(&self, map: &crate::conflict::ConflictMap, pick: impl Fn(&crate::conflict::Slot) -> bool, count: impl Fn(f32, &crate::conflict::Slot) -> bool) -> u32 {
+        let g = &*self.graph;
+        let mut n = 0;
+        for (j, o) in self.cars.iter().enumerate() {
+            if !o.alive {
+                continue;
+            }
+            let kj = &self.kinds[j];
+            let reach = (o.speed * 8.0).max(60.0);
+            let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
+            let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
+            let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
+            'chain: for e in chain {
+                if start - kj.front > reach {
+                    break;
+                }
+                for sl in map.slots_on(e).iter().filter(|sl| pick(sl)) {
+                    let d = start + sl.start - kj.front;
+                    if d + sl.len + kj.front + kj.back < 0.0 {
+                        continue;
+                    }
+                    n += u32::from(count(d, sl));
+                    break 'chain;
+                }
+                start += g.edges[e as usize].length;
+            }
+            if n >= 3 {
+                return 3;
+            }
+        }
+        n
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
@@ -562,8 +615,16 @@ impl Sim {
         let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
         let close = Some(crate::aidrive::collision_time(a_o, v_o, l.a, l.speed, gap)).filter(|t| *t >= 0.0);
         let on_left = c.edge != l.edge && self.slots[c.edge as usize].0 < self.slots[l.edge as usize].0;
+        // 27.31 item 3: the pull-out gate. Leader record rate by leader kind (18.14.1: a vehicle 1, 0 while it is itself held up); plan bits 0
+        // and 29 are never set on our plan word; the side word is the left lane (this task only passes on the same-direction left lane); the
+        // vehicle type scalar is the stock value -1.0 for every type (per-type signs unread, 27.31 item 3).
+        let pull_gate = lc::pullout_child(&lc::PullOutIn {
+            same_object: false, lead_rate: if l.held_mark { 0.0 } else { 1.0 }, plan_bit0: false, plan_bit29: false, lead_side: -1, type_scalar: -1.0,
+            lane_p: u32::from(self.slots[c.edge as usize].0), score, same_object_score: score,
+        })
+        .is_some();
         let input = lc::OvertakeIn {
-            dt, score, safety: c.ch.s, speed: c.speed, leader_stopped: l.speed < 5.0 / 3.6, close, on_left, child_running: c.lc_child.is_some(),
+            dt, score, safety: c.ch.s, pull_gate, speed: c.speed, close, on_left, child_running: c.lc_child.is_some(),
             passed: d <= -(k.back + kl.front + 2.0), leader_gain: l.speed - c.speed, held_cleared: !c.held_mark,
         };
         let out = ot.tick(&input);
@@ -719,7 +780,7 @@ impl Sim {
 
 /// 27.12 rule 1: the applicability test of 24.4 c for the route rule and keep right: the lane-flag bit 20 clear, or a lane of at least 500 m
 /// with at least 100 m left.
-fn route_lane_applies(bit20: bool, length: f32, remaining: f32) -> bool {
+pub(crate) fn route_lane_applies(bit20: bool, length: f32, remaining: f32) -> bool {
     !bit20 || (length >= 500.0 && remaining >= 100.0)
 }
 

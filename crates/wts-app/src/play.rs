@@ -565,6 +565,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         None => ShadowConfig::from_env(),
     };
     let truck_arg = take(&mut args, "--truck");
+    let transmission_arg = take(&mut args, "--transmission"); // the box by file stem (vs-stock sound lane: the stock capture unit's 10-speed); the default stays 18_speed_retarder
     let sound_options = wts_audio::session::Options::take(&mut args)?; // sound hook 2 of 4: --mute, --volume X, --sound-wav FILE
     let size_arg = take(&mut args, "--size");
     let size = size_arg.as_deref().map_or(Ok((1600, 900)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WxH"))?;
@@ -731,7 +732,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let truck_vfs = teaser.truck_vfs(&vfs)?; // teaser hook: the truck may come from the other game
     let truck_name = truck_defs::or_default(&truck_vfs, &truck_name, "kenworth.w900").to_string(); // truck_defs.rs: a profile truck absent from the install
     let preset = ["chassis", "engine", "transmission"].map(|slot| teaser.part(slot).map(str::to_string));
-    let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: preset[2].as_deref().or(Some("18_speed_retarder")) };
+    let wanted = TruckChoice { truck: &truck_name, chassis: preset[0].as_deref().or(Some("6x4_mid")), engine: preset[1].as_deref().or(Some("isx15_550")), transmission: transmission_arg.as_deref().or(preset[2].as_deref()).or(Some("18_speed_retarder")) };
     let (spec, chassis) = match TruckSpec::load(&truck_vfs, &wanted) {
         Ok(s) => (s, wanted.chassis),
         Err(_) => (TruckSpec::load(&truck_vfs, &TruckChoice { truck: &truck_name, chassis: None, engine: None, transmission: None }).with_context(|| format!("truck {truck_name}"))?, None),
