@@ -471,7 +471,6 @@ fn bend_curve(
     // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
     // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
     // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
-    let back = curve.reversed();
     let mut params_of: HashMap<[u32; 5], (u32, BendParams)> = HashMap::new();
     // Sub-curve flag bit 0 puts the model on the other side of the curve (spec item-collision-and-curves 2.1: the side
     // vector times minus one, offsets included). Done on a mirrored copy of the model, so the bend and the GPU path
@@ -492,6 +491,11 @@ fn bend_curve(
         model
     };
     let (start_off_x, end_off_x) = if mirror { (-sub.start_offset[0], -sub.end_offset[0]) } else { (sub.start_offset[0], sub.end_offset[0]) };
+    // The straight path (item flag bit 21) takes the start and end offsets into its end points before the lerp (item-collision-and-curves
+    // 14.1 item 2); the curved path applies them per point in the bend.
+    let straight = curve.is_straight();
+    let curve = if straight { curve.with_end_offsets([f64::from(start_off_x), f64::from(sub.start_offset[1])], [f64::from(end_off_x), f64::from(sub.end_offset[1])]) } else { curve };
+    let back = curve.reversed();
     let pieces: Vec<Arc<SourcePiece>> = (0..src.pieces.len()).map(|i| memo.get(src, i)).collect();
     // The collision part's pieces of `part` (spec item-collision-and-curves 11.4), each vertex placed by `place`.
     let add_coll = |coll: &mut Option<&mut [crate::curve_coll::Shape; 2]>, part: u64, place: &dyn Fn([f32; 3], [f32; 3]) -> DVec3| {
@@ -512,7 +516,7 @@ fn bend_curve(
         let (index, params) = *params_of.entry([copies, (cover as f32).to_bits(), z_hi.to_bits(), div.to_bits(), at]).or_insert_with(|| {
             // The up offset is linear along the whole curve, so a copy with its own heights gets its own
             // line: through the profile at the copy's two ends, carried out to the curve's ends.
-            let (mut start_off, mut end_off) = ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]);
+            let (mut start_off, mut end_off) = if straight { ([0.0; 2], [0.0; 2]) } else { ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]) };
             if profiled {
                 let (y0, y1) = (height_at(f0), height_at(f1));
                 let slope = if f1 > f0 { (y1 - y0) / (f1 - f0) } else { 0.0 };
