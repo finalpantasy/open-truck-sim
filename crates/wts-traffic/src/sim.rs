@@ -1792,8 +1792,10 @@ impl Sim {
     /// The class test of 6.11a for the route score, from the density-rule proxy (no access mask in our lane data, see docs/traffic.md):
     /// a lane that no density rule names is not refused here (the spawn path already used the strict form).
     fn route_class_ok(&self, vtype: u16, e: u32) -> bool {
-        let r = self.edge_rules.get(e as usize).copied().unwrap_or(0);
-        vtype == u16::MAX || r == 0 || self.type_masks.get(usize::from(vtype)).is_none_or(|m| r & m != 0)
+        // A road lane: its access word (edge_asked, 6.11a item 1, 27.40). Other lanes, and a sim without density rules, keep the rule-list proxy.
+        let word = self.graph.edges.get(e as usize).filter(|x| x.kind == kind::ROAD && x.lane_type != u16::MAX).and_then(|_| self.edge_asked.get(e as usize).copied());
+        let r = word.unwrap_or_else(|| self.edge_rules.get(e as usize).copied().unwrap_or(0));
+        vtype == u16::MAX || (r == 0 && word.is_none()) || self.type_masks.get(usize::from(vtype)).is_none_or(|m| r & m != 0)
     }
 
     /// Fills a vehicle's planned path (traffic-complete 6.11): at each lane end the highest-scoring next lane (`route::score`), and
@@ -3963,6 +3965,27 @@ mod tests {
         assert_eq!(run(0b0001), 0b01, "car bit only");
         assert_eq!(run(0b1001), 0b11, "car and truck_light bits");
         assert_eq!(run(0), 0, "no_vehicles");
+    }
+
+    /// 6.11a item 1 / 27.40: the route's class test on a road lane reads the lane's access word, not the rules that happen to name the lane
+    /// type: a truck_light vehicle may drive on (be routed onto) a lane whose rule list holds only the car rule when the word admits it, and
+    /// is refused when the word lacks its bit (RT-REMOVAL-LIFE: vehicles ended at a lane end 53 m into a prefab because the next road lane
+    /// named only the car rule).
+    #[test]
+    fn the_route_class_test_reads_the_access_word_not_the_rule_list_6_11a() {
+        let run = |word: u64| {
+            let mut sim = Sim::new(Arc::new(one_lane([1000.0, 2180.0], [1000.0, 2120.0])), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let rule = |vtype: &str| crate::density::Rule { name: vtype.into(), truck: false, vtype: vtype.into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+            let mut density = Density::default();
+            density.rules.extend([rule("car"), rule("truck_light")]);
+            density.by_lane.insert("lane.a".into(), vec![0]);
+            density.lane_access.insert("lane.a".into(), word);
+            density.type_bits.extend([("car".to_string(), 0usize), ("truck_light".to_string(), 3usize)]);
+            sim.set_density(density);
+            (sim.route_class_ok(0, 0), sim.route_class_ok(1, 0))
+        };
+        assert_eq!(run(0b1001), (true, true), "word admits car and truck_light: both routed, though only the car rule names the lane");
+        assert_eq!(run(0b0001), (true, false), "word with the car bit only refuses the truck_light vehicle");
     }
 
     /// Prefab lanes are candidates (2.2 other lane items, 2.3, 27.38). Rows, player at (1000, 2000) heading 0: a 60 m prefab lane
