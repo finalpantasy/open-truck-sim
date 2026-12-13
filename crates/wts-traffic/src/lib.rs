@@ -20,6 +20,8 @@ pub mod follow;
 pub mod gate;
 pub mod gather;
 pub mod lane_change;
+#[cfg(test)]
+mod oracle_rows;
 pub mod lane_rules;
 mod access_rows;
 pub mod life;
