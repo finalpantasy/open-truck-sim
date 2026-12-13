@@ -481,20 +481,12 @@ impl Registry {
             None => false,
         }
     }
-
-    /// Whether a parked vehicle with these condition lines stands there (a line is terms joined by `&`).
-    /// Every line is evaluated in order, `&` stops at the first failing unit (so a probability unit after it draws
-    /// nothing), the units draw from the slot's seeded stream, and one more draw picks among the passing lines
-    /// (`world-content-2.md` 24.1 item 6 and 24.2 [code, oracle]; a slot with two passing lines of 0.9 and 0.1 fills
-    /// 0.91 of the time). A unit with no lines is not read by this rule and stays shown.
-    fn shown(&self, conditions: &[String], area: &[String], stream: &mut slot_rules::Stream) -> bool {
-        if conditions.is_empty() {
-            return true;
-        }
-        let passing = conditions.iter().filter(|line| line.split('&').all(|t| self.holds(t.trim(), area, stream))).count();
-        slot_rules::pick_line(passing, if passing > 0 { stream.next_u32() } else { 0 }).is_some()
-    }
 }
+
+/// Parked slots that carry `condition_data` lines are off: the seed of their random stream needs the two 16-bit words stored with
+/// the slot and the session word, neither of which is read (roads-complete A3-13, world-content-2 24.1 item 4, 24.6). No stream is
+/// rolled without them. [`slot_rules`] keeps the oracle-checked stream, line pick and position hash for when they are.
+const CONDITION_LINE_SLOTS: bool = false;
 
 /// Every vehicle type at once, for an `allowed_vehicle` line that names one vehicle.
 const ALL_TYPES: &str = "*";
@@ -570,10 +562,8 @@ impl Placer<'_> {
                 self.count("hookup model placed");
             }
             Some(Hook::Parked { allowed, conditions }) => {
-                let tags = zone_tags(&self.zones, position.x, position.z);
-                let mut stream = slot_rules::Stream::seeded(slot_rules::position_seed(p, [0, 0]));
-                if !self.reg.shown(conditions, &tags, &mut stream) {
-                    return self.count("parked vehicle: condition not met at 1 pm");
+                if !conditions.is_empty() && !CONDITION_LINE_SLOTS {
+                    return self.count("parked vehicle: condition lines off (slot words and session word unread)");
                 }
                 if allowed.is_empty() {
                     return self.count("parked vehicle: no allowed_vehicle line");
@@ -995,6 +985,11 @@ pub mod slot_rules {
             assert_eq!(Stream::seeded(7).words(), [7, 7, 7, 0x387]);
             assert_eq!(Stream::seeded(0).words()[0], 0x2e35_d5ff);
             assert_eq!(Stream::seeded(0).words()[1], 0x33fc_90be, "s1 derives from the replaced seed");
+        }
+
+        #[test]
+        fn condition_line_slots_stay_off_until_the_words_are_read() {
+            assert!(!super::super::CONDITION_LINE_SLOTS);
         }
 
         #[test]
