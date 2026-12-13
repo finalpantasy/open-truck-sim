@@ -89,30 +89,53 @@ pub struct Climate {
     pub variant: usize,
     /// The climate's `weights[]` (sky-weather-complete S2); empty counts as 1 for every entry.
     pub weights: Vec<f32>,
+    /// The same climate's `bad.sii` (the other end of the sky mix, spec render-frame.md 9.10 W1); `None` when it is not there.
+    pub bad: Option<Box<Climate>>,
+    /// The nice-to-bad weight `w` of the sky mix. The stock source of it in a clear session is unread (G12-SKY-W-SRC, reader question in
+    /// the render backlog): 0 unless `OTS_SKY_W` names a measured value (0.039 in the stock 23:00 capture).
+    /// The climate's `clear_skyboxes_count`.
+    pub clear_count: usize,
+    pub weight: Option<f32>,
 }
 
 /// The array entry clear weather shows. `def/climate.sii` gives each climate a
 /// `clear_skyboxes_count`: the first that many entries of every array are the
 /// clear skies (in the file they share one cloud mask and have no cloud shadow),
-/// the rest are cloudy. Which of the clear ones the game shows at a given moment
-/// is not known, so `CLEAR_PICK` names the one that scores closest to the stock
-/// pictures taken with weather 0 (docs/slice-defects.md). `OTS_SKY_VARIANT=n`
-/// forces an entry, for measuring. Without a count the old fitted entry stays.
+/// the rest are cloudy. Stock draws one of the clear ones uniformly (spec render-frame.md
+/// 9.10 E1): [`clear_pick`] draws it from a seed, `OTS_SKY_SEED=n` sets that seed and
+/// `OTS_SKY_VARIANT=n` forces an entry, for measuring. Without a count the old fitted entry stays.
 pub fn clear_variant(vfs: &Vfs, climate: &str) -> usize {
     if let Some(n) = std::env::var("OTS_SKY_VARIANT").ok().and_then(|v| v.parse().ok()) {
         return n;
     }
+    let count = clear_count(vfs, climate);
+    if count == 0 {
+        return VARIANT;
+    }
+    let seed = std::env::var("OTS_SKY_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(CLEAR_SEED);
+    clear_pick(count, seed)
+}
+
+/// The climate's `clear_skyboxes_count` (0 when it has none).
+pub fn clear_count(vfs: &Vfs, climate: &str) -> usize {
     let name = format!("climate.{climate}");
-    let count = units(vfs, "def/climate.sii")
+    units(vfs, "def/climate.sii")
         .iter()
         .find(|u| u.kind == "climate_profile" && u.name == name)
         .and_then(|u| u.get("clear_skyboxes_count").and_then(number))
-        .map_or(0, |n| n as usize);
-    if count == 0 { VARIANT } else { CLEAR_PICK }
+        .map_or(0, |n| n as usize)
 }
 
-/// Which of the clear entries is shown (see [`clear_variant`]).
-pub const CLEAR_PICK: usize = 0;
+/// Stock draws the clear entry uniformly (spec render-frame.md 9.10 E1: every clear entry has weight 3 at every keyframe): `raw` is a
+/// 32-bit random draw, `count` the climate's `clear_skyboxes_count`.
+pub fn clear_pick(count: usize, raw: u32) -> usize {
+    let n = count.max(1);
+    wts_world::weather::pick_sky_entry(&vec![1; n], n, raw).unwrap_or(0)
+}
+
+/// The seed tests, shots and parity runs use when `OTS_SKY_SEED` and `OTS_SKY_VARIANT` are not set: it draws entry 0 (the entry the
+/// still pictures were taken with). The app draws a fresh seed per session (`Climate::draw_clear`), as stock draws per weather period.
+pub const CLEAR_SEED: u32 = 0;
 
 impl Climate {
     /// Reads `def/climate/<climate>/nice.sii` and picks its clear-weather entry.
@@ -120,6 +143,10 @@ impl Climate {
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
         let mut c = Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"));
         c.variant = clear_variant(vfs, climate);
+        c.clear_count = clear_count(vfs, climate);
+        let bad = Self::load_file(vfs, &format!("def/climate/{climate}/bad.sii"));
+        c.bad = (!bad.profiles.is_empty()).then(|| Box::new(bad));
+        c.weight = std::env::var("OTS_SKY_W").ok().and_then(|v| v.parse::<f32>().ok()).map(|w| w.clamp(0.0, 1.0));
         let name = format!("climate.{climate}");
         c.weights = units(vfs, "def/climate.sii")
             .iter()
@@ -159,6 +186,13 @@ impl Climate {
         }
     }
 
+    /// Draws the clear entry again from a 32-bit random draw (the app does it once per session; spec 9.10 E1). A climate without a count keeps its entry.
+    pub fn draw_clear(&mut self, raw: u32) {
+        if self.clear_count > 0 {
+            self.variant = clear_pick(self.clear_count, raw);
+        }
+    }
+
     /// Reads any climate `.sii` file (`nice.sii` or `bad.sii`). Empty when the file is not there.
     pub fn load_file(vfs: &Vfs, path: &str) -> Self {
         let mut profiles = Vec::new();
@@ -184,7 +218,7 @@ impl Climate {
             let one = |k: &str| values.get(k).and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(0.0);
             profiles.push(Profile { name: u.name.clone(), elevation: one("low_elevation"), direction: one("sun_direction") as i32, values, strings });
         }
-        Climate { profiles, variant: VARIANT, weights: Vec::new() }
+        Climate { profiles, variant: VARIANT, weights: Vec::new(), ..Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -505,6 +539,15 @@ pub struct SkySample {
     pub starmap_color: [f32; 3],
     pub stars_color: f32,
     pub night_weight: f32,
+    /// Spec 9.10 M1: the mask pictures of the two keyframes (`skycloud_mask_texture`) and the `bad.sii` entry's colour and mask pictures.
+    pub mask_a: Option<Arc<str>>,
+    pub mask_b: Option<Arc<str>>,
+    pub bad_a: Option<Arc<str>>,
+    pub bad_b: Option<Arc<str>>,
+    pub bad_mask_a: Option<Arc<str>>,
+    pub bad_mask_b: Option<Arc<str>>,
+    /// The nice-to-bad weight (`Climate::weight`; 0 when there is no `bad.sii`).
+    pub sky_w: f32,
 }
 
 impl Climate {
@@ -531,7 +574,28 @@ impl Climate {
         } else {
             (None, None, 0.0, None)
         };
-        let sky_color = mix3("sky_color");
+        // Spec 9.10 W1: the colours are the keyframe-mixed nice and bad entries, mixed linearly by the weight.
+        let w = self.weight.unwrap_or_else(|| stub_weight(hours));
+        let bad = self.bad.as_deref().filter(|_| w > 0.0);
+        let bad_at = bad.and_then(|b| b.around(el, rising));
+        let v = self.variant;
+        let wmix3 = |key: &str| -> [f32; 3] {
+            let n = mix3(key);
+            let Some((a, b, t)) = bad_at else { return n };
+            let o = mix_colour(a.get(key, v), b.get(key, v), t);
+            std::array::from_fn(|i| n[i] + (o[i] - n[i]) * w)
+        };
+        let wmix1 = |key: &str| -> f32 {
+            let n = mix1(key);
+            let Some((a, b, t)) = bad_at else { return n };
+            let (x, y) = (a.get::<1>(key, v)[0], b.get::<1>(key, v)[0]);
+            n + (x + (y - x) * t - n) * w
+        };
+        let strs = |key: &str, t: Option<(&Profile, &Profile, f32)>| (t.and_then(|(a, _, _)| a.get_arc(key, v)), t.and_then(|(_, b, _)| b.get_arc(key, v)));
+        let (mask_a, mask_b) = strs("skycloud_mask_texture", around);
+        let (bad_a, bad_b) = strs("skybox_texture", bad_at);
+        let (bad_mask_a, bad_mask_b) = strs("skycloud_mask_texture", bad_at);
+        let sky_color = wmix3("sky_color");
         SkySample {
             tex_a,
             tex_b,
@@ -545,9 +609,16 @@ impl Climate {
             moon_color: mix3("moon_color"),
             moon_halo: mix3("moon_halo_color"),
             moon_halo_scale: mix1("moon_halo_scale").max(0.05),
-            starmap_color: mix3("starmap_color"),
-            stars_color: mix1("stars_color"),
+            starmap_color: wmix3("starmap_color"),
+            stars_color: wmix1("stars_color"),
             night_weight: ((-el - 4.0) / 6.0).clamp(0.0, 1.0),
+            mask_a,
+            mask_b,
+            bad_a,
+            bad_b,
+            bad_mask_a,
+            bad_mask_b,
+            sky_w: if bad_at.is_some() { w } else { 0.0 },
         }
     }
 }
@@ -959,7 +1030,7 @@ mod tests {
         let mut values = HashMap::new();
         values.insert("weight".to_string(), vec![vec![3.0], vec![3.0], vec![1.0]]);
         let p = Profile { name: "k".into(), elevation: 89.0, direction: 0, values, strings: HashMap::new() };
-        let mut c = Climate { profiles: vec![p], variant: 0, weights: vec![1.0, 0.0, 1.0] };
+        let mut c = Climate { profiles: vec![p], variant: 0, weights: vec![1.0, 0.0, 1.0], ..Default::default() };
         assert!(!c.redraw(13.0, 0)); // first entry again
         assert!(c.redraw(13.0, u32::MAX)); // last entry
         assert_eq!(c.variant, 2);
@@ -986,6 +1057,7 @@ mod tests {
             ],
             variant: 0,
             weights: Vec::new(),
+            ..Default::default()
         };
         for rising in [true, false] {
             for el in [-90.0, -40.0, -39.0, -1.0, 0.0, 3.0, 6.0, 6.5, 20.0, 33.0, 40.0, 88.0, 89.0, 95.0] {
@@ -1177,5 +1249,32 @@ mod sunpost_tests {
             SunPost { low_intensity_color: [i[0], i[1], i[2]], ..Default::default() }.low_color_row()
         }, false);
         assert_eq!(n, 12);
+    }
+}
+
+/// STUB (G12-SKY-W-SRC, blocked: what sets the nice-to-bad weight in a clear stock session is not found, spec render-frame.md 9.11 W2):
+/// the measured weights, 0 at 13:00, 0.0346 at 20:00, 0.039 at 23:00, joined linearly and held outside. Not a derived rule.
+pub fn stub_weight(hours: f32) -> f32 {
+    const KEYS: [(f32, f32); 3] = [(13.0, 0.0), (20.0, 0.0346), (23.0, 0.039)];
+    let h = hours.rem_euclid(24.0);
+    if h <= KEYS[0].0 {
+        return KEYS[0].1;
+    }
+    for k in KEYS.windows(2) {
+        if h <= k[1].0 {
+            return k[0].1 + (k[1].1 - k[0].1) * (h - k[0].0) / (k[1].0 - k[0].0);
+        }
+    }
+    KEYS[2].1
+}
+
+#[cfg(test)]
+mod stub_weight_tests {
+    /// G12-SKY-W stub: the three measured weights of spec 9.11 W2.
+    #[test]
+    fn stub_weight_hits_the_measured_rows() {
+        for (h, w) in [(13.0, 0.0), (20.0, 0.0346), (23.0, 0.039)] {
+            assert!((super::stub_weight(h) - w).abs() < 1e-6, "{h}");
+        }
     }
 }
