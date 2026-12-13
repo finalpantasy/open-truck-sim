@@ -102,7 +102,10 @@ pub struct Pooled {
 }
 
 pub fn pool(runs: &[(Counts, Summary)]) -> Pooled {
-    let mut p = Pooled { runs: runs.len() as u32, ..Pooled::default() };
+    let mut p = Pooled {
+        runs: runs.len() as u32,
+        ..Pooled::default()
+    };
     for (c, s) in runs {
         p.counts.keep_right += c.keep_right;
         p.counts.join += c.join;
@@ -124,10 +127,19 @@ pub fn pool(runs: &[(Counts, Summary)]) -> Pooled {
 /// onto the nearest main lane and blocks it (spec 27.25 item 3: queue of 25 behind the player, window km 15.9 instead of 32).
 pub fn run_args(at: &str) -> Vec<String> {
     let secs = format!("{RUN_SECONDS}");
-    ["run", "--at", at, "--heading", "0", "--stock-pose", "--seconds", &secs]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    [
+        "run",
+        "--at",
+        at,
+        "--heading",
+        "0",
+        "--stock-pose",
+        "--seconds",
+        &secs,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 fn per_km(n: u32, km: f64) -> f64 {
@@ -150,7 +162,10 @@ pub fn spot_rows(refs: &[&Ref], p: &Pooled) -> Vec<Row> {
                 "other_per_km" => (per_km(c.other, s.km), format!("{}", c.other)),
                 // Window km of a 300 s run: ours counts road edges with Q >= 2 only (prefab lanes are (1,1)), so it is read
                 // against stock lane objects >= 80 m (spec 27.24 items 4-5, 27.25 item 4), not stock all-lane 94 km.
-                "window_km_per_300s" => (s.km * 300.0 / (RUN_SECONDS * f64::from(p.runs.max(1))), format!("{:.1} km in {} runs", s.km, p.runs)),
+                "window_km_per_300s" => (
+                    s.km * 300.0 / (RUN_SECONDS * f64::from(p.runs.max(1))),
+                    format!("{:.1} km in {} runs", s.km, p.runs),
+                ),
                 "stuck" => (f64::from(s.stuck), String::new()),
                 "min_gap_m" => (s.min_gap.unwrap_or(f64::NAN), String::new()),
                 m => (f64::NAN, format!("unknown metric {m}")),
@@ -177,7 +192,10 @@ fn one_run(
     let log = dir.join(format!("spot{n}-seed{seed}.txt"));
     let at = format!("{},30,{}", xz[0], xz[1]);
     let mut args = run_args(&at);
-    args.splice(args.len() - 2..args.len() - 2, ["--seed".to_string(), seed.to_string()]);
+    args.splice(
+        args.len() - 2..args.len() - 2,
+        ["--seed".to_string(), seed.to_string()],
+    );
     heavy(
         &format!("vs-stock-traffic-{n}-{seed}"),
         "--cpu",
@@ -213,7 +231,11 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
         if xz.len() != 2 {
             return Err(format!("spot '{spot}' is not X,Z"));
         }
-        let p = |v: &str| v.trim().parse::<f64>().map_err(|e| format!("spot '{spot}': {e}"));
+        let p = |v: &str| {
+            v.trim()
+                .parse::<f64>()
+                .map_err(|e| format!("spot '{spot}': {e}"))
+        };
         xzs.push([p(xz[0])?, p(xz[1])?]);
     }
     let results: Vec<Vec<Result<(Counts, Summary), String>>> = std::thread::scope(|sc| {
@@ -233,7 +255,10 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
             .into_iter()
             .map(|hs| {
                 hs.into_iter()
-                    .map(|h| h.join().unwrap_or_else(|_| Err("run thread panicked".into())))
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("run thread panicked".into()))
+                    })
                     .collect()
             })
             .collect()
@@ -253,7 +278,11 @@ mod tests {
     use crate::table;
 
     fn one(counts: Counts, summary: Summary) -> Pooled {
-        Pooled { counts, summary, runs: 1 }
+        Pooled {
+            counts,
+            summary,
+            runs: 1,
+        }
     }
 
     const SPOT: [f64; 2] = [-95700.0, 12500.0];
@@ -273,20 +302,56 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
     fn pools_runs_and_normalizes_window_km() {
         let run = |kr, join, changes, km, stuck, gap| {
             (
-                Counts { keep_right: kr, join, route: 0, other: 1, lines: kr + join + 1 },
-                Summary { changes, km, stuck, min_gap: gap },
+                Counts {
+                    keep_right: kr,
+                    join,
+                    route: 0,
+                    other: 1,
+                    lines: kr + join + 1,
+                },
+                Summary {
+                    changes,
+                    km,
+                    stuck,
+                    min_gap: gap,
+                },
             )
         };
-        let p = pool(&[run(1, 2, 4, 30.0, 1, Some(0.8)), run(0, 1, 2, 34.0, 2, Some(0.5)), run(2, 0, 3, 36.0, 0, None)]);
+        let p = pool(&[
+            run(1, 2, 4, 30.0, 1, Some(0.8)),
+            run(0, 1, 2, 34.0, 2, Some(0.5)),
+            run(2, 0, 3, 36.0, 0, None),
+        ]);
         assert_eq!(p.runs, 3);
-        assert_eq!(p.counts, Counts { keep_right: 3, join: 3, route: 0, other: 3, lines: 9 });
-        assert_eq!(p.summary, Summary { changes: 9, km: 100.0, stuck: 3, min_gap: Some(0.5) });
+        assert_eq!(
+            p.counts,
+            Counts {
+                keep_right: 3,
+                join: 3,
+                route: 0,
+                other: 3,
+                lines: 9
+            }
+        );
+        assert_eq!(
+            p.summary,
+            Summary {
+                changes: 9,
+                km: 100.0,
+                stuck: 3,
+                min_gap: Some(0.5)
+            }
+        );
         // Rates are pooled events over pooled km; the window row is km per 300 s run.
         let r = table::parse("id\tspot\tmetric\tstock\tlo\thi\tunit\tsource\tdate\ntraffic\t1,2\tchanges_per_km\t0.1\t0.05\t0.2\t/km\tx\td\ntraffic\t1,2\twindow_km_per_300s\t30\t20\t40\tkm\tx\td\n").unwrap();
         let rows = spot_rows(&r.iter().collect::<Vec<_>>(), &p);
         assert!((rows[0].ours - 0.09).abs() < 1e-9, "{}", rows[0].ours);
         assert!(rows[0].detail.contains("9 in 100 km"), "{}", rows[0].detail);
-        assert!((rows[1].ours - 100.0 / 3.0).abs() < 1e-9, "{}", rows[1].ours);
+        assert!(
+            (rows[1].ours - 100.0 / 3.0).abs() < 1e-9,
+            "{}",
+            rows[1].ours
+        );
     }
 
     #[test]
@@ -334,9 +399,15 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
     #[test]
     fn the_run_does_not_snap_the_player_onto_a_lane() {
         let a = run_args("-95700,30,12500");
-        let i = a.iter().position(|x| x == "--heading").expect("--heading given");
+        let i = a
+            .iter()
+            .position(|x| x == "--heading")
+            .expect("--heading given");
         assert_eq!(a[i + 1], "0");
-        assert!(a.iter().any(|x| x == "--stock-pose"), "the camera zone sits at the measured cab camera, not the truck origin (27.41)");
+        assert!(
+            a.iter().any(|x| x == "--stock-pose"),
+            "the camera zone sits at the measured cab camera, not the truck origin (27.41)"
+        );
         assert_eq!(&a[..3], ["run", "--at", "-95700,30,12500"]);
         assert_eq!(a.last().map(String::as_str), Some("300"));
     }
@@ -347,8 +418,13 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let r = table::parse(t).unwrap();
         let all: Vec<&Ref> = r.iter().collect();
         let km = |k: f64| {
-            let s = Summary { km: k, ..Summary::default() };
-            spot_rows(&all, &one(Counts::default(), s))[0].verdict().name()
+            let s = Summary {
+                km: k,
+                ..Summary::default()
+            };
+            spot_rows(&all, &one(Counts::default(), s))[0]
+                .verdict()
+                .name()
         };
         // ours 31.4 km in a 300 s run is below stock's 56.5..57.8 (FAIL-low until RT-DENS-A-CENSUS); 57 is inside.
         assert_eq!(km(31.4), "FAIL");
@@ -358,7 +434,16 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
     #[test]
     fn a_missing_gap_fails_instead_of_passing() {
         let r = refs();
-        let rows = spot_rows(&[&r[2]], &one(Counts::default(), Summary { km: 1.0, ..Summary::default() }));
+        let rows = spot_rows(
+            &[&r[2]],
+            &one(
+                Counts::default(),
+                Summary {
+                    km: 1.0,
+                    ..Summary::default()
+                },
+            ),
+        );
         assert_eq!(rows[0].verdict().name(), "FAIL");
     }
 }

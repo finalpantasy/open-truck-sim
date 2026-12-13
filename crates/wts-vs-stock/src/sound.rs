@@ -130,11 +130,11 @@ pub fn rows(refs: &[Ref], x: &[f32], rate: u32) -> Vec<Row> {
 pub fn rows_with(refs: &[Ref], x: &[f32], rate: u32, plateau: Option<(f64, f64)>) -> Vec<Row> {
     refs.iter()
         .map(|r| {
-            let w = WINDOWS
-                .iter()
-                .find(|w| w.0 == r.spot)
-                .copied()
-                .or_else(|| plateau.filter(|_| r.spot == "chase_plateau").map(|p| ("chase_plateau", p.0, p.1)));
+            let w = WINDOWS.iter().find(|w| w.0 == r.spot).copied().or_else(|| {
+                plateau
+                    .filter(|_| r.spot == "chase_plateau")
+                    .map(|p| ("chase_plateau", p.0, p.1))
+            });
             let w = w.as_ref();
             let ours = w
                 .and_then(|w| rms_dbfs(x, rate, w.1, w.2))
@@ -161,7 +161,24 @@ pub const STOCK_BOX: &str = "10_speed_retarder";
 
 /// The `ots` command line of the sound lane, capturing to `wav`.
 pub fn ots_args(wav: &str) -> Vec<String> {
-    ["play", "--at", AT, "--transmission", STOCK_BOX, "--view", "1", "--seconds", SECONDS, "--hidden", "--mute", "--vsync", "--sound-wav", wav].map(String::from).to_vec()
+    [
+        "play",
+        "--at",
+        AT,
+        "--transmission",
+        STOCK_BOX,
+        "--view",
+        "1",
+        "--seconds",
+        SECONDS,
+        "--hidden",
+        "--mute",
+        "--vsync",
+        "--sound-wav",
+        wav,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
@@ -181,7 +198,9 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
         &std::fs::read(&wav)
             .map_err(|e| format!("{}: {e} (no capture: see ots.log)", wav.display()))?,
     )?;
-    let plateau = std::fs::read_to_string(dir.join("ours.params.csv")).ok().and_then(|c| plateau_window(&c));
+    let plateau = std::fs::read_to_string(dir.join("ours.params.csv"))
+        .ok()
+        .and_then(|c| plateau_window(&c));
     Ok(rows_with(refs, &x, rate, plateau))
 }
 
@@ -216,7 +235,10 @@ mod tests {
     #[test]
     fn the_sound_run_selects_the_stock_units_10_speed_box() {
         let a = ots_args("x.wav");
-        let i = a.iter().position(|s| s == "--transmission").expect("--transmission");
+        let i = a
+            .iter()
+            .position(|s| s == "--transmission")
+            .expect("--transmission");
         assert_eq!(a[i + 1], "10_speed_retarder");
     }
 
@@ -232,16 +254,24 @@ mod tests {
         let want = [(48.79, 49.80), (49.05, 49.80), (49.20, 49.80)];
         for (csv, w) in RUNS.iter().zip(want) {
             let p = plateau_window(csv).expect("plateau");
-            assert!((p.0 - w.0).abs() < 0.08 && (p.1 - w.1).abs() < 1e-9, "{p:?} want {w:?}");
+            assert!(
+                (p.0 - w.0).abs() < 0.08 && (p.1 - w.1).abs() < 1e-9,
+                "{p:?} want {w:?}"
+            );
         }
         // No dip (load stays high) or no press: no plateau, so the row fails rather than reading a wrong window.
-        assert_eq!(plateau_window("seconds,load\n45.0,0.05\n46.0,1.0\n47.0,1.0\n"), None);
+        assert_eq!(
+            plateau_window("seconds,load\n45.0,0.05\n46.0,1.0\n47.0,1.0\n"),
+            None
+        );
         assert_eq!(plateau_window("seconds,load\n10.0,1.0\n"), None);
     }
 
     #[test]
     fn the_plateau_row_reads_its_own_window() {
-        let refs = crate::table::parse("a\tchase_plateau\trms_dbfs\t-6.0206\t-9.0\t-3.0\tdBFS\tx\td\n").unwrap();
+        let refs =
+            crate::table::parse("a\tchase_plateau\trms_dbfs\t-6.0206\t-9.0\t-3.0\tdBFS\tx\td\n")
+                .unwrap();
         let mut y = vec![0.0f32; 48000 * 52];
         for v in y[48000 * 48..48000 * 50].iter_mut() {
             *v = 0.5;

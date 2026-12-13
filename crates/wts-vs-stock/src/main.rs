@@ -2,6 +2,7 @@
 //! Reference file: `$OTS_STOCK_REFS/vs-stock/<area>.tsv` (default A:/dev/wts-re/stock-refs). Without it: "stock refs not found, skipped".
 //! Heavy runs go through `spira-tool heavy` (BelowNormal, queued); full logs in `run/vs-stock/<area>-<time>/`.
 
+mod exestamp;
 mod refs;
 mod render;
 mod sound;
@@ -124,8 +125,29 @@ fn render(area: &str, rows: &[Row]) -> Vec<String> {
     out
 }
 
+/// The override variable and default exe name an area launches.
+fn exe_of(area: &str) -> (&'static str, &'static str) {
+    if area == "traffic" {
+        ("OTS_VS_TRAFFIC_EXE", "wts-traffic.exe")
+    } else {
+        ("OTS_VS_OTS_EXE", "ots.exe")
+    }
+}
+
 fn main() {
     let area = std::env::args().nth(1).unwrap_or_default();
+    if area == "stamp" {
+        // `vs-stock stamp AREA`: written by `just vs-stock` right after its build (see exestamp.rs).
+        let a = std::env::args().nth(2).unwrap_or_default();
+        let (var, bin) = exe_of(&a);
+        let r = exestamp::identity(Path::new("."))
+            .and_then(|id| exestamp::write(&exe_for(var, bin), &id));
+        if let Err(e) = r {
+            eprintln!("vs-stock stamp {a}: {e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if area == "measure" {
         // Debug aid: `vs-stock measure seat|chase PNG...` prints the render boxes of each picture (stock refs are remeasured with it).
         let a: Vec<String> = std::env::args().skip(2).collect();
@@ -198,15 +220,20 @@ fn main() {
         eprintln!("{}: {e}", dir.display());
         std::process::exit(2);
     }
+    let (var, bin) = exe_of(&area);
+    let exe = exe_for(var, bin);
+    // An explicit override is the caller's choice; the default exe must come from this checkout.
+    if std::env::var(var).is_err() {
+        if let Err(e) = exestamp::check(&exe, Path::new(".")) {
+            eprintln!("vs-stock {area}: {e}");
+            std::process::exit(2);
+        }
+    }
     let t0 = Instant::now();
     let res = match area.as_str() {
-        "traffic" => traffic::run(
-            &refs,
-            &exe_for("OTS_VS_TRAFFIC_EXE", "wts-traffic.exe"),
-            &dir,
-        ),
-        "render" => render::run(&refs, &exe_for("OTS_VS_OTS_EXE", "ots.exe"), &dir),
-        _ => sound::run(&refs, &exe_for("OTS_VS_OTS_EXE", "ots.exe"), &dir),
+        "traffic" => traffic::run(&refs, &exe, &dir),
+        "render" => render::run(&refs, &exe, &dir),
+        _ => sound::run(&refs, &exe, &dir),
     };
     match res {
         Ok(rows) => {
