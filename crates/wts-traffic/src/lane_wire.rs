@@ -583,8 +583,14 @@ impl Sim {
         };
         let t0 = c.held_t;
         let (t, fire) = lc::held_timer(t0, f, ts, v_free, c.ch.p, dt);
-        let on_chain = |e: u32| e == c.edge || c.path[..c.path_len as usize].contains(&e);
-        let open = fire && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(|j| on_chain(self.cars[j].edge));
+        // 27.84 item 3a: the gate (bit 20) is the own lane's index P > 1 from the lane data (overtake_alw zones, no_chng_in and stop rules: stub,
+        // not in our lane data). Item 3b: the leader is the first vehicle ahead on the rest of the own stock lane, the chain (27.76).
+        let may_pass_left = self.slots[c.edge as usize].0 > 1;
+        let on_lane_ahead = |j: usize| {
+            let l = &self.cars[j];
+            self.chains.last(l.edge) == self.chains.last(c.edge) && self.chains.offset(l.edge) + l.s >= self.chains.offset(c.edge) + c.s
+        };
+        let open = fire && may_pass_left && self.lane_changes && c.ot.is_none() && c.lc_task.is_none() && c.lc_child.is_none() && lead.is_some_and(on_lane_ahead);
         let car = &mut self.cars[i];
         car.held_t = t;
         if open {

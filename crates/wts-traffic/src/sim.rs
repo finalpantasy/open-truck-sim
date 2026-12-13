@@ -2270,7 +2270,7 @@ impl Sim {
             // Every obstacle goes through the stock following rule (spec 6): vehicles and the
             // player with their speed, lights, stop rules and lane ends as standing leaders.
             let mut nearest = (f32::INFINITY, 0u8);
-            let v_free = plan.ts;
+            let v_free = self.preferred_speed(&car, &kind_i, &lanes); // 27.84 item 1: Vpref, not the lane band
             let mut nearest_held = false;
             for &(gap, speed, accel, what) in &obstacles {
                 if what == 0 {

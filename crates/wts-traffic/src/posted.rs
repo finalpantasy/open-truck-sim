@@ -8,11 +8,11 @@
 //! the look-ahead (100 + 3 v m, +500 m on a non-urban lane) asks for its speed through `Req`, which only acts when the asked
 //! speed is at most the current speed. Passing `limit_end` looks R up behind, and with none found the table applies.
 //!
-//! Stubs, all per 27.82 and still open: the two mask flag bits (5b: treated as clear); the merge predecessor choice of the lookback
-//! (the longest predecessor is taken; the through-connection flag group is unread); zone rules are handled but the map data
-//! that gives a sign rule its length is unread, so the sign reader emits point rules only, and a zone is tracked on the lane it
-//! starts on (not across lane edges); two overlapping zones in the lookup take the lower limit (27.82 item 5, medium).
-//! Prefab-hosted signs: road lanes only.
+//! Inert where stock is unread (each is an open check, none carries a stand-in value): the two mask flag bits (27.82 5b; no stock
+//! speed rule read uses them), the lookback at a merge (RT-MERGE-PRED), prefab-hosted signs (road lanes only), the overtake_alw /
+//! no_chng_in / stop-rule writers of the overtake gate (not in our lane data, so only P > 1 opens it). Sign rules are plain point
+//! rules (stock: a rule without a zone length, enforcement.md 9.24.1; which signs carry a zone length is unread, RT-SIGN-ZONE); zone
+//! rules are built from 27.82 item 5 and tested, but a zone is tracked only on the lane it starts on, and nothing emits one yet.
 use std::collections::HashMap;
 
 use super::*;
@@ -124,7 +124,7 @@ impl Sim {
     }
 
     /// The lane lookup of R at (`edge`, `s`) for vehicle type `ty` (27.82 item 4): backward along the path with a budget of
-    /// max(2000 m, the place along the lane chain); at a merge the longest predecessor is taken (stub).
+    /// max(2000 m, the place along the lane chain); at a merge (several predecessors) it ends with nothing found (open check RT-MERGE-PRED).
     pub(super) fn posted_lookup(&self, edge: u32, s: f32, ty: Option<&str>) -> Option<f32> {
         let table = self.posted.as_ref()?;
         let g = &*self.graph;
@@ -140,11 +140,24 @@ impl Sim {
                 return None;
             }
             let preds = &self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize];
-            let p = *preds.iter().max_by(|a, b| g.edges[**a as usize].length.total_cmp(&g.edges[**b as usize].length))?;
+            // 27.82 item 4: a single predecessor is always taken. With several, stock picks by connection flag bits that are unread
+            // (open check RT-MERGE-PRED): the lookback ends there and finds nothing.
+            let [p] = preds else { return None };
+            let p = *p;
             at = g.edges[p as usize].length;
             e = p;
         }
         None
+    }
+
+    /// The preferred speed Vpref (27.84 item 1): min(Vmax, lerp(1.1, 0.8, patience) x min(R or the own-class table value, the own-class
+    /// max_limit)); Vmax on a lane with no speed class or no limit. The held-up timer's reference: no lane band, no request in it.
+    pub(super) fn preferred_speed(&self, car: &Car, kind: &Kind, lanes: &LaneLimits) -> f32 {
+        if lanes.no_speed_class {
+            return kind.max_speed;
+        }
+        let l = car.posted.unwrap_or(lanes.posted_own).min(lanes.cap_own);
+        if l.is_finite() { kind.max_speed.min(car.ch.preferred_coef() * l) } else { kind.max_speed }
     }
 
     /// 27.80 item 3, ahead: every rule holding the vehicle's type within the look-ahead issues `Req(vt, d)`.
@@ -229,9 +242,14 @@ mod tests {
     /// Three 200 m road lanes of three road items in a row (edges 0, 1, 2) and a side lane of item 1 (edge 3), country 1, lane
     /// type local road; the country table says 30 mph for cars and trucks, trucks capped at `truck_max` mph. `rules`: (edge, s, mph, classes).
     fn rig(rules: &[(u32, f32, f32, Classes)], truck_max: f32) -> Sim {
+        rig_g(rules, truck_max, false)
+    }
+
+    /// `merge`: edge 3 also continues into edge 1, so edge 1 has two predecessors.
+    fn rig_g(rules: &[(u32, f32, f32, Classes)], truck_max: f32, merge: bool) -> Sim {
         let mk = |item: u32, succ_start: u32, succ_count: u8| wts_nav::Edge { first_point: 0, succ_start, length: 200.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 1, reserved: [0; 2] };
-        let edges = vec![mk(1, 0, 1), mk(2, 1, 1), mk(3, 2, 0), mk(1, 2, 0)];
-        let g = Graph { points: vec![[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]].into(), edges: edges.into(), succ: vec![1u32, 2u32].into(), names: vec!["traffic_lane.road.local".to_string()], sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 2 }].into(), ..Graph::default() };
+        let edges = vec![mk(1, 0, 1), mk(2, 1, 1), mk(3, 2, 0), mk(1, 2, u8::from(merge))];
+        let g = Graph { points: vec![[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]].into(), edges: edges.into(), succ: if merge { vec![1u32, 2u32, 1u32] } else { vec![1u32, 2u32] }.into(), names: vec!["traffic_lane.road.local".to_string()], sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 2 }].into(), ..Graph::default() };
         let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false), Kind::sized(2.3, 2.3, 1.0, true), Kind::sized(2.3, 2.3, 1.0, false), Kind::sized(2.3, 2.3, 1.0, true), Kind::sized(2.3, 2.3, 1.0, false)], 0, None);
         let mut l = Limits::default();
         let car = Limit { rural: 30.0 * MPH, urban: 30.0 * MPH, max: f32::INFINITY };
@@ -431,5 +449,54 @@ mod tests {
         sim.cars[0].posted = None;
         assert_eq!(low_latch, sim.overtake_factor(0, vmax - 2.0));
         assert!((low_latch - 0.4).abs() < 1e-4, "clamp(0.2 x (Vmax - v_lead), 0, 1) = {low_latch}");
+    }
+
+    #[test]
+    fn the_held_up_reference_is_the_preferred_speed_with_r_and_no_lane_band_27_84_item_1() {
+        let mut sim = rig(&[], 55.0);
+        let c = on(&mut sim, 0, 0, 50.0, 10.0, None);
+        let kind = sim.kinds[0];
+        let lanes = sim.lane_limits(0, false).unwrap();
+        let coef = c.ch.preferred_coef();
+        // Table only: 30 mph x lerp(1.1, 0.8, p).
+        assert!((sim.preferred_speed(&c, &kind, &lanes) - (coef * 30.0 * MPH).min(kind.max_speed)).abs() < 1e-4);
+        // R replaces the table value, the own-class cap still applies (truck cap 55 mph).
+        let with_r = Car { posted: Some(40.0 * MPH), ..c };
+        assert!((sim.preferred_speed(&with_r, &kind, &lanes) - (coef * 40.0 * MPH).min(kind.max_speed)).abs() < 1e-4);
+        let truck_lanes = sim.lane_limits(0, true).unwrap();
+        let high = Car { posted: Some(65.0 * MPH), ..c };
+        assert!((sim.preferred_speed(&high, &sim.kinds[1], &truck_lanes) - (coef * 55.0 * MPH).min(sim.kinds[1].max_speed)).abs() < 1e-4);
+        // No limit at all, or no speed class: Vmax.
+        let none = LaneLimits { posted_own: f32::INFINITY, cap_own: f32::INFINITY, ..lanes };
+        assert_eq!(sim.preferred_speed(&c, &kind, &none), kind.max_speed);
+        assert_eq!(sim.preferred_speed(&c, &kind, &LaneLimits { no_speed_class: true, ..lanes }), kind.max_speed);
+    }
+
+    /// A follower on `edge` with its held-up timer about to run out behind a leader on `lead_edge` at `lead_s`; true when an overtake task opens.
+    fn opens(lane_index: u8, edge: u32, lead_edge: u32, lead_s: f32) -> bool {
+        let mut sim = rig(&[], f32::INFINITY);
+        sim.slots[edge as usize] = (lane_index, 2);
+        sim.cars[0] = Car { held_t: 0.05, held_clock: 0.1, ..on(&mut sim, 0, edge, 100.0, 10.0, None) };
+        on(&mut sim, 1, lead_edge, lead_s, 5.0, None);
+        sim.held_update(0, (10.0, CAR + 1), true, 2.0, 10.0, 0.0);
+        sim.cars[0].ot.is_some()
+    }
+
+    #[test]
+    fn an_overtake_opens_only_from_a_lane_with_index_above_1_and_a_leader_on_the_rest_of_the_own_lane_27_84_items_2_3() {
+        assert!(opens(2, 0, 0, 130.0), "lane 2, leader ahead on the same lane");
+        assert!(!opens(1, 0, 0, 130.0), "lane index 1 (a one-lane ramp or a P 1 lane) cannot start an overtake");
+        assert!(!opens(2, 0, 0, 80.0), "a leader behind is not ahead on the lane");
+        assert!(!opens(2, 0, 1, 30.0), "a leader on a later route edge of another lane chain does not count");
+    }
+
+    #[test]
+    fn the_lookback_ends_at_a_merge_without_a_stand_in_pick_27_82_item_4() {
+        // Edge 1 has two predecessors (0 and 3): which one stock takes is unread (RT-MERGE-PRED), so nothing is found behind it.
+        let sim = rig_g(&[(0, 5.0, 40.0, all()), (3, 5.0, 55.0, all())], f32::INFINITY, true);
+        assert_eq!(sim.posted_lookup(2, 100.0, Some("car")), None);
+        assert_eq!(sim.posted_lookup(1, 100.0, Some("car")), None);
+        let single = rig_g(&[(0, 5.0, 40.0, all())], f32::INFINITY, false);
+        assert_eq!(single.posted_lookup(1, 100.0, Some("car")), Some(40.0 * MPH));
     }
 }
