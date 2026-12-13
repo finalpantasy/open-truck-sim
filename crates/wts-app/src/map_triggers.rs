@@ -137,6 +137,9 @@ pub fn state_action(words: &[&str]) -> Option<(bool, String, Option<f32>)> {
         &"remove" => false,
         _ => return None,
     };
+    if words.len() > 3 {
+        return None; // more than one `NAME [n]` pair, or a `reset` suffix: unread, rejected until AGRI_BOOTH
+    }
     let name = words.get(1)?.to_string();
     let n = match words.get(2) {
         Some(x) => Some(x.parse().ok()?),
@@ -451,7 +454,8 @@ impl MapTriggers {
             if !st.fired && st.pending.is_none() {
                 let pass = s.conds.iter().all(|c| c.passes(kmh)) && s.states.iter().all(|c| c.passes(self.names.count(&c.name)));
                 // FINE-42: a condition failure runs only the kind-2 offence; a pass runs the others.
-                if pass || (s.else_flag && s.offence.is_some()) {
+                // Else-firing is for state conditions only (stock kind 2 follows a `state` check); a speed-only kind-2 never fires.
+                if pass || (s.else_flag && s.offence.is_some() && !s.states.is_empty()) {
                     st.fired = true;
                     if pass {
                         for (n, k) in &s.removes {
@@ -805,5 +809,23 @@ mod tests {
         // No site in the list: a truck driving anywhere gets no report.
         let mut t = MapTriggers::with_sites(vec![]);
         assert!(t.frame([0.0, 0.0, 0.0], 10.0, 5.0).is_empty());
+    }
+
+    #[test]
+    fn a_kind_2_offence_on_a_speed_only_trigger_never_fines_a_slow_truck() {
+        let s = Site { else_flag: true, ..camera() };
+        let mut t = MapTriggers::with_sites(vec![s]);
+        let p = [17441.0, 10.0, -19270.0];
+        assert!(t.frame(p, 5.0, 0.0).is_empty(), "slow truck: the speed check failed, no else fine");
+        assert!(t.frame(p, 30.0, 4.0).is_empty(), "a pass runs no else action");
+    }
+
+    #[test]
+    fn state_action_rejects_multi_pair_and_reset_suffix() {
+        assert_eq!(state_action(&["remove", "a"]), Some((false, "a".into(), None)));
+        assert_eq!(state_action(&["add", "a", "2"]), Some((true, "a".into(), Some(2.0))));
+        assert_eq!(state_action(&["add", "a", "1", "b", "2"]), None);
+        assert_eq!(state_action(&["add", "a", "reset"]), None);
+        assert_eq!(state_action(&["add", "a", "1", "reset"]), None);
     }
 }
