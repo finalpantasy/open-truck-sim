@@ -13810,6 +13810,7 @@ name = "wts-translated"
 version = "0.0.1"
 dependencies = [
  "wts-drive",
+ "wts-formats",
  "wts-oracle",
  "wts-translate",
 ]

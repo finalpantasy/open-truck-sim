@@ -11,18 +11,33 @@ Pipeline, one function at a time:
    relocations, read-only constants. Only the code section, `.pdata`, `.reloc` and read-only data are read; any
    DRM stub section is never touched.
 2. Fingerprint (`src/fingerprint.rs`): XXH3-128 over the function's bytes with RIP-relative displacements, outward
-   branch and call offsets and relocated bytes zeroed, plus the length. Exactly one exception-table function must
-   match. Library routines a function calls are matched at the call target.
+   branch and call offsets and relocated bytes zeroed, plus the length. Exactly one function must match: an
+   exception-table function, or for a `leaf` entry (no unwind data) an aligned start after padding. Library
+   routines (`hle`), untranslated stock routines (`extern`) and other listed functions (`callee`) are matched at
+   the call target.
 3. Lifter (`src/lift.rs`): basic blocks; every executed instruction form must be in `SUPPORTED`, so the report's
    coverage table is the proof of coverage. `int3` blocks (assertion paths) become `Trap::Assert`.
-4. Layout discovery (`src/bind.rs`): tracks pointers from the first argument to find its scalar and array fields,
-   checks them against the manifest's roles, and emits the offsets only into generated code.
-5. Emission (`src/emit.rs`): one Rust function per stock function; registers as locals, blocks as `match` arms,
-   flags as booleans, read-only constants as literals, calls to `rt::hle` native routines.
+4. Layout discovery (`src/bind.rs`): follows the pointer arguments (and through direct calls) to find each
+   object's scalar, pointer and array fields (array strides and element counts), checks them against the
+   manifest's nodes and roles in offset order, and emits the offsets only into generated code.
+   `WTS_TRANSLATE_EXPLAIN=1` prints the discovered object graph to stderr while writing an entry.
+5. Emission (`src/emit.rs`): one Rust function per stock function (`f(mem, regs)` on a fresh stack and
+   `f_in(frame, regs)` for translated callers); registers as locals, blocks as `match` arms, flags as booleans,
+   read-only constants as literals. Calls go to `rt::hle` native routines, to other translated functions, or stop
+   with `Trap::Unmodelled` (`extern`). A load from a writable section is refused unless the manifest names it with
+   `global`: it then reads the layout node `globals`, an input of the call; stores to globals stay refused.
+6. Typed wrappers (`src/typed.rs`): one struct per manifest function with a field per value argument, scalar,
+   array and global, named by role, and `call()`, generated from the manifest alone (they exist, returning
+   `None`, without a game).
 
-Adding a function: write its manifest entry (`wts-translate fingerprint <exe> <rva>` prints `len` and `hash`
-from private notes), name its argument roles, extend `SUPPORTED` and the emitter for any new instruction form,
-and add a wrapper and an oracle test in `wts-translated`.
+Instruction self-test (`src/selftest.rs`): hand-encoded cases (our own encodings from the instruction-set
+manuals) in a synthetic image, one or more per form in `SUPPORTED` (checked by a unit test).
+`wts-translated/tests/selftest.rs` runs them against worked values on every build.
 
-CLI: `cargo run --release -p wts-translate --features translator -- translate <exe>` prints the report and the
-generated Rust (keep it out of the repo).
+Adding a function: `wts-translate forms <exe> <rva> [len]` lists its instruction forms (`!` = unsupported) and
+`wts-translate fingerprint <exe> <rva> [len]` prints `len` and `hash` (addresses come from private notes). Write
+the manifest entry, name its roles with the help of `WTS_TRANSLATE_EXPLAIN`, add any new form to `SUPPORTED`,
+the emitter and a self-test case, then an oracle test in `wts-translated/tests`.
+
+CLI: `cargo run --release -p wts-translate --features translator -- translate <exe> [--manifest <file>]` prints
+the report and the generated Rust (keep it out of the repo).

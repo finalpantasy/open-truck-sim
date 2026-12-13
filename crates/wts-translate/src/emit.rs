@@ -4,19 +4,37 @@
 //! basic block is one arm of a `match` inside a `loop`; flags are plain local booleans written by the
 //! instruction that sets them and read by the following branch (unused writes are removed by the compiler).
 //! Constants the code loads RIP-relative from read-only data are read from the player's executable at
-//! translation time and emitted as literals. Calls go to native routines (`rt::hle`) matched by fingerprint.
+//! translation time and emitted as literals; a load from a writable section (mutable global state) reads the
+//! layout node `globals` when the manifest names that global (an input of the call), and is refused otherwise.
+//! Calls go to native routines (`rt::hle`), to other translated functions (sharing the stack frame), or, for a
+//! routine the manifest lists as `extern`, stop with `Trap::Unmodelled`.
+//!
+//! Each stock function `f` becomes `f(mem, regs)` (a fresh stack, called from Rust) and `f_in(frame, regs)` (the
+//! body, entered with the return address already pushed, used by translated callers).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use iced_x86::{Code, ConditionCode, Instruction, OpKind, Register};
+use iced_x86::{Code, ConditionCode, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
-use crate::bind::Found;
+use crate::bind::{Found, FoundKind};
 use crate::lift::{End, Lifted};
+use crate::manifest::{ArgKind, FnEntry};
 use crate::pe::Pe;
+
+/// What a direct call reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Hle(String),
+    Fn(String),
+    Extern,
+}
 
 fn g(r: Register) -> Result<usize, String> {
     let f = r.full_register();
+    if matches!(r, Register::AH | Register::BH | Register::CH | Register::DH) {
+        return Err(format!("{r:?}: high byte registers are not supported"));
+    }
     if f >= Register::RAX && f <= Register::R15 {
         Ok(f as usize - Register::RAX as usize)
     } else {
@@ -32,9 +50,15 @@ fn x(r: Register) -> Result<usize, String> {
     }
 }
 
+fn mask(bits: u32) -> String {
+    if bits == 64 { "u64::MAX".into() } else { format!("{:#x}u64", (1u64 << bits) - 1) }
+}
+
 struct Ctx<'a> {
     pe: &'a Pe<'a>,
-    hle: &'a HashMap<u64, String>,
+    calls: &'a HashMap<u64, Target>,
+    /// Mutable globals the manifest models: address -> where the call holds the value.
+    globals: &'a HashMap<u64, u64>,
 }
 
 impl Ctx<'_> {
@@ -42,6 +66,9 @@ impl Ctx<'_> {
     fn ea(&self, ins: &Instruction) -> Result<String, String> {
         if ins.memory_base() == Register::RIP {
             return Err("RIP-relative address used as a pointer".into());
+        }
+        if ins.segment_prefix() != Register::None || ins.memory_segment() == Register::GS || ins.memory_segment() == Register::FS {
+            return Err("segment-relative memory (thread-local state) is not modelled".into());
         }
         let mut e = match ins.memory_base() {
             Register::None => "0u64".to_string(),
@@ -57,11 +84,18 @@ impl Ctx<'_> {
         Ok(e)
     }
 
-    /// Value expression of a memory read of `bits` (32, 64 or aligned 128), or a literal for read-only data.
-    fn load(&self, ins: &Instruction, bits: u32) -> Result<String, String> {
+    /// Value of a memory read of `bits` (8, 16, 32, 64, or 128 with `aligned`), as that width's unsigned type,
+    /// or a literal for read-only data.
+    fn load(&self, ins: &Instruction, bits: u32, aligned: bool) -> Result<String, String> {
         if ins.memory_base() == Register::RIP {
             let va = ins.ip_rel_memory_address();
-            if bits == 128 && va % 16 != 0 {
+            if let Some(&at) = self.globals.get(&va) {
+                return match bits {
+                    8 | 16 | 32 | 64 => Ok(format!("f.rd{bits}({at:#x})?")),
+                    _ => Err("16-byte read of a mutable global".into()),
+                };
+            }
+            if bits == 128 && aligned && va % 16 != 0 {
                 return Err("misaligned 16-byte constant".into());
             }
             let b = self.pe.const_bytes(va, bits as usize / 8)?;
@@ -69,168 +103,351 @@ impl Ctx<'_> {
             v[..b.len()].copy_from_slice(b);
             let n = u128::from_le_bytes(v);
             return Ok(match bits {
+                8 => format!("{:#04x}u8", n as u8),
+                16 => format!("{:#06x}u16", n as u16),
                 32 => format!("{:#010x}u32", n as u32),
                 64 => format!("{:#018x}u64", n as u64),
                 _ => format!("{n:#034x}u128"),
             });
         }
         let ea = self.ea(ins)?;
-        Ok(match bits {
-            32 => format!("f.rd32({ea})?"),
-            64 => format!("f.rd64({ea})?"),
-            _ => format!("f.rd128a({ea})?"),
+        Ok(match (bits, aligned) {
+            (8, _) => format!("f.rd8({ea})?"),
+            (16, _) => format!("f.rd16({ea})?"),
+            (32, _) => format!("f.rd32({ea})?"),
+            (64, _) => format!("f.rd64({ea})?"),
+            (_, true) => format!("f.rd128a({ea})?"),
+            _ => format!("f.rd128({ea})?"),
         })
     }
 
-    /// Source operand `op` as a 32-bit integer expression.
-    fn src32(&self, ins: &Instruction, op: u32) -> Result<String, String> {
-        match ins.op_kind(op) {
-            OpKind::Register => Ok(format!("(g[{}] as u32)", g(ins.op_register(op))?)),
-            OpKind::Memory => self.load(ins, 32),
-            k => Err(format!("operand kind {k:?}")),
-        }
+    /// Integer operand `op` read at `bits`, as a `u64` expression (zero-extended).
+    fn rd(&self, ins: &Instruction, op: u32, bits: u32) -> Result<String, String> {
+        Ok(match ins.op_kind(op) {
+            OpKind::Register => {
+                let r = ins.op_register(op);
+                let i = g(r)?;
+                if bits == 64 { format!("g[{i}]") } else { format!("(g[{i}] & {})", mask(bits)) }
+            }
+            OpKind::Memory => format!("({} as u64)", self.load(ins, bits, false)?),
+            OpKind::Immediate8
+            | OpKind::Immediate16
+            | OpKind::Immediate32
+            | OpKind::Immediate64
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate32to64 => {
+                let v = ins.immediate(op) & if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                format!("{v:#x}u64")
+            }
+            k => return Err(format!("operand kind {k:?}")),
+        })
     }
-    fn src64(&self, ins: &Instruction, op: u32) -> Result<String, String> {
-        match ins.op_kind(op) {
-            OpKind::Register => Ok(format!("g[{}]", g(ins.op_register(op))?)),
-            OpKind::Memory => self.load(ins, 64),
-            k => Err(format!("operand kind {k:?}")),
-        }
+
+    /// Write `v` (a `u64` expression) to integer operand `op` at `bits`: 32-bit register writes clear the upper
+    /// half, 8- and 16-bit writes keep the rest of the register.
+    fn wr(&self, ins: &Instruction, op: u32, bits: u32, v: &str) -> Result<String, String> {
+        Ok(match ins.op_kind(op) {
+            OpKind::Register => {
+                let i = g(ins.op_register(op))?;
+                match bits {
+                    64 => format!("g[{i}] = {v};"),
+                    32 => format!("g[{i}] = ({v}) & 0xffff_ffff;"),
+                    _ => format!("g[{i}] = (g[{i}] & !{m}) | (({v}) & {m});", m = mask(bits)),
+                }
+            }
+            OpKind::Memory => {
+                let ea = self.ea(ins)?;
+                format!("f.wr{bits}({ea}, ({v}) as u{bits})?;")
+            }
+            k => return Err(format!("operand kind {k:?}")),
+        })
     }
-    /// XMM source as 128 bits (register or aligned memory).
-    fn srcx(&self, ins: &Instruction, op: u32) -> Result<String, String> {
+
+    /// XMM source as 128 bits (register, or memory with the alignment rule of `aligned`).
+    fn srcx(&self, ins: &Instruction, op: u32, aligned: bool) -> Result<String, String> {
         match ins.op_kind(op) {
             OpKind::Register => Ok(format!("x[{}]", x(ins.op_register(op))?)),
-            OpKind::Memory => self.load(ins, 128),
+            OpKind::Memory => self.load(ins, 128, aligned),
             k => Err(format!("operand kind {k:?}")),
         }
     }
+
     /// XMM source, low float lane.
     fn srcf(&self, ins: &Instruction, op: u32) -> Result<String, String> {
         match ins.op_kind(op) {
             OpKind::Register => Ok(format!("lo_f32(x[{}])", x(ins.op_register(op))?)),
-            OpKind::Memory => Ok(format!("f32::from_bits({})", self.load(ins, 32)?)),
+            OpKind::Memory => Ok(format!("f32::from_bits({})", self.load(ins, 32, false)?)),
             k => Err(format!("operand kind {k:?}")),
         }
     }
 }
 
-/// Flags of `a - b` at width `bits` (`cmp`, `sub`); `a`, `b`, `r` are in scope with that width.
-fn sub_flags(bits: u32) -> String {
+/// Operand width in bits of integer operand `op`.
+fn width(ins: &Instruction, op: u32) -> u32 {
+    match ins.op_kind(op) {
+        OpKind::Register => ins.op_register(op).size() as u32 * 8,
+        OpKind::Memory => ins.memory_size().size() as u32 * 8,
+        _ => 64,
+    }
+}
+
+fn result_flags(bits: u32) -> String {
+    format!("zf = r == 0; sf = (r >> {}) & 1 != 0; pf = parity(r);", bits - 1)
+}
+
+/// Flags of `a + b`, `a - b`, or a logic result, at width `bits`; `a`, `b`, `r` are `u64` in scope.
+fn arith_flags(m: Mnemonic, bits: u32) -> String {
     let t = bits - 1;
-    format!(
-        "cf = a < b; zf = r == 0; sf = (r >> {t}) & 1 != 0; of = ((a ^ b) & (a ^ r)) >> {t} & 1 != 0; pf = parity(r as u64);"
-    )
+    let base = result_flags(bits);
+    match m {
+        Mnemonic::Add => format!("cf = r < a; of = ((a ^ r) & (b ^ r)) >> {t} & 1 != 0; {base}"),
+        Mnemonic::Sub | Mnemonic::Cmp => format!("cf = a < b; of = ((a ^ b) & (a ^ r)) >> {t} & 1 != 0; {base}"),
+        _ => format!("cf = false; of = false; {base}"),
+    }
 }
 
-fn logic_flags(bits: u32) -> String {
-    format!("cf = false; of = false; zf = r == 0; sf = (r >> {}) & 1 != 0; pf = parity(r as u64);", bits - 1)
-}
-
-fn cond(cc: ConditionCode) -> Result<&'static str, String> {
+pub fn cond(cc: ConditionCode) -> Result<&'static str, String> {
     Ok(match cc {
         ConditionCode::b => "cf",
         ConditionCode::ae => "!cf",
         ConditionCode::e => "zf",
+        ConditionCode::ne => "!zf",
         ConditionCode::be => "cf || zf",
+        ConditionCode::a => "!cf && !zf",
+        ConditionCode::s => "sf",
+        ConditionCode::ns => "!sf",
+        ConditionCode::p => "pf",
+        ConditionCode::np => "!pf",
+        ConditionCode::l => "sf != of",
+        ConditionCode::ge => "sf == of",
+        ConditionCode::le => "zf || sf != of",
+        ConditionCode::g => "!zf && sf == of",
+        ConditionCode::o => "of",
+        ConditionCode::no => "!of",
         c => return Err(format!("condition {c:?}")),
     })
 }
 
+/// Rust for one instruction (branches are emitted from the block's end).
 fn insn(c: &Ctx, ins: &Instruction, out: &mut String) -> Result<(), String> {
-    use Code::*;
+    use Mnemonic as M;
+    if matches!(ins.flow_control(), FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch) {
+        return Ok(());
+    }
     let mem0 = ins.op_count() > 0 && ins.op0_kind() == OpKind::Memory;
-    let s = match ins.code() {
-        Mov_r64_rm64 => format!("g[{}] = {};", g(ins.op0_register())?, c.src64(ins, 1)?),
-        Mov_rm64_r64 if mem0 => format!("f.wr64({}, g[{}])?;", c.ea(ins)?, g(ins.op1_register())?),
-        Mov_rm64_r64 => format!("g[{}] = g[{}];", g(ins.op0_register())?, g(ins.op1_register())?),
-        Mov_r32_rm32 => format!("g[{}] = {} as u64;", g(ins.op0_register())?, c.src32(ins, 1)?),
-        Mov_rm32_r32 if mem0 => format!("f.wr32({}, g[{}] as u32)?;", c.ea(ins)?, g(ins.op1_register())?),
-        Mov_rm32_r32 => format!("g[{}] = g[{}] as u32 as u64;", g(ins.op0_register())?, g(ins.op1_register())?),
-        Push_r64 => format!("{{ let v = g[{}]; g[4] = g[4].wrapping_sub(8); f.wr64(g[4], v)?; }}", g(ins.op0_register())?),
-        Pop_r64 => format!("{{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); g[{}] = v; }}", g(ins.op0_register())?),
-        Sub_rm64_imm32 if !mem0 => {
-            let d = g(ins.op0_register())?;
-            format!("{{ let a = g[{d}]; let b = {:#x}u64; let r = a.wrapping_sub(b); g[{d}] = r; {} }}", ins.immediate(1), sub_flags(64))
+    let m = ins.mnemonic();
+    let s = match m {
+        M::Nop => return Ok(()),
+        // ---- integer ----
+        M::Mov => {
+            let w = width(ins, 0);
+            c.wr(ins, 0, w, &c.rd(ins, 1, w)?)?
         }
-        Xor_r32_rm32 => {
-            let d = g(ins.op0_register())?;
-            format!("{{ let r = (g[{d}] as u32) ^ {}; g[{d}] = r as u64; {} }}", c.src32(ins, 1)?, logic_flags(32))
+        M::Movzx => c.wr(ins, 0, width(ins, 0), &c.rd(ins, 1, width(ins, 1))?)?,
+        M::Movsx | M::Movsxd => {
+            let (wd, ws) = (width(ins, 0), width(ins, 1));
+            c.wr(ins, 0, wd, &format!("({} as u{ws} as i{ws} as i64 as u64)", c.rd(ins, 1, ws)?))?
         }
-        Cmp_rm32_r32 => format!("{{ let a = {}; let b = {}; let r = a.wrapping_sub(b); {} }}", c.src32(ins, 0)?, c.src32(ins, 1)?, sub_flags(32)),
-        Cmp_r32_rm32 => format!("{{ let a = {}; let b = {}; let r = a.wrapping_sub(b); {} }}", c.src32(ins, 0)?, c.src32(ins, 1)?, sub_flags(32)),
-        Cmp_r64_rm64 => format!("{{ let a = {}; let b = {}; let r = a.wrapping_sub(b); {} }}", c.src64(ins, 0)?, c.src64(ins, 1)?, sub_flags(64)),
-        Inc_rm32 if !mem0 => {
-            let d = g(ins.op0_register())?;
-            format!("{{ let r = (g[{d}] as u32).wrapping_add(1); g[{d}] = r as u64; of = r == 0x8000_0000; zf = r == 0; sf = r >> 31 != 0; pf = parity(r as u64); }}")
+        M::Lea => {
+            let w = width(ins, 0);
+            c.wr(ins, 0, w, &c.ea(ins)?)?
         }
-        Lea_r64_m => format!("g[{}] = {};", g(ins.op0_register())?, c.ea(ins)?),
-        Movaps_xmm_xmmm128 => format!("x[{}] = {};", x(ins.op0_register())?, c.srcx(ins, 1)?),
-        Movaps_xmmm128_xmm if mem0 => format!("f.wr128a({}, x[{}])?;", c.ea(ins)?, x(ins.op1_register())?),
-        Movaps_xmmm128_xmm => format!("x[{}] = x[{}];", x(ins.op0_register())?, x(ins.op1_register())?),
-        Movss_xmm_xmmm32 if ins.op1_kind() == OpKind::Memory => {
-            format!("x[{}] = {} as u128;", x(ins.op0_register())?, c.load(ins, 32)?)
+        M::Add | M::Sub | M::And | M::Or | M::Xor | M::Cmp | M::Test => {
+            let w = width(ins, 0);
+            let op = match m {
+                M::Add => "a.wrapping_add(b)",
+                M::Sub | M::Cmp => "a.wrapping_sub(b)",
+                M::And | M::Test => "a & b",
+                M::Or => "a | b",
+                _ => "a ^ b",
+            };
+            let store = if matches!(m, M::Cmp | M::Test) { String::new() } else { c.wr(ins, 0, w, "r")? };
+            format!(
+                "{{ let a: u64 = {}; let b: u64 = {}; let r = ({op}) & {}; {store} {} }}",
+                c.rd(ins, 0, w)?,
+                c.rd(ins, 1, w)?,
+                mask(w),
+                arith_flags(m, w)
+            )
         }
-        Movss_xmm_xmmm32 => {
+        M::Inc | M::Dec => {
+            let w = width(ins, 0);
+            let (op, ov) = if m == M::Inc { ("wrapping_add", "r") } else { ("wrapping_sub", "a") };
+            format!(
+                "{{ let a: u64 = {}; let r = a.{op}(1) & {}; {} of = {ov} == {:#x}u64; {} }}",
+                c.rd(ins, 0, w)?,
+                mask(w),
+                c.wr(ins, 0, w, "r")?,
+                1u64 << (w - 1),
+                result_flags(w)
+            )
+        }
+        M::Neg => {
+            let w = width(ins, 0);
+            format!(
+                "{{ let a: u64 = {}; let r = 0u64.wrapping_sub(a) & {}; {} cf = a != 0; of = a == {:#x}u64; {} }}",
+                c.rd(ins, 0, w)?,
+                mask(w),
+                c.wr(ins, 0, w, "r")?,
+                1u64 << (w - 1),
+                result_flags(w)
+            )
+        }
+        M::Shl | M::Shr | M::Sar => {
+            let w = width(ins, 0);
+            let n = match ins.op_kind(1) {
+                OpKind::Register => format!("(g[1] & {})", if w == 64 { 63 } else { 31 }),
+                _ => format!("{}u64", ins.immediate(1) & if w == 64 { 63 } else { 31 }),
+            };
+            let t = w - 1;
+            let (r, cf, of) = match m {
+                M::Shl => ("(a << n) & MASK", format!("(a >> ({w} - n)) & 1 != 0"), format!("((r >> {t}) & 1 != 0) != cf")),
+                M::Shr => ("a >> n", "(a >> (n - 1)) & 1 != 0".to_string(), format!("(a >> {t}) & 1 != 0")),
+                _ => ("(((a << (64 - W)) as i64 >> (64 - W)) >> n) as u64 & MASK", "(((a << (64 - W)) as i64 >> (64 - W)) >> (n - 1)) & 1 != 0".to_string(), "false".to_string()),
+            };
+            let r = r.replace("MASK", &mask(w)).replace('W', &w.to_string());
+            let cf = cf.replace('W', &w.to_string());
+            format!(
+                "{{ let a: u64 = {}; let n: u64 = {n}; if n != 0 {{ let r = {r}; cf = {cf}; if n == 1 {{ of = {of}; }} {} {} }} }}",
+                c.rd(ins, 0, w)?,
+                result_flags(w),
+                c.wr(ins, 0, w, "r")?,
+            )
+        }
+        M::Cdq => "g[2] = if g[0] & 0x8000_0000 != 0 { 0xffff_ffff } else { 0 };".into(),
+        M::Cqo => "g[2] = if (g[0] as i64) < 0 { u64::MAX } else { 0 };".into(),
+        M::Cdqe => "g[0] = g[0] as u32 as i32 as i64 as u64;".into(),
+        _ if ins.condition_code() != ConditionCode::None && format!("{m:?}").starts_with("Cmov") => {
+            let w = width(ins, 0);
+            let keep = if w == 32 { c.wr(ins, 0, 32, &c.rd(ins, 0, 32)?)? } else { String::new() };
+            format!("if {} {{ {} }} else {{ {keep} }}", cond(ins.condition_code())?, c.wr(ins, 0, w, &c.rd(ins, 1, w)?)?)
+        }
+        _ if ins.condition_code() != ConditionCode::None && format!("{m:?}").starts_with("Set") => {
+            c.wr(ins, 0, 8, &format!("({} as u64)", cond(ins.condition_code())?))?
+        }
+        M::Push => format!("{{ let v = {}; g[4] = g[4].wrapping_sub(8); f.wr64(g[4], v)?; }}", c.rd(ins, 0, 64)?),
+        M::Pop => format!("{{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); g[{}] = v; }}", g(ins.op0_register())?),
+        // ---- SSE ----
+        M::Movaps | M::Movups => {
+            let aligned = m == M::Movaps;
+            if mem0 {
+                format!("f.wr128{}({}, x[{}])?;", if aligned { "a" } else { "" }, c.ea(ins)?, x(ins.op1_register())?)
+            } else {
+                format!("x[{}] = {};", x(ins.op0_register())?, c.srcx(ins, 1, aligned)?)
+            }
+        }
+        M::Movss if mem0 => format!("f.wr32({}, x[{}] as u32)?;", c.ea(ins)?, x(ins.op1_register())?),
+        M::Movss if ins.op1_kind() == OpKind::Memory => format!("x[{}] = {} as u128;", x(ins.op0_register())?, c.load(ins, 32, false)?),
+        M::Movss => {
             let (d, s) = (x(ins.op0_register())?, x(ins.op1_register())?);
             format!("x[{d}] = set_lo_f32(x[{d}], lo_f32(x[{s}]));")
         }
-        Movss_xmmm32_xmm if mem0 => format!("f.wr32({}, x[{}] as u32)?;", c.ea(ins)?, x(ins.op1_register())?),
-        Movss_xmmm32_xmm => {
-            let (d, s) = (x(ins.op0_register())?, x(ins.op1_register())?);
-            format!("x[{d}] = set_lo_f32(x[{d}], lo_f32(x[{s}]));")
-        }
-        Andps_xmm_xmmm128 => format!("x[{0}] &= {1};", x(ins.op0_register())?, c.srcx(ins, 1)?),
-        Xorps_xmm_xmmm128 => format!("x[{0}] ^= {1};", x(ins.op0_register())?, c.srcx(ins, 1)?),
-        Comiss_xmm_xmmm32 => format!(
-            "{{ (zf, pf, cf) = comiss(lo_f32(x[{}]), {}); of = false; sf = false; }}",
-            x(ins.op0_register())?,
-            c.srcf(ins, 1)?
-        ),
-        Mulss_xmm_xmmm32 => {
+        M::Movsd if mem0 => format!("f.wr64({}, x[{}] as u64)?;", c.ea(ins)?, x(ins.op1_register())?),
+        M::Movsd if ins.op1_kind() == OpKind::Memory => format!("x[{}] = {} as u128;", x(ins.op0_register())?, c.load(ins, 64, false)?),
+        M::Andps | M::Orps | M::Xorps | M::Andnps => {
             let d = x(ins.op0_register())?;
-            format!("x[{d}] = set_lo_f32(x[{d}], lo_f32(x[{d}]) * {});", c.srcf(ins, 1)?)
+            let s = c.srcx(ins, 1, true)?;
+            match m {
+                M::Andps => format!("x[{d}] &= {s};"),
+                M::Orps => format!("x[{d}] |= {s};"),
+                M::Xorps => format!("x[{d}] ^= {s};"),
+                _ => format!("x[{d}] = !x[{d}] & {s};"),
+            }
         }
-        Divss_xmm_xmmm32 => {
+        M::Comiss | M::Ucomiss => {
+            format!("{{ (zf, pf, cf) = comiss(lo_f32(x[{}]), {}); of = false; sf = false; }}", x(ins.op0_register())?, c.srcf(ins, 1)?)
+        }
+        M::Addss | M::Subss | M::Mulss | M::Divss | M::Minss | M::Maxss | M::Sqrtss => {
             let d = x(ins.op0_register())?;
-            format!("x[{d}] = set_lo_f32(x[{d}], lo_f32(x[{d}]) / {});", c.srcf(ins, 1)?)
+            let s = c.srcf(ins, 1)?;
+            let v = match m {
+                M::Addss => format!("lo_f32(x[{d}]) + {s}"),
+                M::Subss => format!("lo_f32(x[{d}]) - {s}"),
+                M::Mulss => format!("lo_f32(x[{d}]) * {s}"),
+                M::Divss => format!("lo_f32(x[{d}]) / {s}"),
+                M::Minss => format!("minss(lo_f32(x[{d}]), {s})"),
+                M::Maxss => format!("maxss(lo_f32(x[{d}]), {s})"),
+                _ => format!("{s}.sqrt()"),
+            };
+            format!("x[{d}] = set_lo_f32(x[{d}], {v});")
         }
-        Call_rel32_64 => {
-            let r = c.hle.get(&ins.near_branch_target()).ok_or("call to a routine the manifest does not list")?;
-            format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));")
+        M::Cvtsi2ss => {
+            let d = x(ins.op0_register())?;
+            let w = width(ins, 1);
+            format!("x[{d}] = set_lo_f32(x[{d}], ({} as u{w} as i{w}) as f32);", c.rd(ins, 1, w)?)
         }
-        Retnq => "{ let ra = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); if ra != RET_SENTINEL { return Err(Trap::BadReturn); } \
+        M::Cvttss2si => {
+            let w = width(ins, 0);
+            c.wr(ins, 0, w, &format!("cvtt_f32_i{w}({})", c.srcf(ins, 1)?))?
+        }
+        // ---- calls and returns ----
+        M::Call if ins.code() == Code::Call_rel32_64 => match c.calls.get(&ins.near_branch_target()) {
+            Some(Target::Hle(r)) => format!("x[0] = set_lo_f32(x[0], hle::{r}(lo_f32(x[0])));"),
+            Some(Target::Fn(name)) => format!(
+                "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
+            ),
+            Some(Target::Extern) => "return Err(Trap::Unmodelled);".into(),
+            None => return Err("call to a routine the manifest does not list".into()),
+        },
+        M::Ret if ins.code() == Code::Retnq => "{ let v = f.rd64(g[4])?; g[4] = g[4].wrapping_add(8); if v != ra { return Err(Trap::BadReturn); } \
                   regs.gpr = g; regs.xmm = x; return Ok(()); }"
             .to_string(),
-        Nop_rm16 | Nop_rm32 => return Ok(()),
-        // Branches are emitted from the block's end.
-        Jb_rel32_64 | Jae_rel32_64 | Je_rel32_64 | Jbe_rel32_64 | Jbe_rel8_64 | Jmp_rel8_64 => return Ok(()),
-        other => return Err(format!("no emitter for {other:?}")),
+        _ => return Err(format!("no emitter for {:?}", ins.code())),
     };
     writeln!(out, "                {s}").unwrap();
     Ok(())
 }
 
+fn rust_reg(reg: usize) -> String {
+    format!("{reg}")
+}
+
 /// Emit one translated function and its discovered layout.
-pub fn function(pe: &Pe, name: &str, l: &Lifted, hle: &HashMap<u64, String>, found: &Found) -> Result<String, String> {
-    let c = Ctx { pe, hle };
+pub fn function(
+    pe: &Pe,
+    entry: &FnEntry,
+    l: &Lifted,
+    calls: &HashMap<u64, Target>,
+    found: &Found,
+    globals: &HashMap<u64, u64>,
+) -> Result<String, String> {
+    let c = Ctx { pe, calls, globals };
+    let name = &entry.name;
     let mut o = String::new();
     let up = name.to_uppercase();
-    writeln!(o, "/// Field layout of `{name}`'s first argument (found from the lifted code).").unwrap();
-    writeln!(o, "pub const {up}_LAYOUT: Layout = Layout {{ object_size: {}, scalars: &[", found.object_size).unwrap();
-    for (role, off, size) in &found.scalars {
-        writeln!(o, "    ScalarField {{ role: {role:?}, off: {off}, size: {size} }},").unwrap();
+    writeln!(o, "/// Layout of `{name}`'s arguments and the objects they point to (found from the lifted code).").unwrap();
+    writeln!(o, "pub const {up}_LAYOUT: Layout = Layout {{ nodes: &[").unwrap();
+    for n in &found.nodes {
+        writeln!(o, "    Node {{ name: {:?}, size: {}, fields: &[", n.name, n.size).unwrap();
+        for fl in &n.fields {
+            let kind = match &fl.kind {
+                FoundKind::Scalar => "Kind::Scalar".to_string(),
+                FoundKind::Ptr(i) => format!("Kind::Ptr({i})"),
+                FoundKind::Array { stride, count } => format!("Kind::Array {{ stride: {stride}, count: {count:?} }}"),
+            };
+            writeln!(o, "        Field {{ role: {:?}, off: {}, size: {}, kind: {kind} }},", fl.role, fl.off, fl.size).unwrap();
+        }
+        writeln!(o, "    ] }},").unwrap();
     }
-    writeln!(o, "], arrays: &[").unwrap();
-    for (role, p, n, stride) in &found.arrays {
-        writeln!(o, "    ArrayField {{ role: {role:?}, ptr: {p}, len: {n}, stride: {stride} }},").unwrap();
+    writeln!(o, "], args: &[").unwrap();
+    for a in &entry.args {
+        let node = match &a.kind {
+            ArgKind::Ptr(n) => format!("Some({})", found.node_index(n)),
+            ArgKind::Value(_) => "None".into(),
+        };
+        writeln!(o, "    Arg {{ role: {:?}, reg: {}, node: {node} }},", a.role, rust_reg(a.reg)).unwrap();
     }
     writeln!(o, "] }};\n").unwrap();
-    writeln!(o, "/// Translated `{name}`: Windows x64 call with `regs` as the argument and result registers.").unwrap();
+    writeln!(o, "/// Translated `{name}`: Windows x64 call on a fresh stack with `regs` as the argument and result registers.").unwrap();
     writeln!(o, "pub fn {name}<M: Mem + ?Sized>(mem: &mut M, regs: &mut Regs) -> Result<(), Trap> {{").unwrap();
-    writeln!(o, "    let mut f = Frame::new(mem);").unwrap();
+    writeln!(o, "    let mut f = Frame::new(mem);\n    regs.gpr[4] = ENTRY_RSP;\n    f.wr64(ENTRY_RSP, RET_SENTINEL)?;").unwrap();
+    writeln!(o, "    {name}_in(&mut f, regs)\n}}\n").unwrap();
+    writeln!(o, "/// Body of `{name}`, entered with its return address pushed (calls between translated functions).").unwrap();
+    writeln!(o, "pub fn {name}_in<M: Mem + ?Sized>(f: &mut Frame<'_, M>, regs: &mut Regs) -> Result<(), Trap> {{").unwrap();
+    writeln!(o, "    let ra = f.rd64(regs.gpr[4])?;").unwrap();
     writeln!(o, "    let mut g = regs.gpr;\n    let mut x = regs.xmm;").unwrap();
-    writeln!(o, "    g[4] = ENTRY_RSP;\n    f.wr64(g[4], RET_SENTINEL)?;").unwrap();
     writeln!(o, "    let (mut cf, mut zf, mut sf, mut of, mut pf) = (false, false, false, false, false);").unwrap();
     writeln!(o, "    let mut blk: u32 = {};\n    loop {{\n        match blk {{", l.index_of(l.entry)).unwrap();
     for (i, blk) in l.blocks.iter().enumerate() {
@@ -239,7 +456,7 @@ pub fn function(pe: &Pe, name: &str, l: &Lifted, hle: &HashMap<u64, String>, fou
             End::Trap => writeln!(o, "                return Err(Trap::Assert);").unwrap(),
             _ => {
                 for ins in &blk.insns {
-                    insn(&c, ins, &mut o)?;
+                    insn(&c, ins, &mut o).map_err(|e| format!("{name} at +{:#x}: {e}", ins.ip() - l.entry))?;
                 }
                 match blk.end {
                     End::Fall(t) | End::Jmp(t) => writeln!(o, "                blk = {};", l.index_of(t)).unwrap(),
