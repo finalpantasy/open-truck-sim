@@ -1,4 +1,4 @@
-//! Road shields on the mini-map (gps-map-draw.md GPS-SH1 to SH3; rules in `map_icons.rs`).
+//! Road shields on the mini-map, the world map and the cab screen (gps-map-draw.md GPS-SH1 to SH3, GPS-SO1; rules in `map_icons.rs`).
 //!
 //! The overlay items come from the map files (`wts_nav::build::map_overlays`) on a loader thread, cached beside the
 //! nav cache. The 800-odd `road_<look>` pictures cannot be one overlay atlas each (the overlay holds 160), so the same
@@ -30,14 +30,39 @@ pub struct Shield {
     pub z: f32,
 }
 
+/// What the loader hands over: the items in draw order, the cell of each look and the packed atlas. Shared by the overlay
+/// draw (mini-map and world map) and the cab screen's CPU paint.
+pub struct Set {
+    items: Vec<Shield>,
+    /// Per look, the cell's rectangle in the atlas (u0, v0, u1, v1).
+    uv: Vec<Option<[f32; 4]>>,
+    /// The packed RGBA picture (`PER_ROW * CELL` square).
+    atlas: Option<Vec<u8>>,
+}
+
 #[derive(Default)]
 struct Pending {
-    looks: Vec<String>,
-    items: Vec<Shield>,
-    /// The packed RGBA picture (`PER_ROW * CELL` square) and, per look, its cell.
-    atlas: Option<Vec<u8>>,
-    cells: Vec<Option<usize>>,
-    done: bool,
+    looks: usize,
+    set: Option<Arc<Set>>,
+}
+
+/// A handle on the loader's result that the cab screen holds.
+#[derive(Clone)]
+pub struct Handle(Arc<Mutex<Pending>>);
+
+impl Handle {
+    /// The set once the loader is done.
+    pub fn set(&self) -> Option<Arc<Set>> {
+        self.0.try_lock().ok().and_then(|p| p.set.clone())
+    }
+}
+
+/// The handle of the loader that started first, for the cab screen.
+static SHARED: Mutex<Option<Handle>> = Mutex::new(None);
+
+/// The loader's handle, once some map has started it.
+pub fn shared() -> Option<Handle> {
+    SHARED.lock().ok().and_then(|g| g.clone())
 }
 
 pub struct Shields {
@@ -47,9 +72,37 @@ pub struct Shields {
 
 struct Ready {
     atlas: Option<AtlasId>,
-    items: Vec<Shield>,
-    /// Per look, the cell's rectangle in the atlas (u0, v0, u1, v1).
-    uv: Vec<Option<[f32; 4]>>,
+    set: Arc<Set>,
+}
+
+impl Set {
+    /// The pixel size of the atlas side.
+    pub const SIDE: usize = PER_ROW * CELL;
+
+    /// The atlas as straight RGBA8, `SIDE` square.
+    pub fn atlas(&self) -> Option<&[u8]> {
+        self.atlas.as_deref()
+    }
+
+    /// Calls `f(place, uv)` for every shield of `mode` that lies inside `rect` (x, y, w, h), in item order: the order the
+    /// item pass visits them, with no sort or declutter (GPS-SO1; the order inside the trees is open, RUN GPS-ITEM-TREE-ORDER,
+    /// so this is the data order). Secret overlays stay hidden until discovery is tracked (RUN GPS-DISCOVERED).
+    pub fn each(&self, view: &LineView, rect: [f32; 4], mode: usize, mut f: impl FnMut([f32; 2], [f32; 4])) {
+        if self.atlas.is_none() {
+            return;
+        }
+        for s in &self.items {
+            if icons::overlay_type(s.flags) != icons::OVERLAY_ROAD || !icons::overlay_queued(mode, 0, s.flags, 0, None) {
+                continue;
+            }
+            let Some(uv) = self.uv.get(usize::from(s.look)).copied().flatten() else { continue };
+            let Some(at) = view.window(view.ground([s.x, s.z])) else { continue };
+            if at[0] < rect[0] || at[1] < rect[1] || at[0] > rect[0] + rect[2] || at[1] > rect[1] + rect[3] {
+                continue;
+            }
+            f(at, uv);
+        }
+    }
 }
 
 fn parse(text: &str) -> (Vec<String>, Vec<Shield>) {
@@ -117,6 +170,9 @@ impl Shields {
     pub fn load(vfs: Arc<Vfs>, game: PathBuf) -> Shields {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let shared = pending.clone();
+        if let Ok(mut g) = SHARED.lock() {
+            g.get_or_insert_with(|| Handle(pending.clone()));
+        }
         let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("overlays1"));
         let _ = std::thread::Builder::new().name("ui-shields".into()).spawn(move || {
             let cached = cache.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).filter(|(_, i)| !i.is_empty());
@@ -146,8 +202,10 @@ impl Shields {
                     next += 1;
                 }
             }
+            let uv = cells.iter().map(|c| c.map(cell_uv)).collect();
+            let set = Set { items, uv, atlas: (next > 0).then_some(atlas) };
             let mut p = shared.lock().unwrap();
-            *p = Pending { looks, items, atlas: (next > 0).then_some(atlas), cells, done: true };
+            *p = Pending { looks: looks.len(), set: Some(Arc::new(set)) };
         });
         Shields { pending, ready: None }
     }
@@ -157,25 +215,19 @@ impl Shields {
         if self.ready.is_some() {
             return;
         }
-        let Ok(mut p) = self.pending.try_lock() else { return };
-        if !p.done {
-            return;
-        }
-        let side = (PER_ROW * CELL) as u32;
-        let atlas = p.atlas.take().and_then(|rgba| {
-            let t = Texture { width: side, height: side, format: Format::Rgba8, srgb: true, mips: vec![rgba], repeat: [false, false], rg16: Vec::new() };
+        let Some(set) = self.pending.try_lock().ok().and_then(|p| p.set.clone()) else { return };
+        let side = Set::SIDE as u32;
+        let atlas = set.atlas.as_ref().and_then(|rgba| {
+            let t = Texture { width: side, height: side, format: Format::Rgba8, srgb: true, mips: vec![rgba.clone()], repeat: [false, false], rg16: Vec::new() };
             o.add_texture(r, &t, TexKind::Color).ok()
         });
-        let uv = p.cells.iter().map(|c| c.map(cell_uv)).collect();
-        let n = p.items.len();
-        self.ready = Some(Ready { atlas, items: std::mem::take(&mut p.items), uv });
         if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") {
-            println!("ots ui: {n} map overlay items, {} shield pictures", p.cells.iter().flatten().count());
+            println!("ots ui: {} map overlay items, {} shield pictures", set.items.len(), set.uv.iter().flatten().count());
         }
+        self.ready = Some(Ready { atlas, set });
     }
 
-    /// Draws the shields of `mode` that lie inside `rect`, in the order the map files store them (RUN GPS-SHIELD-ORDER is
-    /// open: this is the data order, not a rule of the game). `px` is pixels per layout unit.
+    /// Draws the shields of `mode` that lie inside `rect`, in item order (see [`Set::each`]). `px` is pixels per layout unit.
     pub fn draw(&self, o: &mut Overlay, view: &LineView, rect: [f32; 4], mode: usize, px: f32) {
         let Some(ready) = self.ready.as_ref() else { return };
         let Some(atlas) = ready.atlas else { return };
@@ -186,23 +238,19 @@ impl Shields {
         let half = icons::icon_px(mode, icons::ItemKind::Overlay, px)[0] * 0.5;
         let tint = [255, 255, 255, (alpha.min(1.0) * 255.0) as u8];
         o.clip(Some(rect));
-        for s in &ready.items {
-            // Secret overlays stay hidden until discovery is tracked (RUN GPS-DISCOVERED).
-            if icons::overlay_type(s.flags) != icons::OVERLAY_ROAD || !icons::overlay_queued(mode, 0, s.flags, 0, None) {
-                continue;
-            }
-            let Some(uv) = ready.uv.get(usize::from(s.look)).copied().flatten() else { continue };
-            let Some(at) = view.window(view.ground([s.x, s.z])) else { continue };
-            if at[0] < rect[0] || at[1] < rect[1] || at[0] > rect[0] + rect[2] || at[1] > rect[1] + rect[3] {
-                continue;
-            }
+        ready.set.each(view, rect, mode, |at, uv| {
             o.image_corners(atlas, [[at[0] - half, at[1] - half], [at[0] + half, at[1] - half], [at[0] - half, at[1] + half], [at[0] + half, at[1] + half]], uv, tint);
-        }
+        });
         o.clip(None);
     }
 
+    /// The handle the cab screen paints from.
+    pub fn handle(&self) -> Handle {
+        Handle(self.pending.clone())
+    }
+
     pub fn looks(&self) -> usize {
-        self.pending.try_lock().map_or(0, |p| p.looks.len())
+        self.pending.try_lock().map_or(0, |p| p.looks)
     }
 }
 
@@ -236,5 +284,38 @@ mod tests {
         let at = |x: usize, y: usize| &atlas[(y * side + x) * 4..(y * side + x) * 4 + 4];
         assert_eq!(at(CELL + 5, 5), [200, 100, 50, 255]);
         assert_eq!(at(5, 5), [0, 0, 0, 0]);
+    }
+
+    fn flat_view() -> LineView {
+        LineView { clip: [0.0, 0.0, 100.0, 100.0], origin: [50.0, 50.0], center: [0.0, 0.0], turn: 0.0, zoom: 1.0, width_scale: 1.0, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt: 0.0, squeeze: 1.0, far: f32::INFINITY, end_reach: 0.0 }
+    }
+
+    #[test]
+    fn shields_draw_in_item_order_without_a_sort_and_only_inside_the_rectangle() {
+        // GPS-SO1: the order is the visit order; a later item at a lower y or nearer the middle does not move up.
+        let item = |look, x, z| Shield { look, flags: 0, x, z };
+        let set = Set {
+            items: vec![item(0, 30.0, 30.0), item(1, 0.0, 0.0), item(0, -20.0, -40.0), item(1, 900.0, 0.0)],
+            uv: vec![Some([0.0, 0.0, 0.5, 0.5]), Some([0.5, 0.5, 1.0, 1.0])],
+            atlas: Some(Vec::new()),
+        };
+        let mut seen = Vec::new();
+        set.each(&flat_view(), [0.0, 0.0, 100.0, 100.0], 1, |at, uv| seen.push((at, uv[0])));
+        assert_eq!(seen, [([80.0, 80.0], 0.0), ([50.0, 50.0], 0.5), ([30.0, 10.0], 0.0)]);
+        // Mode 7 has bit 0 of the widget flags clear: nothing is queued.
+        let mut n = 0;
+        set.each(&flat_view(), [0.0, 0.0, 100.0, 100.0], 7, |_, _| n += 1);
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn the_hide_bit_of_the_mode_removes_a_shield_in_that_mode_only() {
+        let set = Set { items: vec![Shield { look: 0, flags: 1 << (17 + 5), x: 0.0, z: 0.0 }], uv: vec![Some([0.0; 4])], atlas: Some(Vec::new()) };
+        let count = |mode| {
+            let mut n = 0;
+            set.each(&flat_view(), [0.0, 0.0, 100.0, 100.0], mode, |_, _| n += 1);
+            n
+        };
+        assert_eq!((count(4), count(5), count(6)), (1, 0, 1));
     }
 }

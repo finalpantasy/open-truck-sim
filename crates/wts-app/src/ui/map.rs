@@ -721,6 +721,13 @@ impl MapData {
     }
 }
 
+/// Metres per design unit of the world map's flat camera at `mode` (4 to 7): the camera height `zoom_uplift[mode]` seen through the
+/// map widget's frustum ([`mini_camera`]) on a window `window` pixels wide with `u` pixels per design unit.
+fn world_scale(style: &MapStyle, mode: usize, window: (f32, f32), u: f32) -> f64 {
+    let focal = if window.0 >= window.1 * 4.0 / 3.0 { window.1 * 0.5 / (MINI_TAN_HALF * 0.75) } else { window.0 * 0.5 / MINI_TAN_HALF };
+    f64::from(u) * f64::from(style.uplift[mode.min(7)]) / f64::from(focal)
+}
+
 /// The full-screen map (M).
 pub struct WorldMap {
     pub open: bool,
@@ -729,22 +736,37 @@ pub struct WorldMap {
     /// Metres per design unit.
     scale: f64,
     placed: bool,
+    /// The map mode, 4 to 7 (GPS-BM1): the zoom is the mode.
+    mode: usize,
+    /// `g_world_map_zoom`: written back when the map closes and read when it opens (GPS-BM2). A new profile stores 0; the
+    /// profile file itself is not wired to it yet.
+    saved_zoom: i64,
+    /// The scale of the mode is set at the next `input`, which knows the window.
+    snap: bool,
 }
 
 impl WorldMap {
     pub fn new() -> WorldMap {
-        WorldMap { open: false, center: [0.0, 0.0], scale: 40.0, placed: false }
+        WorldMap { open: false, center: [0.0, 0.0], scale: 40.0, placed: false, mode: 7, saved_zoom: 0, snap: false }
     }
 
-    /// Opens or closes it. Opening centers on the truck.
+    /// The map mode shields and icons are drawn with.
+    pub fn mode(&self) -> usize {
+        self.mode
+    }
+
+    /// Opens or closes it. Opening centers on the truck and takes the saved mode (GPS-BM2); closing saves the mode.
     pub fn toggle(&mut self, pos: [f64; 3]) {
         self.open = !self.open;
         if self.open {
             self.center = [pos[0], pos[2]];
             if !self.placed {
-                self.scale = 12.0;
+                self.mode = super::map_icons::world_start_mode(self.saved_zoom);
+                self.snap = true;
                 self.placed = true;
             }
+        } else {
+            self.saved_zoom = self.mode as i64;
         }
     }
 
@@ -764,14 +786,23 @@ impl WorldMap {
         let m_per_px = self.scale / f64::from(u);
         self.center[0] -= f64::from(drag[0]) * m_per_px;
         self.center[1] -= f64::from(drag[1]) * m_per_px;
-        if wheel != 0.0 {
-            // The game's closest and whole-map heights bound the zoom.
-            let (near, far) = (f64::from(style.uplift[4]) / 900.0, f64::from(style.uplift[7]) / 250.0);
-            let new = (self.scale * 0.8f64.powf(f64::from(wheel))).clamp(near, far);
+        // One step of the zoom buttons or the wheel is one mode within 4 to 7 (GPS-BM3); the scale is the mode's flat camera.
+        let stepped = if wheel > 0.0 {
+            super::map_icons::world_zoom_in(self.mode)
+        } else if wheel < 0.0 {
+            super::map_icons::world_zoom_out(self.mode)
+        } else {
+            self.mode
+        };
+        if std::mem::take(&mut self.snap) || stepped != self.mode {
+            self.mode = stepped;
+            let new = world_scale(style, self.mode, window, u);
             let off = [f64::from(cursor[0] - window.0 * 0.5), f64::from(cursor[1] - window.1 * 0.5)];
             // The world point under the cursor stays under it.
-            self.center[0] += off[0] * (self.scale - new) / f64::from(u);
-            self.center[1] += off[1] * (self.scale - new) / f64::from(u);
+            if wheel != 0.0 {
+                self.center[0] += off[0] * (self.scale - new) / f64::from(u);
+                self.center[1] += off[1] * (self.scale - new) / f64::from(u);
+            }
             self.scale = new;
         }
     }
@@ -835,6 +866,8 @@ impl WorldMap {
         }
         o.added_lines(0, o.added_line_count(), &view); // roads the truck has driven (driven.rs)
         super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(3.0 * u), 3.0 * u); // freight hook (ui/route.rs): the job's route
+        // Road shields with the map's mode (GPS-BM1, GPS-SH1 to SH3); their place in the layer order is unread.
+        data.shields.draw(o, &view, [0.0, 0.0, w, h], self.mode, u);
         let to_px = |x: f64, z: f64| [origin[0] +((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
         if let Some(font) = font {
             let px = font.scale * u * 1.05;
