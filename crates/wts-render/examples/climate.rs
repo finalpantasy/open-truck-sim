@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
                         println!("  {k}: a={:?} b={:?}", a.values.get(k).and_then(|r| r.get(VARIANT)), b.values.get(k).and_then(|r| r.get(VARIANT)));
                     }
                 }
-                println!("  Daylight exposure={:.4} ambient={:?} sun_color={:?} fog={:?} fog_sun={:?} sky_top={:?}", d.exposure, d.ambient, d.sun_color, d.fog, d.fog_sun, d.sky_top);
+                println!("  Daylight target_gray={:.4} ambient={:?} sun_color={:?} fog={:?} fog_sun={:?} sky_top={:?}", d.target_gray, d.ambient, d.sun_color, d.fog, d.fog_sun, d.sky_top);
             }
             println!("\n=== asset/skybox/skybox.pmd ===");
             let m = Model::load(&vfs, "asset/skybox/skybox.pmd")?;
@@ -141,8 +141,8 @@ fn main() -> anyhow::Result<()> {
                 let (az, el) = sun_angles(t);
                 let d = Daylight::at(&c, t, wts_render::daylight::lamps_on_elevation(&vfs));
                 println!(
-                    "{:02}:{:02} sun az {:6.1} el {:6.1} | diffuse {} ambient {} | fog {} dens {:.5} start {:.1} | exposure {:.4e} night {:.2}",
-                    t as u32, ((t.fract()) * 60.0).round() as u32, az, el, e3(d.sun_color), e3(d.ambient), e3(d.fog), d.fog_curve[1], d.fog_curve[0], d.exposure, d.night
+                    "{:02}:{:02} sun az {:6.1} el {:6.1} | diffuse {} ambient {} | fog {} dens {:.5} start {:.1} | target_gray {:.4e} night {:.2}",
+                    t as u32, ((t.fract()) * 60.0).round() as u32, az, el, e3(d.sun_color), e3(d.ambient), e3(d.fog), d.fog_curve[1], d.fog_curve[0], d.target_gray, d.night
                 );
                 t += step / 60.0;
             }
