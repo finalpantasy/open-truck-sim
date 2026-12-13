@@ -2597,7 +2597,7 @@ mod tests {
         let mut path = [NONE; PATH];
         path[0] = 2;
         sim.cars[1] = match o_before {
-            Some(d) => Car { alive: true, edge: o_edge, s: 1000.0 - 5.0 + 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR },
+            Some(d) => Car { alive: true, edge: o_edge, s: 1000.0 + 5.0 - 2.3 - d, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR },
             None => {
                 sim.slots[2] = (2, 2);
                 Car { alive: true, edge: 2, s: 7.3, speed: 0.0, age: 0.0, position: [1507.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR }
@@ -2607,37 +2607,36 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "RT-JOIN-HORIZON: the scan-all registration horizon over-joins at spot c (changes 0.88 vs 0.25); branch claude/traffic-c21-flag"]
     fn bits_43_and_45_on_p2_of_q2_open_a_left_task_and_bit_44_does_not_27_24_j5() {
         // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its item holding an approaching vehicle (bit 43):
         // 13 of 26 passes moved left; O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
-        // 27.28 addendum (a): a vehicle 30 m before O's slot start is registered ahead: bit 43, with bit 45 the task opens.
-        assert!(run_merge(pair_sim(1, Some(30.0))).1, "O rightmost, 30 m before its slot: bits 43 + 45, vehicle 0 moves left");
-        assert!(!run_merge(pair_sim(0, Some(30.0))).1, "O leftmost, 30 m before its slot: bits 43 + 44, vehicle 0 stays");
+        // 27.34 (a): a vehicle registers on a slot item inside 2p + 3 = 4 m of its start; O 2 m before its slot is registered and approaching: bit 43.
+        assert!(run_merge(pair_sim(1, Some(3.5))).1, "O rightmost, 3.5 m before its slot: bits 43 + 45, vehicle 0 moves left");
+        assert!(!run_merge(pair_sim(0, Some(3.5))).1, "O leftmost, 3.5 m before its slot: bits 43 + 44, vehicle 0 stays");
+        // 27.34 item 2: 30 m before the slot is outside the horizon: not registered, bit 43 clear, bit 45 alone opens no task.
+        assert!(!pair_sim(1, Some(30.0)).lc_restrict(0).bit(43), "O rightmost, 30 m before its slot: not registered, bit 43 clear");
         // (b): the only vehicle has reached the slot start (distance <= 0): bit 43 clear, bit 45 only, no task.
         assert!(!run_merge(pair_sim(1, None)).1, "O rightmost, past its slot start: bit 45 only, vehicle 0 stays");
     }
 
     #[test]
-    #[ignore = "RT-JOIN-HORIZON: needs the unread registration horizon; see claude/traffic-c21-flag"]
-    fn bit_43_is_the_count_of_the_other_item_not_the_lowest_vehicle_27_28() {
-        // The flag is "O's item holds a vehicle still approaching its start": O (lowest index) has reached the slot, a second vehicle has not.
-        let mut path = [NONE; PATH];
-        path[0] = 2;
-        let mut sim = pair_sim(1, None);
-        sim.cars[2] = Car { alive: true, edge: 1, s: 965.0, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
-        assert!(sim.lc_restrict(0).bit(43), "a second vehicle approaches O's slot: bit 43");
+    fn bit_43_counts_the_entries_of_the_other_item_inside_the_horizon_27_34() {
+        // O (lowest index) has reached its slot (inside: not approaching); no other entry: bit 43 clear. Bit 45 alone.
         assert!(!pair_sim(1, None).lc_restrict(0).bit(43), "none approaching: bit 43 clear");
-        // (c): no vehicle at all on O's item: no other participant, no bit 43.
+        assert!(pair_sim(1, None).lc_restrict(0).bit(45), "O rightmost: bit 45");
+        // O 3.5 m before its slot start: registered and approaching.
+        assert!(pair_sim(1, Some(3.5)).lc_restrict(0).bit(43), "approaching inside 4 m (3.5)");
+        assert!(!pair_sim(1, Some(5.0)).lc_restrict(0).bit(43), "5 m: outside the 4 m horizon, not registered");
+        // No vehicle at all on O's item: no other participant, no bit 43.
         let mut empty = pair_sim(1, None);
         empty.cars[1].alive = false;
         assert!(!empty.lc_restrict(0).bit(43), "no vehicle: clear");
-        // A vehicle approaching the OWN item (edge 3) does not count: the flag reads the other item.
-        let mut own = pair_sim(1, None);
-        let mut own_path = [NONE; PATH];
-        own_path[0] = 3;
-        own.cars[2] = Car { alive: true, edge: 1, s: 965.0, speed: 0.0, age: 0.0, path: own_path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
-        assert!(!own.lc_restrict(0).bit(43), "approaching the own item: not the other item's count");
+        // 27.31 item 2: a third participant on the object switches J5 off, even with an approaching entry.
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        let mut three = pair_sim(1, Some(3.5));
+        three.cars[2] = Car { alive: true, edge: 1, s: 997.2, speed: 0.0, age: 0.0, path, path_len: 1, position: [1465.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        assert_eq!(three.lc_restrict(0).0 & (7 << 43), 0, "three participants: no J5 bit");
     }
 
     #[test]
