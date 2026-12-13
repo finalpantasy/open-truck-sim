@@ -400,6 +400,8 @@ pub struct Stats {
     /// The same two counts for vehicles within the measurement window (stock's 400 m reading window); measurement only.
     pub win_lane_changes: u64,
     pub win_multilane_m: f64,
+    /// Meters driven in the window on lanes (edges) of 80 m or more of any kind: stock's window km definition (27.77 item 5); measurement only.
+    pub win_long_m: f64,
     /// Route tasks created, tasks that ran out of patience, and ticks where the planned next road lane had another index.
     pub lc_tasks: u64,
     pub lc_failed: u64,
@@ -2306,6 +2308,11 @@ impl Sim {
             let step = speed * dt;
             c.s += step;
             c.travelled += step;
+            if let Some((w, r)) = self.window {
+                if g.edges[c.edge as usize].length >= 80.0 && (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
+                    self.stats.win_long_m += f64::from(step);
+                }
+            }
             if self.slots[c.edge as usize].1 >= 2 {
                 self.stats.multilane_m += f64::from(step);
                 if let Some((w, r)) = self.window {

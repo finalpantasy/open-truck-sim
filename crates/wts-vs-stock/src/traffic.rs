@@ -21,6 +21,8 @@ pub struct Counts {
 pub struct Summary {
     pub changes: u32,
     pub km: f64,
+    /// Window km of lanes of 80 m or more of any kind (stock definition, 27.77 item 5); 0 when the line is missing.
+    pub lane_km: f64,
     pub stuck: u32,
     pub min_gap: Option<f64>,
 }
@@ -105,6 +107,9 @@ pub fn parse_summary(text: &str) -> Summary {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0);
         }
+        if l.starts_with("window lane km ") {
+            s.lane_km = after(l, "window lane km ").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        }
         if l.starts_with("spawned ") {
             s.stuck = after(l, "stuck ").and_then(|v| v.parse().ok()).unwrap_or(0);
             s.min_gap = after(l, "smallest bumper gap ").and_then(|v| v.parse().ok());
@@ -137,6 +142,7 @@ pub fn pool(runs: &[(Counts, Summary)]) -> Pooled {
         p.counts.lines += c.lines;
         p.summary.changes += s.changes;
         p.summary.km += s.km;
+        p.summary.lane_km += s.lane_km;
         p.summary.stuck += s.stuck;
         p.summary.min_gap = match (p.summary.min_gap, s.min_gap) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -174,9 +180,10 @@ pub fn spot_rows(refs: &[&Ref], p: &Pooled) -> Vec<Row> {
                 "join_per_km" => (per_km(c.join, s.km), format!("{}", c.join)),
                 "route_per_km" => (per_km(c.route, s.km), format!("{}", c.route)),
                 "other_per_km" => (per_km(c.other, s.km), format!("{}", c.other)),
-                // Window km of a 300 s run: ours counts road edges with Q >= 2 only (prefab lanes are (1,1)), so it is read
-                // against stock lane objects >= 80 m (spec 27.24 items 4-5, 27.25 item 4), not stock all-lane 94 km.
-                "window_km_per_300s" => (s.km * 300.0 / (RUN_SECONDS * f64::from(p.runs.max(1))), format!("{:.1} km in {} runs", s.km, p.runs)),
+                // Window km of a 300 s run, stock definition exactly (spec 27.77 item 5): "Stock's row counts lane objects
+                // >= 80 m of any kind: these include prefab lanes of 100 to 120 m and exclude the road pieces under 80 m."
+                // Ours counts every lane (edge) of 80 m or more, road or prefab, whatever its lane count.
+                "window_km_per_300s" => (s.lane_km * 300.0 / (RUN_SECONDS * f64::from(p.runs.max(1))), format!("{:.1} km in {} runs", s.lane_km, p.runs)),
                 "stuck" => (f64::from(s.stuck), String::new()),
                 "min_gap_m" => (s.min_gap.unwrap_or(f64::NAN), String::new()),
                 m => (f64::NAN, format!("unknown metric {m}")),
@@ -300,13 +307,13 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let run = |kr, join, changes, km, stuck, gap| {
             (
                 Counts { keep_right: kr, join, route: 0, other: 1, lines: kr + join + 1 },
-                Summary { changes, km, stuck, min_gap: gap },
+                Summary { changes, km, lane_km: km, stuck, min_gap: gap },
             )
         };
         let p = pool(&[run(1, 2, 4, 30.0, 1, Some(0.8)), run(0, 1, 2, 34.0, 2, Some(0.5)), run(2, 0, 3, 36.0, 0, None)]);
         assert_eq!(p.runs, 3);
         assert_eq!(p.counts, Counts { keep_right: 3, join: 3, route: 0, other: 3, lines: 9 });
-        assert_eq!(p.summary, Summary { changes: 9, km: 100.0, stuck: 3, min_gap: Some(0.5) });
+        assert_eq!(p.summary, Summary { changes: 9, km: 100.0, lane_km: 100.0, stuck: 3, min_gap: Some(0.5) });
         // Rates are pooled events over pooled km; the window row is km per 300 s run.
         let r = table::parse("id\tspot\tmetric\tstock\tlo\thi\tunit\tsource\tdate\ntraffic\t1,2\tchanges_per_km\t0.1\t0.05\t0.2\t/km\tx\td\ntraffic\t1,2\twindow_km_per_300s\t30\t20\t40\tkm\tx\td\n").unwrap();
         let rows = spot_rows(&r.iter().collect::<Vec<_>>(), &p);
@@ -356,6 +363,7 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
             Summary {
                 changes: 5,
                 km: 80.0,
+                lane_km: 0.0,
                 stuck: 2,
                 min_gap: Some(0.66)
             }
@@ -393,12 +401,18 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let r = table::parse(t).unwrap();
         let all: Vec<&Ref> = r.iter().collect();
         let km = |k: f64| {
-            let s = Summary { km: k, ..Summary::default() };
+            let s = Summary { lane_km: k, km: 999.0, ..Summary::default() };
             spot_rows(&all, &one(Counts::default(), s))[0].verdict().name()
         };
         // ours 31.4 km in a 300 s run is below stock's 56.5..57.8 (FAIL-low until RT-DENS-A-CENSUS); 57 is inside.
         assert_eq!(km(31.4), "FAIL");
         assert_eq!(km(57.0), "PASS");
+    }
+
+    #[test]
+    fn parses_the_window_lane_km_of_lanes_of_80_m_or_more() {
+        let s = parse_summary("window lane changes 5 within 400 m of 1.0,2.0 over 12.0 km on lanes of roads with 2 or more lanes: 0.4 per km\nwindow lane km 61.5 within 400 m over lanes of 80 m or more of any kind\n");
+        assert_eq!((s.km, s.lane_km), (12.0, 61.5));
     }
 
     #[test]
