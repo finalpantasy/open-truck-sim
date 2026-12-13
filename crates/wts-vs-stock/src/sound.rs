@@ -9,6 +9,9 @@ use std::path::Path;
 pub const AT: &str = "-94330.1,18.0,12086.8";
 pub const KEYS: &str = "2:KeyW:10,18:KeyW:5,23:KeyB:4,28:Digit2,29:KeyW:10,45:KeyW:5";
 pub const SECONDS: &str = "52";
+/// The second chase throttle press and its release, from the key script (clock seconds).
+const PRESS: f64 = 45.0;
+const RELEASE: f64 = 50.0;
 
 /// Our capture windows in seconds, with margin inside each event (the key times above are the clock).
 pub const WINDOWS: [(&str, f64, f64); 4] = [
@@ -93,10 +96,44 @@ pub fn rms_dbfs(x: &[f32], rate: u32, start: f64, end: f64) -> Option<f64> {
     Some(10.0 * p.max(1e-20).log10())
 }
 
+/// The window of the full-load plateau after the chase upshift, from our own `params.csv` (columns `seconds` and `load`): it
+/// starts 0.6 s after the load is back above 0.99 once the shift dip (load under 0.15) has passed and ends 0.2 s before the
+/// throttle is released (`sound-rules` SW-1, SW-2). The `chase_throttle` window mixes the shift hole in, which jitters by
+/// +-0.3 s from run to run (stock's does too); this one sits only where both sides are steady. None when the run has no
+/// throttle press, no dip, or no full load after it.
+pub fn plateau_window(params_csv: &str) -> Option<(f64, f64)> {
+    let mut lines = params_csv.lines();
+    let head: Vec<&str> = lines.next()?.split(',').collect();
+    let ti = head.iter().position(|h| *h == "seconds")?;
+    let li = head.iter().position(|h| *h == "load")?;
+    let rows: Vec<(f64, f64)> = lines
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split(',').collect();
+            Some((c.get(ti)?.parse().ok()?, c.get(li)?.parse().ok()?))
+        })
+        .filter(|r: &(f64, f64)| r.0 >= PRESS)
+        .collect();
+    let rise = rows.iter().position(|r| r.1 > 0.5)?;
+    let dip = rows[rise..].iter().position(|r| r.1 < 0.15)? + rise;
+    let up = rows[dip..].iter().find(|r| r.1 > 0.99)?.0;
+    let (a, b) = (up + 0.6, RELEASE - 0.2);
+    (a < b).then_some((a, b))
+}
+
 pub fn rows(refs: &[Ref], x: &[f32], rate: u32) -> Vec<Row> {
+    rows_with(refs, x, rate, None)
+}
+
+/// [`rows`] with the plateau window ([`plateau_window`]) for the spot named `chase_plateau`.
+pub fn rows_with(refs: &[Ref], x: &[f32], rate: u32, plateau: Option<(f64, f64)>) -> Vec<Row> {
     refs.iter()
         .map(|r| {
-            let w = WINDOWS.iter().find(|w| w.0 == r.spot);
+            let w = WINDOWS
+                .iter()
+                .find(|w| w.0 == r.spot)
+                .copied()
+                .or_else(|| plateau.filter(|_| r.spot == "chase_plateau").map(|p| ("chase_plateau", p.0, p.1)));
+            let w = w.as_ref();
             let ours = w
                 .and_then(|w| rms_dbfs(x, rate, w.1, w.2))
                 .unwrap_or(f64::NAN);
@@ -148,7 +185,8 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
         &std::fs::read(&wav)
             .map_err(|e| format!("{}: {e} (no capture: see ots.log)", wav.display()))?,
     )?;
-    Ok(rows(refs, &x, rate))
+    let plateau = std::fs::read_to_string(dir.join("ours.params.csv")).ok().and_then(|c| plateau_window(&c));
+    Ok(rows_with(refs, &x, rate, plateau))
 }
 
 #[cfg(test)]
@@ -170,6 +208,39 @@ mod tests {
             o.extend_from_slice(&v.to_le_bytes());
         }
         o
+    }
+
+    /// Our own `params.csv` of three sound runs (seconds and load every 0.05 s, 44.9 to 50.3 s): the shift dip is at 46.36, 46.61 and 46.75 s.
+    const RUNS: [&str; 3] = [
+        include_str!("../testdata/plateau-1.csv"),
+        include_str!("../testdata/plateau-2.csv"),
+        include_str!("../testdata/plateau-3.csv"),
+    ];
+
+    #[test]
+    fn plateau_starts_after_the_shift_dip_whatever_its_jitter() {
+        let want = [(48.79, 49.80), (49.05, 49.80), (49.20, 49.80)];
+        for (csv, w) in RUNS.iter().zip(want) {
+            let p = plateau_window(csv).expect("plateau");
+            assert!((p.0 - w.0).abs() < 0.08 && (p.1 - w.1).abs() < 1e-9, "{p:?} want {w:?}");
+        }
+        // No dip (load stays high) or no press: no plateau, so the row fails rather than reading a wrong window.
+        assert_eq!(plateau_window("seconds,load\n45.0,0.05\n46.0,1.0\n47.0,1.0\n"), None);
+        assert_eq!(plateau_window("seconds,load\n10.0,1.0\n"), None);
+    }
+
+    #[test]
+    fn the_plateau_row_reads_its_own_window() {
+        let refs = crate::table::parse("a\tchase_plateau\trms_dbfs\t-6.0206\t-9.0\t-3.0\tdBFS\tx\td\n").unwrap();
+        let mut y = vec![0.0f32; 48000 * 52];
+        for v in y[48000 * 48..48000 * 50].iter_mut() {
+            *v = 0.5;
+        }
+        let r = rows_with(&refs, &y, 48000, plateau_window(RUNS[0]));
+        assert_eq!(r[0].verdict().name(), "PASS");
+        assert!(r[0].detail.contains("win 48.8-49.8"), "{}", r[0].detail);
+        let none = rows_with(&refs, &y, 48000, None);
+        assert_eq!(none[0].verdict().name(), "FAIL");
     }
 
     #[test]
