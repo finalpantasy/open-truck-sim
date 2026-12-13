@@ -7,7 +7,7 @@
 //! `def/world/building_scheme`, `building_model`, `curve_model`, `sign` and
 //! `far_model` (unit fields as listed in the game's own def files).
 //!
-//! What is built:
+//! What is built (Buildings items and `fixed_step` curve pieces are off until their rules are read, see the flags below):
 //! - Buildings: the scheme's model (first of `models[]`, picked per copy by the
 //!   item's random seed when several) is set on the Hermite curve between the two
 //!   nodes, upright, its `-Z` axis along the curve, as many copies as fit (the
@@ -22,10 +22,16 @@
 //!   no text.
 //! - FarModel: model `i` at the item's node `i + 1` (node 0 is the item's own centre).
 //!
-//! Approximated: heights offsets, stretch coefficient, fixed steps beyond the
-//! spacing rule above, terrain under curves, board text.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Off until the rule is read from the game (owner 2026-12-13: an unread value leaves the feature off).
+/// Buildings items and their railing layout have no spec (roads-complete A3-6, RUN A3-BLD).
+const BUILDINGS_ITEMS: bool = false;
+/// Curve pieces with a `fixed_step`: the scale by the layout factor is unread (world-content-2 21.4 item 7, WC2-LAYOUT).
+const FIXED_STEP_PIECES: bool = false;
+/// The height offsets blended inside one bent piece (roads-complete A3-5, RUN A3-HOFS).
+const PIECE_HEIGHT_OFFSETS: bool = false;
 
 use glam::{DQuat, DVec3, Vec3};
 use wts_formats::defs::WorldDefs;
@@ -230,6 +236,11 @@ struct Piece {
 /// joined). `part_len` is a part's extent along the curve, `None` when the model has no such part (no piece).
 /// `fallback` is the part a pass that adds no length lays: the first model part longer than 0.01 m (21.5).
 /// `keep` says whether the start and the end piece keep their length (`no_stretch_start` / `no_stretch_end`).
+/// A part's length for the layout: its extent along Z times the sub-curve's `stretch_coef` (item-collision-and-curves 2.1 item 1 [code]).
+fn part_length(extent: Option<(f32, f32)>, stretch: f64) -> f64 {
+    extent.map_or(0.0, |(lo, hi)| f64::from(hi - lo) * stretch)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lay(len: f64, start: Option<u64>, end: Option<u64>, groups: &[(Vec<u64>, f32)], seed: u32, part_len: &dyn Fn(u64) -> Option<f64>, fallback: Option<u64>, no_stretch: bool, keep: (bool, bool)) -> Vec<Piece> {
     let named = |p: Option<u64>| p.and_then(|p| part_len(p).map(|l| (p, l)));
@@ -411,7 +422,9 @@ fn bend_curve(
     };
     // A part's length is its extent along Z (spec world-content-2 21.2 step 5); None when the model has no
     // part of that name.
-    let part_len = |part: u64| model.part_names.contains(&part).then(|| part_extent(part).map_or(0.0, |(lo, hi)| f64::from(hi - lo)));
+    // The stored length is multiplied by the sub-curve's `stretch_coef` before the layout (item-collision-and-curves 2.1 item 1 [code]).
+    let stretch = f64::from(sub.stretch_coef);
+    let part_len = |part: u64| model.part_names.contains(&part).then(|| part_length(part_extent(part), stretch));
     // The part a pass that adds no length lays: the first model part, in part order, longer than 0.01 m (21.5).
     let fallback = model.part_names.iter().copied().find(|p| part_len(*p).is_some_and(|l| l > 0.01));
     let scale = if sub.scale > 0.01 { sub.scale } else { 1.0 };
@@ -443,7 +456,7 @@ fn bend_curve(
     // lists do not follow our copy count (a list can be older than the item's length), so they are not
     // tied to copies.
     let heights = &sub.height_offsets;
-    let profiled = heights.iter().chain([&sub.initial_height_offset]).any(|h| h.abs() > 1e-4);
+    let profiled = PIECE_HEIGHT_OFFSETS && heights.iter().chain([&sub.initial_height_offset]).any(|h| h.abs() > 1e-4);
     let height_at = |t: f64| -> f64 {
         let x = t.clamp(0.0, 1.0) * heights.len() as f64;
         let i = (x.floor() as usize).min(heights.len().saturating_sub(1));
@@ -458,7 +471,6 @@ fn bend_curve(
     // curb at x 0 to 0.5 m, slab to 2.3 m) lay on the road side of its line with the curb away from the
     // road, and the road's ground strip is painted with the "none" material for exactly the 2.3 m on
     // the other side of that line. Start parts sit at the low Z end of the files (see `lay_railing`).
-    let back = curve.reversed();
     let mut params_of: HashMap<[u32; 5], (u32, BendParams)> = HashMap::new();
     // Sub-curve flag bit 0 puts the model on the other side of the curve (spec item-collision-and-curves 2.1: the side
     // vector times minus one, offsets included). Done on a mirrored copy of the model, so the bend and the GPU path
@@ -479,6 +491,11 @@ fn bend_curve(
         model
     };
     let (start_off_x, end_off_x) = if mirror { (-sub.start_offset[0], -sub.end_offset[0]) } else { (sub.start_offset[0], sub.end_offset[0]) };
+    // The straight path (item flag bit 21) takes the start and end offsets into its end points before the lerp (item-collision-and-curves
+    // 14.1 item 2); the curved path applies them per point in the bend.
+    let straight = curve.is_straight();
+    let curve = if straight { curve.with_end_offsets([f64::from(start_off_x), f64::from(sub.start_offset[1])], [f64::from(end_off_x), f64::from(sub.end_offset[1])]) } else { curve };
+    let back = curve.reversed();
     let pieces: Vec<Arc<SourcePiece>> = (0..src.pieces.len()).map(|i| memo.get(src, i)).collect();
     // The collision part's pieces of `part` (spec item-collision-and-curves 11.4), each vertex placed by `place`.
     let add_coll = |coll: &mut Option<&mut [crate::curve_coll::Shape; 2]>, part: u64, place: &dyn Fn([f32; 3], [f32; 3]) -> DVec3| {
@@ -499,7 +516,7 @@ fn bend_curve(
         let (index, params) = *params_of.entry([copies, (cover as f32).to_bits(), z_hi.to_bits(), div.to_bits(), at]).or_insert_with(|| {
             // The up offset is linear along the whole curve, so a copy with its own heights gets its own
             // line: through the profile at the copy's two ends, carried out to the curve's ends.
-            let (mut start_off, mut end_off) = ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]);
+            let (mut start_off, mut end_off) = if straight { ([0.0; 2], [0.0; 2]) } else { ([start_off_x, sub.start_offset[1]], [end_off_x, sub.end_offset[1]]) };
             if profiled {
                 let (y0, y1) = (height_at(f0), height_at(f1));
                 let slope = if f1 > f0 { (y1 - y0) / (f1 - f0) } else { 0.0 };
@@ -526,6 +543,9 @@ fn bend_curve(
             let Some(own) = part_extent(p.part) else { continue };
             put(p.part, (p.from / layout_len, p.to / layout_len), own);
         }
+        return;
+    }
+    if !FIXED_STEP_PIECES {
         return;
     }
     // `fixed_step` above 0 (spec world-content-2 21.4): one piece per step, each standing at its start parameter
@@ -651,7 +671,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         match &item.data {
             ItemData::Buildings(b) => {
                 let (Some(a), Some(c)) = (map.node(b.node_uids[0]), map.node(b.node_uids[1])) else { continue };
-                if area.holds_curve(node_position(a), node_position(c)) {
+                if BUILDINGS_ITEMS && area.holds_curve(node_position(a), node_position(c)) {
                     buildings.push(Bld { b, a, c });
                 }
             }
@@ -922,7 +942,12 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
         let pos = |n: &Node| [n.position[0].0, n.position[1].0, n.position[2].0];
         let len_f32 = crate::item_curve::item_length(c.flags, c.c.length, pos(c.a), pos(c.d));
         let len = f64::from(len_f32);
-        let curve = CurveRec::from_nodes_len(c.a, c.d, len_f32, crate::item_curve::tangent_factor(c.flags)).with_node_roll(c.a, c.d);
+        // item-collision-and-curves 14.1: bit 21 is the straight lerp between the nodes, and its evaluator takes no roll.
+        let curve = if c.flags & crate::item_curve::STRAIGHT != 0 {
+            CurveRec::from_nodes_straight(c.a, c.d, len_f32)
+        } else {
+            CurveRec::from_nodes_len(c.a, c.d, len_f32, crate::item_curve::tangent_factor(c.flags)).with_node_roll(c.a, c.d)
+        };
         if !crate::item_curve::draws(len_f32) {
             continue;
         }
@@ -1470,6 +1495,19 @@ pub mod item_rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_curve_and_building_rules_stay_off() {
+        // Owner 2026-12-13: unread rules leave the feature off (roads-complete A3-5, A3-6, WC2-LAYOUT).
+        assert!(!BUILDINGS_ITEMS && !FIXED_STEP_PIECES && !PIECE_HEIGHT_OFFSETS);
+    }
+
+    #[test]
+    fn part_length_is_the_extent_times_stretch_coef() {
+        assert_eq!(part_length(Some((-2.0, 6.0)), 1.0), 8.0);
+        assert_eq!(part_length(Some((-2.0, 6.0)), 1.5), 12.0);
+        assert_eq!(part_length(None, 1.5), 0.0);
+    }
 
     #[test]
     fn sign_body_follows_spec_22_4() {

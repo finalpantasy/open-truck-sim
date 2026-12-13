@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 105;
+pub const BUILDER_VERSION: u32 = 110;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -1006,7 +1006,7 @@ mod tests {
         let mesh = CookedMesh { extras: vec![extra; 3], extras_subs: vec![[2, 0]], vertices: vec![Default::default(); 3], indices: vec![0, 1, 2], min: [-1.0, 0.0, -2.0], max: [1.0, 2.0, 3.0], ..Default::default() };
         // A recipe: one triangle strip piece, three copies along a straight 6 m curve.
         let piece = Arc::new(SourcePiece::cook(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0], [1.0, 0.0, -2.0]], &[[0.0, 1.0, 0.0]; 4], &[[0.0; 2]; 4], &[0, 2, 1, 1, 2, 3]));
-        let curve = crate::bent::CurveRec { p0: [-104_000.0, 0.0, 16_000.0], m0: [0.0, 0.0, -6.0], p1: [-104_000.0, 0.0, 15_994.0], m1: [0.0, 0.0, -6.0], r0: 0.0, r1: 0.0 };
+        let curve = crate::bent::CurveRec { p0: [-104_000.0, 0.0, 16_000.0], m0: [0.0, 0.0, -6.0], p1: [-104_000.0, 0.0, 15_994.0], m1: [0.0, 0.0, -6.0], r0: 0.0, r1: 0.0, f0: [0.0; 3], f1: [0.0; 3] };
         let bent = BentMesh {
             anchor: curve.p0,
             params: vec![BendParams { kind: crate::bent::KIND_TEMPLATE_RIGHT, copies: 3, z_hi: 0.0, div: 2.0, curve, ..Default::default() }],

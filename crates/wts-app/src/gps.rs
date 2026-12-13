@@ -15,6 +15,9 @@
 //! road width factor from `/def/map_data.sii`), the job's route line (`ui/route.rs`) and the
 //! player arrow (`/material/ui/map/player.mat`) in the middle, the truck's direction up.
 //!
+//! The map layer is OFF (`map_layer_on`): the stock screen's camera, width factor, route band and arrow
+//! place are unmeasured (gps-map-draw.md G6), so only the background and the limit sign are drawn.
+//!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), that the map is top-down with the truck in the middle (the game tilts
 //! it), and the `@@clr_black@@` color name of the sign's number (taken as black).
@@ -31,7 +34,7 @@ use wts_render::Renderer;
 use wts_render::overlay::MapSeg;
 
 use super::cpu_ui::{self, Canvas, Ui};
-use crate::ui::map::{MapStyle, heading_up, sector_segments};
+use crate::ui::map::{MapQuad, MapStyle, RoadMap, heading_up, item_segments, sector_lines, sector_quads, shape_cells};
 
 /// Layout size of the screen window, design units, and the texture's size.
 const DESIGN: f32 = 256.0;
@@ -55,6 +58,15 @@ static FOUND: Mutex<Option<String>> = Mutex::new(None);
 /// The texture key the screen material uses.
 pub fn key() -> u64 {
     path_hash("/play/truck/gps-screen")
+}
+
+/// Whether the screen's map layer (roads, prefab shapes, route, player arrow) is drawn. Off: the stock screen's
+/// camera (tilt, height), road width factor, route band width and arrow place are not measured (gps-map-draw.md G6),
+/// and the owner's order is that an unread value is left undrawn. Turn on only with the measured values.
+const MAP_MEASURED: bool = false;
+
+pub fn map_layer_on() -> bool {
+    MAP_MEASURED
 }
 
 pub fn enabled() -> bool {
@@ -96,6 +108,8 @@ struct Painter {
     /// The strips of the sectors round the truck, and which sectors those are (x0, x1, z0, z1).
     segs: Vec<MapSeg>,
     held: Option<[i32; 4]>,
+    /// The prefab polygons of the same sectors (ui/map.rs, gps-map-draw.md P3).
+    quads: Vec<MapQuad>,
     pts: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
     /// The job's route from the truck on, copied by the frame thread before each paint.
@@ -159,6 +173,7 @@ impl Gps {
             mask: vec![0.0; side * side],
             segs: Vec::new(),
             held: None,
+            quads: Vec::new(),
             pts: Vec::new(),
             scratch: Vec::new(),
             route: Vec::new(),
@@ -243,8 +258,9 @@ impl Gps {
 }
 
 impl Painter {
-    /// Keeps the strips of the sectors within `reach` metres of `at`.
-    fn hold(&mut self, graph: &Graph, at: [f64; 2], reach: f64) {
+    /// Keeps the map of the sectors within `reach` metres of `at`: the same road bands, prefab
+    /// strokes and prefab polygons as the route advisor's mini-map (ui/map.rs).
+    fn hold(&mut self, vfs: &Vfs, graph: &Graph, at: [f64; 2], reach: f64) {
         let cell = |v: f64| (v / SECTOR_SIZE).floor() as i32;
         let want = [cell(at[0] - reach), cell(at[0] + reach), cell(at[1] - reach), cell(at[1] + reach)];
         if self.held == Some(want) {
@@ -252,10 +268,20 @@ impl Painter {
         }
         self.held = Some(want);
         self.segs.clear();
-        for (si, s) in graph.sectors.iter().enumerate() {
-            if s.x >= want[0] && s.x <= want[1] && s.z >= want[2] && s.z <= want[3] {
-                sector_segments(graph, si, &self.style, &mut self.segs, &mut self.pts, &mut self.scratch);
+        self.quads.clear();
+        let roads = RoadMap::shared(vfs, graph, &self.style);
+        let inside = |(x, z): (i32, i32)| x >= want[0] && x <= want[1] && z >= want[2] && z <= want[3];
+        for s in graph.sectors.iter().filter(|s| inside((s.x, s.z))) {
+            for e in s.edge_start..s.edge_start + s.edge_count {
+                item_segments(graph, &roads, e, self.style.road, &mut self.segs, &mut self.pts, &mut self.scratch);
             }
+        }
+        let mut cells: Vec<(i32, i32)> = shape_cells(&roads).filter(|c| inside(*c)).collect();
+        cells.sort_unstable();
+        cells.dedup();
+        for c in cells {
+            sector_lines(graph, &roads, c, self.style.road, &mut self.segs);
+            sector_quads(graph, &roads, c, &mut self.quads);
         }
     }
 
@@ -267,7 +293,8 @@ impl Painter {
             let r = self.widgets[i].rect;
             let rect = [r[0] * SUPER, (DESIGN - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
             match &self.widgets[i].kind {
-                Kind::Map => self.map(vfs, graph, rect, at, turn),
+                Kind::Map if map_layer_on() => self.map(vfs, graph, rect, at, turn),
+                Kind::Map => {}
                 Kind::Limit(tpl) if limit > 0 => {
                     let src = tpl.replace("%0", &limit.to_string());
                     self.ui.markup(vfs, &mut self.canvas, &src, rect, SUPER);
@@ -286,7 +313,7 @@ impl Painter {
         let across = self.style.uplift[2] * 0.5;
         let zoom = rect[2] / across;
         let reach = f64::from(rect[2].hypot(rect[3]) * 0.5 / zoom) + 60.0;
-        self.hold(graph, at, reach);
+        self.hold(vfs, graph, at, reach);
         let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
         let center = [at[0] as f32, at[1] as f32];
         let (cos, sin) = (turn.cos(), turn.sin());
@@ -296,6 +323,18 @@ impl Painter {
         };
         let width_scale = self.style.road_factor[2];
         let w = self.canvas.w;
+        // Prefab polygons under the roads, one mask per colour (gps-map-draw.md P4; nothing is driven here).
+        let roads = RoadMap::shared(vfs, graph, &self.style);
+        let mut colors: Vec<[u8; 4]> = self.quads.iter().filter_map(|q| roads.poly_color(q.visual, false)).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        for c in colors {
+            self.mask.fill(0.0);
+            for q in self.quads.iter().filter(|q| roads.poly_color(q.visual, false) == Some(c)) {
+                fill(&mut self.mask, w, rect, q.pts.map(to_px));
+            }
+            self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
+        }
         self.mask.fill(0.0);
         for s in &self.segs {
             line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), ((s.half_width + s.half_end) * 0.5 * width_scale * zoom).max(SUPER));
@@ -354,9 +393,55 @@ fn line(mask: &mut [f32], w: usize, rect: [f32; 4], a: [f32; 2], b: [f32; 2], ha
     }
 }
 
+/// Sets the mask to full cover on the pixels whose middle lies inside the four-cornered shape `p`
+/// (corners in walk order), inside `rect`.
+fn fill(mask: &mut [f32], w: usize, rect: [f32; 4], p: [[f32; 2]; 4]) {
+    let h = (mask.len() / w.max(1)) as f32;
+    let x0 = p.iter().map(|q| q[0]).fold(f32::INFINITY, f32::min).max(rect[0].max(0.0)).floor();
+    let x1 = p.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max).min((rect[0] + rect[2]).min(w as f32)).ceil();
+    let y0 = p.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min).max(rect[1].max(0.0)).floor();
+    let y1 = p.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max).min((rect[1] + rect[3]).min(h)).ceil();
+    if !(x0 < x1 && y0 < y1) {
+        return;
+    }
+    for y in y0 as usize..y1 as usize {
+        let py = y as f32 + 0.5;
+        for x in x0 as usize..x1 as usize {
+            let px = x as f32 + 0.5;
+            // Even-odd crossings of a ray to the right.
+            let mut inside = false;
+            for k in 0..4 {
+                let (a, b) = (p[k], p[(k + 1) % 4]);
+                if (a[1] > py) != (b[1] > py) && px < a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    inside = !inside;
+                }
+            }
+            if inside {
+                mask[y * w + x] = 1.0;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::line;
+    use super::{fill, line};
+
+    #[test]
+    fn the_unmeasured_map_layer_stays_off() {
+        // G6: no zoom, width factor or route band of the stock cab screen has been measured.
+        assert!(!super::map_layer_on());
+    }
+
+    #[test]
+    fn a_polygon_fills_its_inside_only() {
+        let mut mask = vec![0.0f32; 32 * 32];
+        // A diamond around (16, 16): corners in walk order.
+        fill(&mut mask, 32, [0.0, 0.0, 32.0, 32.0], [[16.0, 4.0], [28.0, 16.0], [16.0, 28.0], [4.0, 16.0]]);
+        assert_eq!(mask[16 * 32 + 16], 1.0);
+        assert_eq!(mask[5 * 32 + 5], 0.0, "outside the diamond, inside its box");
+        assert_eq!(mask[16 * 32 + 26], 1.0);
+    }
 
     #[test]
     fn a_rectangle_past_the_canvas_does_not_index_past_the_mask() {

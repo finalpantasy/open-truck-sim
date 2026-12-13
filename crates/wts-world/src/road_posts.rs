@@ -15,8 +15,8 @@
 //! `right_road_height` / `left_road_height`.
 //!
 //! Yaw (spec 23.3): the heading of the spline's horizontal tangent (heading 0 is `-Z`), turned round when the lateral
-//! offset is `<= 0` and turned round again when the slot's flip bit is set (road flags 0x40000, 0x80000, 0x100000,
-//! 0x200000, one per slot in slot order: [`FLIP_BITS`]). "Negate" in the spec is read as turning the heading round
+//! offset is `<= 0` and turned round again when ANY of road flags 0x40000, 0x80000, 0x100000, 0x200000 is set
+//! ([`FLIP_BITS`]; world-content-2 23.3 [code], no per-slot bit). "Negate" in the spec is read as turning the heading round
 //! (the spec's net effect: without the flip bits left and right posts face opposite ways).
 //!
 //! Body (spec 23.4, 22.4 item 1.4): none.
@@ -37,9 +37,13 @@ const MAX_POSTS: usize = 4000;
 const SHIFT_HEADER: u32 = 0x10_0000 | 0x20_0000;
 /// Road flags that shift the lattice by half a spacing (spec 23.1).
 const SHIFT_ROAD: u32 = 0x20 | 0x40;
-/// Road flags that turn one slot's posts round, in slot order right 0, right 1, left 0, left 1 (spec 23.3; the
-/// one-bit-per-slot order is [inferred] from "one per slot position").
-const FLIP_BITS: [u32; 4] = [0x4_0000, 0x8_0000, 0x10_0000, 0x20_0000];
+/// Road flags that turn the posts round: any one of the four set flips every slot (world-content-2 23.3 [code]).
+const FLIP_BITS: u32 = 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x20_0000;
+
+/// Times the heading is turned round: once for a slot at or left of the centre line, once more for any flip bit.
+fn flip_count(lateral: f64, road_flags: u32) -> u32 {
+    u32::from(lateral <= 0.0) + u32::from(road_flags & FLIP_BITS != 0)
+}
 
 /// Distances along an item of length `len` at which the posts of one slot stand (spec 23.1).
 fn lattice(len: f64, d: f64, shift: bool) -> Vec<f64> {
@@ -81,7 +85,7 @@ pub(crate) fn collect(_vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Load
         }
         let shift = item.header.flags & SHIFT_HEADER != 0 || r.road_flags & SHIFT_ROAD != 0;
         let slots = [(1.0, &d.right.models[0], r.right_road_height), (1.0, &d.right.models[1], r.right_road_height), (-1.0, &d.left.models[0], r.left_road_height), (-1.0, &d.left.models[1], r.left_road_height)];
-        for (slot, (sign, m, height)) in slots.into_iter().enumerate() {
+        for (sign, m, height) in slots {
             let spacing = m.distance.to_f64();
             if m.model.0 == 0 || spacing <= 0.0 {
                 continue;
@@ -90,7 +94,7 @@ pub(crate) fn collect(_vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Load
             let Some(pmd) = unit.get("model_desc") else { continue };
             let look = unit.get("look_name").map_or(0, wts_formats::token);
             let lateral = sign * m.offset.to_f64();
-            let flips = u32::from(lateral <= 0.0) + u32::from(r.road_flags & FLIP_BITS[slot] != 0);
+            let flips = flip_count(lateral, r.road_flags);
             let post = Post { length: f64::from(r.length), spacing, lateral, height: height.to_f64(), flips, shift };
             lay(a, b, &post, pmd, look, area, wants);
         }
@@ -170,6 +174,18 @@ mod tests {
         assert!((q * DVec3::NEG_Z - east).length() < 1e-9);
         assert!((heading(east, 1) * DVec3::NEG_Z + east).length() < 1e-9);
         assert!((heading(east, 2) * DVec3::NEG_Z - east).length() < 1e-9);
+    }
+
+    #[test]
+    fn any_one_of_the_four_flip_bits_flips_every_slot() {
+        // world-content-2 23.3: no per-slot bit.
+        for bit in [0x4_0000, 0x8_0000, 0x10_0000, 0x20_0000] {
+            assert_eq!(flip_count(4.0, bit), 1);
+            assert_eq!(flip_count(-4.0, bit), 2);
+        }
+        assert_eq!(flip_count(4.0, 0), 0);
+        assert_eq!(flip_count(-4.0, 0), 1);
+        assert_eq!(flip_count(4.0, 0x4_0000 | 0x20_0000), 1);
     }
 
     #[test]

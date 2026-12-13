@@ -349,6 +349,9 @@ What the game's files ask for:
 
 What is drawn (`crates/wts-app/src/gps.rs`, off with `OTS_GPS=0`):
 
+- 2026-12-13: the map layer below is off (`gps::map_layer_on`) until the stock screen's camera, road width
+  factor, route band and arrow place are measured (gps-map-draw.md G6); the background and sign are drawn.
+
 - Group 100 by layer. The map is painted on the CPU from the same road strips the route
   advisor's map uses: roads in the map style's road color, the job's route in the advisor's
   route color, `/material/ui/map/player.mat` in the middle, the truck's direction up. The

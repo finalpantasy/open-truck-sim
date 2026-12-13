@@ -19,6 +19,7 @@
 pub mod alt;
 pub mod build;
 pub mod cache;
+pub mod mapshape;
 pub mod gps;
 pub mod query;
 pub mod svg;
@@ -168,7 +169,7 @@ pub struct Edge {
     /// Country id from the map node the lane starts at (`country_id` in
     /// `def/country`), 0 for none.
     pub country: u8,
-    /// `reserved[0]` holds the [`nlink`] bits (stock's node-link flags); `reserved[1]` is unused.
+    /// `reserved[0]` holds the [`nlink`] bits (stock's node-link flags); `reserved[1]` the [`mflag`] bits.
     pub reserved: [u8; 2],
 }
 
@@ -184,7 +185,22 @@ pub mod nlink {
     pub const END_UNLINKED: u8 = 2;
 }
 
+/// What the UI map needs of the lane's map item header flags (`Edge::reserved[1]`).
+pub mod mflag {
+    /// Road item header bit 16, "secret" (TruckLib `RoadFlags`): the map draws it in dash blocks
+    /// (spec gps-map-draw.md R1).
+    pub const ROAD_SECRET: u8 = 1;
+    /// Road item header bit 25 or prefab bit 17, "hidden on the UI map".
+    pub const UI_HIDDEN: u8 = 2;
+    /// Prefab item header bit 5, "secret".
+    pub const PREFAB_SECRET: u8 = 4;
+}
+
 impl Edge {
+    /// The [`mflag`] bits.
+    pub fn map_flags(&self) -> u8 {
+        self.reserved[1]
+    }
     /// The [`nlink`] bits.
     pub fn node_links(&self) -> u8 {
         self.reserved[0]
@@ -252,6 +268,40 @@ pub struct Exit {
     /// Uid of the prefab item.
     pub prefab: u64,
     pub pos: [f64; 3],
+}
+
+/// No road look ([`MapLine::looks`]).
+pub const NO_MAP_LOOK: u16 = u16::MAX;
+
+/// One stroke of a prefab's UI-map shape: two neighbouring map points of the prefab's `.ppd`
+/// (record layout: SCS Blender Tools `exp/pip/map_point.py`, ts-map `TsPrefab.cs`) placed in world
+/// space like its exits (spec gps-map-draw.md P1). Each end keeps what its half width is made of
+/// (P2): the visual flags (road size bits 8-11, road offset bits 12-15, bit 16 "over") after the
+/// auto-size rule, and for an auto-size point at a road the looks of the road items at its node.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct MapLine {
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    /// Map item index, as [`Edge::item`].
+    pub item: u32,
+    pub visual: [u32; 2],
+    /// Per end: up to two road look indices ([`Graph::looks`]), [`NO_MAP_LOOK`] for none.
+    pub looks: [[u16; 2]; 2],
+    /// The prefab item's header flags (bit 5 secret, bit 17 hidden on the UI map).
+    pub item_flags: u32,
+}
+
+/// A filled prefab map-point polygon (spec gps-map-draw.md P3): `count` corners from `first` in
+/// [`Graph::map_poly_pts`], in walk order; `visual` the flags of its first point (kind bits 17-19,
+/// bit 16 "over").
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct MapPoly {
+    pub item: u32,
+    pub first: u32,
+    pub count: u32,
+    pub visual: u32,
 }
 
 /// A map node of a prefab item in world space (traffic-complete 2.2 other lane items, 27.55): the candidate a spawn point sits on. Map
@@ -340,6 +390,11 @@ pub struct Graph {
     pub exits: Table<Exit>,
     /// Map node positions of each prefab item, by prefab uid, each prefab's in the item's node order (file order).
     pub prefab_nodes: Table<PrefabNode>,
+    /// Strokes between neighbouring prefab map points (what the UI map draws of a prefab), by item.
+    pub map_lines: Table<MapLine>,
+    /// Filled prefab map-point polygons, by item; their corners are in [`Graph::map_poly_pts`].
+    pub map_polys: Table<MapPoly>,
+    pub map_poly_pts: Table<[f64; 2]>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }
@@ -358,6 +413,21 @@ impl Graph {
             if t.is_mapped() { 0 } else { std::mem::size_of_val(&t[..]) as u64 }
         }
         b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits) + b(&self.prefab_nodes)
+            + b(&self.map_lines) + b(&self.map_polys) + b(&self.map_poly_pts)
+    }
+
+    /// The map lines of item `item` ([`Graph::map_lines`] is sorted by item).
+    pub fn map_lines_of(&self, item: u32) -> &[MapLine] {
+        let lo = self.map_lines.partition_point(|l| l.item < item);
+        let hi = lo + self.map_lines[lo..].partition_point(|l| l.item == item);
+        &self.map_lines[lo..hi]
+    }
+
+    /// The map polygons of item `item` ([`Graph::map_polys`] is sorted by item).
+    pub fn map_polys_of(&self, item: u32) -> &[MapPoly] {
+        let lo = self.map_polys.partition_point(|l| l.item < item);
+        let hi = lo + self.map_polys[lo..].partition_point(|l| l.item == item);
+        &self.map_polys[lo..hi]
     }
 
     /// World position of a sector's corner (x, z).
