@@ -195,7 +195,7 @@ impl Mix {
         for t in units(vfs, "def/vehicle/traffic_vehicle_type.sii").iter().filter(|u| u.kind == "traffic_vehicle_type") {
             let name = t.name.rsplit('.').next().unwrap_or("").to_string();
             let path = t.get("storage_path").map(clean).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("def/vehicle/traffic_storage_{name}.sii"));
-            let file = units(vfs, path.trim_start_matches('/'));
+            let file = units_with_parts(vfs, path.trim_start_matches('/'));
             let conds: HashMap<&str, Cond> = file.iter().filter(|u| u.kind == "traffic_spawn_condition").map(|u| (u.name.as_str(), Cond::parse(u))).collect();
             let mut all: Vec<u32> = Vec::new();
             for u in file.iter().filter(|u| u.kind == "traffic_vehicle") {
@@ -250,7 +250,7 @@ impl Mix {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
             let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| clean(v).parse::<u8>().ok())) else { continue };
             mix.countries.insert(id, stem.to_string());
-            let ratios: HashMap<String, f32> = units(vfs, &format!("def/country/{stem}/traffic.sii")).iter().filter_map(|u| Some((clean(u.get("object")?), clean(u.get("spawn_ratio")?).parse().ok()?))).collect();
+            let ratios: HashMap<String, f32> = units_with_parts(vfs, &format!("def/country/{stem}/traffic.sii")).iter().filter_map(|u| Some((clean(u.get("object")?), clean(u.get("spawn_ratio")?).parse().ok()?))).collect();
             for t in &mut mix.types {
                 let w = t.list.iter().map(|&i| {
                     let v = &mix.vehicles[i as usize];
@@ -322,6 +322,27 @@ impl Mix {
     }
 }
 
+
+/// Files `<stem>.<part>.sii` beside `<stem>.sii` (27.54: the def file header's rule for added files), in name order. The match
+/// stops at the dot, so `traffic_storage_truck` does not take `traffic_storage_truck_custom`.
+fn part_files(files: &[String], stem: &str) -> Vec<String> {
+    let mut out: Vec<String> = files.iter().filter(|f| f.strip_prefix(stem).is_some_and(|r| r.starts_with('.') && r.ends_with(".sii") && r.len() > 4)).cloned().collect();
+    out.sort();
+    out
+}
+
+/// The units of `path` and of all its part files (27.54); a type with no base file, only parts, still gets its units.
+fn units_with_parts(vfs: &Vfs, path: &str) -> Vec<Unit> {
+    let path = path.trim_start_matches('/');
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = file.strip_suffix(".sii").unwrap_or(file);
+    let mut out = units(vfs, path);
+    let (files, _) = vfs.list(dir);
+    for f in part_files(&files, stem) {
+        out.extend(units(vfs, &format!("{dir}/{f}")));
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +481,37 @@ mod spawn_cond_wiring {
     fn time_params_truncate_and_over_1440_fail() {
         assert!(Cond::Time(vec![60.9, 120.2]).passes(&Ctx { minute: 60, ..Ctx::default() }));
         assert!(!Cond::Time(vec![0.0, 1441.0]).passes(&Ctx { minute: 5, ..Ctx::default() }));
+    }
+}
+
+#[cfg(test)]
+mod storage_parts_tests {
+    use super::*;
+
+    /// 27.54: a base file name also takes every `<stem>.<part>.sii` beside it (the file header's modder rule); the stem match stops at the dot,
+    /// so `truck` does not take `truck_custom`. Parts come in name order.
+    #[test]
+    fn part_files_follow_the_dot_rule_27_54() {
+        let files: Vec<String> = ["traffic_storage_truck.b.sii", "traffic_storage_truck_custom.sii", "traffic_storage_truck.a.sii", "traffic_storage_truck.sii", "traffic_storage_truck.a.sui", "xtraffic_storage_truck.c.sii"].iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(part_files(&files, "traffic_storage_truck"), ["traffic_storage_truck.a.sii", "traffic_storage_truck.b.sii"]);
+        assert!(part_files(&files, "traffic_storage_bus").is_empty());
+    }
+
+    /// 27.54, measured at spot a: the stock east freeway point births heavy `truck` vehicles (21 of 40, s_truck_h); in ours the type `truck` had no
+    /// base file, only per-brand parts, so its list was empty and every rule of it (truck_h, truck_u, truck_l; truck_long: truck_d_l) failed the pick.
+    /// Reads the player's install (skips when it is not there).
+    #[test]
+    fn types_with_only_part_files_have_vehicles_27_54() {
+        let game = std::path::PathBuf::from(std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into()));
+        let Ok(vfs) = Vfs::open(&game) else { return };
+        let mix = Mix::load(&vfs);
+        for name in ["truck", "truck_long", "car", "truck_heavy"] {
+            let t = &mix.types[usize::from(mix.by_type[name])];
+            assert!(!t.list.is_empty(), "type {name}: empty storage list");
+        }
+        // The country table of California counts the oversize part's entries as well as the base file's (7.2: 32 listed objects in two files).
+        let cal = mix.countries.iter().find(|(_, n)| n.as_str() == "california").map(|(id, _)| *id).unwrap();
+        let t = &mix.types[usize::from(mix.by_type["car"])];
+        assert!(t.weights[&cal].iter().any(|w| *w > 0.0));
     }
 }
