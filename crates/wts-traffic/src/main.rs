@@ -382,6 +382,7 @@ fn main() -> Result<()> {
             println!("mean live {live:.1}; lives ended {} from t 20 s; mean life by Little's law {:.1} s (live / removals per s), mean age at removal {:.1} s (censored)", s.life_n, live * (seconds - 20.0) / s.life_n.max(1) as f64, s.life_sum / s.life_n.max(1) as f64);
             println!("lane changes {} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.lane_changes, s.multilane_m / 1000.0, s.lane_changes as f64 / (s.multilane_m / 1000.0).max(1e-9));
             println!("window lane changes {} within 400 m of {:.1},{:.1} over {:.1} km on lanes of roads with 2 or more lanes: {:.2} per km", s.win_lane_changes, at[0], at[2], s.win_multilane_m / 1000.0, s.win_lane_changes as f64 / (s.win_multilane_m / 1000.0).max(1e-9));
+            println!("window lane km {:.1} within 400 m over lanes of 80 m or more of any kind", s.win_long_m / 1000.0);
             println!("lane change tasks {}, out of patience {}, ticks with a planned next road lane of another index {}; forced route records {}, sibling route records {}", s.lc_tasks, s.lc_failed, s.lc_delta_ticks, s.route_no_path, s.route_sibling);
             println!("route record held in {} of {} vehicle-ticks (counted with OTS_TRAFFIC_LC_TRACE set): {:.1} %", s.rec_held, s.rec_samples, 100.0 * s.rec_held as f64 / s.rec_samples.max(1) as f64);
             println!("route record held inside OTS_TRAFFIC_REC_BOX: {} vehicle-ticks", s.rec_in_box);
