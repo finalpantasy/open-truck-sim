@@ -1182,7 +1182,7 @@ impl Sim {
                 return Attempt::Fail;
             }
             let edge = self.candidates[lane];
-            (edge, if second { 0.0 } else { self.spawn_spot(edge) })
+            (edge, if second { 0.0 } else { self.spawn_spot(edge, self.list_of(lane) == Some(true)) })
         };
         // traffic-complete 6.1 steps 3 and 4 with 6.5 step 0: a ready prepared vehicle of this rule, else a new one is prepared
         // and the attempt ends "model not ready" (6.2: preparing never loads the model; timer 1.0 s, no token). Ours: the match
@@ -1215,13 +1215,14 @@ impl Sim {
     }
 
     /// The spawn point of a lane (traffic-complete 2.2 candidate, road and short items; 27.32 item 5): the point at t = 0.5 of the lane,
-    /// slid only on lanes longer than Z = remove_max - spawn_max of the first zone (F_cam, 200 m). Past remove_max the point moves by
+    /// slid only on lanes longer than Z = remove_max - spawn_max of the owner zone of the item's list (`back`: B_cam, 150 m, reversed
+    /// forward; else F_cam, 200 m; 2.2, 27.53). Past remove_max the point moves by
     /// min(1.5 (d - remove_max) / L, 0.5) against the road direction's dot with the owner's forward axis; at the moved point, inside
     /// spawn_max it moves by min(1.5 (spawn_max - d) / L, 0.5) along that direction. Stock's item runs one way, so lane and item
     /// direction give the same place. The vehicle origin then moves along the lane to fit (6.6, in `try_spawn_at_s`).
-    fn spawn_spot(&self, edge: u32) -> f32 {
+    fn spawn_spot(&self, edge: u32, back: bool) -> f32 {
         let length = self.graph.edges[edge as usize].length;
-        let z = &self.zones.z[crate::zones::F_CAM];
+        let z = &self.zones.z[if back { crate::zones::B_CAM } else { crate::zones::F_CAM }];
         if length <= z.remove_max - z.spawn_max {
             return 0.5 * length;
         }
@@ -1314,7 +1315,7 @@ impl Sim {
     fn point_exists(&self, ci: usize) -> bool {
         let Some(back) = self.list_of(ci) else { return false };
         let edge = self.candidates[ci];
-        let (p, dir) = at(&self.graph, edge, self.spawn_spot(edge));
+        let (p, dir) = at(&self.graph, edge, self.spawn_spot(edge, back));
         self.zones.accepts_list(back, [p[0], p[2]], [dir[0], dir[2]])
     }
 
@@ -3438,13 +3439,33 @@ mod tests {
             let mut sim = Sim::new(Arc::new(one_lane(a, b)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
             let truck = ([1000.0, 2000.0], [0.0, 1.0]);
             sim.zones.update(truck, truck, 0.1);
-            sim.spawn_spot(0)
+            sim.spawn_spot(0, false)
         };
         let row = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 0.01, "{what}: s {got} want {want}");
         row(spot([1000.0, 2300.0], [1000.0, 2359.7]), 29.85, "59.7 m lane, no slide");
         row(spot([1000.0, 2500.0], [1000.0, 3500.0]), 200.0, "1000 m lane away from the owner, slid in");
         row(spot([1000.0, 3500.0], [1000.0, 2500.0]), 800.0, "the same lane run backward");
         row(spot([1000.0, 2200.0], [1000.0, 2800.0]), 450.0, "600 m lane, slid out toward its forward end");
+    }
+
+    /// 2.2 (Z and the slide belong to the owner zone of the item's list) / 27.53: a back-list item slides by B_cam (Z 150,
+    /// remove_max 250, spawn_max 100, reversed forward), not by F_cam. Row shaped like item 189942 at spot c: 270 m lane, middle 257 m
+    /// behind the owner, running 18 deg off the side axis. Back owner: d 257 > 250, slide in by 1.5 x 7 / 270 against g = -0.31, so
+    /// t = 0.539 (s 145.5) and the point stays outside the back band. Read with F_cam it slid out to the lane end (s 270): the near
+    /// point stock's list lacks.
+    #[test]
+    fn a_back_list_item_slides_by_the_back_owner_zone_27_53() {
+        let n = 0.95f32.hypot(0.312);
+        let u = [0.95 / n, 0.312 / n];
+        let a = [1000.0 - u[0] * 135.0, 1743.0 - u[1] * 135.0];
+        let b = [1000.0 + u[0] * 135.0, 1743.0 + u[1] * 135.0];
+        let mut sim = Sim::new(Arc::new(one_lane(a, b)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let owner = ([1000.0, 2000.0], [0.0, 1.0]);
+        sim.zones.update(owner, owner, 0.1);
+        let back = sim.spawn_spot(0, true);
+        assert!((back - 145.5).abs() < 0.3, "back list: s {back} want 145.5");
+        let front = sim.spawn_spot(0, false);
+        assert!((front - 270.0).abs() < 0.3, "front list (F_cam): s {front} want 270");
     }
 
     #[test]
@@ -4000,7 +4021,7 @@ mod tests {
             sim.refresh_candidates(&player);
             for (p, listed) in want {
                 let ours = (0..sim.candidates.len()).any(|ci| {
-                    let (q, _) = at(&graph, sim.candidates[ci], sim.spawn_spot(sim.candidates[ci]));
+                    let (q, _) = at(&graph, sim.candidates[ci], sim.spawn_spot(sim.candidates[ci], sim.list_of(ci) == Some(true)));
                     (q[0] - p[0]).hypot(q[2] - p[1]) < 15.0 && sim.point_exists(ci)
                 });
                 got.push((name, p, ours, listed));
