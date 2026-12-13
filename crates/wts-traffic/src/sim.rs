@@ -496,6 +496,8 @@ pub struct Sim {
     posted: Option<Arc<posted::Table>>,
     /// Diagnostic: lane edges whose mean speed is read (`Stats::probe_m` over `probe_s`).
     pub probe_edges: Vec<u32>,
+    /// The traffic vehicle type names by the vehicle `vtype` number (the density rules' types), for the speed-rule class sets.
+    type_names: Vec<String>,
     /// Stock spawn density rules (spec A 3), when loaded; else the pool is topped up to `target`.
     density: Option<Density>,
     /// Per graph edge: the density rules its lane type carries (bit i = rule i).
@@ -911,7 +913,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, posted: None, probe_edges: Vec::new(), density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, tree_rank: std::sync::OnceLock::new(), prefab_index: std::sync::OnceLock::new(), prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, posted: None, probe_edges: Vec::new(), type_names: Vec::new(), density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_lists: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, tree_rank: std::sync::OnceLock::new(), prefab_index: std::sync::OnceLock::new(), prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     /// Makes the pool class-free (27.72 item 6): the car and truck kinds in the pool become the templates a slot takes when a
@@ -1066,6 +1068,7 @@ impl Sim {
                 names.len() as u16 - 1
             }
         }).collect();
+        self.type_names = names.iter().map(|n| n.0.clone()).collect();
         self.type_masks = (0..names.len()).map(|t| self.rule_types.iter().enumerate().filter(|&(_, &v)| usize::from(v) == t).fold(0u32, |m, (r, _)| m | 1 << r)).collect();
         // traffic-complete 3.1: a road lane's access set is the `road` rule's, every type tagged `road`; the types asked are that
         // set (type numbers 0 to 39, lowest first), so a rule whose type lacks the tag gets no point on a road lane. Ours numbers
@@ -1867,7 +1870,8 @@ impl Sim {
             let lanes = class_lane.unwrap_or(NO_LIMITS);
             // 6.5 step 8, lanes behind (traffic-complete 6.7): v0 = the lane speed for this vehicle at the clamped origin, else
             // max_speed on a lane without a speed class.
-            let rule0 = self.posted_lookup(edge, s, kind.truck);
+            let spawn_type = rule.and_then(|(r, _)| self.type_names.get(usize::from(self.rule_types[r])).cloned());
+            let rule0 = self.posted_lookup(edge, s, spawn_type.as_deref());
             let v0 = if class_lane.is_some() { lane_speed(&lanes, rule0, kind.max_speed, ch.p) } else { kind.max_speed };
             if !lanes_behind_ok(&self.graph, &self.prev_at, &self.prev, edge, s, v0) {
                 return Spawn::Fail;

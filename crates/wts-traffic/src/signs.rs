@@ -20,40 +20,56 @@ const ATTACH_M: f64 = 10.0;
 /// 9.27.2 item 7: cos 25 degrees between the sign's forward axis and the lane direction.
 const ATTACH_DOT: f64 = 0.906_307_76;
 
-/// Class tokens of the player's truck and of an AI truck (the same two: `truck` and `truck_all`; enforcement.md
-/// 9.28.1 pass 16 step 2 is open for the full name list) and of an AI car. INFERRED: the AI classes' name lists were not
-/// read (traffic-complete 27.80 item 5); `car` and `car_all` are the two tokens the data uses for cars as a whole.
-const TRUCK_TOKENS: [&str; 2] = ["truck", "truck_all"];
-const CAR_TOKENS: [&str; 2] = ["car", "car_all"];
-
-/// Which vehicle classes a rule unit holds (9.28.1 pass 15 item (2)): the player's truck, an AI car, an AI truck.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mask {
-    pub player: bool,
-    pub car: bool,
-    pub truck: bool,
+/// The vehicle types a speed rule holds (traffic-complete 27.82 item 3): `str_params` tokens, and whether the rule starts from
+/// every type (`num_params[1]` non-zero, "exclude") or from none. A token toggles every type whose name or any of whose tags equals it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Classes {
+    pub tokens: Vec<String>,
+    pub exclude: bool,
 }
 
-impl Mask {
-    /// No `str_params` = every class; else start from every class when `num_params[1]` is non-zero ("exclude"), none
-    /// otherwise, and flip a class when any listed token is one of its names. `implicit` is a separate bit, not a class.
-    pub fn of(str_params: &[&str], exclude: bool) -> Mask {
-        let clean: Vec<&str> = str_params.iter().map(|s| s.trim().trim_matches('"')).collect();
-        if clean.iter().all(|s| s.is_empty()) {
-            return Mask { player: true, car: true, truck: true };
+impl Classes {
+    pub fn of(str_params: &[&str], exclude: bool) -> Classes {
+        Classes { tokens: str_params.iter().map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect(), exclude }
+    }
+
+    /// Whether a vehicle type with this `name` and `tags` (its own name is one of them) is in the rule's set. No tokens: every type.
+    /// A type that matches two tokens is toggled twice (27.82 item 3 edge). `None` type (a vehicle with no traffic type) has no tags.
+    pub fn holds(&self, name: &str, tags: &[String]) -> bool {
+        if self.tokens.is_empty() {
+            return true;
         }
-        let hit = |tokens: &[&str]| clean.iter().any(|t| *t != "implicit" && tokens.contains(t));
-        Mask { player: exclude ^ hit(&TRUCK_TOKENS), car: exclude ^ hit(&CAR_TOKENS), truck: exclude ^ hit(&TRUCK_TOKENS) }
+        let toggles = self.tokens.iter().filter(|t| t.as_str() == name || tags.iter().any(|g| g == *t)).count();
+        self.exclude ^ (toggles % 2 == 1)
     }
 }
 
-/// One speed-rule entry on a road lane: its place along the lane, its limit in m/s (0 = `limit_end`) and its class mask.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Vehicle types from `def/vehicle/traffic_vehicle_type.sii`: name (the unit's last part) to its tags, the name included (27.82 item 3).
+pub type Types = HashMap<String, Vec<String>>;
+
+pub fn load_types(vfs: &Vfs) -> Types {
+    units(vfs, "def/vehicle/traffic_vehicle_type.sii")
+        .iter()
+        .filter(|u| u.kind == "traffic_vehicle_type")
+        .map(|u| {
+            let name = u.name.rsplit('.').next().unwrap_or("").to_string();
+            let mut tags: Vec<String> = u.all("tags").map(|t| t.trim().trim_matches('"').to_string()).collect();
+            tags.push(name.clone());
+            (name, tags)
+        })
+        .collect()
+}
+
+/// The vehicle type the player's truck is (27.82 item 3: the type named `truck`).
+pub const PLAYER_TYPE: &str = "truck";
+
+/// One speed-rule entry on a road lane: its place along the lane, its limit in m/s (0 = `limit_end`) and its class set.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SignEntry {
     pub lane: u32,
     pub s: f32,
     pub limit_mps: f32,
-    pub mask: Mask,
+    pub classes: Classes,
 }
 
 /// One `traffic_rule_data` unit as far as speed rules go.
@@ -62,8 +78,8 @@ pub struct RuleUnit {
     speed: bool,
     /// `num_params[0]` in the country's unit (mph in ATS), 0 or less = none (`limit_end`).
     limit: f32,
-    /// The class mask holds the player's truck, an AI car, an AI truck (see [`CLASS_TOKENS`]).
-    mask: Mask,
+    /// The vehicle types the unit holds.
+    classes: Classes,
     additional: Vec<String>,
 }
 
@@ -82,7 +98,7 @@ fn rule_book(vfs: &Vfs) -> HashMap<String, RuleUnit> {
             let r = RuleUnit {
                 speed: u.get("rule").is_some_and(|r| r.trim().trim_matches('"') == "speed_limit"),
                 limit: nums.first().copied().unwrap_or(0.0),
-                mask: Mask::of(&strs, exclude),
+                classes: Classes::of(&strs, exclude),
                 additional: u.all("additional_rules").map(|a| short(a).to_string()).collect(),
             };
             (u.short_name().to_string(), r)
@@ -91,10 +107,10 @@ fn rule_book(vfs: &Vfs) -> HashMap<String, RuleUnit> {
 }
 
 /// 9.27.2 item 3: one entry per rule unit and per unit in its `additional_rules`, depth first; speed rules only.
-fn speed_entries(book: &HashMap<String, RuleUnit>, token: &str, to_mps: f32, out: &mut Vec<(f32, Mask)>, depth: u32) {
+fn speed_entries(book: &HashMap<String, RuleUnit>, token: &str, to_mps: f32, out: &mut Vec<(f32, Classes)>, depth: u32) {
     let Some(r) = book.get(token) else { return };
     if r.speed {
-        out.push((if r.limit > 0.0 { r.limit * to_mps } else { 0.0 }, r.mask));
+        out.push((if r.limit > 0.0 { r.limit * to_mps } else { 0.0 }, r.classes.clone()));
     }
     if depth < 8 {
         for a in &r.additional {
@@ -132,11 +148,12 @@ pub struct SignData {
     book: HashMap<String, RuleUnit>,
     templates: std::collections::BTreeMap<String, wts_formats::sii::Unit>,
     signs: std::collections::BTreeMap<String, wts_formats::sii::Unit>,
+    pub types: Types,
 }
 
 impl SignData {
     pub fn load(vfs: &Vfs) -> SignData {
-        SignData { book: rule_book(vfs), templates: definitions(vfs, "def/sign", "templates"), signs: wts_formats::defs::WorldDefs::load(vfs).signs }
+        SignData { book: rule_book(vfs), templates: definitions(vfs, "def/sign", "templates"), signs: wts_formats::defs::WorldDefs::load(vfs).signs, types: load_types(vfs) }
     }
 }
 
@@ -204,8 +221,8 @@ pub fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, sector: 
             if d.dot(dir) <= 0.0 {
                 continue;
             }
-            for &(limit_mps, mask) in &made {
-                out.push(SignEntry { lane: id, s: s_at.clamp(0.0, e.length), limit_mps, mask });
+            for (limit_mps, classes) in &made {
+                out.push(SignEntry { lane: id, s: s_at.clamp(0.0, e.length), limit_mps: *limit_mps, classes: classes.clone() });
             }
         }
     }
@@ -215,7 +232,7 @@ pub fn sector_entries(vfs: &Vfs, map: &str, g: &Graph, data: &SignData, sector: 
 
 /// Every speed-rule entry of the sectors that cover the square `centre` +- `half` m (x, z), for the AI latch in a headless run.
 /// A sector that cannot be read is reported on stderr and skipped.
-pub fn square_entries(vfs: &Vfs, map: &str, g: &Graph, centre: [f64; 2], half: f64, to_mps: f32) -> Vec<SignEntry> {
+pub fn square_entries(vfs: &Vfs, map: &str, g: &Graph, centre: [f64; 2], half: f64, to_mps: f32) -> (Vec<SignEntry>, Types) {
     let data = SignData::load(vfs);
     let cell = |v: f64| (v / SECTOR_SIZE).floor() as i32;
     let mut out = Vec::new();
@@ -227,5 +244,5 @@ pub fn square_entries(vfs: &Vfs, map: &str, g: &Graph, centre: [f64; 2], half: f
             }
         }
     }
-    out
+    (out, data.types)
 }

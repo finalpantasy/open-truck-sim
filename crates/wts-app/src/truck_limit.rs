@@ -18,14 +18,15 @@ use wts_formats::vfs::Vfs;
 use wts_nav::{Graph, SECTOR_SIZE, kind, link};
 use wts_rules::enforcement::HudLimit;
 use wts_rules::truck_limit::{CountryLimit, Entry, Latch, Move, lookup_on_lane, truck_limit};
-use wts_traffic::signs::{SignData, SignEntry, project, sector_entries};
+use wts_traffic::signs::{PLAYER_TYPE, SignData, SignEntry, Types, project, sector_entries};
 
 /// The lane under the truck: stock's nearest-lane fallback reach of the item lookup (rules.md 1.3.1 step 3).
 const REACH_M: f32 = 3.125;
 
 /// A sector's entries for the player's table: lane, place, limit in m/s and whether the rule's class mask holds the player.
-fn player_entries(list: Vec<SignEntry>) -> Vec<(u32, f32, f32, bool)> {
-    list.into_iter().map(|e| (e.lane, e.s, e.limit_mps, e.mask.player)).collect()
+fn player_entries(list: Vec<SignEntry>, types: &Types) -> Vec<(u32, f32, f32, bool)> {
+    let tags = types.get(PLAYER_TYPE).map_or(&[][..], |v| v.as_slice());
+    list.into_iter().map(|e| (e.lane, e.s, e.limit_mps, e.classes.holds(PLAYER_TYPE, tags))).collect()
 }
 
 fn predecessors(g: &Graph) -> (Vec<u32>, Vec<u32>) {
@@ -121,7 +122,7 @@ fn worker(vfs: Arc<Vfs>, map: String, graph: Arc<Graph>, to_mps: f32, rx: Receiv
                 }
                 match sector_entries(&vfs, &map, &graph, &data, k, to_mps) {
                     Ok(list) => {
-                        read.insert(k, player_entries(list));
+                        read.insert(k, player_entries(list, &data.types));
                         changed = true;
                     }
                     Err(e) => eprintln!("truck limit: sector {k:?} not read ({e:#}); retried in {RETRY_S} s"),
@@ -367,7 +368,7 @@ mod tests {
         let list = sector_entries(&vfs, "usa", &g, &data, ((17441.0 / SECTOR_SIZE).floor() as i32, (-19270.0 / SECTOR_SIZE).floor() as i32), 0.447_04).unwrap();
         assert!(list.iter().any(|e| (e.limit_mps - 24.5872).abs() < 1e-3), "no 55 entry read near the camera");
         let mut signs = TruckLimit::without_worker(&vfs, &g, true);
-        let table = Arc::new(lane_table(&HashMap::from([((4, -5), player_entries(list))])));
+        let table = Arc::new(lane_table(&HashMap::from([((4, -5), player_entries(list, &data.types))])));
         signs.swap_entries(table.clone());
         let l = drive(&mut signs, &g, start, at_camera);
         assert!((l - 24.5872).abs() < 1e-4, "camera L {l}");

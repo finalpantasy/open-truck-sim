@@ -1,50 +1,63 @@
-//! The AI vehicle's posted-rule latch R (traffic-complete 27.80, RT-URBAN-POSTED).
+//! The AI vehicle's posted-rule latch R (traffic-complete 27.80 and 27.82, RT-URBAN-POSTED).
 //!
-//! Each vehicle holds one speed-rule value R (none at first). It is written at spawn (the rule behind the spawn place), when
-//! the vehicle passes a speed rule of its class, and never by a successor lane, a lane change, a road or a prefab. While R is
+//! Each vehicle holds one speed-rule value R (none at first). It is written at spawn (the rule behind the spawn place, looked up
+//! over max(2000 m, its place) back along the path), when the vehicle passes a speed rule that holds its vehicle type, and
+//! every tick while its front is inside a zone rule; never by a successor lane, a lane change, a road or a prefab. While R is
 //! set it replaces the country table's posted value in the lane speed ([`crate::speed::lane_speed`]; the `max_limit` caps still
-//! apply there). A rule within the look-ahead (100 + 3 v m, +500 m on a non-urban lane) asks for its speed through `Req`, which
-//! only acts when the asked speed is at most the current speed. `limit_end` re-looks R up behind it, and with none found the
-//! table applies. Open: prefab-hosted signs (the sign reader attaches road lanes only), zone rules with a finite length,
-//! the spawn lookup's reach (here: back along the lane's own chain) and the AI classes' token lists (`signs::Mask`): INFERRED.
+//! apply there), also for the lane-change target speed (27.82 item 2); the overtake score does not read it (item 1). A rule within
+//! the look-ahead (100 + 3 v m, +500 m on a non-urban lane) asks for its speed through `Req`, which only acts when the asked
+//! speed is at most the current speed. Passing `limit_end` looks R up behind, and with none found the table applies.
+//!
+//! Stubs, all per 27.82 and still open: the two mask flag bits (5b: treated as clear); the merge predecessor choice of the lookback
+//! (the longest predecessor is taken; the through-connection flag group is unread); zone rules are handled but the map data
+//! that gives a sign rule its length is unread, so the sign reader emits point rules only, and a zone is tracked on the lane it
+//! starts on (not across lane edges); two overlapping zones in the lookup take the lower limit (27.82 item 5, medium).
+//! Prefab-hosted signs: road lanes only.
 use std::collections::HashMap;
 
 use super::*;
-use crate::signs::{Mask, SignEntry};
+use crate::signs::{Classes, SignEntry, Types};
 
-/// One rule on a lane: its place along the lane, its limit in m/s (0 = `limit_end`) and its class mask.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One rule on a lane: its place along the lane, its limit in m/s (0 = `limit_end`), its zone length (infinite = a point rule)
+/// and the vehicle types it holds.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
     pub s: f32,
     pub limit: f32,
-    pub mask: Mask,
+    pub zone: f32,
+    pub classes: Classes,
 }
 
 impl Rule {
-    /// The rule's class mask holds the vehicle's class (an AI car or an AI truck).
-    pub fn applies(&self, truck: bool) -> bool {
-        if truck { self.mask.truck } else { self.mask.car }
-    }
-
     /// A rule with a limit; `limit_end` is not.
     pub fn plain(&self) -> bool {
         self.limit > 0.0
     }
 }
 
-/// Speed rules by lane edge, sorted by place along the lane.
+/// Speed rules by lane edge, sorted by place along the lane, and the vehicle types' names and tags.
 #[derive(Debug, Default)]
 pub struct Table {
     lanes: HashMap<u32, Box<[Rule]>>,
+    types: Types,
 }
 
 impl Table {
-    pub fn from_entries(list: impl IntoIterator<Item = SignEntry>) -> Table {
+    pub fn from_entries(list: impl IntoIterator<Item = SignEntry>, types: Types) -> Table {
         let mut by: HashMap<u32, Vec<Rule>> = HashMap::new();
         for e in list {
-            by.entry(e.lane).or_default().push(Rule { s: e.s, limit: e.limit_mps, mask: e.mask });
+            by.entry(e.lane).or_default().push(Rule { s: e.s, limit: e.limit_mps, zone: f32::INFINITY, classes: e.classes });
         }
-        Table { lanes: by.into_iter().map(|(lane, mut v)| { v.sort_by(|a, b| a.s.total_cmp(&b.s)); (lane, v.into_boxed_slice()) }).collect() }
+        Table { lanes: by.into_iter().map(|(lane, mut v)| { v.sort_by(|a, b| a.s.total_cmp(&b.s)); (lane, v.into_boxed_slice()) }).collect(), types }
+    }
+
+    /// The same with zone lengths given (`zone` per entry, parallel to `list`); the sign reader gives none.
+    pub fn from_rules(rules: impl IntoIterator<Item = (u32, Rule)>, types: Types) -> Table {
+        let mut by: HashMap<u32, Vec<Rule>> = HashMap::new();
+        for (lane, r) in rules {
+            by.entry(lane).or_default().push(r);
+        }
+        Table { lanes: by.into_iter().map(|(lane, mut v)| { v.sort_by(|a, b| a.s.total_cmp(&b.s)); (lane, v.into_boxed_slice()) }).collect(), types }
     }
 
     pub fn on(&self, lane: u32) -> &[Rule] {
@@ -54,17 +67,32 @@ impl Table {
     pub fn is_empty(&self) -> bool {
         self.lanes.is_empty()
     }
+
+    /// The rule's class set holds the vehicle type `ty` (None: a vehicle with no traffic type, no name and no tags).
+    pub fn holds(&self, rule: &Rule, ty: Option<&str>) -> bool {
+        match ty {
+            Some(n) => rule.classes.holds(n, self.types.get(n).map_or(&[], |v| v.as_slice())),
+            None => rule.classes.holds("", &[]),
+        }
+    }
+
+    /// The lookup on one lane (27.82 items 4 and 5): a zone that covers `at` and holds the type wins (the lowest limit of
+    /// several); else the nearest earlier rule at or after `floor` that holds the type: its limit, or none for `limit_end`.
+    /// `None` = nothing found here, keep looking on the lane behind.
+    pub fn behind(&self, lane: u32, at: f32, floor: f32, ty: Option<&str>) -> Option<Option<f32>> {
+        let rules = self.on(lane);
+        let covering = rules.iter().filter(|r| r.zone.is_finite() && r.plain() && r.s <= at && at <= r.s + r.zone && self.holds(r, ty)).map(|r| r.limit).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.min(v))));
+        if covering.is_some() {
+            return Some(covering);
+        }
+        rules.iter().rev().find(|r| !r.zone.is_finite() && r.s <= at && r.s >= floor && self.holds(r, ty)).map(|r| r.plain().then_some(r.limit))
+    }
 }
 
-/// The lookup: the limit of the nearest plain rule of the class at or behind `at` on this lane.
-pub fn behind(rules: &[Rule], at: f32, truck: bool) -> Option<f32> {
-    rules.iter().rev().find(|r| r.s <= at && r.plain() && r.applies(truck)).map(|r| r.limit)
-}
-
-/// R after passing `rule`: unchanged when the class mask leaves the vehicle out, the rule's limit for a plain rule, the lookup
+/// R after passing `rule`: unchanged when its class set leaves the vehicle out, the rule's limit for a plain rule, the lookup
 /// behind for `limit_end`.
-pub fn passed(rule: &Rule, truck: bool, current: Option<f32>, lookup: impl FnOnce() -> Option<f32>) -> Option<f32> {
-    if !rule.applies(truck) {
+pub fn passed(rule: &Rule, applies: bool, current: Option<f32>, lookup: impl FnOnce() -> Option<f32>) -> Option<f32> {
+    if !applies {
         current
     } else if rule.plain() {
         Some(rule.limit)
@@ -74,15 +102,15 @@ pub fn passed(rule: &Rule, truck: bool, current: Option<f32>, lookup: impl FnOnc
 }
 
 /// The speed a rule ahead asks for: its limit (the table's posted value `table` for `limit_end`) cut by the lane's `max_limit` `cap`.
-pub fn asked(rule: &Rule, truck: bool, table: f32, cap: f32) -> Option<f32> {
-    if !rule.applies(truck) {
+pub fn asked(rule: &Rule, applies: bool, table: f32, cap: f32) -> Option<f32> {
+    if !applies {
         return None;
     }
     Some(if rule.plain() { rule.limit } else { table }.min(cap)).filter(|v| v.is_finite())
 }
 
-/// The walk back along the lane's own chain stops after this many parts (a bound, not a stock value).
-const MAX_BACK: usize = 64;
+/// The lookback reach in meters when the place is within it (27.82 item 4); beyond, the place itself.
+pub const LOOKBACK_M: f32 = 2000.0;
 
 impl Sim {
     /// Hands in the speed rules of the road lanes (the sign reader of `signs.rs`); an empty table turns the latch off.
@@ -90,29 +118,39 @@ impl Sim {
         self.posted = (!table.is_empty()).then(|| Arc::new(table));
     }
 
-    /// The lane lookup of R at (`edge`, `s`): the nearest earlier plain rule of the class on the lane, walking back through the
-    /// earlier parts of the same lane chain (27.19). INFERRED reach (27.80 item 6): the chain start.
-    pub(super) fn posted_lookup(&self, edge: u32, s: f32, truck: bool) -> Option<f32> {
+    /// The traffic type name of a vehicle, if it has one.
+    pub(super) fn car_type(&self, c: &Car) -> Option<&str> {
+        self.type_names.get(usize::from(c.vtype)).map(String::as_str)
+    }
+
+    /// The lane lookup of R at (`edge`, `s`) for vehicle type `ty` (27.82 item 4): backward along the path with a budget of
+    /// max(2000 m, the place along the lane chain); at a merge the longest predecessor is taken (stub).
+    pub(super) fn posted_lookup(&self, edge: u32, s: f32, ty: Option<&str>) -> Option<f32> {
         let table = self.posted.as_ref()?;
-        let (mut e, mut at) = (edge, s);
-        for _ in 0..MAX_BACK {
-            if let Some(v) = behind(table.on(e), at, truck) {
-                return Some(v);
+        let g = &*self.graph;
+        let budget = LOOKBACK_M.max(self.chains.offset(edge) + s);
+        let (mut e, mut at, mut used) = (edge, s, 0.0f32);
+        for _ in 0..4096 {
+            let floor = (at - (budget - used)).max(0.0);
+            if let Some(found) = table.behind(e, at, floor, ty) {
+                return found;
             }
-            if self.chains.offset(e) <= 0.0 {
+            used += at;
+            if used >= budget {
                 return None;
             }
-            let (last, here) = (self.chains.last(e), self.chains.offset(e));
-            let p = *self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize].iter().find(|&&p| self.chains.last(p) == last && self.chains.offset(p) < here)?;
-            at = self.graph.edges[p as usize].length;
+            let preds = &self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize];
+            let p = *preds.iter().max_by(|a, b| g.edges[**a as usize].length.total_cmp(&g.edges[**b as usize].length))?;
+            at = g.edges[p as usize].length;
             e = p;
         }
         None
     }
 
-    /// 27.80 item 3, ahead: every rule of the class within the look-ahead issues `Req(vt, d)`.
+    /// 27.80 item 3, ahead: every rule holding the vehicle's type within the look-ahead issues `Req(vt, d)`.
     pub(super) fn posted_requests(&self, car: &Car, kind: &Kind, plan: &mut Plan) {
         let Some(table) = self.posted.as_ref() else { return };
+        let ty = self.car_type(car);
         let horizon = 100.0 + 3.0 * car.speed + if self.lane_urban(car.edge) { 0.0 } else { 500.0 };
         let mut start = -car.s;
         for k in 0..=car.path_len as usize {
@@ -126,7 +164,7 @@ impl Sim {
                     continue;
                 }
                 let lane = self.lane_limits(edge, kind.truck);
-                if let Some(vt) = asked(r, kind.truck, lane.map_or(f32::INFINITY, |l| l.posted_own), lane.map_or(f32::INFINITY, |l| l.cap_own)) {
+                if let Some(vt) = asked(r, table.holds(r, ty), lane.map_or(f32::INFINITY, |l| l.posted_own), lane.map_or(f32::INFINITY, |l| l.cap_own)) {
                     plan.req(vt, d);
                 }
             }
@@ -134,9 +172,11 @@ impl Sim {
         }
     }
 
-    /// 27.80 item 2, passing: R after the front moves `step` meters. `None` when no rule was crossed.
+    /// 27.80 item 2 and 27.82 item 5: R after the front moves `step` meters. Point rules write when the front crosses them; a zone
+    /// the front is inside writes its limit every tick, and when the front leaves it R is looked up behind. `None` = unchanged.
     pub(super) fn posted_pass(&self, car: &Car, kind: &Kind, step: f32) -> Option<Option<f32>> {
         let table = self.posted.as_ref()?;
+        let ty = self.car_type(car);
         let mut now = None;
         let mut start = -car.s;
         for k in 0..=car.path_len as usize {
@@ -146,8 +186,20 @@ impl Sim {
             }
             for r in table.on(edge) {
                 let d = start + r.s - kind.front;
-                if d > 0.0 && d <= step && r.applies(kind.truck) {
-                    now = Some(passed(r, kind.truck, now.unwrap_or(car.posted), || self.posted_lookup(edge, r.s, kind.truck)));
+                let applies = table.holds(r, ty);
+                if !applies {
+                    continue;
+                }
+                if r.zone.is_finite() {
+                    // The front after the move is `step - d` past the zone start.
+                    let past = step - d;
+                    if past >= 0.0 && past <= r.zone && r.plain() {
+                        now = Some(Some(r.limit));
+                    } else if past > r.zone && past - step <= r.zone {
+                        now = Some(self.posted_lookup(car.edge, car.s + step + kind.front, ty));
+                    }
+                } else if d > 0.0 && d <= step {
+                    now = Some(passed(r, true, now.unwrap_or(car.posted), || self.posted_lookup(edge, r.s, ty)));
                 }
             }
             start += self.graph.edges[edge as usize].length;
@@ -155,33 +207,44 @@ impl Sim {
         now
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::limits::{Limit, Limits};
+    use crate::signs::{Classes, SignEntry, Types};
 
     const MPH: f32 = 0.447_04;
-    const NONE: Mask = Mask { player: true, car: true, truck: true };
+    fn all() -> Classes {
+        Classes::default()
+    }
+
+    /// Vehicle types as in the stock traffic_vehicle_type.sii (27.82 item 3): name and tags, the name included.
+    fn types() -> Types {
+        let t = |n: &str, tags: &[&str]| (n.to_string(), tags.iter().map(|s| s.to_string()).chain([n.to_string()]).collect::<Vec<_>>());
+        [t("car", &["car_all"]), t("truck", &["truck_all"]), t("truck_light", &[]), t("truck_long", &["truck_all"]), t("police", &[])].into_iter().collect()
+    }
+
+    const TYPE_NAMES: [&str; 5] = ["car", "truck", "truck_light", "truck_long", "police"];
 
     /// Three 200 m road lanes of three road items in a row (edges 0, 1, 2) and a side lane of item 1 (edge 3), country 1, lane
-    /// type local road; the country table says 30 mph for cars and trucks, trucks capped at `truck_max` mph. `rules`: (edge, s, mph, mask).
-    fn rig(rules: &[(u32, f32, f32, Mask)], truck_max: f32) -> Sim {
+    /// type local road; the country table says 30 mph for cars and trucks, trucks capped at `truck_max` mph. `rules`: (edge, s, mph, classes).
+    fn rig(rules: &[(u32, f32, f32, Classes)], truck_max: f32) -> Sim {
         let mk = |item: u32, succ_start: u32, succ_count: u8| wts_nav::Edge { first_point: 0, succ_start, length: 200.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 1, reserved: [0; 2] };
         let edges = vec![mk(1, 0, 1), mk(2, 1, 1), mk(3, 2, 0), mk(1, 2, 0)];
         let g = Graph { points: vec![[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]].into(), edges: edges.into(), succ: vec![1u32, 2u32].into(), names: vec!["traffic_lane.road.local".to_string()], sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 2 }].into(), ..Graph::default() };
-        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false), Kind::sized(2.3, 2.3, 1.0, true)], 0, None);
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false), Kind::sized(2.3, 2.3, 1.0, true), Kind::sized(2.3, 2.3, 1.0, false), Kind::sized(2.3, 2.3, 1.0, true), Kind::sized(2.3, 2.3, 1.0, false)], 0, None);
         let mut l = Limits::default();
         let car = Limit { rural: 30.0 * MPH, urban: 30.0 * MPH, max: f32::INFINITY };
         l.insert(1, "local_road", car, Limit { max: truck_max * MPH, ..car });
         sim.set_limits(l);
-        sim.set_posted(Table::from_entries(rules.iter().map(|&(lane, s, mph, mask)| SignEntry { lane, s, limit_mps: mph * MPH, mask })));
+        sim.type_names = TYPE_NAMES.iter().map(|s| s.to_string()).collect();
+        sim.set_posted(Table::from_entries(rules.iter().map(|(lane, s, mph, classes)| SignEntry { lane: *lane, s: *s, limit_mps: mph * MPH, classes: classes.clone() }), types()));
         sim
     }
 
     /// A vehicle on `edge` at `s` (front 2.3 m) holding `posted`, slot 0 (a car) or slot 1 (a truck).
     fn on(sim: &mut Sim, slot: usize, edge: u32, s: f32, speed: f32, posted: Option<f32>) -> Car {
-        let c = Car { alive: true, edge, s, speed, posted, age: 20.0, position: [s as f64, 0.0, 0.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        let c = Car { alive: true, vtype: slot as u16, edge, s, speed, posted, age: 20.0, position: [s as f64, 0.0, 0.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         sim.cars[slot] = c;
         c
     }
@@ -193,7 +256,7 @@ mod tests {
 
     #[test]
     fn limit_40_beats_the_30_mph_urban_table_27_80_item_4() {
-        let mut sim = rig(&[(0, 20.0, 40.0, NONE)], f32::INFINITY);
+        let mut sim = rig(&[(0, 20.0, 40.0, all())], f32::INFINITY);
         let mut c = on(&mut sim, 0, 0, 17.0, 10.0, None);
         let table = ls(&sim, 0, &c);
         // The front (2.3 m ahead of s) crosses the rule at s 20 within this step.
@@ -210,7 +273,7 @@ mod tests {
 
     #[test]
     fn the_latch_carries_across_a_lane_change_a_successor_lane_and_a_road_27_80_item_2() {
-        let mut sim = rig(&[(0, 20.0, 40.0, NONE)], f32::INFINITY);
+        let mut sim = rig(&[(0, 20.0, 40.0, all())], f32::INFINITY);
         on(&mut sim, 0, 0, 120.0, 12.0, Some(40.0 * MPH));
         sim.lc_switch(0, 3);
         assert_eq!((sim.cars[0].edge, sim.cars[0].posted), (3, Some(40.0 * MPH)), "lane change to a lane that carries no rule");
@@ -223,34 +286,35 @@ mod tests {
     #[test]
     fn limit_end_restores_the_table_when_nothing_is_found_behind_27_80_item_2() {
         // Edge 0 holds the 40 mph rule; edge 1 (another road item, not part of edge 0's chain) holds a limit_end at 10 m.
-        let mut sim = rig(&[(0, 20.0, 40.0, NONE), (1, 10.0, 0.0, NONE)], f32::INFINITY);
+        let mut sim = rig(&[(0, 20.0, 40.0, all()), (1, 10.0, 0.0, all())], f32::INFINITY);
         let mut c = on(&mut sim, 0, 1, 7.0, 12.0, Some(40.0 * MPH));
         let high = ls(&sim, 0, &c);
         c.posted = sim.posted_pass(&c, &sim.kinds[0], 1.0).expect("limit_end passed");
         assert_eq!(c.posted, None, "no rule behind on this lane: the table applies");
         assert!(ls(&sim, 0, &c) < high);
         assert_eq!(ls(&sim, 0, &c), lane_speed(&sim.lane_limits(1, false).unwrap(), None, 60.0, 0.5));
-        // With a rule behind it on the same lane, limit_end re-looks it up instead.
-        let sim = rig(&[(1, 2.0, 55.0, NONE), (1, 10.0, 0.0, NONE)], f32::INFINITY);
-        assert_eq!(sim.posted_lookup(1, 10.0, false), Some(55.0 * MPH));
+        // 27.82 item 4: the lookup takes the first rule that holds the type; a limit_end found first gives none.
+        let sim = rig(&[(1, 2.0, 55.0, all()), (1, 10.0, 0.0, all())], f32::INFINITY);
+        assert_eq!(sim.posted_lookup(1, 9.0, Some("car")), Some(55.0 * MPH));
+        assert_eq!(sim.posted_lookup(1, 10.0, Some("car")), None);
     }
 
     #[test]
     fn limit_65_55_gives_a_car_65_and_a_truck_55_27_80_item_5() {
-        let both = [(0, 20.0, 65.0, Mask::of(&["truck_all"], true)), (0, 20.0, 55.0, Mask::of(&["truck_all"], false))];
+        let both = [(0, 20.0, 65.0, Classes::of(&["truck_all"], true)), (0, 20.0, 55.0, Classes::of(&["truck_all"], false))];
         let mut sim = rig(&both, f32::INFINITY);
         let (car, truck) = (on(&mut sim, 0, 0, 17.0, 10.0, None), on(&mut sim, 1, 0, 17.0, 10.0, None));
         assert_eq!(sim.posted_pass(&car, &sim.kinds[0], 1.0), Some(Some(65.0 * MPH)), "car");
         assert_eq!(sim.posted_pass(&truck, &sim.kinds[1], 1.0), Some(Some(55.0 * MPH)), "truck");
         // A rule whose mask leaves the class out writes nothing.
-        let mut only_trucks = rig(&[(0, 20.0, 55.0, Mask::of(&["truck_all"], false))], f32::INFINITY);
+        let mut only_trucks = rig(&[(0, 20.0, 55.0, Classes::of(&["truck_all"], false))], f32::INFINITY);
         let car = on(&mut only_trucks, 0, 0, 17.0, 10.0, Some(1.0));
         assert_eq!(only_trucks.posted_pass(&car, &only_trucks.kinds[0], 1.0), None);
     }
 
     #[test]
     fn the_country_max_limit_still_caps_a_posted_rule_27_80_item_4() {
-        let mut sim = rig(&[(0, 20.0, 65.0, NONE)], 55.0);
+        let mut sim = rig(&[(0, 20.0, 65.0, all())], 55.0);
         let truck = on(&mut sim, 1, 0, 17.0, 10.0, Some(65.0 * MPH));
         let lanes = sim.lane_limits(0, true).unwrap();
         let capped = lane_speed(&lanes, Some(65.0 * MPH), 60.0, 0.0);
@@ -261,17 +325,17 @@ mod tests {
 
     #[test]
     fn a_lower_rule_ahead_asks_for_its_speed_a_higher_one_asks_nothing_27_80_item_3() {
-        let mut sim = rig(&[(0, 60.0, 10.0, NONE)], f32::INFINITY);
+        let mut sim = rig(&[(0, 60.0, 10.0, all())], f32::INFINITY);
         let c = on(&mut sim, 0, 0, 20.0, 20.0, Some(40.0 * MPH));
         let mut plan = Plan::new(25.0, 20.0, &c.ch, sim.kinds[0].drive.deceleration_limit);
         sim.posted_requests(&c, &sim.kinds[0], &mut plan);
         assert_eq!(plan.ts, 10.0 * MPH, "reach the rule's speed at the sign");
-        let mut sim = rig(&[(0, 60.0, 65.0, NONE)], f32::INFINITY);
+        let mut sim = rig(&[(0, 60.0, 65.0, all())], f32::INFINITY);
         let mut plan = Plan::new(25.0, 20.0, &c.ch, sim.kinds[0].drive.deceleration_limit);
         sim.posted_requests(&c, &sim.kinds[0], &mut plan);
         assert_eq!(plan.ts, 25.0, "a higher rule ahead asks nothing");
         // Beyond 100 + 3 v on an urban lane or +500 m on a rural one: rural lane here, 300 m ahead is inside.
-        let far = rig(&[(0, 150.0, 10.0, NONE)], f32::INFINITY);
+        let far = rig(&[(0, 150.0, 10.0, all())], f32::INFINITY);
         let c = Car { s: 0.0, ..c };
         let mut plan = Plan::new(25.0, 20.0, &c.ch, 3.0);
         far.posted_requests(&c, &far.kinds[0], &mut plan);
@@ -281,10 +345,91 @@ mod tests {
 
     #[test]
     fn the_spawn_lookup_takes_the_nearest_earlier_rule_of_the_class_27_80_item_1() {
-        let sim = rig(&[(0, 20.0, 40.0, NONE), (0, 80.0, 55.0, NONE), (0, 120.0, 65.0, Mask::of(&["truck_all"], false))], f32::INFINITY);
-        assert_eq!(sim.posted_lookup(0, 10.0, false), None, "before the first rule");
-        assert_eq!(sim.posted_lookup(0, 100.0, false), Some(55.0 * MPH));
-        assert_eq!(sim.posted_lookup(0, 150.0, false), Some(55.0 * MPH), "the truck-only 65 does not count for a car");
-        assert_eq!(sim.posted_lookup(0, 150.0, true), Some(65.0 * MPH));
+        let sim = rig(&[(0, 20.0, 40.0, all()), (0, 80.0, 55.0, all()), (0, 120.0, 65.0, Classes::of(&["truck_all"], false))], f32::INFINITY);
+        assert_eq!(sim.posted_lookup(0, 10.0, Some("car")), None, "before the first rule");
+        assert_eq!(sim.posted_lookup(0, 100.0, Some("car")), Some(55.0 * MPH));
+        assert_eq!(sim.posted_lookup(0, 150.0, Some("car")), Some(55.0 * MPH), "the truck-only 65 does not count for a car");
+        assert_eq!(sim.posted_lookup(0, 150.0, Some("truck")), Some(65.0 * MPH));
+    }
+    
+    #[test]
+    fn rule_tokens_match_a_type_by_name_or_tag_and_exclude_starts_from_all_27_82_item_3() {
+        // limit_65_55: 65 for everything but truck_all, 55 for truck_all. truck_light, police: not truck_all, so 65.
+        let both = [(0, 20.0, 65.0, Classes::of(&["truck_all"], true)), (0, 20.0, 55.0, Classes::of(&["truck_all"], false))];
+        let mut sim = rig(&both, f32::INFINITY);
+        for (slot, mph) in [(0, 65.0), (1, 55.0), (2, 65.0), (3, 55.0), (4, 65.0)] {
+            let c = on(&mut sim, slot, 0, 17.0, 10.0, None);
+            assert_eq!(sim.posted_pass(&c, &sim.kinds[slot], 1.0), Some(Some(mph * MPH)), "{}", TYPE_NAMES[slot]);
+        }
+        // `truck` is the semi only; `car_all` holds the car; a type with no tag is in no include set.
+        let truck_only = Classes::of(&["truck"], false);
+        let t = types();
+        let holds = |c: &Classes, n: &str| c.holds(n, &t[n]);
+        assert!(holds(&truck_only, "truck") && !holds(&truck_only, "truck_long") && !holds(&truck_only, "truck_light"));
+        assert!(holds(&Classes::of(&["car_all"], false), "car") && !holds(&Classes::of(&["car_all"], false), "police"));
+        assert!(holds(&Classes::of(&[], false), "police"), "no tokens: every type");
+        assert!(holds(&Classes::of(&["car"], true), "police") && !holds(&Classes::of(&["car"], true), "car"));
+        // Two tokens that both match one type toggle it twice.
+        assert!(!holds(&Classes::of(&["truck", "truck_all"], false), "truck"));
+    }
+
+    #[test]
+    fn the_lookback_walks_the_path_back_up_to_2000_m_27_82_item_4() {
+        // Rule on edge 0, vehicle placed on edge 2 (400 m past the start of edge 1's end): found 600 m back through two lanes.
+        let sim = rig(&[(0, 5.0, 40.0, all())], f32::INFINITY);
+        assert_eq!(sim.posted_lookup(2, 100.0, Some("car")), Some(40.0 * MPH));
+        // A rule that holds only trucks is passed over for a car and the walk continues to an earlier one.
+        let sim = rig(&[(0, 5.0, 40.0, all()), (1, 50.0, 55.0, Classes::of(&["truck_all"], false))], f32::INFINITY);
+        assert_eq!(sim.posted_lookup(2, 100.0, Some("car")), Some(40.0 * MPH));
+        assert_eq!(sim.posted_lookup(2, 100.0, Some("truck")), Some(55.0 * MPH));
+        // No rule behind within the lookback: none.
+        assert_eq!(rig(&[(3, 5.0, 40.0, all())], f32::INFINITY).posted_lookup(2, 100.0, Some("car")), None);
+    }
+
+    fn zone(lane: u32, s: f32, mph: f32, z: f32, classes: Classes) -> (u32, Rule) {
+        (lane, Rule { s, limit: mph * MPH, zone: z, classes })
+    }
+
+    fn zone_sim(rules: Vec<(u32, Rule)>) -> Sim {
+        let mut sim = rig(&[], f32::INFINITY);
+        sim.set_posted(Table::from_rules(rules, types()));
+        sim
+    }
+
+    #[test]
+    fn a_zone_writes_its_limit_every_tick_inside_and_the_lookup_after_27_82_item_5() {
+        // 25 mph zone from 40 to 90 m on edge 0, a 40 mph point rule at 10 m behind it.
+        let mut sim = zone_sim(vec![zone(0, 40.0, 25.0, 50.0, all()), (0, Rule { s: 10.0, limit: 40.0 * MPH, zone: f32::INFINITY, classes: all() })]);
+        let c = on(&mut sim, 0, 0, 36.0, 10.0, Some(40.0 * MPH));
+        assert_eq!(sim.posted_pass(&c, &sim.kinds[0], 3.0), Some(Some(25.0 * MPH)), "the front enters the zone");
+        let inside = on(&mut sim, 0, 0, 60.0, 10.0, Some(25.0 * MPH));
+        assert_eq!(sim.posted_pass(&inside, &sim.kinds[0], 1.0), Some(Some(25.0 * MPH)), "still inside: written again");
+        let leaving = on(&mut sim, 0, 0, 86.0, 10.0, Some(25.0 * MPH));
+        assert_eq!(sim.posted_pass(&leaving, &sim.kinds[0], 3.0), Some(Some(40.0 * MPH)), "past start + length: the rule behind");
+        let past = on(&mut sim, 0, 0, 120.0, 10.0, Some(40.0 * MPH));
+        assert_eq!(sim.posted_pass(&past, &sim.kinds[0], 1.0), None, "the zone is done");
+        // A zone that leaves the class out leaves R alone.
+        let mut sim = zone_sim(vec![zone(0, 40.0, 25.0, 50.0, Classes::of(&["truck_all"], false))]);
+        let c = on(&mut sim, 0, 0, 60.0, 10.0, Some(40.0 * MPH));
+        assert_eq!(sim.posted_pass(&c, &sim.kinds[0], 1.0), None);
+    }
+
+    #[test]
+    fn a_covering_zone_beats_the_rule_behind_and_the_lower_of_two_zones_wins_in_the_lookup_27_82_item_5() {
+        let sim = zone_sim(vec![zone(0, 40.0, 25.0, 50.0, all()), zone(0, 50.0, 20.0, 50.0, all()), (0, Rule { s: 10.0, limit: 40.0 * MPH, zone: f32::INFINITY, classes: all() })]);
+        assert_eq!(sim.posted_lookup(0, 45.0, Some("car")), Some(25.0 * MPH), "inside the first zone only");
+        assert_eq!(sim.posted_lookup(0, 60.0, Some("car")), Some(20.0 * MPH), "inside both: the lower limit");
+        assert_eq!(sim.posted_lookup(0, 120.0, Some("car")), Some(40.0 * MPH), "outside both: the point rule behind");
+    }
+
+    #[test]
+    fn the_overtake_score_reads_the_vehicles_own_vmax_not_the_latch_27_82_item_1() {
+        let mut sim = rig(&[], f32::INFINITY);
+        let vmax = sim.kinds[0].max_speed;
+        on(&mut sim, 0, 0, 50.0, 10.0, Some(5.0));
+        let low_latch = sim.overtake_factor(0, vmax - 2.0);
+        sim.cars[0].posted = None;
+        assert_eq!(low_latch, sim.overtake_factor(0, vmax - 2.0));
+        assert!((low_latch - 0.4).abs() < 1e-4, "clamp(0.2 x (Vmax - v_lead), 0, 1) = {low_latch}");
     }
 }

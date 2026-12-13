@@ -178,9 +178,9 @@ fn main() -> Result<()> {
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
             if !(flag(&mut args, "--no-posted") || std::env::var_os("OTS_TRAFFIC_NO_POSTED").is_some()) {
                 // 27.80: the AI latch reads the sign rules of the sectors around the window (ATS: mph).
-                let list = wts_traffic::signs::square_entries(&vfs, &map, &graph, [at[0], at[2]], 1500.0, 0.447_04);
+                let (list, types) = wts_traffic::signs::square_entries(&vfs, &map, &graph, [at[0], at[2]], 1500.0, 0.447_04);
                 println!("posted rules: {} entries on road lanes", list.len());
-                sim.set_posted(wts_traffic::sim::posted::Table::from_entries(list));
+                sim.set_posted(wts_traffic::sim::posted::Table::from_entries(list, types));
             }
             let no_row = flag(&mut args, "--no-row");
             let cmap = wts_traffic::conflict_build::build_near(&vfs, &defs, &graph, [at[0], at[2]], 1500.0);

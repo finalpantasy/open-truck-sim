@@ -594,6 +594,11 @@ impl Sim {
         }
     }
 
+    /// 27.82 item 1: the overtake score's speed factor reads the vehicle's own Vmax (`max_speed`), never a lane speed or the latch R.
+    pub(super) fn overtake_factor(&self, i: usize, v_lead: f32) -> f32 {
+        lc::overtake_speed_factor(self.kinds[i].max_speed, v_lead)
+    }
+
     /// The overtake task (traffic.md 9) on a same-direction left lane; the return to the right is a forced change.
     fn overtake_tick(&mut self, i: usize, dt: f32) {
         let c = self.cars[i];
@@ -604,10 +609,9 @@ impl Sim {
             return;
         };
         let (k, kl) = (self.kinds[i], self.kinds[j]);
-        let v_desired = lane_speed(&c.lanes, c.posted, k.max_speed, c.ch.p);
         // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
         let e = self.lc_eval(i, -1, false, 2.0, 2.0);
-        let score = if e.target.is_some() { e.score * lc::overtake_speed_factor(v_desired, l.speed) } else { -1.0 };
+        let score = if e.target.is_some() { e.score * self.overtake_factor(i, l.speed) } else { -1.0 };
         let d = ((l.position[0] - c.position[0]) as f32) * c.forward[0] + ((l.position[2] - c.position[2]) as f32) * c.forward[2];
         let gap = d - kl.back - k.front;
         let (a_o, v_o) = lc::ttc_own(c.speed, c.a);
