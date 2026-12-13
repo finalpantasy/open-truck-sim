@@ -238,7 +238,9 @@ vs-stock area:
       sound|render) pkgs="-p wts-app --bin ots" ;;
       *) echo "areas: traffic, sound, render"; exit 2 ;;
     esac
-    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo --config "build.rustc-wrapper=''" build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never 2>&1 | grep -E "^error|Finished" || true
+    mkdir -p "$CARGO_TARGET_DIR"
+    spira-tool heavy --cpu -n vs-stock-build -t 580 -- cargo --config "build.rustc-wrapper=''" build --release $pkgs -p wts-vs-stock --bin wts-vs-stock --color never > "$CARGO_TARGET_DIR/vs-stock-build.log" 2>&1; rc=$?
+    grep -E "^error|Finished" "$CARGO_TARGET_DIR/vs-stock-build.log"
     exe="$CARGO_TARGET_DIR/release/wts-vs-stock.exe"
-    [ -x "$exe" ] || { echo "vs-stock: build failed, no $exe (rerun the cargo build without the grep filter)"; exit 1; }
+    [ "$rc" = 0 ] && [ -x "$exe" ] || { echo "vs-stock: build failed (exit $rc), not running an old exe; log $CARGO_TARGET_DIR/vs-stock-build.log"; exit 1; }
     "$exe" {{area}}
