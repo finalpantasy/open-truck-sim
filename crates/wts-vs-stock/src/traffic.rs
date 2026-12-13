@@ -35,6 +35,21 @@ fn trace_xz(l: &str) -> Option<[f64; 2]> {
     Some([x.parse().ok()?, z.parse().ok()?])
 }
 
+/// Stock's join zone (27.20: the on-ramp merge and the 2-lane piece after it), a fixed box in world meters.
+pub const JOIN_ZONE: [f64; 4] = [-96000.0, -95780.0, 12380.0, 12490.0];
+
+fn in_join_zone(p: [f64; 2]) -> bool {
+    p[0] >= JOIN_ZONE[0] && p[0] <= JOIN_ZONE[1] && p[1] >= JOIN_ZONE[2] && p[1] <= JOIN_ZONE[3]
+}
+
+/// Lane index P before and after, from "P1/Q2 -> P0/Q2".
+fn lane_p(l: &str) -> Option<(u32, u32)> {
+    let (a, b) = l.split_once(" -> P")?;
+    let from = a.rsplit_once(" P")?.1.split('/').next()?.parse().ok()?;
+    let to = b.split('/').next()?.parse().ok()?;
+    Some((from, to))
+}
+
 /// Counts the real lateral changes (every trace line is one `lc_switch`) that happened within `WINDOW_M` of `spot`.
 pub fn count_trace(text: &str, spot: [f64; 2]) -> Counts {
     let mut c = Counts::default();
@@ -49,10 +64,15 @@ pub fn count_trace(text: &str, spot: [f64; 2]) -> Counts {
             .nth(1)
             .and_then(|r| r.split_whitespace().next())
             .unwrap_or("other");
-        match why {
-            "keep_right" => c.keep_right += 1,
-            "lane_join" => c.join += 1,
-            w if w.starts_with("route_") => c.route += 1,
+        // Stock's rule (27.20 / 27.24): record held = route; else P rises = keep right; else P falls inside the
+        // join zone = join; else other. Ours' reason code only decides "record held"; the rest is lane geometry.
+        if why.starts_with("route_") {
+            c.route += 1;
+            continue;
+        }
+        match (lane_p(l), trace_xz(l)) {
+            (Some((from, to)), _) if to > from => c.keep_right += 1,
+            (Some((from, to)), Some(p)) if to < from && in_join_zone(p) => c.join += 1,
             _ => c.other += 1,
         }
     }
@@ -258,8 +278,8 @@ mod tests {
 
     const SPOT: [f64; 2] = [-95700.0, 12500.0];
 
-    const TRACE: &str = "lc trace t 3.0: slot 1 at -95700.0,12500.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why keep_right fx 0.10 left 50\n\
-lc trace t 4.0: slot 2 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why lane_join fx 0.10 left 50\n\
+    const TRACE: &str = "lc trace t 3.0: slot 1 at -95700.0,12500.0 v 20.0 age 5.0 P0/Q2 -> P1/Q2 edge 4 -> 5 item 9 why keep_right fx 0.10 left 50\n\
+lc trace t 4.0: slot 2 at -95900.0,12440.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why lane_join fx 0.10 left 50\n\
 lc trace t 5.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why route_record fx 0.10 left 50\n\
 lc trace t 6.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why overtake_pull fx 0.10 left 50\n\
 lc trace t 7.0: slot 3 at -95600.0,12600.0 v 20.0 age 5.0 P1/Q2 -> P0/Q2 edge 4 -> 5 item 9 why other fx 0.10 left 50\n\
@@ -301,6 +321,23 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
                 lines: 5
             }
         );
+    }
+
+    #[test]
+    fn classifies_by_lane_geometry_like_stock_not_by_reason_code() {
+        let l = |x: &str, from: u32, to: u32, why: &str| {
+            format!("lc trace t 1.0: slot 1 at {x} v 20.0 age 5.0 P{from}/Q2 -> P{to}/Q2 edge 4 -> 5 item 9 why {why} fx 0.10 left 50\n")
+        };
+        let t = [
+            l("-95900.0,12440.0", 2, 1, "junction_pair"),   // left inside the zone: join
+            l("-95900.0,12440.0", 1, 2, "overtake_return"), // P rises: keep right
+            l("-95900.0,12440.0", 2, 1, "route_record"),    // record held: route
+            l("-95500.0,12440.0", 2, 1, "lane_join"),       // left outside the zone: other
+            l("-95900.0,12440.0", 1, 2, "keep_right"),
+        ]
+        .concat();
+        let c = count_trace(&t, [-95900.0, 12440.0]);
+        assert_eq!(c, Counts { keep_right: 2, join: 1, route: 1, other: 1, lines: 5 });
     }
 
     #[test]
