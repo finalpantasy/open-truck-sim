@@ -122,10 +122,17 @@ pub fn source_offset(path: &str, wheel: Option<[f32; 3]>) -> [f32; 3] {
         ("horn_air", _) => [0.56, -1.42, -0.50],
         ("horn", _) => [0.56, -2.42, -0.50],
         ("effects", n) if n.starts_with("air_brake") => [0.56, -2.42, 1.43],
-        ("noise", "aero_noise") | ("interior", "window_move") => [-0.44, -0.92, -0.50],
+        ("noise", "aero_noise") => wheel.unwrap_or(aero_offset(0)),
+        ("interior", "window_move") => [-0.44, -0.92, -0.50],
         ("tires", _) => wheel.unwrap_or([0.0, -1.89, 13.0]),
         _ => [0.0; 3],
     }
+}
+
+/// Emitter of aero-noise instance `k` (`sound-rules` E6-3b `[measured]`): the two instances sit 2.00 m apart along the truck's
+/// right axis. Pass it as the `wheel` argument of [`source_offset`] to place that instance.
+pub fn aero_offset(k: usize) -> [f32; 3] {
+    [[-0.44, -0.91, -0.50], [1.57, -0.91, -0.50]][k.min(1)]
 }
 
 /// Distance from a listener at `listener` (same axes as [`source_offset`]) to `path`'s emitter.
@@ -199,6 +206,26 @@ mod tests {
 
     // sound-complete SC-32
     // sound-complete SC-32, `sound-rules` E6-2 (one emitter per wheel) and E6-4 (the banks' roll-off types)
+    #[test]
+    fn two_aero_emitters_sit_at_the_stock_offsets() {
+        // sound-rules E6-3b: instance 0 at (-0.44, -0.91, -0.50), instance 1 at (+1.57, -0.91, -0.50) from the eye.
+        let (a, b) = (aero_offset(0), aero_offset(1));
+        assert_eq!(a, [-0.44, -0.91, -0.50]);
+        assert_eq!(b, [1.57, -0.91, -0.50]);
+        let eye = [0.0; 3];
+        let (da, db) = (source_distance("noise/aero_noise", Some(a), eye), source_distance("noise/aero_noise", Some(b), eye));
+        assert!((da - 1.13).abs() < 0.01, "{da}");
+        assert!((db - 1.89).abs() < 0.01, "{db}");
+        let t = Rolloff::InverseTapered;
+        assert_eq!(listener_rolloff("noise/aero_noise", Some(a), 4.0, 8.4, t, eye), 1.0);
+        assert_eq!(listener_rolloff("noise/aero_noise", Some(b), 4.0, 8.4, t, eye), 1.0);
+        // A listener 6 m right of the eye is 4.4 m from instance 1 and 6.4 m from instance 0.
+        let right = [6.0, 0.0, 0.0];
+        let ga = listener_rolloff("noise/aero_noise", Some(a), 4.0, 8.4, t, right);
+        let gb = listener_rolloff("noise/aero_noise", Some(b), 4.0, 8.4, t, right);
+        assert!(gb > ga + 0.05, "{ga} {gb}");
+    }
+
     #[test]
     fn emitters_roll_off_from_the_spec_offsets() {
         // `sound-rules` 6.1: engine 1.46 ahead, 1.43 below, 0.56 inward of the eye, 7.5..300 m.

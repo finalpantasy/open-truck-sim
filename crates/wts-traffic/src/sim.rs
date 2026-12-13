@@ -76,6 +76,8 @@ const PARKED: f32 = 2.0;
 /// A vehicle that has not moved for this long is taken out, seconds.
 const STUCK: f32 = 150.0;
 
+static BIRTH_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 /// Result of one spawn attempt (6.5): created, a plain failure, or the retry class (no free space, too far).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spawn {
@@ -393,6 +395,13 @@ pub struct Stats {
 pub struct Sim {
     /// First overlaps, one line each (the two vehicles, lanes and states).
     pub overlap_log: Vec<String>,
+    /// `OTS_TRAFFIC_BIRTH_TRACE` set (read once): one `birth` line per successful spawn on stdout (27.24 item 11). Tests also keep the lines.
+    pub birth_trace: bool,
+    #[cfg(test)]
+    pub birth_log: Vec<String>,
+    /// Test seam for the J5 flag (RT-JOIN-FLAG stub): vehicles whose wait flag reads nonzero whatever their state.
+    #[cfg(test)]
+    pub flag_pinned: u64,
     /// Merge-object participant scans made for the lane-join word (an O(vehicles) scan each); counted for the test of C9-FIX 2.
     #[cfg(test)]
     pub merge_scans: std::sync::atomic::AtomicU64,
@@ -720,7 +729,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1255,8 +1264,19 @@ impl Sim {
                 }
             }
             self.stats.spawned += 1;
+            if self.birth_trace {
+                let e = &self.graph.edges[edge as usize];
+                let (p, q) = self.slots[edge as usize];
+                let rule_point = rule.map_or_else(|| "none".to_string(), |(r, _)| r.to_string());
+                let class = if kind.truck { "truck" } else { "car" };
+                let line = format!("birth t {:.1}: edge {edge} item {} P{p}/Q{q} len {:.1} s {s:.1} rule {rule_point} at {:.1},{:.1} v {speed:.1} class {class}", self.time, e.item, e.length, position[0], position[2]);
+                println!("{line}");
+                #[cfg(test)]
+                self.birth_log.push(line);
+            }
         }
         Spawn::Created
+
     }
 
     /// The class test of 6.11a for the route score, from the density-rule proxy (no access mask in our lane data, see docs/traffic.md):
@@ -2469,8 +2489,9 @@ mod tests {
         };
         sim.cars[0] = Car { alive: true, edge: 1, s: 900.0, speed: 13.9, age: 20.0, path: path(3), path_len: 1, position: [1400.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         if other {
-            // On the middle (here: left) lane toward the other merge slot, 40 m ahead; new (age 0), so it does not keep right first.
-            sim.cars[1] = Car { alive: true, edge: 0, s: 940.0, speed: 13.9, age: 0.0, path: path(2), path_len: 1, position: [1440.0, 0.0, 2000.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            // On the same (rightmost) lane toward the other merge slot, 40 m ahead; new (age 0). O on the rightmost lane gives bit 45 (J5), which
+            // does not stop a move left; an O on the leftmost lane would give bit 44 and block it (the pair test).
+            sim.cars[1] = Car { alive: true, edge: 1, s: 940.0, speed: 13.9, age: 0.0, path: path(2), path_len: 1, position: [1440.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
         }
         sim
     }
@@ -2509,6 +2530,57 @@ mod tests {
         assert_eq!(run_merge(merge_sim(false)), (0, false), "one occupied slot: stays and drives the merge curve");
     }
 
+
+    /// RT-JOIN-417 (27.24 items 7 to 10): a straight vehicle on P2 of a Q2 lane, a mode-4 merge object ahead, the other participant O on
+    /// a lane (`o_edge`) with the flag (RT-JOIN-FLAG stub: pinned here; the shipped stub is always false, spec 27.25) or without. No lane_join rule.
+    fn pair_sim(o_edge: u32, flag: bool) -> Sim {
+        let mut sim = merge_sim_with(true, false, false);
+        let mut path = [NONE; PATH];
+        path[0] = 2;
+        sim.cars[1] = Car { alive: true, edge: o_edge, s: 940.0, speed: 0.0, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, if o_edge == 0 { 2000.0 } else { 2004.0 }], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+        sim.flag_pinned = u64::from(flag) << 1;
+        sim
+    }
+
+    #[test]
+    fn bits_43_and_45_on_p2_of_q2_open_a_left_task_and_bit_44_does_not_27_24_j5() {
+        // Stock rows (27.24 item 8, 417.4 m lane P2/Q2): O on the rightmost lane (bit 45) with its flag (bit 43): 13 of 26 passes moved left;
+        // O on the leftmost lane (bit 44; the 478.3 m lane): 0 of about 40.
+        assert!(run_merge(pair_sim(1, true)).1, "O rightmost with flag: bits 43 + 45, vehicle 0 moves left");
+        assert!(!run_merge(pair_sim(0, true)).1, "O leftmost with flag: bits 43 + 44, vehicle 0 stays");
+        assert!(!run_merge(pair_sim(1, false)).1, "O rightmost, flag zero: bit 45 only, vehicle 0 stays");
+        // The shipped flag expression: an O held at a junction slot (`row_only`) does not set bit 43 (27.25: the stub is inert).
+        let mut held = pair_sim(1, false);
+        held.cars[1].row_only = 1.0;
+        assert!(!run_merge(held).1, "shipped flag is false whatever O's hold");
+    }
+
+    #[test]
+    fn bit_45_blocks_a_move_right_27_24_j5() {
+        // Vehicle 0 on the leftmost lane (edge 0, P1/Q2) would keep right; O on the rightmost lane (bit 45) blocks it (25.5 rule 3).
+        let right_sim = |o_edge: u32| {
+            let mut sim = merge_sim_with(true, false, false);
+            let mut path = [NONE; PATH];
+            path[0] = 3;
+            sim.cars[0] = Car { edge: 0, path: { let mut p = [NONE; PATH]; p[0] = 2; p }, position: [1400.0, 0.0, 2000.0], ..sim.cars[0] };
+            sim.cars[1] = Car { alive: true, edge: o_edge, s: 940.0, speed: 13.9, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim
+        };
+        let moved_right = |mut sim: Sim| {
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            let mut right = false;
+            for _ in 0..(30 * 6) {
+                sim.step(1.0 / 30.0, &player, &mut out);
+                right |= sim.cars[0].alive && matches!(sim.cars[0].edge, 1 | 3);
+            }
+            right
+        };
+        let mut no_o = right_sim(1);
+        no_o.cars[1].alive = false;
+        assert!(moved_right(no_o), "no other participant: keep right moves vehicle 0");
+        assert!(!moved_right(right_sim(1)), "O rightmost: bit 45 blocks the move right");
+    }
 
     #[test]
     fn a_turning_vehicle_without_a_lane_join_at_two_occupied_merge_slots_moves_left_27_8_j6() {
@@ -2841,6 +2913,26 @@ mod tests {
         for c in spawned {
             assert!((c.held_t - (1.0 + 3.0 * c.ch.p)).abs() < 1e-6, "T0 = 1 + 3p: {} for p {}", c.held_t, c.ch.p);
         }
+    }
+
+    #[test]
+    fn the_birth_trace_prints_one_line_per_spawn_with_the_spec_fields_27_24() {
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 7, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() };
+        let mut sim = Sim::new(Arc::new(graph), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        sim.birth_trace = true;
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let truck = ([player.position[0], player.position[2]], player.parts[0].forward);
+        sim.zones.update(truck, truck, 0.1);
+        assert_eq!(sim.try_spawn_at_s(&player, 0, Some(100.0), Some(false), None), Spawn::Created);
+        assert_eq!(sim.birth_log.len(), 1, "one line per successful spawn");
+        let l = &sim.birth_log[0];
+        for field in ["birth t 0.0:", "edge 0 ", "item 7 ", "P1/Q1 ", "len 1000.0 ", "s 100.0 ", "rule none ", "at 600.0,", " v ", "class car"] {
+            assert!(l.contains(field), "missing {field:?} in {l}");
+        }
+        sim.birth_trace = false;
+        sim.try_spawn_at_s(&player, 0, Some(400.0), Some(false), None);
+        assert_eq!(sim.birth_log.len(), 1, "no line with the trace off");
     }
 
     #[test]
