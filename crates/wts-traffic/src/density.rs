@@ -17,6 +17,9 @@ use wts_formats::vfs::Vfs;
 
 use crate::params as k;
 
+/// The 40 vehicle-type bits of an access word (27.29).
+const VEHICLE_BITS: u64 = (1 << 40) - 1;
+
 /// `lanes:` default (part A 3.5).
 pub const LANES_DEFAULT: [f32; 3] = [0.65, 0.30, 0.05];
 
@@ -122,6 +125,10 @@ pub struct Density {
     pub lane_access: HashMap<String, u64>,
     /// Vehicle type name (`car`, `truck_light`) -> its bit in an access word.
     pub type_bits: HashMap<String, usize>,
+    /// Prefab curve access rule name (`trucks_only`, `rail_tram`, as the .ppd curve block names it; ConverterPIX `ppd_curve_t` and the SCS
+    /// modding wiki prefab descriptor page) -> the curve's word (27.30 item 5: the rule folded onto the all-types word). Only rules whose
+    /// vehicle bits differ from the all-types word are listed; a curve with no rule, or any other rule, admits every vehicle type.
+    pub curve_access: HashMap<String, u64>,
 }
 
 impl Density {
@@ -196,7 +203,8 @@ impl Density {
         let access = wts_world::access_word::AccessDefs::load(vfs);
         let lane_access = access.lane_type_table().into_iter().collect();
         let type_bits = access.vehicles.iter().enumerate().map(|(i, v)| (v.name.clone(), i)).collect();
-        Density { rules, by_lane, by_area, lane_access, type_bits }
+        let curve_access = access.rules.keys().filter_map(|n| { let w = access.trajectory_word(n, false); (w & VEHICLE_BITS != wts_world::access_word::TJ_DEFAULT_WORD & VEHICLE_BITS).then(|| (n.clone(), w)) }).collect();
+        Density { rules, by_lane, by_area, lane_access, type_bits, curve_access }
     }
 
     pub fn is_empty(&self) -> bool {
