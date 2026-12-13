@@ -4422,6 +4422,11 @@ mod tests {
         lens.sort_by(f32::total_cmp);
         let want = [56.8, 57.0, 59.0];
         assert!(lens.len() == 3 && lens.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.2), "lane lengths at node 0: {lens:?}, stock {want:?}");
+        // 27.70 item 5: the stored order is stock array[0], [1], [2] = the outer 59.0 m part, the 56.8 m chain, the 57.0 m chain (the heavy draw takes
+        // the last: a merging chain that carries the mode 4 slot, not the outer part).
+        let three = at_node.iter().find(|(_, pt)| pt.lane_len.len() == 3).expect("the 3-lane point");
+        let want_order = [59.0, 56.8, 57.0];
+        assert!(three.1.lane_len.iter().zip(want_order).all(|(a, b)| (a - b).abs() <= 0.2), "lane order at node 0 {:?}, stock {want_order:?}", three.1.lane_len);
     }
 
     /// 27.49 items 1 and 2: the gather bound of a road item is the box the map file stores (ten f32, the kdop), not the lane

@@ -111,7 +111,7 @@ pub fn choose_node(nodes: &[[f64; 2]], owner: [f64; 2], remove_max: f64) -> usiz
 }
 
 /// Where a lane's chords cross the cross-line through node `n` perpendicular to direction `d` (27.62 item 2): the distance along
-/// the lane and the lateral distance of the nearest qualifying crossing. A chord qualifies when its direction has a positive dot
+/// the lane and the SIGNED lateral key u of the nearest qualifying crossing (a + t e = n + u perp, perp = (-dz, dx)). A chord qualifies when its direction has a positive dot
 /// with `d` and its height at the crossing is within `HEIGHT_TOL` of the node.
 fn crossing(l: &PLane, n: [f64; 3], d: [f64; 2]) -> Option<(f64, f64)> {
     let perp = [-d[1], d[0]];
@@ -133,9 +133,9 @@ fn crossing(l: &PLane, n: [f64; 3], d: [f64; 2]) -> Option<(f64, f64)> {
                 && u.abs() <= CROSS_HALF * (1.0 + END_TOLERANCE)
                 && dot > 0.0
                 && (y - n[1]).abs() <= HEIGHT_TOL
-                && best.is_none_or(|b| u.abs() < b.1)
+                && best.is_none_or(|b| u.abs() < b.1.abs())
             {
-                best = Some((s + t.clamp(0.0, 1.0) * len, u.abs()));
+                best = Some((s + t.clamp(0.0, 1.0) * len, u));
             }
         }
         s += len;
@@ -144,8 +144,7 @@ fn crossing(l: &PLane, n: [f64; 3], d: [f64; 2]) -> Option<(f64, f64)> {
 }
 
 /// The points of every node (27.62): direction `d` and `-d`, where `d` is the tangent of the chord nearest the node within 10 m
-/// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by lateral
-/// distance, then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
+/// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by the signed lateral key ascending (INFERRED, below), then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
 /// `nodes` are (x, y, z).
 pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]]) -> Vec<PPoint> {
     let mut out = Vec::new();
@@ -168,6 +167,14 @@ pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]]) -> Vec<PPoint> {
         }
         let Some((_, d0)) = reference else { continue };
         for d in [d0, [-d0[0], -d0[1]]] {
+            // Order of the point's lanes: the SIGNED lateral key ascending (27.70 item 5), not nearest first. INFERRED: 27.70 leaves the sign and the
+            // last chain open; stock has array[0] = the outer 59.0 m part (own crossing offset 0.029 against 0.0005 / 0.0008, no slot, 0 danger
+            // of 38 attempts) and array[1], array[2] = the 56.8 and 57.0 m merging chains (slots on curves 0 and 1; danger 5 of 86, 4 of 332),
+            // the heavy draw (index 0 = last entry) on array[2]. At the real item the keys are outer -6.75, 56.8 chain -2.25, 57.0 chain +2.25
+            // (perp = (-dz, dx)). A monotone key gives only two orders, ascending [outer, 56.8, 57.0] and descending [57.0, 56.8, outer]; the
+            // descending one puts the slot-free outer part on the heavy draw and contradicts the danger counts, so ascending is the only
+            // one that fits. Nearest first (the old key) ties both chains at 2.25 and left the outer part last. The 56.8 chain being array[1]
+            // follows from the key too, and agrees with the part allocation order read in stock (57.0, 56.8, 59.0, reversed in the array).
             let mut hits: Vec<(f64, usize, f64)> = lanes.iter().enumerate().filter_map(|(i, l)| crossing(l, n3, d).map(|(s, u)| (u, i, s))).collect();
             hits.sort_by(|a, b| a.0.total_cmp(&b.0));
             let (mut kept, mut lens, mut unlinked) = (Vec::new(), Vec::new(), false);
@@ -256,9 +263,26 @@ mod tests {
         let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
         assert_eq!(pts.len(), 2);
         let p = toward(&pts, 1.0);
-        assert_eq!(edges(p), vec![2, 1, 3], "k = 3 (the 5 m high lane is out)");
+        assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out), signed key ascending: x = 3.5 has key -3.5 (27.70 item 5)");
         assert_eq!(p.lanes[0].1, 5.0, "offset: the crossing is 5 m along the lane");
         assert_eq!(edges(toward(&pts, -1.0)), vec![4]);
+    }
+
+    /// 27.70 item 5 (RT-US12-LANE-ORDER), us_12 (298267) node 0 at the stock point order: the outer 59.0 m part first, then the 56.8 and 57.0 m
+    /// merging chains (stock array[0], [1], [2]; the heavy draw takes the LAST). Lateral keys of the real item at the cross-line, with the
+    /// direction (0, 1), a lane at +x has a negative key (key u of a + t e = n + u (-dz, dx)): outer -6.75, 56.8 chain -2.25, 57.0 chain +2.25. The order is the SIGNED
+    /// key ascending, not nearest first: nearest-first gives the two chains (equal distance 2.25, ties by lane index) and the outer part last.
+    #[test]
+    fn the_outer_part_comes_first_and_a_merging_chain_last_in_a_prefab_points_lane_array_27_70() {
+        let lanes = vec![
+            lane(46, &[[2.25, -5.0], [2.25, 51.8]], false, &[]),
+            lane(47, &[[-2.25, -5.0], [-2.25, 52.0]], false, &[]),
+            lane(49, &[[6.75, -5.0], [6.75, 54.0]], false, &[]),
+        ];
+        let p = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let p = toward(&p, 1.0);
+        assert_eq!(edges(p), vec![49, 46, 47], "outer part, 56.8 chain, 57.0 chain: stock array[0..3]");
+        assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![59, 57, 57]);
     }
 
     /// 27.62 item 3 on 298261: 14.0 m lane (15 m or less past the point) with one same-item successor stays (14 + 20 > 15), the
