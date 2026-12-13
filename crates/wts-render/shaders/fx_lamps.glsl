@@ -31,33 +31,33 @@ void night_light_quad(vec4 c) {
 #endif
 }
 
-// Headlights: up to two spot lights (docs/day-night.md). Range, colour and beam size
-// are the truck's own (`accessory_head_lights_data`); the falloff with distance and
-// the shape inside the beam stand in for the game's beam mask texture. No shadows.
+// Head-light beams (spec render-frame.md RA5-4, RA5-5): up to four projected-texture records. A fragment goes through
+// the record's four rows to a mask coordinate (u, v) = (r0, r1) / r3 and a forward distance z = r2; nothing behind the
+// lamp (z < 0) or outside the mask's square (black border). Lit light = the usual Lambert and specular terms times
+// 1 / (z^2 + 1) times the window (1 - min(1, (z / range)^4))^2 times the mask texel. No cone term: the mask is the shape.
+// The ambient row is recorded but not applied (how the stock shader adds it to a beam is unread). The interior-fragment
+// gobo shadow is off (open: RUN RA5-GOBO). No shadows.
 void headlights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, inout vec3 body, inout vec3 shine) {
-    for (int s = 0; s < 2; ++s) {
+    for (int s = 0; s < 4; ++s) {
         float range = F.spot_pos[s].w;
         if (range <= 0.0) continue;
-        vec3 to = F.spot_pos[s].xyz - i_cam;
-        float dl = length(to);
-        if (dl >= range) continue;
-        vec3 Ls = to / dl;
-        vec3 fwd = F.spot_dir[s].xyz, right = F.spot_right[s].xyz;
-        float z = dot(-Ls, fwd);
-        if (z <= 0.0) continue;
-        vec2 q = vec2(dot(-Ls, right) / (z * F.spot_dir[s].w), dot(-Ls, cross(right, fwd)) / (z * F.spot_right[s].w));
-        // Full inside 60% of the beam, gone at its edge; a low beam is cut down above its axis.
-        float beam = (1.0 - smoothstep(0.6, 1.0, length(q))) * mix(1.0, 0.2, smoothstep(-0.1, 0.35, q.y));
-        float fall = 1.0 - dl / range;
-        float w = beam * fall * fall;
-        // A quarter of the beam reaches a surface at any angle: plain cosine shading leaves
-        // the road ahead (lit at 2 degrees) near black, and stock low beams light it. A guess.
-        float nl = dot(n, Ls);
-        float ds = (0.25 + 0.75 * max(nl, 0.0)) * smoothstep(-0.1, 0.05, nl);
-        vec3 Hs = normalize(Ls + V);
-        float ao = ao_light(Ls); // the occlusion of this light's direction (effects/ssao.md 2.3)
-        body += F.spot_col[s].rgb * w * c.rgb * ds * ao;
-        shine += F.spot_col[s].rgb * w * spec_c * F.spot_col[s].w * pow(clamp(dot(n, Hs), 0.0, 1.0), spec_exp) * min(10.0 * ds, 1.0) * ao;
+        uint slot = F.spot_mask[s].x;
+        if (slot == 0xFFFFFFFFu) continue;
+        vec3 d = i_cam - F.spot_pos[s].xyz;
+        float z = dot(F.spot_r2[s].xyz, d) + F.spot_r2[s].w;
+        float r3 = dot(F.spot_r3[s].xyz, d);
+        if (z < 0.0 || r3 <= 0.0 || z >= range) continue;
+        vec2 uv = vec2(dot(F.spot_r0[s].xyz, d), dot(F.spot_r1[s].xyz, d)) / r3;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
+        vec3 mask = textureLod(sampler2D(textures[nonuniformEXT(slot)], samp), uv, 0.0).rgb;
+        float zr = z / range;
+        float win = 1.0 - min(1.0, zr * zr * zr * zr);
+        float fall = win * win / (z * z + 1.0);
+        vec3 Ls = -normalize(d);
+        float nl = max(dot(n, Ls), 0.0);
+        vec3 lit = mask * fall * ao_light(Ls);
+        body += c.rgb * F.spot_col[s].rgb * lit * nl;
+        shine += F.spot_spec[s].rgb * lit * spec_c * pow(clamp(dot(n, normalize(Ls + V)), 0.0, 1.0), spec_exp) * min(10.0 * nl, 1.0);
     }
 }
 
