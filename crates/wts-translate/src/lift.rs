@@ -1,0 +1,194 @@
+//! x86-64 lifter: decodes one function, splits it into basic blocks, and refuses any instruction outside
+//! [`SUPPORTED`]. The coverage table it returns is the proof that every executed instruction is handled.
+//!
+//! Blocks that end in `int3` are the function's assertion paths (an index check that reports and stops the
+//! program). They are kept as blocks but not lifted: the emitted code returns `Trap::Assert` there.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use iced_x86::{Code, ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction};
+
+use crate::pe::Pe;
+
+/// Every instruction form the lifter and the emitter implement. Adding a function that needs another form
+/// means adding it here, in `emit.rs`, and (if it moves pointers) in `bind.rs`.
+pub const SUPPORTED: &[Code] = &[
+    Code::Mov_r64_rm64,
+    Code::Mov_rm64_r64,
+    Code::Mov_r32_rm32,
+    Code::Mov_rm32_r32,
+    Code::Push_r64,
+    Code::Pop_r64,
+    Code::Sub_rm64_imm32,
+    Code::Xor_r32_rm32,
+    Code::Cmp_rm32_r32,
+    Code::Cmp_r32_rm32,
+    Code::Cmp_r64_rm64,
+    Code::Inc_rm32,
+    Code::Lea_r64_m,
+    Code::Jb_rel32_64,
+    Code::Jae_rel32_64,
+    Code::Je_rel32_64,
+    Code::Jbe_rel32_64,
+    Code::Jbe_rel8_64,
+    Code::Jmp_rel8_64,
+    Code::Movaps_xmm_xmmm128,
+    Code::Movaps_xmmm128_xmm,
+    Code::Movss_xmm_xmmm32,
+    Code::Movss_xmmm32_xmm,
+    Code::Andps_xmm_xmmm128,
+    Code::Xorps_xmm_xmmm128,
+    Code::Comiss_xmm_xmmm32,
+    Code::Mulss_xmm_xmmm32,
+    Code::Divss_xmm_xmmm32,
+    Code::Call_rel32_64,
+    Code::Retnq,
+    Code::Nop_rm16,
+    Code::Nop_rm32,
+];
+
+/// Conditions the emitter evaluates from the flags.
+pub const CONDITIONS: &[ConditionCode] = &[ConditionCode::b, ConditionCode::ae, ConditionCode::e, ConditionCode::be];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Fall(u64),
+    Jmp(u64),
+    Cond { cc: ConditionCode, taken: u64, fall: u64 },
+    Ret,
+    Trap,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub start: u64,
+    pub insns: Vec<Instruction>,
+    pub end: End,
+}
+
+#[derive(Debug)]
+pub struct Lifted {
+    pub entry: u64,
+    /// Reachable blocks in address order.
+    pub blocks: Vec<Block>,
+    /// Instruction form -> count over the reachable, lifted blocks.
+    pub coverage: BTreeMap<String, usize>,
+    /// Reachable `int3` blocks and their instruction count (not lifted).
+    pub trap_blocks: usize,
+    pub trap_insns: usize,
+    /// Direct call targets in lifted blocks.
+    pub calls: BTreeSet<u64>,
+}
+
+impl Lifted {
+    pub fn index_of(&self, start: u64) -> usize {
+        self.blocks.iter().position(|b| b.start == start).expect("block start")
+    }
+}
+
+pub fn lift(pe: &Pe, rva: u32, len: u32) -> Result<Lifted, String> {
+    let code = pe.slice(rva, len as usize).ok_or("function outside the file")?;
+    let begin = pe.image_base + rva as u64;
+    let end = begin + len as u64;
+    let mut dec = Decoder::with_ip(64, code, begin, DecoderOptions::NONE);
+    let mut all = Vec::new();
+    while dec.can_decode() {
+        all.push(dec.decode());
+    }
+    let at: HashMap<u64, usize> = all.iter().enumerate().map(|(i, x)| (x.ip(), i)).collect();
+    let inside = |t: u64| t >= begin && t < end;
+
+    let mut leaders = BTreeSet::from([begin]);
+    for ins in &all {
+        match ins.flow_control() {
+            FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
+                let t = ins.near_branch_target();
+                if !inside(t) || !at.contains_key(&t) {
+                    return Err(format!("branch at +{:#x} leaves the function (tail jumps are not supported)", ins.ip() - begin));
+                }
+                leaders.insert(t);
+                leaders.insert(ins.next_ip());
+            }
+            FlowControl::Return | FlowControl::Interrupt => {
+                leaders.insert(ins.next_ip());
+            }
+            _ => {}
+        }
+    }
+
+    // Walk reachable blocks from the entry.
+    let mut blocks: BTreeMap<u64, Block> = BTreeMap::new();
+    let mut work = vec![begin];
+    while let Some(start) = work.pop() {
+        if blocks.contains_key(&start) {
+            continue;
+        }
+        let mut i = *at.get(&start).ok_or_else(|| format!("block +{:#x} is not an instruction start", start - begin))?;
+        let mut insns = Vec::new();
+        let end_kind = loop {
+            let ins = all.get(i).ok_or("code runs off the end of the function")?;
+            if ins.code() == Code::INVALID {
+                return Err(format!("undecodable byte at +{:#x}", ins.ip() - begin));
+            }
+            insns.push(*ins);
+            let next = ins.next_ip();
+            match ins.flow_control() {
+                FlowControl::ConditionalBranch => {
+                    break End::Cond { cc: ins.condition_code(), taken: ins.near_branch_target(), fall: next };
+                }
+                FlowControl::UnconditionalBranch => break End::Jmp(ins.near_branch_target()),
+                FlowControl::Return => break End::Ret,
+                FlowControl::Interrupt if ins.code() == Code::Int3 => break End::Trap,
+                _ => {}
+            }
+            if leaders.contains(&next) {
+                if !inside(next) {
+                    return Err("code falls off the end of the function".into());
+                }
+                break End::Fall(next);
+            }
+            i += 1;
+        };
+        match end_kind {
+            End::Fall(t) | End::Jmp(t) => work.push(t),
+            End::Cond { taken, fall, .. } => {
+                work.push(taken);
+                work.push(fall);
+            }
+            End::Ret | End::Trap => {}
+        }
+        blocks.insert(start, Block { start, insns, end: end_kind });
+    }
+
+    let mut coverage = BTreeMap::new();
+    let mut unsupported = BTreeMap::new();
+    let (mut trap_blocks, mut trap_insns) = (0, 0);
+    let mut calls = BTreeSet::new();
+    for b in blocks.values() {
+        if b.end == End::Trap {
+            trap_blocks += 1;
+            trap_insns += b.insns.len();
+            continue;
+        }
+        if let End::Cond { cc, .. } = b.end {
+            if !CONDITIONS.contains(&cc) {
+                return Err(format!("condition {cc:?} is not implemented"));
+            }
+        }
+        for ins in &b.insns {
+            let name = format!("{:?}", ins.code());
+            if SUPPORTED.contains(&ins.code()) {
+                *coverage.entry(name).or_insert(0) += 1;
+            } else {
+                *unsupported.entry(name).or_insert(0) += 1;
+            }
+            if ins.code() == Code::Call_rel32_64 {
+                calls.insert(ins.near_branch_target());
+            }
+        }
+    }
+    if !unsupported.is_empty() {
+        return Err(format!("instructions outside the lifter's set: {unsupported:?}"));
+    }
+    Ok(Lifted { entry: begin, blocks: blocks.into_values().collect(), coverage, trap_blocks, trap_insns, calls })
+}
