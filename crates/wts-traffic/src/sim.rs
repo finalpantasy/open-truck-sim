@@ -436,6 +436,9 @@ pub struct Sim {
     signals: Arc<SignalSet>,
     kinds: Vec<Kind>,
     cars: [Car; MAX_VEHICLES],
+    /// 27.72 item 6: when set, a pool slot takes the class of the birth (a template kind of that class), so no birth is refused
+    /// for want of a slot of its class; stock has no class limit but the rule counters. Off in the game (its slots are bound to models).
+    class_free: Option<[Vec<Kind>; 2]>,
     target: usize,
     candidates: Vec<u32>,
     candidates_at: [f64; 2],
@@ -794,7 +797,17 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), spawn_chain: None,birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], class_free: None, target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), edge_curve: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+    }
+
+    /// Makes the pool class-free (27.72 item 6): the car and truck kinds in the pool become the templates a slot takes when a
+    /// birth asks for the other class. Only for a pool whose slots are not bound to models (the headless one).
+    pub fn set_class_free(&mut self) {
+        let mut t: [Vec<Kind>; 2] = [Vec::new(), Vec::new()];
+        for k in &self.kinds {
+            t[usize::from(k.truck)].push(*k);
+        }
+        self.class_free = Some(t);
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -1702,7 +1715,15 @@ impl Sim {
             }
             // A free pool slot, starting from a random one so the models mix.
             let start = self.random() as usize % self.kinds.len();
-            let Some(slot) = (0..self.kinds.len()).map(|k| (start + k) % self.kinds.len()).find(|&k| !self.cars[k].alive && truck.is_none_or(|t| self.kinds[k].truck == t)) else { return Spawn::Fail };
+            let class_free = self.class_free.is_some();
+            let Some(slot) = (0..self.kinds.len()).map(|k| (start + k) % self.kinds.len()).find(|&k| !self.cars[k].alive && (class_free || truck.is_none_or(|t| self.kinds[k].truck == t))) else { return Spawn::Fail };
+            if let (Some(t), Some(templates)) = (truck, &self.class_free) {
+                // The slot takes the birth's class: a template of that class, rotating with the slot.
+                let list = &templates[usize::from(t)];
+                if self.kinds[slot].truck != t && !list.is_empty() {
+                    self.kinds[slot] = list[slot % list.len()];
+                }
+            }
             let kind = self.kinds[slot];
             // 6.5 step 7, free space (6.6): the origin moves along the lane to fit between follower and leader.
             let k_safety = unit(self.random());
@@ -2528,6 +2549,32 @@ mod tests {
         assert!(sim.stats.spawned > 0);
     }
 
+
+    #[test]
+    fn rt_pool_trucks_a_truck_birth_is_not_refused_for_want_of_a_truck_slot() {
+        // traffic-complete 27.72 item 6: stock has no class limit; a truck birth below the list cap is never refused by class,
+        // whatever the earlier births were. Pool of 64 with 2 truck slots; ten truck births in a row, then ten car births.
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length: 1000.0, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let graph = Arc::new(Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[500.0, 0.0, 2000.0], [1500.0, 0.0, 2000.0]].into(), edges: vec![edge].into(), ..Graph::default() });
+        let truck_kind = Kind::sized(1.5, 7.0, 1.25, true);
+        let few: Vec<Kind> = (0..MAX_VEHICLES).map(|i| if i < 2 { truck_kind } else { Kind::sized(2.3, 2.3, 1.0, false) }).collect();
+        let all = vec![truck_kind; MAX_VEHICLES];
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut run = |kinds: &[Kind], free: bool| {
+            let mut sim = Sim::new(graph.clone(), Arc::new(SignalSet::default()), kinds.to_vec(), 0, None);
+            if free {
+                sim.set_class_free();
+            }
+            sim.step(1.0 / 30.0, &player, &mut out);
+            (0..12).filter(|&i| sim.try_spawn_at_s(&player, 0, Some(350.0 + 30.0 * i as f32), Some(true), None) == Spawn::Created).count()
+        };
+        // Reference: every slot a truck, so no class limit can bind (the other refusals of the lane, space and the keep zone, are the same draws).
+        let reference = run(&all, false);
+        assert!(reference > 2, "the lane must take more than two trucks for the test to mean anything: {reference}");
+        assert_eq!(run(&few, true), reference, "class-free pool refused a truck birth by class");
+        assert!(run(&few, false) <= 2, "control: the fixed pool binds at its truck slots");
+    }
 
     #[test]
     fn density_rule_spawns_through_the_timer_and_its_points() {
