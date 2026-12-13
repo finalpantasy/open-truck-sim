@@ -558,7 +558,7 @@ impl Sim {
         let close = Some(crate::aidrive::collision_time(a_o, v_o, l.a, l.speed, gap)).filter(|t| *t >= 0.0);
         let on_left = c.edge != l.edge && self.slots[c.edge as usize].0 < self.slots[l.edge as usize].0;
         let input = lc::OvertakeIn {
-            dt, score, safety: c.ch.s, speed: c.speed, leader_stopped: l.speed < 5.0 / 3.6, close, on_left, child_running: c.lc_child.is_some(),
+            dt, score, safety: c.ch.s, speed: c.speed, close, on_left, child_running: c.lc_child.is_some(),
             passed: d <= -(k.back + kl.front + 2.0), leader_gain: l.speed - c.speed, held_cleared: !c.held_mark,
         };
         let out = ot.tick(&input);
