@@ -1067,7 +1067,7 @@ impl Sim {
             return Attempt::ModelNotReady;
         };
         let edge = self.candidates[lane];
-        let s = self.draw_spot(edge);
+        let s = self.spawn_spot(edge);
         // 6.1 step 5: a spawn is already pending here.
         if self.pending.pending_at(edge, s, r) {
             return Attempt::Fail;
@@ -1089,6 +1089,33 @@ impl Sim {
             }
             Spawn::Fail => Attempt::Fail,
         }
+    }
+
+    /// The spawn point of a lane (traffic-complete 2.2 candidate, road and short items; 27.32 item 5): the point at t = 0.5 of the lane,
+    /// slid only on lanes longer than Z = remove_max - spawn_max of the first zone (F_cam, 200 m). Past remove_max the point moves by
+    /// min(1.5 (d - remove_max) / L, 0.5) against the road direction's dot with the owner's forward axis; at the moved point, inside
+    /// spawn_max it moves by min(1.5 (spawn_max - d) / L, 0.5) along that direction. Stock's item runs one way, so lane and item
+    /// direction give the same place. The vehicle origin then moves along the lane to fit (6.6, in `try_spawn_at_s`).
+    fn spawn_spot(&self, edge: u32) -> f32 {
+        let length = self.graph.edges[edge as usize].length;
+        let z = &self.zones.z[crate::zones::F_CAM];
+        if length <= z.remove_max - z.spawn_max {
+            return 0.5 * length;
+        }
+        let probe = |t: f32| {
+            let (p, dir) = at(&self.graph, edge, t * length);
+            ((p[0] - z.position[0]).hypot(p[2] - z.position[1]) as f32, dir[0] * z.forward[0] + dir[2] * z.forward[1])
+        };
+        let mut t = 0.5f32;
+        let (d, g) = probe(t);
+        if d > z.remove_max {
+            t = 0.5 - (1.5 * (d - z.remove_max) / length).min(0.5).copysign(g);
+        }
+        let (d, g) = probe(t);
+        if d < z.spawn_max {
+            t += (1.5 * (z.spawn_max - d) / length).min(0.5).copysign(g);
+        }
+        t.clamp(0.0, 1.0) * length
     }
 
     /// A random spot on the lane, 2 m from either end (ours).
@@ -3036,6 +3063,54 @@ mod tests {
         assert!(!spawned.is_empty(), "no vehicle spawned");
         for c in spawned {
             assert!((c.held_t - (1.0 + 3.0 * c.ch.p)).abs() < 1e-6, "T0 = 1 + 3p: {} for p {}", c.held_t, c.ch.p);
+        }
+    }
+
+    /// A graph of one lane from `a` to `b` (x, z) at height 0.
+    fn one_lane(a: [f32; 2], b: [f32; 2]) -> Graph {
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
+    }
+
+    /// RT-DENS-A-CENSUS (traffic-complete 2.2, 27.32 item 5): a lane's spawn point is its item's candidate point, t = 0.5 of the
+    /// lane, slid only on lanes longer than Z = 200 m (F_cam: remove_max 800 - spawn_max 600). Rows: 59.7 m lane (stock births
+    /// s 30 to 40, the middle); 1000 m lane 1000 m ahead (d 1000 > 800: slide in by min(1.5 x 200 / 1000, 0.5) = 0.3 against
+    /// the road direction), the same lane run backward (same place); 600 m lane 500 m ahead (d < 600: slide out by 0.25
+    /// along the road direction).
+    #[test]
+    fn the_spawn_spot_is_the_item_candidate_point_27_32() {
+        let spot = |a: [f32; 2], b: [f32; 2]| {
+            let mut sim = Sim::new(Arc::new(one_lane(a, b)), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+            let truck = ([1000.0, 2000.0], [0.0, 1.0]);
+            sim.zones.update(truck, truck, 0.1);
+            sim.spawn_spot(0)
+        };
+        let row = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 0.01, "{what}: s {got} want {want}");
+        row(spot([1000.0, 2300.0], [1000.0, 2359.7]), 29.85, "59.7 m lane, no slide");
+        row(spot([1000.0, 2500.0], [1000.0, 3500.0]), 200.0, "1000 m lane away from the owner, slid in");
+        row(spot([1000.0, 3500.0], [1000.0, 2500.0]), 800.0, "the same lane run backward");
+        row(spot([1000.0, 2200.0], [1000.0, 2800.0]), 450.0, "600 m lane, slid out toward its forward end");
+    }
+
+    #[test]
+    fn a_short_lane_spawns_at_its_middle_27_32() {
+        let mut sim = Sim::new(Arc::new(one_lane([1300.0, 2000.0], [1359.7, 2000.0])), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        sim.set_density(density);
+        sim.birth_trace = true;
+        let player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(30 * 30) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert!(!sim.birth_log.is_empty(), "no birth");
+        for l in sim.birth_log.iter().take(1) {
+            let s: f32 = l.split(" s ").nth(1).and_then(|r| r.split(' ').next()).and_then(|v| v.parse().ok()).unwrap();
+            assert!((s - 29.85).abs() < 5.0, "first birth off the middle (later ones fit behind earlier vehicles, 6.6): {l}");
         }
     }
 
