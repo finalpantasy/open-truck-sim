@@ -352,6 +352,9 @@ pub struct Stats {
     pub despawned_young_crash: u64,
     pub alive: u32,
     pub peak_alive: u32,
+    /// The start fill (traffic-complete 10.5, 27.44): placements tried and vehicles placed.
+    pub fill_attempts: u32,
+    pub fill_placed: u32,
     /// Vehicles standing at a red or yellow signal right now, and the most at once.
     pub at_red: u32,
     pub peak_at_red: u32,
@@ -480,6 +483,9 @@ pub struct Sim {
     rule_points: Vec<[Vec<u32>; 3]>,
     /// Per density rule: its vehicle type's number (count limits are per type, part A 3.4) and that type in the mix.
     rule_types: Vec<u16>,
+    /// The start fill has run (10.5, 27.44); `fill_active`: inside it, where the zone keep test does not apply.
+    fill_done: bool,
+    fill_active: bool,
     /// Rule mask per vehicle type (bit r for rule r), for the area-over-lane replacement.
     type_masks: Vec<u32>,
     /// Per rule: the rule-string flags the gather needs (3.2, 3.4, 3.6.1).
@@ -764,7 +770,7 @@ impl Sim {
         let slots = crate::lanes::lane_slots(&graph);
         let chains = crate::route::Chains::build(&graph, &|e| slots[e as usize].1);
         let (prev_at, prev) = predecessors(&graph);
-        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { overlap_log: Vec::new(), birth_trace: *BIRTH_TRACE.get_or_init(|| std::env::var_os("OTS_TRAFFIC_BIRTH_TRACE").is_some()), #[cfg(test)] birth_log: Vec::new(), #[cfg(test)] flag_pinned: 0, #[cfg(test)] merge_scans: std::sync::atomic::AtomicU64::new(0), row_trace: std::env::var_os("OTS_TRAFFIC_ROW_TRACE").is_some(), lane_changes: std::env::var_os("OTS_TRAFFIC_LANE_CHANGES").is_none_or(|v| v != "0"), roads: lane_wire::Roads::build(&graph), graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, calm: crate::calm::Calm::default(), conflicts: None, row: true, camera: None, window: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, chains, limits: None, density: None, edge_rules: Vec::new(), timers: Vec::new(), pending: crate::spawn_check::PendingList::default(), timer_acc: 0.0, rule_points: Vec::new(), rule_types: Vec::new(), fill_done: false, fill_active: false, type_masks: Vec::new(), rule_flags: Vec::new(), rule_mix: Vec::new(), mix: None, type_spawns: Vec::new(), vehicle_spawns: Vec::new(), cand_rules: Vec::with_capacity(CANDIDATES), cand_bound: Vec::with_capacity(CANDIDATES), points_clock: 0.0, prefab: PrefabSet::default(), bound_margin: ITEM_BOUND_MARGIN, prepared: crate::spawn_check::PreparedCache { entries: Vec::with_capacity(PREPARED) }, prev_at, occ_buf: Vec::with_capacity(32), occ_tmp: Vec::with_capacity(32), prev, world_rules: Vec::new(), road_asked: u32::MAX, edge_asked: Vec::new(), area_masks: Vec::new(), urban_lane: (0..edge_count).map(|_| std::sync::atomic::AtomicU8::new(0)).collect(), hour: 12.0, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -990,7 +996,7 @@ impl Sim {
         (self.rng >> 32) as u32
     }
 
-    /// The lanes vehicles may appear on: road lanes of the drivable network near the player.
+    /// The lanes vehicles may appear on: road lanes near the player. Not only the drivable group: stock gathers every lane item (27.44).
     fn refresh_candidates(&mut self, player: &Player) {
         let p = [player.position[0], player.position[2]];
         if (p[0] - self.candidates_at[0]).hypot(p[1] - self.candidates_at[1]) < 150.0 {
@@ -1010,7 +1016,7 @@ impl Sim {
             debug_assert!(g.edges[sector.edge_start as usize].sector == si as u32 || sector.edge_count == 0);
             for edge in sector.edge_start..sector.edge_start + sector.edge_count {
                 let e = &g.edges[edge as usize];
-                if e.kind != kind::ROAD || e.flags & eflag::MAIN == 0 || e.flags & eflag::NOT_ROAD_LANE != 0 || e.length < 12.0 || e.point_count < 2 {
+                if e.kind != kind::ROAD || e.flags & eflag::NOT_ROAD_LANE != 0 || e.length < 12.0 || e.point_count < 2 {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
@@ -1065,6 +1071,10 @@ impl Sim {
             let global = global_limit(G_TRAFFIC).min(self.kinds.len());
             let gs = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(self.kinds.len());
             let m = speed_factor(self.zones.player_speed());
+            if !self.fill_done && !self.candidates.is_empty() {
+                self.fill_done = true;
+                self.start_fill(player, &density, global, gs);
+            }
             self.run_pending(player, &density, global, gs);
             for (r, rule) in density.rules.iter().enumerate() {
                 let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
@@ -1081,6 +1091,46 @@ impl Sim {
             }
         }
         self.density = Some(density);
+    }
+
+    /// Traffic-complete 10.5 (27.44): at world ready, once, n = trunc(G f_calm) (at most 50) placements. Each one takes a random
+    /// registered lane spot and goes through the same spawn check as a rule attempt: G world-wide (6.5 step 2), the rule's own
+    /// type limit (step 3), free space, danger rules. The prepared-vehicle cache is not used (the load wait readies the models, and
+    /// the stock fill log has no model-not-ready refusals) and the zone keep test is off: the fill ran before any zone existed and
+    /// stock placed some at 1012 and 1065 m, which the first removal visit took out (10.5 item 7, X3). STUB, unread: which rule
+    /// "the rule looked up at the spot" (6.1 step 1) names when several rules carry the lane: ours draws one uniformly from the
+    /// lane's rule set. Reader question RT-FILL-RULE: the lookup order and the type of the first placements.
+    fn start_fill(&mut self, player: &Player, density: &Density, global: usize, gs: usize) {
+        let n = ((global_limit(G_TRAFFIC) as f32 * self.calm.limit_scale()) as usize).min(50);
+        self.fill_active = true;
+        for _ in 0..n {
+            self.stats.fill_attempts += 1;
+            if self.candidates.is_empty() {
+                continue;
+            }
+            let ci = self.random() as usize % self.candidates.len();
+            let mask = self.cand_rules[ci];
+            if mask == 0 {
+                continue;
+            }
+            let pick = self.random() % mask.count_ones();
+            let r = (0..32).filter(|b| mask >> b & 1 != 0).nth(pick as usize).unwrap_or(0);
+            let edge = self.candidates[ci];
+            let s = (self.random() % 1024) as f32 / 1024.0 * self.graph.edges[edge as usize].length;
+            if crate::life::global_count(self.cars.iter().filter(|c| c.alive).count()) >= global {
+                continue;
+            }
+            let rule = &density.rules[r];
+            let (_, nr) = rule.at(self.hour);
+            let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
+            if live >= count_limit(nr, G_TRAFFIC, f32::INFINITY, gs) {
+                continue;
+            }
+            if self.try_spawn_at_s(player, edge, Some(s), Some(rule.truck), Some((r, rule.tags.as_str()))) == Spawn::Created {
+                self.stats.fill_placed += 1;
+            }
+        }
+        self.fill_active = false;
     }
 
     /// One spawn attempt at registered point `point` of `group` for rule `r` (5.3 step 3): the lane draw's `index`
@@ -1287,7 +1337,7 @@ impl Sim {
             debug_assert!(sector.edge_count == 0 || g.edges[sector.edge_start as usize].sector == si as u32);
             for edge in sector.edge_start..sector.edge_start + sector.edge_count {
                 let e = &g.edges[edge as usize];
-                if e.kind != kind::PREFAB || e.flags & eflag::MAIN == 0 || e.flags & eflag::NOT_ROAD_LANE != 0 || e.point_count < 2 {
+                if e.kind != kind::PREFAB || e.flags & eflag::NOT_ROAD_LANE != 0 || e.point_count < 2 {
                     continue;
                 }
                 let first = g.points[e.first_point as usize];
@@ -1505,7 +1555,7 @@ impl Sim {
             // 6.5 step 11, too far: the retry class at the clamped origin. A rule's spawn point is gathered and accepted when the
             // points are built (`point_exists`); here stock runs the keep test 10.3 on the vehicle, moving at its start speed (27.36
             // item 5c). Spawns without a rule (legacy random spots) keep the spawn accept.
-            let kept = if rule.is_some() { self.zones.keeps([position[0], position[2]], [forward[0] * speed, forward[2] * speed]) } else { self.zones.accepts([position[0], position[2]], [forward[0], forward[2]]) };
+            let kept = self.fill_active || if rule.is_some() { self.zones.keeps([position[0], position[2]], [forward[0] * speed, forward[2] * speed]) } else { self.zones.accepts([position[0], position[2]], [forward[0], forward[2]]) };
             if !kept {
                 return Spawn::Retry;
             }
@@ -2438,6 +2488,7 @@ mod tests {
         density.rules.push(rule);
         density.by_lane.insert("lane.a".into(), vec![0]);
         sim.set_density(density);
+        sim.fill_done = true; // these tests read the timers; the start fill has its own (27.44)
         sim
     }
 
@@ -3297,8 +3348,12 @@ mod tests {
 
     /// A graph of one lane from `a` to `b` (x, z) at height 0.
     fn one_lane(a: [f32; 2], b: [f32; 2]) -> Graph {
+        one_lane_flags(a, b, eflag::MAIN)
+    }
+
+    fn one_lane_flags(a: [f32; 2], b: [f32; 2], flags: u16) -> Graph {
         let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
+        let edge = wts_nav::Edge { first_point: 0, succ_start: 0, length, item: 0, curve_flags: 0, sector: 0, point_count: 2, flags, def: 0, lane_type: 0, traffic_rule: u16::MAX, lane: 0, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] };
         Graph { sectors: vec![wts_nav::SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 1, point_start: 0, point_count: 2 }].into(), points: vec![[a[0], 0.0, a[1]], [b[0], 0.0, b[1]]].into(), edges: vec![edge].into(), names: vec!["lane.a".to_string()].into(), ..Graph::default() }
     }
 
@@ -3330,6 +3385,7 @@ mod tests {
         density.rules.push(rule);
         density.by_lane.insert("lane.a".into(), vec![0]);
         sim.set_density(density);
+        sim.fill_done = true;
         sim.birth_trace = true;
         let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
         player.parts[0].forward = [0.0, -1.0];
@@ -3493,6 +3549,71 @@ mod tests {
         sim.prev_at = vec![0, 1];
         sim.prev = vec![0];
         assert!(!sim.second_point_exists(0), "linked start: no second-source point");
+    }
+
+    /// RT-SPAWN-1213 (traffic-complete 27.43 B, 27.44): stock's spot-2 births sit on the START of lanes whose items are hidden
+    /// (flag 0x800, never in the drivable group): the lane objects are gathered whatever the route planner thinks of them.
+    /// Rows: the lane starting 728 m behind-left of the camera, no predecessor, running toward it, hidden and not MAIN, is a
+    /// candidate with a second-source point (728 m < 800 m, any direction), and a rule spawn on it lands at s 0..4 m.
+    #[test]
+    fn a_hidden_lane_start_behind_left_is_a_second_source_birth_point_27_44() {
+        let flags = eflag::HIDDEN | eflag::NO_PREDECESSOR | eflag::TO_MAIN | eflag::REVERSE;
+        let g = one_lane_flags([430.0, 2454.0], [669.0, 2533.0], flags);
+        let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 4, None);
+        let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        player.parts[0].forward = [0.0, -1.0];
+        let truck = ([1000.0, 2000.0], [0.0, -1.0]);
+        sim.zones.update(truck, truck, 0.1);
+        sim.refresh_candidates(&player);
+        assert_eq!(sim.candidates.len(), 1, "a hidden lane outside the drivable group is a candidate");
+        assert!(sim.second_point_exists(0), "unlinked start 728 m out: kept");
+        let rule = crate::density::Rule { name: "r".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(rule);
+        density.by_lane.insert("lane.a".into(), vec![0]);
+        sim.set_density(density);
+        sim.fill_done = true; // the timer birth, not the fill
+        sim.birth_trace = true;
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        for _ in 0..(40 * 30) {
+            sim.step(1.0 / 30.0, &player, &mut out);
+        }
+        assert!(!sim.birth_log.is_empty(), "no birth on the hidden lane's start");
+        for l in sim.birth_log.iter().take(1) {
+            let s: f32 = l.split(" s ").nth(1).and_then(|r| r.split(' ').next()).and_then(|v| v.parse().ok()).unwrap();
+            assert!(s <= 4.0, "first birth at the lane start (stock 0..4.6 m): {l}");
+        }
+    }
+
+    /// RT-SPAWN-1213 (27.43 A, traffic-complete 10.5, 27.44): at world ready the fill runs once, n = G = 50 placements, through the
+    /// same gates (G world-wide, each rule's own type limit): every type ends at or below its L from the first frame. Rows: the
+    /// 50 placements are made in the first spawn tick, vehicles stand before any timer could fire (first re-arm is 1.3 s), the
+    /// limit-1 truck rule holds exactly one truck, live never passes the pool, and later ticks do not fill again.
+    #[test]
+    fn the_start_fill_places_n_equals_g_once_under_the_same_gates_27_44() {
+        let mut kinds = vec![Kind::sized(2.3, 2.3, 1.0, false); 12];
+        kinds.extend(vec![Kind::sized(1.5, 7.0, 1.25, true); 4]);
+        let mut sim = Sim::new(Arc::new(one_lane([1000.0, 2300.0], [1000.0, 2780.0])), Arc::new(SignalSet::default()), kinds, 16, None);
+        let car = crate::density::Rule { name: "c".into(), truck: false, vtype: "car".into(), tags: String::new(), table: vec![[0.0, 1.0, 40.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let truck = crate::density::Rule { name: "t".into(), truck: true, vtype: "truck".into(), tags: String::new(), table: vec![[0.0, 1.0, 1.0]], lanes: [1.0, 0.0, 0.0], exclusive: false, ranged: false };
+        let mut density = Density::default();
+        density.rules.push(car);
+        density.rules.push(truck);
+        density.by_lane.insert("lane.a".into(), vec![0, 1]);
+        sim.set_density(density);
+        let mut player = Player { position: [1000.0, 0.0, 2000.0], ..Player::default() };
+        player.parts[0].forward = [0.0, -1.0];
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        sim.step(0.1, &player, &mut out);
+        assert_eq!(sim.stats.fill_attempts, 50, "n = G placements in the first spawn tick");
+        let live = |t: u16| sim.cars.iter().filter(|c| c.alive && c.vtype == t).count();
+        assert_eq!(live(1), 1, "the limit-1 truck rule holds one truck");
+        assert!(live(0) >= 2 && live(0) + live(1) <= 16, "cars placed, never past the pool/G: {} cars", live(0));
+        assert_eq!(sim.stats.fill_placed as usize, live(0) + live(1));
+        for _ in 0..10 {
+            sim.step(0.1, &player, &mut out);
+        }
+        assert_eq!(sim.stats.fill_attempts, 50, "the fill runs once");
     }
 
     /// The 1 s rebuild follows the heading: the lane 150 m behind has a point; after the player turns around it is 150 m ahead,
