@@ -601,6 +601,11 @@ impl Sim {
     }
 
     /// 27.82 item 1: the overtake score's speed factor reads the vehicle's own Vmax (`max_speed`), never a lane speed or the latch R.
+    /// The score the overtake task reads: the lane-change score times the Vmax speed factor (27.82 item 1), -1 with no same-direction lane.
+    pub(super) fn overtake_score(&self, i: usize, e: &Eval, v_lead: f32) -> f32 {
+        if e.target.is_some() { e.score * self.overtake_factor(i, v_lead) } else { -1.0 }
+    }
+
     pub(super) fn overtake_factor(&self, i: usize, v_lead: f32) -> f32 {
         lc::overtake_speed_factor(self.kinds[i].max_speed, v_lead)
     }
@@ -617,7 +622,7 @@ impl Sim {
         let (k, kl) = (self.kinds[i], self.kinds[j]);
         // Same-direction left lane only: the oncoming overtake needs overtake_alw zones (not in our lane data).
         let e = self.lc_eval(i, -1, false, 2.0, 2.0);
-        let score = if e.target.is_some() { e.score * self.overtake_factor(i, l.speed) } else { -1.0 };
+        let score = self.overtake_score(i, &e, l.speed);
         let d = ((l.position[0] - c.position[0]) as f32) * c.forward[0] + ((l.position[2] - c.position[2]) as f32) * c.forward[2];
         let gap = d - kl.back - k.front;
         let (a_o, v_o) = lc::ttc_own(c.speed, c.a);

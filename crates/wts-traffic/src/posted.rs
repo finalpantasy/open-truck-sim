@@ -8,7 +8,7 @@
 //! the look-ahead (100 + 3 v m, +500 m on a non-urban lane) asks for its speed through `Req`, which only acts when the asked
 //! speed is at most the current speed. Passing `limit_end` looks R up behind, and with none found the table applies.
 //!
-//! Inert where stock is unread (each is an open check, none carries a stand-in value): the two mask flag bits (27.82 5b; no stock
+//! Inert where stock is unread (each is an open check, none carries a made-up value): the two mask flag bits (27.82 5b; no stock
 //! speed rule read uses them), the lookback at a merge (RT-MERGE-PRED), prefab-hosted signs (road lanes only), the overtake_alw /
 //! no_chng_in / stop-rule writers of the overtake gate (not in our lane data, so only P > 1 opens it). Sign rules are plain point
 //! rules (stock: a rule without a zone length, enforcement.md 9.24.1; which signs carry a zone length is unread, RT-SIGN-ZONE); zone
@@ -68,11 +68,11 @@ impl Table {
         self.lanes.is_empty()
     }
 
-    /// The rule's class set holds the vehicle type `ty` (None: a vehicle with no traffic type, no name and no tags).
+    /// The rule's class set holds the vehicle type `ty`; a vehicle with no traffic type (`None`) holds no rule.
     pub fn holds(&self, rule: &Rule, ty: Option<&str>) -> bool {
         match ty {
             Some(n) => rule.classes.holds(n, self.types.get(n).map_or(&[], |v| v.as_slice())),
-            None => rule.classes.holds("", &[]),
+            None => false, // a vehicle with no traffic type ignores speed rules (its class set is unread)
         }
     }
 
@@ -101,12 +101,13 @@ pub fn passed(rule: &Rule, applies: bool, current: Option<f32>, lookup: impl FnO
     }
 }
 
-/// The speed a rule ahead asks for: its limit (the table's posted value `table` for `limit_end`) cut by the lane's `max_limit` `cap`.
-pub fn asked(rule: &Rule, applies: bool, table: f32, cap: f32) -> Option<f32> {
-    if !applies {
+//// The speed a rule ahead asks for: its limit cut by the lane's `max_limit` `cap`. `limit_end` asks nothing: the table value it would ask for
+/// is not given for a vehicle class in 27.80 item 3 (open check RT-LIMITEND-CLASS).
+pub fn asked(rule: &Rule, applies: bool, cap: f32) -> Option<f32> {
+    if !applies || !rule.plain() {
         return None;
     }
-    Some(if rule.plain() { rule.limit } else { table }.min(cap)).filter(|v| v.is_finite())
+    Some(rule.limit.min(cap))
 }
 
 /// The lookback reach in meters when the place is within it (27.82 item 4); beyond, the place itself.
@@ -176,8 +177,9 @@ impl Sim {
                 if d <= 0.0 || d > horizon {
                     continue;
                 }
-                let lane = self.lane_limits(edge, kind.truck);
-                if let Some(vt) = asked(r, table.holds(r, ty), lane.map_or(f32::INFINITY, |l| l.posted_own), lane.map_or(f32::INFINITY, |l| l.cap_own)) {
+                // A lane with no limit table asks nothing (inert, not an uncapped request).
+                let Some(lane) = self.lane_limits(edge, kind.truck) else { continue };
+                if let Some(vt) = asked(r, table.holds(r, ty), lane.cap_own) {
                     plan.req(vt, d);
                 }
             }
@@ -209,7 +211,14 @@ impl Sim {
                     if past >= 0.0 && past <= r.zone && r.plain() {
                         now = Some(Some(r.limit));
                     } else if past > r.zone && past - step <= r.zone {
-                        now = Some(self.posted_lookup(car.edge, car.s + step + kind.front, ty));
+                        // The front may already be past the lane end: the lookup then starts on the next planned lane.
+                        let front = car.s + step + kind.front;
+                        let len = self.graph.edges[car.edge as usize].length;
+                        if front <= len {
+                            now = Some(self.posted_lookup(car.edge, front, ty));
+                        } else if car.path_len > 0 {
+                            now = Some(self.posted_lookup(car.path[0], front - len, ty));
+                        }
                     }
                 } else if d > 0.0 && d <= step {
                     now = Some(passed(r, true, now.unwrap_or(car.posted), || self.posted_lookup(edge, r.s, ty)));
@@ -498,5 +507,54 @@ mod tests {
         assert_eq!(sim.posted_lookup(1, 100.0, Some("car")), None);
         let single = rig_g(&[(0, 5.0, 40.0, all())], f32::INFINITY, false);
         assert_eq!(single.posted_lookup(1, 100.0, Some("car")), Some(40.0 * MPH));
+    }
+
+    #[test]
+    fn a_vehicle_with_no_traffic_type_ignores_speed_rules_27_82_item_3() {
+        let mut sim = rig(&[(0, 20.0, 40.0, all())], f32::INFINITY);
+        let c = Car { vtype: u16::MAX, ..on(&mut sim, 0, 0, 17.0, 10.0, None) };
+        assert_eq!(sim.posted_pass(&c, &sim.kinds[0], 1.0), None, "no write on passing");
+        assert_eq!(sim.posted_lookup(0, 100.0, None), None, "no lookup result");
+    }
+
+    #[test]
+    fn a_rule_ahead_asks_nothing_on_a_lane_with_no_limit_table_or_for_limit_end_27_80_item_3() {
+        let c = |sim: &mut Sim| on(sim, 0, 0, 20.0, 20.0, Some(40.0 * MPH));
+        let ask = |sim: &Sim, c: &Car| {
+            let mut plan = Plan::new(25.0, 20.0, &c.ch, sim.kinds[0].drive.deceleration_limit);
+            sim.posted_requests(c, &sim.kinds[0], &mut plan);
+            plan.ts
+        };
+        let mut sim = rig(&[(0, 60.0, 10.0, all())], f32::INFINITY);
+        let car = c(&mut sim);
+        assert_eq!(ask(&sim, &car), 10.0 * MPH, "with a lane table it asks");
+        sim.limits = None;
+        assert_eq!(ask(&sim, &car), 25.0, "no lane table: no request, not an uncapped one");
+        let mut sim = rig(&[(0, 60.0, 0.0, all())], f32::INFINITY);
+        let car = c(&mut sim);
+        assert_eq!(ask(&sim, &car), 25.0, "limit_end: the table class is unread (RT-LIMITEND-CLASS), no request");
+    }
+
+    #[test]
+    fn a_zone_exit_past_the_lane_end_looks_up_from_the_next_lane_27_82_item_5() {
+        // Zone 100 to 199 m on edge 0, a 40 mph point rule at 10 m; the front ends this step 1.3 m into edge 1 (path).
+        let mut sim = zone_sim(vec![zone(0, 100.0, 25.0, 99.0, all()), (0, Rule { s: 10.0, limit: 40.0 * MPH, zone: f32::INFINITY, classes: all() })]);
+        let mut path = [NONE; PATH];
+        path[0] = 1;
+        let c = Car { path, path_len: 1, ..on(&mut sim, 0, 0, 195.0, 10.0, Some(25.0 * MPH)) };
+        assert_eq!(sim.posted_pass(&c, &sim.kinds[0], 4.0), Some(Some(40.0 * MPH)));
+        let no_path = Car { path_len: 0, ..c };
+        assert_eq!(sim.posted_pass(&no_path, &sim.kinds[0], 4.0), None, "no planned lane: unchanged");
+    }
+
+    #[test]
+    fn the_overtake_tick_scores_with_the_vmax_factor_27_82_item_1() {
+        use super::super::lane_wire::Eval;
+        let mut sim = rig(&[], f32::INFINITY);
+        let vmax = sim.kinds[0].max_speed;
+        let e = Eval { found: true, target: Some(3), score: 1.0, leader: None };
+        on(&mut sim, 0, 0, 50.0, 10.0, Some(5.0));
+        assert!((sim.overtake_score(0, &e, vmax - 2.0) - 0.4).abs() < 1e-4, "score x clamp(0.2 (Vmax - v_lead), 0, 1), with R at 5 m/s");
+        assert_eq!(sim.overtake_score(0, &Eval { target: None, ..e }, vmax - 2.0), -1.0);
     }
 }
