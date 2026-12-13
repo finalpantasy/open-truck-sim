@@ -94,6 +94,7 @@ mod hud_format; // oracle-checked HUD text rules (specs/hud-complete.md, oracle 
 mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
 mod flares;
 mod beams; // head-light beam records (render-frame.md RA5)
+mod ai_beams; // AI traffic head-light beams (render-frame.md RA5-AI)
 mod maplights;
 mod parity;
 mod perf_guard;

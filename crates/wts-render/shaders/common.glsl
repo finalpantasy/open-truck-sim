@@ -90,15 +90,15 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 disc_color;    // rgb sun disc radiance
     vec4 sun_spec;      // rgb specular colour of the directional light
     vec4 sky_top;       // rgb sky colour added towards the zenith
-    vec4 spot_pos[4];   // head-light records: xyz lamp relative to the camera; w range (m), 0 = off
-    vec4 spot_r0[4];    // projection rows over the offset from the lamp (RA5-4): r = dot(xyz, d) + w
-    vec4 spot_r1[4];
-    vec4 spot_r2[4];    // forward distance (w: minus the bias)
-    vec4 spot_r3[4];    // 2 x forward
-    vec4 spot_col[4];   // rgb diffuse row
-    vec4 spot_spec[4];  // rgb specular row
-    vec4 spot_amb[4];   // rgb ambient row (not used yet)
-    uvec4 spot_mask[4]; // x: mask texture slot
+    vec4 spot_pos[16];   // head-light records: xyz lamp relative to the camera; w range (m), 0 = off
+    vec4 spot_r0[16];    // projection rows over the offset from the lamp (RA5-4): r = dot(xyz, d) + w
+    vec4 spot_r1[16];
+    vec4 spot_r2[16];    // forward distance (w: minus the bias)
+    vec4 spot_r3[16];    // 2 x forward
+    vec4 spot_col[16];   // rgb diffuse row
+    vec4 spot_spec[16];  // rgb specular row
+    vec4 spot_amb[16];   // rgb ambient row (not used yet)
+    uvec4 spot_mask[16]; // x: mask texture slot
     vec4 lamp_fill;     // rgb added to the ambient light on surfaces at night (stands in for street lamp pools)
     uvec4 lamp_n;       // x: map lights in use (0 by day)
     vec4 lamp_pos[480];  // map lights (street lamps): xyz relative to the camera; w range (m)

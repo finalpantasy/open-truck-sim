@@ -916,6 +916,9 @@ pub struct SpotLight {
     pub ambient: [f32; 3],
     /// Texture slot of the mask (`Renderer::flare_texture`); in a builder's output 0 = beam mask, 1 = refracted mask.
     pub mask: u32,
+    /// RA5-GOBO: the submit call's gobo argument was set and the colour energy is above the threshold (record flag bit 2). Carried only;
+    /// the shader's interior-fragment gobo shadow is not drawn yet.
+    pub gobo: bool,
 }
 
 impl SpotLight {
