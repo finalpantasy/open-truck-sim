@@ -14,12 +14,20 @@
 //!   field <role> <type>                      in offset order (the order is checked, the offsets are found)
 //!   ptr <role> <node>                        a pointer to another object
 //!   array <role> <elem> <stride> [counted]   a pointer to elements; `counted`: the element count follows it
+//!   vfn <role> <target>                      a vtable slot: a virtual call through it runs the manifest callback or
+//!                                            function <target>; any other slot value stops (`Trap::Unmodelled`)
 //!   global <role> <type>                   a mutable global the code reads (writable section), in the order of
 //!                                          first read; an input like a field (node `globals` of the layout)
 //!   global <role> ptr <node>               a mutable global holding a pointer to the object <node>
 //! extern <name> len=<bytes> hash=<32 hex>  a stock routine called but not translated (`Trap::Unmodelled`)
 //! hle <routine> len=<bytes> hash=<32 hex>  a library routine run natively (see `rt::hle`)
+//! callback <name> len=<bytes> hash=<32 hex> [ret <rax|xmm0> <type>]
+//!                                          a stock routine whose result the caller supplies: the call returns
+//!                                          the value set for role <name> (an input of the call, like a field);
+//!                                          without `ret` the call has no effect
 //! ```
+//! A callee may read globals; every function that calls it lists them too (a global's slot is shared by the
+//! whole manifest, see `lib.rs`).
 //! Types: `u8 u16 u32 i32 u64 f32`; elements also `<type>x<N>` (N values side by side).
 
 use crate::fingerprint::Fingerprint;
@@ -33,6 +41,9 @@ pub enum FieldKind {
     Scalar(String),
     Ptr(String),
     Array { elem: String, stride: u32, counted: bool },
+    /// A function pointer (a vtable slot) to the manifest callback or function named here: a virtual call through it
+    /// runs that target.
+    Fn(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,18 +107,30 @@ pub struct HleEntry {
     pub fp: Fingerprint,
 }
 
+/// A stock routine whose result the caller of the translated function supplies (by role `name`).
+#[derive(Clone, Debug)]
+pub struct CallbackEntry {
+    pub name: String,
+    pub fp: Fingerprint,
+    /// (register number as in [`Arg::reg`], type); `None`: the call has no effect.
+    pub ret: Option<(usize, String)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub functions: Vec<FnEntry>,
     pub externs: Vec<(String, Fingerprint)>,
     pub hle: Vec<HleEntry>,
+    pub callbacks: Vec<CallbackEntry>,
 }
 
 /// Native routines `rt::hle` provides, with their call shape.
-pub const HLE_ROUTINES: &[&str] = &["atanf", "expf"];
+pub const HLE_ROUTINES: &[&str] = &["atanf", "expf", "sinf", "modff"];
 
 /// Name of the layout node that holds a function's mutable globals (reserved for manifest nodes).
 pub const GLOBALS: &str = "globals";
+/// Name of the layout node that holds the results of the callbacks a function reaches (reserved).
+pub const CALLBACKS: &str = "callbacks";
 
 /// Field kind of a `global` line's type (`ptr <node>` or a value type).
 pub fn global_kind(ty: &str) -> FieldKind {
@@ -191,6 +214,19 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 });
             }
             "extern" if w.len() >= 4 => m.externs.push((ident(w[1], n)?, fp(&w[2..], n)?)),
+            "callback" if w.len() >= 4 => {
+                let fp = fp(&w[2..4], n)?;
+                let ret = match &w[4..] {
+                    [] => None,
+                    ["ret", r, ty] => {
+                        let reg = reg_number(r).filter(|&r| r == 0 || r == 16).ok_or_else(|| format!("manifest line {n}: ret is rax or xmm0"))?;
+                        type_size(ty).ok_or_else(|| format!("manifest line {n}: unknown type {ty}"))?;
+                        Some((reg, ty.to_string()))
+                    }
+                    _ => return Err(format!("manifest line {n}: cannot read `{line}`")),
+                };
+                m.callbacks.push(CallbackEntry { name: ident(w[1], n)?, fp, ret });
+            }
             "hle" if w.len() >= 4 => {
                 if !HLE_ROUTINES.contains(&w[1]) {
                     return Err(format!("manifest line {n}: no native routine {}", w[1]));
@@ -224,12 +260,14 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 type_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown type {}", w[2]))?;
                 f.globals.push((ident(w[1], n)?, w[2].to_string()));
             }
-            "node" if w.len() == 2 && w[1] == GLOBALS => return Err(format!("manifest line {n}: node name {GLOBALS} is reserved")),
+            "node" if w.len() == 2 && (w[1] == GLOBALS || w[1] == CALLBACKS) => {
+                return Err(format!("manifest line {n}: node name {} is reserved", w[1]));
+            }
             "node" if w.len() == 2 => {
                 let f = last(&mut m.functions, n)?;
                 f.nodes.push(Node { name: ident(w[1], n)?, fields: Vec::new() });
             }
-            "field" | "ptr" | "array" => {
+            "field" | "ptr" | "array" | "vfn" => {
                 let f = last(&mut m.functions, n)?;
                 let node = f.nodes.last_mut().ok_or_else(|| format!("manifest line {n}: field before node"))?;
                 let kind = match (w[0], w.len()) {
@@ -238,6 +276,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                         FieldKind::Scalar(w[2].to_string())
                     }
                     ("ptr", 3) => FieldKind::Ptr(ident(w[2], n)?),
+                    ("vfn", 3) => FieldKind::Fn(ident(w[2], n)?),
                     ("array", 4) | ("array", 5) => {
                         elem_size(w[2]).ok_or_else(|| format!("manifest line {n}: unknown element {}", w[2]))?;
                         let stride = w[3].parse().map_err(|_| format!("manifest line {n}: bad stride"))?;
@@ -257,6 +296,21 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     }
     for f in &m.functions {
         check(f)?;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for c in &m.callbacks {
+        if !names.insert(c.name.clone()) || m.functions.iter().any(|f| f.name == c.name) {
+            return Err(format!("callback {} named twice", c.name));
+        }
+    }
+    for f in &m.functions {
+        for fl in f.nodes.iter().flat_map(|n| &n.fields) {
+            if let FieldKind::Fn(t) = &fl.kind {
+                if !m.callbacks.iter().any(|c| &c.name == t) && !m.functions.iter().any(|g| &g.name == t) {
+                    return Err(format!("{}: vfn {} names no callback or function {t}", f.name, fl.role));
+                }
+            }
+        }
     }
     Ok(m)
 }
@@ -293,9 +347,6 @@ fn check(f: &FnEntry) -> Result<(), String> {
         if let FieldKind::Ptr(child) = global_kind(ty) {
             reached.push(child);
         }
-    }
-    if f.callee && !f.globals.is_empty() {
-        return Err(format!("{}: a callee cannot read globals (they belong to the caller's layout)", f.name));
     }
     for node in &f.nodes {
         if !reached.contains(&node.name) {

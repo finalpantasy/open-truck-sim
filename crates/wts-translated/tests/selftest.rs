@@ -294,3 +294,38 @@ fn modelled_globals_read_the_layout_node() {
         assert_eq!(c.regs.gpr[RAX], eax);
     }
 }
+
+#[test]
+fn translate_t5_forms_callbacks_and_modff() {
+    for (cl, want) in [(5u64, 0u64), (4, 1), (0x105, 0), (0xff, 1)] {
+        assert_eq!(branch(st::cmp8_imm_jne32, cl, 0), want, "cmp cl,5; jne rel32 with rcx {cl:#x}");
+    }
+    let r = run(st::mov8_imm, &mut mem(), &[(RCX, 0x1234)], &[]).unwrap();
+    assert_eq!(r.gpr[RAX], 0x127e, "mov cl,imm8 keeps the rest of rcx");
+    for (rcx, rdx, want) in [(5u64, 5u64, 9u64), (6, 5, 9), (4, 5, 8), (u64::MAX, 1, 9), (0, 1, 8)] {
+        let r = run(st::cmovae64, &mut mem(), &[(RCX, rcx), (RDX, rdx), (8, 8), (9, 9)], &[]).unwrap();
+        assert_eq!(r.gpr[RAX], want, "cmovae {rcx:#x} {rdx:#x}");
+    }
+    let mut m = mem();
+    assert_eq!(run(st::call_virtual, &mut m, &[(RCX, P)], &[]).err(), Some(Trap::Unmodelled), "unresolved virtual call stops");
+    assert!(matches!(run(st::call_virtual, &mut m, &[(RCX, 0x9_0000_0000)], &[]).err(), Some(Trap::Fault { .. })), "its slot read faults first");
+    // A slot holding a callback token (what a `vfn` field gets) runs that callback.
+    m.map(wts_translate::rt::CALLBACKS_ADDR, 16);
+    m.put(wts_translate::rt::CALLBACKS_ADDR, &4.25f32.to_le_bytes());
+    m.put(P + 0x28, &wts_translate::rt::callback_token(0).to_le_bytes());
+    let r = run(st::call_virtual, &mut m, &[(RCX, P)], &[]).unwrap();
+    assert_eq!(lo(r.xmm[0]), 4.25, "virtual call resolved through the token");
+    let mut c = wts_translate::rt::Call::new(st::CALL_CALLBACK_LAYOUT);
+    c.set_f32("cb_value", 3.5);
+    c.run(|m, g| st::call_callback(m, g)).unwrap();
+    assert_eq!(lo(c.regs.xmm[0]), 3.5, "the callback returns the value the caller set");
+    for x in [2.75f32, -2.75, 0.5, -3.0, 1e9] {
+        let mut m = mem();
+        let r = run(st::call_modff, &mut m, &[(RDX, P)], &[(0, x.to_bits() as u128)]).unwrap();
+        let ip = f32::from_le_bytes(read::<4>(&mut m, P));
+        let (fr, i) = wts_translate::rt::hle::modff(x);
+        assert_eq!((lo(r.xmm[0]).to_bits(), ip.to_bits()), (fr.to_bits(), i.to_bits()), "modff {x}");
+        assert_eq!(fr + i, x);
+    }
+    assert_eq!(wts_translate::rt::hle::modff(-3.0).0.to_bits(), (-0.0f32).to_bits(), "a whole negative x has fraction -0");
+}

@@ -165,6 +165,179 @@ fn brake_fade leaf len=48 hash=fde81fde67c0ad5e047119b150dd1794
   node physics
     field max_brake_temperature f32
 
+
+# Effective throttle of one engine sub-step and the engine torque it gives (drivetrain 3.5 turbo lag, 3.6; ours:
+# wts-drive engine::effective_throttle). The AdBlue level and the secondary-torque-map test are stock routines whose
+# result the caller supplies (callbacks).
+fn effective_throttle len=820 hash=15d19b50914ba34a0d51f7dea68452ce
+  arg rcx ptr powertrain
+  ret xmm0 f32
+  global game ptr game
+  node powertrain
+    ptr vehicle vehicle
+    field step f32
+    field idle_offset f32
+    field omega f32
+    field engine_speed f32
+    field idle_gain_neutral f32
+    field idle_gain_gear f32
+    field clutch f32
+    field throttle f32
+    field stalled u8
+    field cut u8
+    ptr engine engine
+    ptr model model
+  node vehicle
+    ptr wear wear
+    field speed f32
+    field pedal f32
+    field gear u32
+    field running u8
+  node wear
+    field wear_a f32
+    field wear_b f32
+  node engine
+    field kind u64
+    field idle_rpm f32
+    field limit_rpm f32
+    field limit_hyst f32
+    field neutral_limit_rpm f32
+    field neutral_hyst f32
+    field volume f32
+    field no_adblue_limit f32
+    field turbo u64
+  node model
+    field max_torque f32
+    field max_torque_alt f32
+    field friction f32
+    array curve f32 4 counted
+    array curve_alt f32 4 counted
+  node game
+    ptr physics physics
+  node physics
+    field friction_scale f32
+
+# Idle-governor throttle (drivetrain 3.5; called by effective_throttle).
+fn idle_governor leaf callee len=161 hash=d78b39cdc6db272e06e4f15b718cea2e
+  arg rcx ptr powertrain
+  ret xmm0 f32
+  node powertrain
+    ptr vehicle vehicle
+    field idle_offset f32
+    field engine_speed f32
+    field idle_gain_neutral f32
+    field idle_gain_gear f32
+    ptr engine engine
+  node vehicle
+    field gear u32
+  node engine
+    field idle_rpm f32
+
+# Governed rev limit of the current gear (called by effective_throttle).
+fn rev_limit leaf callee len=69 hash=bdfde693218b456aade6a0b168d58bd2
+  arg rcx ptr powertrain
+  ret xmm0 f32
+  node powertrain
+    ptr vehicle vehicle
+    ptr engine engine
+  node vehicle
+    field speed f32
+    field gear u32
+  node engine
+    field limit_rpm f32
+    field neutral_limit_rpm f32
+
+# Move a value towards a target by at most rate times step (called by effective_throttle).
+fn move_towards leaf callee len=56 hash=7b883c68032d4873d79526256cc93b64
+  arg xmm0 f32 value
+  arg xmm1 f32 target
+  arg xmm2 f32 rate
+  arg xmm3 f32 step
+  ret xmm0 f32
+
+# Engine torque from the throttle, speed and torque curve (drivetrain 3.6; called by effective_throttle; the curve
+# is passed on the stack).
+fn engine_torque callee len=625 hash=f8aeda5b72969088bb78a4164c849c5f
+  arg rcx ptr model
+  arg xmm1 f32 throttle
+  arg xmm2 f32 omega
+  arg xmm3 f32 max_torque
+  ret xmm0 f32
+  global game ptr game
+  node model
+    field friction f32
+  node game
+    ptr physics physics
+  node physics
+    field friction_scale f32
+
+callback adblue_level len=128 hash=4bfa5304e5225a5c1b679df13a7e76f1 ret xmm0 f32
+callback uses_alt_map len=112 hash=d4b0ce7a3e2322c48082caa808e658d3 ret rax u8
+hle sinf len=845 hash=75327aa256dc114d1a2a39fcccbaf0e3
+hle modff len=137 hash=23ef99f4b6d7f03cd5f4859eb7ba960a
+
+# Brake temperature step of one frame (brake-torque BT-5; ours: wts-drive truck_heat brake temperature). The whole
+# per-frame heat step: the other temperatures' routine and the ambient-temperature helper are callbacks (the caller
+# supplies the ambient); the heat fields other than the brake temperature are named by position only. The ambient path
+# of a stopped engine makes a virtual call and stops (Trap::Unmodelled).
+fn brake_temperature_step len=1681 hash=01ffc53daa490741c9a70702d1bc4a98
+  arg rcx ptr vehicle
+  arg xmm1 f32 step
+  global game ptr game
+  global height_scale f32
+  node vehicle
+    ptr body body
+    ptr powertrain powertrain
+    ptr wear wear
+    field speed f32
+    field brake f32
+    field heat_a f32
+    field heat_b f32
+    field heat_c f32
+    field heat_d f32
+    field heat_e f32
+    field heat_f f32
+    field brake_temperature f32
+    field heat_g f32
+    field heat_input_a f32
+    field heat_input_b f32
+    field running u8
+  node body
+    ptr vtable body_vtable
+  node body_vtable
+    field position_fn u64
+  node powertrain
+    field engine_speed f32
+    field throttle f32
+    ptr engine engine
+  node engine
+    field kind u64
+  node wear
+    field wear_c f32
+    field wear_d f32
+    field wear_a f32
+    field wear_b f32
+  node game
+    ptr physics physics
+    ptr world world
+    field time_scale f32
+  node world
+    field air_temperature f32
+  node physics
+    field max_brake_temperature f32
+    field brake_cooling f32
+    field brake_heating f32
+
+# Exponential approach of a value towards a target with a time constant (called by brake_temperature_step).
+fn approach callee len=117 hash=ce87ddc1a9aa7879c513335863a0235c
+  arg xmm0 f32 value
+  arg xmm1 f32 target
+  arg xmm2 f32 time
+  arg xmm3 f32 step
+  ret xmm0 f32
+
+callback other_temperatures len=1095 hash=bc95f1a2d0be5483902204ed9c2a925e
+callback ambient_temperature len=117 hash=5e5e8cb588f990ca215ca9a57c1ed768 ret xmm0 f32
 # Library routines the listed functions call, run natively. A routine without its own exception-table entry is
 # hashed over its first `len` bytes from the call target.
 hle atanf len=512 hash=78d871d626f80d916cbff0e0b293bf0b

@@ -1551,7 +1551,7 @@ impl Truck {
         // file's rate (4 degrees a metre at full pedal), cooling toward the ambient value.
         let ph = &self.spec.physics;
         if let Some(ambient) = self.ambient() {
-            self.brake_temp = crate::brake_torque::temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
+            self.brake_temp = translated::brake_temperature_step(self.brake_temp, self.linvel.length(), self.brake_now.clamp(0.0, 1.0), DT, ambient, ph.max_brake_temperature, ph.brake_cooling_rate, ph.brake_friction_warming_rate);
         }
 
         // Keep the physics frame near the truck: whole metres, so nothing is lost.
@@ -1704,9 +1704,10 @@ impl Truck {
         let rpm_e = self.engine_omega * RPM;
         let idle_eff = self.heat.engine_temp.map_or(e.rpm_idle, |t| crate::truck_heat::idle_rpm_eff(e.rpm_idle, e.cold_start_rpm, t));
         let asked = self.pedal;
-        // truck-physics-complete 3.5: the six steps in order, `drivetrain_engine::effective_throttle`. AdBlue is not
+        // truck-physics-complete 3.5: the six steps in order (`translated::effective_throttle`: stock, or our
+        // `drivetrain_engine::effective_throttle` without a game). AdBlue is not
         // modelled (tank full, limit 1: stub, RUN TP-04). A stalled engine does not run, so the governor adds nothing.
-        let (throttle_eff, cut) = drivetrain_engine::effective_throttle(
+        let (throttle_eff, cut) = crate::translated::effective_throttle(
             &drivetrain_engine::ThrottleEngine {
                 electric: e.electric,
                 turbo: c.turbo_rate > 0.0,
@@ -1732,6 +1733,8 @@ impl Truck {
                 running: !self.stalled,
                 h: H,
             },
+            self.engine_omega,
+            &self.torque_table,
         );
         self.limiter_cut = cut;
         self.throttle_eff = throttle_eff;

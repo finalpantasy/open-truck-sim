@@ -30,13 +30,15 @@ pub enum Fun {
     SlipLateral,
     AlignTorque,
     BrakeFade,
+    EffectiveThrottle,
+    BrakeTemperature,
 }
 
-pub const FUNS: [Fun; 10] =
-    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade];
+pub const FUNS: [Fun; 12] =
+    [Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature];
 
-static TRAPS: [AtomicU32; 10] = [const { AtomicU32::new(0) }; 10];
-static LOGGED: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
+static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
+static LOGGED: [AtomicBool; FUNS.len()] = [const { AtomicBool::new(false) }; FUNS.len()];
 
 /// Unexpected stops of `f` since start.
 pub fn traps(f: Fun) -> u32 {
@@ -417,10 +419,12 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         g::SLIP_LATERAL_LAYOUT,
         g::TIRE_ALIGN_TORQUE_LAYOUT,
         g::BRAKE_FADE_LAYOUT,
+        g::EFFECTIVE_THROTTLE_LAYOUT,
+        g::BRAKE_TEMPERATURE_STEP_LAYOUT,
     ] {
         let mut n = 0;
         for node in l.nodes {
-            n += (node.size.max(16) as usize).next_multiple_of(16);
+            n += wts_translate::rt::node_bytes(node);
             for f in node.fields {
                 if let wts_translate::rt::Kind::Array { stride, .. } = f.kind {
                     n += (wheels * stride as usize).max(1).next_multiple_of(16);
@@ -430,4 +434,144 @@ pub fn largest_call_bytes(wheels: usize) -> usize {
         most = most.max(n);
     }
     most
+}
+
+/// Inputs of one effective-throttle call (drivetrain 3.5 and the engine torque of 3.6), by manifest role. Tokens are
+/// those of the engine `type` text and of its turbocharger entry (0 without one).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThrottleCall<'a> {
+    /// Sub-step length, s.
+    pub step: f32,
+    /// Crank speed for the torque lookup and the engine speed the governor and limiter read, rad/s.
+    pub omega: f32,
+    pub engine_speed: f32,
+    /// Added to the idle speed by the governor, rev/min.
+    pub idle_offset: f32,
+    pub k_neutral: f32,
+    pub k_gear: f32,
+    pub clutch: f32,
+    /// Effective throttle of the last sub-step.
+    pub throttle: f32,
+    pub stalled: bool,
+    pub cut: bool,
+    pub running: bool,
+    pub gear: u32,
+    /// Chassis speed, m/s.
+    pub speed: f32,
+    pub pedal: f32,
+    /// The two wear terms of 3.6 (summed and clamped to 0..1 by the stock code).
+    pub wear: [f32; 2],
+    /// Result of the AdBlue-level routine and of the secondary-torque-map test (callbacks).
+    pub adblue: f32,
+    pub alt_map: bool,
+    pub kind: u64,
+    pub turbo: u64,
+    pub idle_rpm: f32,
+    pub limit_rpm: f32,
+    pub limit_hyst: f32,
+    pub neutral_limit_rpm: f32,
+    pub neutral_hyst: f32,
+    pub volume: f32,
+    pub no_adblue_limit: f32,
+    pub max_torque: f32,
+    pub max_torque_alt: f32,
+    pub friction: f32,
+    /// Torque curve samples (at least one) and the secondary map's.
+    pub curve: &'a [f32],
+    pub curve_alt: &'a [f32],
+    /// Game physics friction scale (a game setting read through the game object).
+    pub friction_scale: f32,
+}
+
+/// Effective throttle (3.5) and engine torque (3.6): `(torque, effective throttle, limiter cut after)`.
+pub fn effective_throttle(t: &ThrottleCall) -> Option<(f32, f32, bool)> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::EFFECTIVE_THROTTLE_LAYOUT);
+            for (role, v) in [
+                ("step", t.step),
+                ("omega", t.omega),
+                ("engine_speed", t.engine_speed),
+                ("idle_offset", t.idle_offset),
+                ("idle_gain_neutral", t.k_neutral),
+                ("idle_gain_gear", t.k_gear),
+                ("clutch", t.clutch),
+                ("throttle", t.throttle),
+                ("speed", t.speed),
+                ("pedal", t.pedal),
+                ("wear_a", t.wear[0]),
+                ("wear_b", t.wear[1]),
+                ("adblue_level", t.adblue),
+                ("idle_rpm", t.idle_rpm),
+                ("limit_rpm", t.limit_rpm),
+                ("limit_hyst", t.limit_hyst),
+                ("neutral_limit_rpm", t.neutral_limit_rpm),
+                ("neutral_hyst", t.neutral_hyst),
+                ("volume", t.volume),
+                ("no_adblue_limit", t.no_adblue_limit),
+                ("max_torque", t.max_torque),
+                ("max_torque_alt", t.max_torque_alt),
+                ("friction", t.friction),
+                ("friction_scale", t.friction_scale),
+            ] {
+                c.set_f32(role, v);
+            }
+            for (role, v) in [("stalled", t.stalled), ("cut", t.cut), ("running", t.running), ("uses_alt_map", t.alt_map)] {
+                c.set(role, v as u64);
+            }
+            c.set("gear", t.gear as u64);
+            c.set("kind", t.kind);
+            c.set("turbo", t.turbo);
+            for (role, v) in [("curve", t.curve), ("curve_alt", t.curve_alt)] {
+                let b = c.array_mut(role, v.len())?;
+                for (i, x) in v.iter().enumerate() {
+                    put_f32(b, i * 4, *x);
+                }
+            }
+            c.run(|m, r| g::effective_throttle(m, r))?;
+            Ok((xmm0(&c), f32::from_bits(c.get("throttle") as u32), c.get("cut") != 0))
+        })();
+        settle(Fun::EffectiveThrottle, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = t;
+        None
+    }
+}
+
+/// Brake temperature after one frame (brake-torque BT-5): temperature `t`, chassis `speed` m/s, service brake `level`,
+/// frame `dt` s, `ambient` (the ambient helper's result), the physics `max_t`, `cooling` and `warming` rates. The
+/// stock step also moves the engine heat fields (left at zero here; only they read the game time scale, set to 1).
+#[allow(clippy::too_many_arguments)]
+pub fn brake_temperature_step(t: f32, speed: f32, level: f32, dt: f32, ambient: f32, max_t: f32, cooling: f32, warming: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::BRAKE_TEMPERATURE_STEP_LAYOUT);
+            for (role, v) in [
+                ("brake_temperature", t),
+                ("speed", speed),
+                ("brake", level),
+                ("step", dt),
+                ("ambient_temperature", ambient),
+                ("max_brake_temperature", max_t),
+                ("brake_cooling", cooling),
+                ("brake_heating", warming),
+                ("time_scale", 1.0),
+            ] {
+                c.set_f32(role, v);
+            }
+            c.set("running", 1);
+            c.run(|m, r| g::brake_temperature_step(m, r))?;
+            Ok(f32::from_bits(c.get("brake_temperature") as u32))
+        })();
+        settle(Fun::BrakeTemperature, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (t, speed, level, dt, ambient, max_t, cooling, warming);
+        None
+    }
 }

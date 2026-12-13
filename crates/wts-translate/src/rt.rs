@@ -177,6 +177,17 @@ pub mod hle {
     pub fn expf(x: f32) -> f32 {
         x.exp()
     }
+    /// Single-precision sine.
+    pub fn sinf(x: f32) -> f32 {
+        x.sin()
+    }
+    /// Single-precision `modff`: `(fraction, integer part)`, both with the sign of `x` (a whole or infinite
+    /// `x` has a signed zero fraction; NaN gives NaN twice).
+    pub fn modff(x: f32) -> (f32, f32) {
+        let i = x.trunc();
+        let fr = if x.is_infinite() || x == i { 0.0f32.copysign(x) } else { x - i };
+        (fr, i)
+    }
 }
 
 /// `minss a, b`: `a` when `a < b`, else `b` (so `b` when either is NaN or both are zero, as the instruction does).
@@ -213,6 +224,8 @@ pub enum Kind {
     Ptr(usize),
     /// A pointer to elements `stride` bytes apart; `count` is the offset of the element count when it has one.
     Array { stride: u32, count: Option<u32> },
+    /// A vtable slot holding the token of a manifest callback or function ([`callback_token`], [`fn_token`]).
+    Fn(u64),
 }
 
 /// One field: role from the manifest, offset and size found from the lifted code.
@@ -258,13 +271,74 @@ impl Layout {
 /// Base of object `i` in a [`Call`]'s memory and of array `i`.
 pub const NODE_BASE: u64 = 0x0100_0000;
 pub const NODE_STEP: u64 = 0x0010_0000;
+/// Fixed address of the node `globals` (one 8-byte slot per mutable global of the whole manifest, so translated
+/// callees read them at the same place whoever calls them).
+pub const GLOBALS_ADDR: u64 = 0x00e0_0000;
+/// Fixed address of the node `callbacks` (one 8-byte slot per manifest callback, holding the result its call
+/// returns).
+pub const CALLBACKS_ADDR: u64 = 0x00d0_0000;
+
+/// Values a [`Call`] stores in vtable slots (`vfn` fields): a virtual call reading one runs that callback or translated
+/// function (any other value stops with `Trap::Unmodelled`). Placed where no mapped object or code lies.
+pub const FN_TOKEN_BASE: u64 = 0x0000_7ffd_0000_0000;
+
+/// Token of manifest callback `i`.
+pub const fn callback_token(i: usize) -> u64 {
+    FN_TOKEN_BASE + i as u64
+}
+
+/// Token of manifest function `i`.
+pub const fn fn_token(i: usize) -> u64 {
+    FN_TOKEN_BASE + 0x1000 + i as u64
+}
+
+/// Address of node `i` of a layout: the fixed address of `globals` and `callbacks`, else by index.
+pub fn node_addr(n: &Node, i: usize) -> u64 {
+    match n.name {
+        "globals" => GLOBALS_ADDR,
+        "callbacks" => CALLBACKS_ADDR,
+        _ => NODE_BASE + i as u64 * NODE_STEP,
+    }
+}
 const ARRAY_BASE: u64 = 0x1000_0000;
 const ARRAY_STEP: u64 = 0x0100_0000;
 
+
+/// The byte ranges of node `n` a [`Call`] maps (offset, length; 16-byte aligned): its fields (and array counts),
+/// with gaps of up to 32 bytes merged, so a large object of which the code reads a few fields stays small. A node
+/// without fields maps its first 16 bytes.
+pub fn node_regions(n: &Node, mut f: impl FnMut(u32, u32)) {
+    let mut cur: Option<(u32, u32)> = None;
+    let mut add = |a: u32, b: u32, f: &mut dyn FnMut(u32, u32)| match cur {
+        Some((s, e)) if a <= e + 32 => cur = Some((s, e.max(b))),
+        Some((s, e)) => {
+            f(s & !15, (e + 15 & !15) - (s & !15));
+            cur = Some((a, b));
+        }
+        None => cur = Some((a, b)),
+    };
+    for fl in n.fields {
+        add(fl.off, fl.off + fl.size, &mut f);
+        if let Kind::Array { count: Some(c), .. } = fl.kind {
+            add(c, c + 8, &mut f);
+        }
+    }
+    match cur {
+        Some((s, e)) => f(s & !15, (e + 15 & !15) - (s & !15)),
+        None => f(0, 16),
+    }
+}
+
+/// Bytes of the arena node `n` takes (see [`node_regions`]).
+pub fn node_bytes(n: &Node) -> usize {
+    let mut t = 0;
+    node_regions(n, |_, len| t += len as usize);
+    t
+}
 /// Bytes and regions of an [`ArenaMem`]: enough for every layout of the shipped manifest (checked by a test in
 /// `wts-translated`).
 pub const ARENA_BYTES: usize = 0x3000;
-pub const ARENA_REGIONS: usize = 32;
+pub const ARENA_REGIONS: usize = 64;
 
 /// [`Mem`] without heap allocation (a [`Call`]'s memory, so translated functions can run inside an
 /// allocation-free simulation tick): mapped regions packed into one fixed buffer. Only mapped bytes are ever
@@ -356,7 +430,7 @@ impl Call {
     pub fn new(layout: Layout) -> Call {
         let mut c = Call { layout, mem: ArenaMem::default(), regs: Regs::default(), arrays: [("", 0, 0); CALL_ARRAYS], n_arrays: 0, full: false };
         for (i, n) in layout.nodes.iter().enumerate() {
-            c.full |= c.mem.map(NODE_BASE + i as u64 * NODE_STEP, n.size.max(16) as usize).is_err();
+            node_regions(n, |at, len| c.full |= c.mem.map(node_addr(n, i) + at as u64, len as usize).is_err());
         }
         if c.full {
             return c;
@@ -364,14 +438,17 @@ impl Call {
         for (i, n) in layout.nodes.iter().enumerate() {
             for f in n.fields {
                 if let Kind::Ptr(k) = f.kind {
-                    let at = NODE_BASE + i as u64 * NODE_STEP + f.off as u64;
-                    c.full |= c.mem.put(at, &(NODE_BASE + k as u64 * NODE_STEP).to_le_bytes()).is_err();
+                    let at = node_addr(n, i) + f.off as u64;
+                    c.full |= c.mem.put(at, &node_addr(&layout.nodes[k], k).to_le_bytes()).is_err();
+                }
+                if let Kind::Fn(t) = f.kind {
+                    c.full |= c.mem.put(node_addr(n, i) + f.off as u64, &t.to_le_bytes()).is_err();
                 }
             }
         }
         for a in layout.args {
             if let Some(n) = a.node {
-                c.regs.gpr[a.reg] = NODE_BASE + n as u64 * NODE_STEP;
+                c.regs.gpr[a.reg] = node_addr(&layout.nodes[n], n);
             }
         }
         c
@@ -389,7 +466,7 @@ impl Call {
         }
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         assert_eq!(f.kind, Kind::Scalar, "{role} is not a value");
-        self.full |= self.mem.put(NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
+        self.full |= self.mem.put(node_addr(&self.layout.nodes[i], i) + f.off as u64, &bits.to_le_bytes()[..f.size as usize]).is_err();
     }
 
     /// Set an `f32` value argument or field.
@@ -408,7 +485,7 @@ impl Call {
             self.full = true;
             return Err(Trap::Full);
         }
-        let at = NODE_BASE + i as u64 * NODE_STEP;
+        let at = node_addr(&self.layout.nodes[i], i);
         self.mem.put(at + f.off as u64, &base.to_le_bytes())?;
         if let Some(c) = count {
             self.mem.put(at + c as u64, &(n as u64).to_le_bytes())?;
@@ -440,7 +517,7 @@ impl Call {
     pub fn get(&mut self, role: &str) -> u64 {
         let (i, f) = self.layout.field(role).unwrap_or_else(|| panic!("no role {role}"));
         let mut b = [0u8; 8];
-        let _ = Mem::read(&mut self.mem, NODE_BASE + i as u64 * NODE_STEP + f.off as u64, &mut b[..f.size as usize]);
+        let _ = Mem::read(&mut self.mem, node_addr(&self.layout.nodes[i], i) + f.off as u64, &mut b[..f.size as usize]);
         u64::from_le_bytes(b)
     }
 
@@ -575,8 +652,8 @@ mod tests {
 
     #[test]
     fn full_call_memory_is_a_trap_not_a_panic() {
-        static BIG: [Node; 1] = [Node { name: "big", size: ARENA_BYTES as u32 + 16, fields: &[] }];
-        let mut c = Call::new(Layout { nodes: &BIG, args: &[] });
+        static MANY: [Node; ARENA_REGIONS + 1] = [Node { name: "n", size: 16, fields: &[] }; ARENA_REGIONS + 1];
+        let mut c = Call::new(Layout { nodes: &MANY, args: &[] });
         assert_eq!(c.run(|_, _| Ok(())), Err(Trap::Full));
         static ARR: [Field; 1] = [Field { role: "a", off: 0, size: 8, kind: Kind::Array { stride: 4, count: Some(8) } }];
         static ONE: [Node; 1] = [Node { name: "n", size: 16, fields: &ARR }];
