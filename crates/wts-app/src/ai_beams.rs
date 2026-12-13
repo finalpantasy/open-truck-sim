@@ -15,14 +15,15 @@
 //! - RA5-GOBO the traffic path passes gobo 1: the record carries the gobo bit (the shader consumer is still off).
 //! - RA5-PLANE (the fifth submit argument) stays inert: nothing here carries it.
 //!
-//! Nothing is drawn while [`AI_BEAMS_READ`] is false.
+//! Nothing is drawn while [`AI_BEAMS_READ`] is false (it is true).
 
 use glam::{DVec3, Quat, Vec3};
 use wts_render::daylight::SpotLight;
 
-/// RA5-AI-9 closed the four inputs, but our own sun and ambient rows do not yet reproduce the spec's worked `d` rows to 1e-3
-/// (test `daylight_matches_the_worked_rows`, ignored, prints the misses): stays false until it passes. Its values are not adjusted to pass.
-pub const AI_BEAMS_READ: bool = false;
+/// RA5-AI-9 closed the four inputs, and the daylight input now comes from the live climate (per-keyframe entries drawn as stock draws
+/// them, spec RA4-ENTRY; test `entry_arrays_reproduce_the_live_rows` in wts-render). On: clear weather is the measured case; `Ff` and `Rf`
+/// follow the traffic.md 5.3 factors of our weather state (rain and fog under real weather were not captured live, RA5-AI-WEATHER).
+pub const AI_BEAMS_READ: bool = true;
 /// RA5-AI-LODSCALE: the main view's object LOD factor, 0.8 (measured).
 pub const LOD_SCALE_MAIN: f32 = 0.8;
 /// RA5-AI-9 weather terms B and C are built from the traffic.md 5.3 factors.
@@ -387,7 +388,7 @@ mod tests {
     /// RA5-AI-9: our own sun and ambient rows (the install's default climate, Barstow, day 172) at the spec's clock rows give the
     /// worked `d` to 1e-3. Skipped when the game is not installed.
     #[test]
-    #[ignore = "our sun and ambient rows miss the spec rows (19:00 d 0.79 vs 0.734, sun about 2x): AI_BEAMS_READ stays false"]
+    #[ignore = "the RA5-AI-9 rows came from a launch whose entry arrays were not recorded (RA4-ENTRY); the live-row test in wts-render holds the arrays"]
     fn daylight_matches_the_worked_rows() {
         use wts_render::daylight::{Climate, Daylight, sun_angles};
         const GAME: &str = "F:/Steam/steamapps/common/American Truck Simulator";
