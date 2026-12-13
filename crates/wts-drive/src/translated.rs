@@ -503,23 +503,21 @@ mod tests {
 
 /// Clutch closing rate of an automatic shift (4.8, GB-C4/C5), per second. `kind` says electric or a converter,
 /// `stall_ratio` is the gearbox `stall_torque_ratio`, `lock_inhibited` the launch flag of GB-C4 (`launch && rpm_c <=
-/// down_n`), `omega_e` the engine speed in rad/s and `idle` the idle speed in rev/min. Clean: `drivetrain_ctl::engage_rate`.
+/// down_n`), `omega_e` the engine speed in rad/s and `idle` the idle speed in rev/min, `cold_boost` the cold-start addition to it. Clean: `drivetrain_ctl::engage_rate`.
 ///
 /// Constant inputs of the translated call and their source:
 /// - engine type token: `electric` for an electric engine, `diesel` otherwise. The stock routine tells only electric
 ///   from the rest; the oracle sweep `drivetrain-closerate` (diesel and electric) and the test with the petrol token
 ///   (same bits as diesel on every row) show it.
-/// - cold-start idle boost 0: the clean rule has no boost either; the truck feeds none to this routine until the
-///   engine temperature is seeded (`Truck::set_air_temperature`), the same gap the engine brake call documents
-///   (open: RUN cold-boost-idle).
+/// - cold-start idle boost `cold_boost` = `rpm_idle_eff - rpm_idle` (truck-physics A 3.4, `truck_heat::idle_rpm_eff`): spec 4.8 runs the anti-stall on `rpm_idle_eff`, which stock reads as idle plus this boost (pt field the oracle case `drivetrain-closerate` sets, rows with boost 0 and 100). The clean fallback uses `idle + cold_boost`.
 /// - transmission handle 1 and the handle lookup callback answering "valid": one gearbox object stands for the handle
 ///   (the oracle fixture does the same; the lookup only maps the handle to the gearbox data).
 /// - automatic-clutch test: the driver option `auto_clutch` (`Truck::tuning`), the answer the virtual call gives.
 #[allow(clippy::too_many_arguments)]
-pub fn engage_rate(kind: crate::drivetrain_ctl::Kind, stall_ratio: f32, shift_time: f32, launch: bool, rpm_c: f32, down_n: f32, auto_clutch: bool, omega_e: f32, idle: f32) -> f32 {
+pub fn engage_rate(kind: crate::drivetrain_ctl::Kind, stall_ratio: f32, shift_time: f32, launch: bool, rpm_c: f32, down_n: f32, auto_clutch: bool, omega_e: f32, idle: f32, cold_boost: f32) -> f32 {
     let token = wts_formats::token(if kind.electric { "electric" } else { "diesel" });
-    live::clutch_close_rate(launch && rpm_c <= down_n, auto_clutch, token, omega_e, 0.0, idle, stall_ratio, shift_time)
-        .unwrap_or_else(|| crate::drivetrain_ctl::engage_rate(kind, shift_time, launch, rpm_c, down_n, auto_clutch, omega_e * wheels::RPM, idle))
+    live::clutch_close_rate(launch && rpm_c <= down_n, auto_clutch, token, omega_e, cold_boost, idle, stall_ratio, shift_time)
+        .unwrap_or_else(|| crate::drivetrain_ctl::engage_rate(kind, shift_time, launch, rpm_c, down_n, auto_clutch, omega_e * wheels::RPM, idle + cold_boost))
 }
 
 /// What the clutch strength and the implicit engine update read (4.1 to 4.3), in the clean rules' units: the engine speed `omega_e` in rad/s, idle and limit in rev/min, `p` the clutch pedal 0..1, `lock` the converter lock-up state `L`, `pedal_range` the pedal-clutch-range

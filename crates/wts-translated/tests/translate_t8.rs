@@ -231,12 +231,12 @@ fn clutch_close_rate_bit_exact_with_stock() {
         let r = live::clutch_close_rate(slow != 0, auto != 0, kind as u64, rad(rpm), boost, 650.0, stall, st).unwrap_or_else(|| panic!("{id:?}: translated call stopped"));
         assert!(exact(r, want), "{id:?}: translated {r}, stock {}", o.cols["rate_per_s"]);
         boosted += usize::from(boost > 0.0);
-        // The switch the truck calls (no cold boost, diesel token for every engine but electric, launch flag from the
-        // controller): rows with no boost and a diesel or electric engine, or petrol answered by the diesel token.
-        if boost == 0.0 {
+        // The switch the truck calls (with the cold boost, diesel token for every engine but electric, launch flag from the
+        // controller): every row, boost 0 and 100; petrol is answered by the diesel token.
+        {
             let k = wts_drive::drivetrain_ctl::Kind { electric: kind == DIESEL_ELECTRIC[1], converter: stall > 0.0 };
             // down_n 0 and rpm_c 1 make the launch flag false; rpm_c 0 with launch makes it true.
-            let s = wts_drive::translated::engage_rate(k, stall, st, slow != 0, 0.0, 0.0, auto != 0, rad(rpm), 650.0);
+            let s = wts_drive::translated::engage_rate(k, stall, st, slow != 0, 0.0, 0.0, auto != 0, rad(rpm), 650.0, boost);
             assert!(exact(s, want), "{id:?}: switch {s}, stock {}", o.cols["rate_per_s"]);
             switched += 1;
         }

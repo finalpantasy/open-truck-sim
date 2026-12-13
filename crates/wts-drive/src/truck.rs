@@ -1897,7 +1897,7 @@ impl Truck {
                     // without a converter is not read).
                     let rpm_c = (c.final_drive * self.driven_omega() * self.ratio(self.gear) * RPM).abs();
                     let down_n = self.window(self.gear.abs().max(1), self.ctl_throttle, 0.0).0;
-                    let rate = translated::engage_rate(kind, self.spec.gearbox.stall_torque_ratio, shift_time, self.launching, rpm_c, down_n, self.tuning.auto_clutch, self.engine_omega, e.rpm_idle);
+                    let rate = translated::engage_rate(kind, self.spec.gearbox.stall_torque_ratio, shift_time, self.launching, rpm_c, down_n, self.tuning.auto_clutch, self.engine_omega, e.rpm_idle, idle_eff - e.rpm_idle);
                     // GB-C5: with the launch flag set (automatic clutch, no converter) the clutch moves only while
                     // the engine is above the lower window end and not falling.
                     let rpm_prev = if self.rpm_falling { rpm + 1.0 } else { rpm };
