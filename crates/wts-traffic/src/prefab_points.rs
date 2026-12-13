@@ -143,15 +143,16 @@ fn crossing(l: &PLane, n: [f64; 3], d: [f64; 2]) -> Option<(f64, f64)> {
     best
 }
 
-/// The points of every node (27.62): direction `d` and `-d`, where `d` is the tangent of the chord nearest the node within 10 m
+/// The points of every node (27.62): direction `d` and `-d`, where `d` is the node's own direction (`node_dirs`, 27.74 item 3), or with none (zero) the tangent of the chord nearest the node within 10 m
 /// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by the signed lateral key ascending (INFERRED, below), then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
 /// `nodes` are (x, y, z).
-pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]]) -> Vec<PPoint> {
+pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]], node_dirs: &[[f64; 2]]) -> Vec<PPoint> {
     let mut out = Vec::new();
     for (ni, &n3) in nodes.iter().enumerate() {
         let n = [n3[0], n3[2]];
+        let own = node_dirs.get(ni).copied().filter(|d| d[0].hypot(d[1]) > 0.5).map(|d| { let l = d[0].hypot(d[1]); [d[0] / l, d[1] / l] });
         let mut reference: Option<(f64, [f64; 2])> = None;
-        for l in lanes {
+        for l in lanes.iter().filter(|_| own.is_none()) {
             for w in l.pts.windows(2) {
                 let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
                 let len = e[0].hypot(e[1]);
@@ -165,7 +166,7 @@ pub fn points_of(lanes: &[PLane], nodes: &[[f64; 3]]) -> Vec<PPoint> {
                 }
             }
         }
-        let Some((_, d0)) = reference else { continue };
+        let Some(d0) = own.or(reference.map(|r| r.1)) else { continue };
         for d in [d0, [-d0[0], -d0[1]]] {
             // Order of the point's lanes: the SIGNED lateral key ascending (27.70 item 5), not nearest first. INFERRED: 27.70 leaves the sign and the
             // last chain open; stock has array[0] = the outer 59.0 m part (own crossing offset 0.029 against 0.0005 / 0.0008, no slot, 0 danger
@@ -241,7 +242,7 @@ mod tests {
             lane(3, &[[3.0, 3.2], [3.0, 17.2]], false, &[]),
             lane(4, &[[-3.0, 3.2], [-3.0, 17.4]], false, &[]),
         ];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
         assert_eq!(pts.len(), 1, "nothing runs -z");
         assert_eq!(edges(&pts[0]), vec![1], "k = 1: the 30 m lane only");
         assert!(pts[0].dir[1] > 0.0 && pts[0].unlinked);
@@ -260,7 +261,7 @@ mod tests {
             lane(4, &[[-7.0, 52.0], [-7.0, -60.0]], false, &[]),
             high,
         ];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
         assert_eq!(pts.len(), 2);
         let p = toward(&pts, 1.0);
         assert_eq!(edges(p), vec![3, 2, 1], "k = 3 (the 5 m high lane is out), signed key ascending: x = 3.5 has key -3.5 (27.70 item 5)");
@@ -279,10 +280,22 @@ mod tests {
             lane(47, &[[-2.25, -5.0], [-2.25, 52.0]], false, &[]),
             lane(49, &[[6.75, -5.0], [6.75, 54.0]], false, &[]),
         ];
-        let p = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let p = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
         let p = toward(&p, 1.0);
         assert_eq!(edges(p), vec![49, 46, 47], "outer part, 56.8 chain, 57.0 chain: stock array[0..3]");
         assert_eq!(p.lane_len.iter().map(|l| l.round() as i32).collect::<Vec<_>>(), vec![59, 57, 57]);
+    }
+
+    /// 27.74 item 3 (RT-X-DIRECTION): the point direction is the map node's own direction, not the tangent of the nearest chord. A short stub
+    /// along x lies on the node; the node faces +z, so the cross-line runs along x and the 57 m lane 20 m to the side (running +z) is on it.
+    #[test]
+    fn the_node_own_direction_sets_the_cross_line_27_74() {
+        let lanes = vec![lane(1, &[[20.0, -5.0], [20.0, 52.0]], false, &[]), lane(2, &[[-1.0, 0.0], [1.0, 0.0]], false, &[])];
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0, 1.0]]);
+        assert_eq!(edges(toward(&pts, 1.0)), vec![1]);
+        assert_eq!(pts.iter().filter(|p| p.dir[1] > 0.0).count(), 1);
+        let chord = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
+        assert!(chord.iter().all(|p| p.dir[1].abs() < 0.5), "no node direction: the chord tangent (along x) is the fallback");
     }
 
     /// 27.62 item 3 on 298261: 14.0 m lane (15 m or less past the point) with one same-item successor stays (14 + 20 > 15), the
@@ -290,17 +303,17 @@ mod tests {
     #[test]
     fn a_short_lane_stays_with_one_successor_and_goes_with_two_short_ones_27_62() {
         let lanes = vec![lane(1, &[[0.0, 0.0], [0.0, 14.0]], false, &[(7, 20.0)]), lane(2, &[[2.0, -1.0], [2.0, 2.2]], false, &[(5, 12.0), (6, 9.0)])];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
         assert_eq!(edges(toward(&pts, 1.0)), vec![1], "k = 1");
         let lone = vec![lane(1, &[[0.0, 0.0], [0.0, 14.0]], false, &[])];
-        assert!(points_of(&lone, &[[0.0, 0.0, 0.0]]).iter().all(|p| p.dir[1] < 0.0 || p.lanes.is_empty()), "14 m, no successor: no point");
+        assert!(points_of(&lone, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]).iter().all(|p| p.dir[1] < 0.0 || p.lanes.is_empty()), "14 m, no successor: no point");
     }
 
     /// 27.62 item 3: with several successors each one of 30 m or more is inserted in place of the short lane.
     #[test]
     fn several_successors_replace_a_short_lane_when_they_are_30_m_or_more_27_62() {
         let lanes = vec![lane(1, &[[0.0, -1.0], [0.0, 3.0]], false, &[(5, 40.0), (6, 29.0), (7, 31.0)])];
-        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]]);
+        let pts = points_of(&lanes, &[[0.0, 0.0, 0.0]], &[[0.0; 2]]);
         let p = toward(&pts, 1.0);
         assert_eq!(p.lanes, vec![(5, 0.0), (7, 0.0)]);
         assert_eq!(p.lane_len, vec![40.0, 31.0]);

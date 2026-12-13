@@ -972,7 +972,7 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     graph.snap_nodes = snap_pos.into();
     graph.exits = exits.into();
     // 27.55: the item's own map nodes (file order), found by uid, sorted by prefab uid (stable).
-    let mut prefab_nodes: Vec<crate::PrefabNode> = raw.prefabs.iter().flat_map(|p| p.nodes.iter().filter_map(|u| node_index.get(u)).map(|&i| crate::PrefabNode { prefab: p.uid, pos: nodes[i as usize].pos })).collect();
+    let mut prefab_nodes: Vec<crate::PrefabNode> = raw.prefabs.iter().flat_map(|p| p.nodes.iter().filter_map(|u| node_index.get(u)).map(|&i| { let n = &nodes[i as usize]; let f = qrot(q64(n.rot), FORWARD); let l = f[0].hypot(f[2]).max(1e-9); crate::PrefabNode { prefab: p.uid, pos: n.pos, dir: [(f[0] / l) as f32, (f[2] / l) as f32] } })).collect();
     prefab_nodes.sort_by_key(|n| n.prefab);
     graph.prefab_nodes = prefab_nodes.into();
     mark_main(&mut graph);
