@@ -391,17 +391,24 @@ impl Sim {
         // (27.22 item 7), so the lane entered from a `lane_join` prefab lane carries it as a stand-in.
         let mut bits = if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits };
         // J4/J5 (27.24 items 7 to 10, RT-JOIN-417): a straight vehicle on a lane with Q >= 2 and a mode 4 or 5 object ahead takes bits 43, 44
-        // and 45 from the other participant O. Not read: J4's list-shape test on the participant list (literal first = last entry).
+        // and 45 from the other participant O. Bits 44 and 45 are live gates (44 blocks a move left, 45 a move right, 25.5 rule 3) for every
+        // such vehicle; only bit 43 (O's flag) is the stub. Not read: J4's list-shape test on the participant list (literal first = last entry).
         if q >= 2
             && let Some((map, object, false, own_slot)) = merge_at
             && matches!(map.mode(object), 4 | 5)
             && let Some(o) = self.other_participant(map, object, i, own_slot)
         {
+            // O's lane nibbles are measured only for a road lane; `lane_slots` gives every other edge the placeholder (1, 1), which would
+            // read as "rightmost" (bit 45) without being measured, so J5 is skipped then.
+            let oe = &g.edges[self.cars[o].edge as usize];
+            if !(oe.kind == kind::ROAD && oe.flags & eflag::NOT_ROAD_LANE == 0 && oe.point_count >= 2) {
+                return bits;
+            }
             let (po, qo) = self.slots[self.cars[o].edge as usize];
-            // RT-JOIN-FLAG (OPEN, reader question 27.24 item 10): O's flag field is read only as nonzero. Narrowest reading the spec
-            // supports: nonzero only while O is in a wait state (persistent 2.8 to 5.4 s in 3 of 12 stock openings, one tick in 9 of 12),
-            // here "O stands held at a junction slot for another vehicle" (`row_only > 0`). Stock's wait word is unread.
-            let flag = self.cars[o].row_only > 0.0 || self.test_flag(o);
+            // RT-JOIN-FLAG (OPEN; spec 27.25 items 1 and 2): J5 reads a separate per-slot int whose writer is not located, and the wait-word
+            // reading of 27.24 item 10 is NOT supported. The model is "a per-slot nonzero flag"; the shipped stub is a guess, the most
+            // inert choice: always false, so bit 43 never fires in the app (the test seam pins it to test the wiring). No rule is invented.
+            let flag = self.test_flag(o);
             // J5 reads the turn word's bit 0 (straight) of the plan entry: set for a straight vehicle, the only case here.
             if let Some(w) = lc::junction_event(bits, true, true, flag, u32::from(po), u32::from(qo), u32::from(p), u32::from(q), map.mode(object), c.speed) {
                 bits = w;
@@ -420,7 +427,9 @@ impl Sim {
         false
     }
 
-    /// The other participant O of the pair at conflict object `object` for vehicle `me` (25.4 J4): another vehicle whose lane chain
+    /// The other participant O of the pair at conflict object `object` for vehicle `me` (25.4 J4): the lowest-index other vehicle (not the
+    /// nearest or the list's recorded entry: with 3 or more participants O depends on slot index; RT-JOIN-ACT scope). Its scan is a second
+    /// O(vehicles x chain) pass, not counted by `merge_scans` and not behind the lane_join gate: small at 50 vehicles. Another vehicle whose lane chain
     /// reaches a slot of the object on a different slot lane than `own_slot` within its look-ahead and has not cleared it (the same
     /// "has a participant" stub as [`Sim::slot_participants`], RT-JOIN-ACT).
     fn other_participant(&self, map: &crate::conflict::ConflictMap, object: u32, me: usize, own_slot: u32) -> Option<usize> {

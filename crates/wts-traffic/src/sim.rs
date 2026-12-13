@@ -2532,7 +2532,7 @@ mod tests {
 
 
     /// RT-JOIN-417 (27.24 items 7 to 10): a straight vehicle on P2 of a Q2 lane, a mode-4 merge object ahead, the other participant O on
-    /// a lane (`o_edge`) with the flag (RT-JOIN-FLAG stub: pinned here, because a held O cannot be staged in a unit sim; the stub itself is `row_only > 0`) or without. No lane_join rule.
+    /// a lane (`o_edge`) with the flag (RT-JOIN-FLAG stub: pinned here; the shipped stub is always false, spec 27.25) or without. No lane_join rule.
     fn pair_sim(o_edge: u32, flag: bool) -> Sim {
         let mut sim = merge_sim_with(true, false, false);
         let mut path = [NONE; PATH];
@@ -2549,6 +2549,37 @@ mod tests {
         assert!(run_merge(pair_sim(1, true)).1, "O rightmost with flag: bits 43 + 45, vehicle 0 moves left");
         assert!(!run_merge(pair_sim(0, true)).1, "O leftmost with flag: bits 43 + 44, vehicle 0 stays");
         assert!(!run_merge(pair_sim(1, false)).1, "O rightmost, flag zero: bit 45 only, vehicle 0 stays");
+        // The shipped flag expression: an O held at a junction slot (`row_only`) does not set bit 43 (27.25: the stub is inert).
+        let mut held = pair_sim(1, false);
+        held.cars[1].row_only = 1.0;
+        assert!(!run_merge(held).1, "shipped flag is false whatever O's hold");
+    }
+
+    #[test]
+    fn bit_45_blocks_a_move_right_27_24_j5() {
+        // Vehicle 0 on the leftmost lane (edge 0, P1/Q2) would keep right; O on the rightmost lane (bit 45) blocks it (25.5 rule 3).
+        let right_sim = |o_edge: u32| {
+            let mut sim = merge_sim_with(true, false, false);
+            let mut path = [NONE; PATH];
+            path[0] = 3;
+            sim.cars[0] = Car { edge: 0, path: { let mut p = [NONE; PATH]; p[0] = 2; p }, position: [1400.0, 0.0, 2000.0], ..sim.cars[0] };
+            sim.cars[1] = Car { alive: true, edge: o_edge, s: 940.0, speed: 13.9, age: 0.0, path, path_len: 1, position: [1440.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim
+        };
+        let moved_right = |mut sim: Sim| {
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            let mut right = false;
+            for _ in 0..(30 * 6) {
+                sim.step(1.0 / 30.0, &player, &mut out);
+                right |= sim.cars[0].alive && matches!(sim.cars[0].edge, 1 | 3);
+            }
+            right
+        };
+        let mut no_o = right_sim(1);
+        no_o.cars[1].alive = false;
+        assert!(moved_right(no_o), "no other participant: keep right moves vehicle 0");
+        assert!(!moved_right(right_sim(1)), "O rightmost: bit 45 blocks the move right");
     }
 
     #[test]
