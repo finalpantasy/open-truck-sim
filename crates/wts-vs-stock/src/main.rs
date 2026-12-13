@@ -2,6 +2,7 @@
 //! Reference file: `$OTS_STOCK_REFS/vs-stock/<area>.tsv` (default A:/dev/wts-re/stock-refs). Without it: "stock refs not found, skipped".
 //! Heavy runs go through `spira-tool heavy` (BelowNormal, queued); full logs in `run/vs-stock/<area>-<time>/`.
 
+mod render;
 mod sound;
 mod table;
 mod traffic;
@@ -141,8 +142,8 @@ fn main() {
         }
         return;
     }
-    if !["traffic", "sound"].contains(&area.as_str()) {
-        eprintln!("usage: vs-stock <traffic|sound>   (render and rules are not built yet)");
+    if !["traffic", "sound", "render"].contains(&area.as_str()) {
+        eprintln!("usage: vs-stock <traffic|sound|render>   (rules is not built yet)");
         std::process::exit(2);
     }
     let Some(file) = table::find(&area) else {
@@ -176,6 +177,7 @@ fn main() {
             &exe_for("OTS_VS_TRAFFIC_EXE", "wts-traffic.exe"),
             &dir,
         ),
+        "render" => render::run(&refs, &exe_for("OTS_VS_OTS_EXE", "ots.exe"), &dir),
         _ => sound::run(&refs, &exe_for("OTS_VS_OTS_EXE", "ots.exe"), &dir),
     };
     match res {

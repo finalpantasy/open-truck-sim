@@ -237,6 +237,39 @@ pub fn sky_fog_t(radius: f32, up: f32, start: f32, density: f32, gradient: f32, 
     (-(density * (radius - start).max(0.0) * h)).exp2().min(1.0)
 }
 
+/// Rings of the `bottom` part (spec render-frame.md 9.11 B2): sine of the elevation and the model-space length of the vertex (the fog
+/// distance, in metres). Pole first. The radius law is the mesh itself; between rings it interpolates linearly like the mesh does.
+pub const BOTTOM_RADIUS_ROWS: [(f32, f32); 11] = [
+    (-1.0, 10.101),
+    (-0.9911, 10.137),
+    (-0.8044, 12.225),
+    (-0.4813, 19.251),
+    (-0.2928, 27.826),
+    (-0.2298, 31.671),
+    (-0.1793, 33.408),
+    (-0.1585, 33.7),
+    (-0.0933, 33.775),
+    (-0.0324, 33.822),
+    (-0.0005, 33.836),
+];
+
+/// Fog distance of the bottom part towards sine of elevation `s` (<= 0): the interpolated vertex length of `BOTTOM_RADIUS_ROWS`.
+pub fn bottom_radius(s: f32) -> f32 {
+    let rows = &BOTTOM_RADIUS_ROWS;
+    for w in rows.windows(2) {
+        let ((a, ra), (b, rb)) = (w[0], w[1]);
+        if s >= a && s <= b {
+            return ra + (rb - ra) * ((s - a) / (b - a));
+        }
+    }
+    if s < rows[0].0 { rows[0].1 } else { rows[rows.len() - 1].1 }
+}
+
+/// Forward fog `t` of the bottom part towards `s` (CPU reference of the bottom fog in `sky_bottom_layer`).
+pub fn bottom_fog_t(s: f32, start: f32, density: f32, gradient: f32, offset: f32) -> f32 {
+    sky_fog_t(bottom_radius(s), s, start, density, gradient, offset)
+}
+
 /// The fog of one sky frame: colour, start distance, density, height gradient, height offset.
 pub type SkyFog = ([f32; 3], f32, f32, f32, f32);
 
@@ -282,6 +315,59 @@ mod tests {
             assert!((0.92..=0.95).contains(&t), "up {up}: t {t} density {} start {}", d.sky_fog_density, d.fog_curve[0]);
         }
     }
+
+    /// Rings of the `bottom` part read from the player's skybox model: (sine of elevation, mean radius) per 0.005 bucket of the sine.
+    fn bottom_ring_radii(vfs: &wts_formats::vfs::Vfs) -> Vec<(f32, f32)> {
+        use wts_formats::{model::Model, token_text};
+        let m = Model::load(vfs, "asset/skybox/skybox.pmd").unwrap();
+        let mut rows: Vec<(i32, f32, f32)> = Vec::new();
+        for p in m.pieces.iter().filter(|p| m.part_names.get(p.part).is_some_and(|&n| token_text(n) == "bottom")) {
+            for pos in &p.positions {
+                let r = (pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]).sqrt();
+                let key = (pos[1] / r * 200.0).round() as i32;
+                if !rows.iter().any(|x| x.0 == key) {
+                    rows.push((key, pos[1] / r, r));
+                }
+            }
+        }
+        rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rows.into_iter().map(|x| (x.1, x.2)).collect()
+    }
+
+    /// G10-REF-PIC B2: the bottom part's rings (spec 9.11) from the loaded model, and `BOTTOM_RADIUS_ROWS` agrees with them.
+    #[test]
+    fn g10_pic_bottom_ring_radii_match_the_stock_table() {
+        let Ok(vfs) = wts_formats::vfs::Vfs::open(std::path::Path::new(GAME)) else { return };
+        let rows = bottom_ring_radii(&vfs);
+        let want = [10.101, 10.137, 12.225, 19.251, 27.826, 31.671, 33.408, 33.7, 33.775, 33.822, 33.836];
+        assert_eq!(rows.len(), want.len(), "rows {rows:?}");
+        for (i, (got, w)) in rows.iter().zip(want).enumerate() {
+            assert!((got.1 - w).abs() < 0.01, "ring {i}: {} vs {w}", got.1);
+        }
+        for (s, r) in &rows {
+            assert!((bottom_radius(*s) - r).abs() < 0.05, "s {s}: table {} model {r}", bottom_radius(*s));
+        }
+    }
+
+    /// G10-REF-PIC B2: fog t of the bottom part at 23:00 (rows 9.11), level camera.
+    #[test]
+    fn g10_pic_bottom_fog_at_2300() {
+        let (d, s, g, o) = ROWS_2300;
+        for (ring, want) in [(0, 0.998), (3, 0.971), (4, 0.946), (10, 0.930)] {
+            let (up, r) = BOTTOM_RADIUS_ROWS[ring];
+            let t = bottom_fog_t(up, s, d, g, o);
+            assert!((t - want).abs() < 0.005, "ring {ring} (r {r}): {t} vs {want}");
+        }
+    }
+
+    /// G10-REF-PIC P1: at 20:00 the fog start (90.67 m) lies beyond every bottom ring, so t = 1.
+    #[test]
+    fn g10_pic_bottom_fog_is_clear_at_2000() {
+        for (up, _) in BOTTOM_RADIUS_ROWS {
+            assert_eq!(bottom_fog_t(up, 90.67, 0.001867, 0.007999, 4.306), 1.0);
+        }
+    }
+
 
     /// Red channel of the top mip of a Bgra8 mask picture at texture row `v` (0..1), column 0.
     fn mask_red(vfs: &wts_formats::vfs::Vfs, path: &str, v: f32) -> f32 {
@@ -446,6 +532,16 @@ mod tests {
         }
         assert!(!g.contains("F.moon_dir.w"), "the night boost multiplier is back in the sky shader");
         assert!(!include_str!("daylight.rs").contains("const NIGHT_SKY"), "the NIGHT_SKY stand-in is back");
+    }
+
+    /// G10-REF-PIC: the shader's `sky_bottom_radius` rows are the `BOTTOM_RADIUS_ROWS` of this file.
+    #[test]
+    fn g10_pic_shader_bottom_radius_rows_match_the_table() {
+        let g = include_str!("../shaders/common.glsl");
+        let join = |f: fn(&(f32, f32)) -> f32| BOTTOM_RADIUS_ROWS.iter().map(|r| format!("{:?}", f(r))).collect::<Vec<_>>().join(", ");
+        assert!(g.contains(&format!("float[11]({})", join(|r| r.0))), "sine rows differ");
+        assert!(g.contains(&format!("float[11]({})", join(|r| r.1))), "radius rows differ");
+        assert!(g.contains("sky_bottom_radius(s), s, fog"), "the bottom draw is not fogged by its row radius");
     }
 
     #[test]

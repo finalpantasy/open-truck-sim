@@ -379,13 +379,13 @@ impl Sim {
                 // Turning state (J6): the slot lane piece bends. Stub for the plan entry turn word (edges carry no turn data), judged
                 // with the same straight test as the stop-line check.
                 let turning = !super::straight_end(g, &[sl.edge], g.edges[sl.edge as usize].length);
-                merge_at = Some((map, sl.object, turning));
+                merge_at = Some((map, sl.object, turning, sl.edge));
             }
             start += g.edges[e as usize].length;
         }
         let (p, q) = self.slots[c.edge as usize];
         // The participant scan runs for a turning slot (J6, any mode) and for a lane_join ahead at modes 4 and 5 (bit 41 reads nothing else).
-        let merge = merge_at.filter(|m| m.2 || (join && matches!(m.0.mode(m.1), 4 | 5))).map(|(map, object, _)| (map.mode(object), self.slot_participants(map, object)));
+        let merge = merge_at.filter(|m| m.2 || (join && matches!(m.0.mode(m.1), 4 | 5))).map(|(map, object, ..)| (map.mode(object), self.slot_participants(map, object)));
         // J6: own lane Q >= 2 and another participant. Declared divergence from 27.8 J4, which needs only a non-empty participant list:
         // the count here is slots with a participant, so "another participant" is n >= 2.
         let turning = q >= 2 && merge_at.is_some_and(|m| m.2) && merge.is_some_and(|(_, n)| n >= 2);
@@ -394,7 +394,74 @@ impl Sim {
         let bits = lc::join_bits(p, q, join || turning, merge);
         // Bit 41 was set 0.1 to 0.2 s after bit 40 on every entrant of that lane, occupied merge or not (27.22 item 2); its writer is not read
         // (27.22 item 7), so the lane entered from a `lane_join` prefab lane carries it as a stand-in.
-        if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits }
+        let mut bits = if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits };
+        // J4/J5 (27.24 items 7 to 10, RT-JOIN-417): a straight vehicle on a lane with Q >= 2 and a mode 4 or 5 object ahead takes bits 43, 44
+        // and 45 from the other participant O. Bits 44 and 45 are live gates (44 blocks a move left, 45 a move right, 25.5 rule 3) for every
+        // such vehicle; only bit 43 (O's flag) is the stub. Not read: J4's list-shape test on the participant list (literal first = last entry).
+        if q >= 2
+            && let Some((map, object, false, own_slot)) = merge_at
+            && matches!(map.mode(object), 4 | 5)
+            && let Some(o) = self.other_participant(map, object, i, own_slot)
+        {
+            // O's lane nibbles are measured only for a road lane; `lane_slots` gives every other edge the placeholder (1, 1), which would
+            // read as "rightmost" (bit 45) without being measured, so J5 is skipped then.
+            let oe = &g.edges[self.cars[o].edge as usize];
+            if !(oe.kind == kind::ROAD && oe.flags & eflag::NOT_ROAD_LANE == 0 && oe.point_count >= 2) {
+                return bits;
+            }
+            let (po, qo) = self.slots[self.cars[o].edge as usize];
+            // RT-JOIN-FLAG (OPEN; spec 27.25 items 1 and 2): J5 reads a separate per-slot int whose writer is not located, and the wait-word
+            // reading of 27.24 item 10 is NOT supported. The model is "a per-slot nonzero flag"; the shipped stub is an unread placeholder, the most
+            // inert choice: always false, so bit 43 never fires in the app (the test seam pins it to test the wiring). No rule is invented.
+            let flag = self.test_flag(o);
+            // J5 reads the turn word's bit 0 (straight) of the plan entry: set for a straight vehicle, the only case here.
+            if let Some(w) = lc::junction_event(bits, true, true, flag, u32::from(po), u32::from(qo), u32::from(p), u32::from(q), map.mode(object), c.speed) {
+                bits = w;
+            }
+        }
+        bits
+    }
+
+    #[cfg(test)]
+    fn test_flag(&self, o: usize) -> bool {
+        self.flag_pinned >> o & 1 == 1
+    }
+
+    #[cfg(not(test))]
+    fn test_flag(&self, _o: usize) -> bool {
+        false
+    }
+
+    /// The other participant O of the pair at conflict object `object` for vehicle `me` (25.4 J4): the lowest-index other vehicle (not the
+    /// nearest or the list's recorded entry: with 3 or more participants O depends on slot index; RT-JOIN-ACT scope). Its scan is a second
+    /// O(vehicles x chain) pass, not counted by `merge_scans` and not behind the lane_join gate: small at 50 vehicles. Another vehicle whose lane chain
+    /// reaches a slot of the object on a different slot lane than `own_slot` within its look-ahead and has not cleared it (the same
+    /// "has a participant" stub as [`Sim::slot_participants`], RT-JOIN-ACT).
+    fn other_participant(&self, map: &crate::conflict::ConflictMap, object: u32, me: usize, own_slot: u32) -> Option<usize> {
+        let g = &*self.graph;
+        for (j, o) in self.cars.iter().enumerate() {
+            if !o.alive || j == me {
+                continue;
+            }
+            let kj = &self.kinds[j];
+            let reach = (o.speed * 8.0).max(60.0);
+            let prev = (o.prev_edge != NONE).then_some(o.prev_edge);
+            let mut start = -o.s - prev.map_or(0.0, |p| g.edges[p as usize].length);
+            let chain = prev.into_iter().chain(std::iter::once(o.edge)).chain(o.path[..o.path_len as usize].iter().copied());
+            for e in chain {
+                if start - kj.front > reach {
+                    break;
+                }
+                if let Some(sl) = map.slots_on(e).iter().find(|sl| sl.object == object) {
+                    if sl.edge != own_slot && start + sl.start - kj.front + sl.len + kj.front + kj.back >= 0.0 {
+                        return Some(j);
+                    }
+                    break;
+                }
+                start += g.edges[e as usize].length;
+            }
+        }
+        None
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
