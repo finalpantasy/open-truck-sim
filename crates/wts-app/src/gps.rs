@@ -18,8 +18,9 @@
 //! screen's render target (gps-map-draw.md G6): the game's own default for the screen is level 1,
 //! the camera and the road widths (`road_size_factor[1]` without the advisor's extra 0.85) match.
 //!
-//! Not drawn yet: the job's route band on this screen (its width is not measured: gps-map-draw.md G6)
-//! and the amber of roads the truck has driven (the advisor's `driven.rs` colors them over the gray).
+//! The job's route band, its green crossroad arrows and the amber of roads the truck has driven are drawn as the advisor's
+//! minimap draws them (gps-map-draw.md section 10, RB1 to RB4: band half width S x 13.5 centred on the route path, colors
+//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Shields and icons stay off.
 //!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), the arrow's size in the screen (measured from the stock picture, not
@@ -37,7 +38,7 @@ use wts_render::Renderer;
 use wts_render::overlay::{LineView, MapSeg};
 
 use super::cpu_ui::{self, Canvas, Ui};
-use crate::ui::map::{MINI_FAR_PAST, MapQuad, MapStyle, MiniCamera, RoadMap, heading_up, item_segments, mini_camera, route_half_width, sector_lines, sector_quads, shape_cells};
+use crate::ui::map::{MINI_FAR_PAST, MapQuad, MapStyle, MiniCamera, RoadMap, heading_up, item_segments, mini_camera, prefab_segments, route_half_width, sector_lines, sector_quads, shape_cells};
 
 /// Layout size of the screen window, design units, and the texture's size.
 const DESIGN: f32 = 256.0;
@@ -56,8 +57,11 @@ pub const CAB_LEVEL: usize = 1;
 /// Height of the player arrow art in the 256 square screen, pixels [measured: the stock arrow triangle is 18 px wide,
 /// 8 rows tall in the render target; the art draws that wide at this height].
 const ARROW: f32 = 38.5;
-/// Whether the job's route band is drawn on the screen (not measured yet).
-const ROUTE_BAND_MEASURED: bool = false;
+/// Whether the job's route band, its crossroad arrows and the amber of driven roads are drawn on the screen: on since
+/// gps-map-draw.md RB4 (stock cab target 256x256: band half width 13.0 +- 1 px against the rule's 13.5, colors exact in
+/// linear space, order confirmed). Colors here are sRGB bytes of an sRGB texture, so the screen holds the stock target's
+/// linear values (`ui::route_arrows::linear_byte`).
+const ROUTE_BAND_MEASURED: bool = true;
 
 /// The layout script the truck model found.
 static FOUND: Mutex<Option<String>> = Mutex::new(None);
@@ -69,7 +73,7 @@ pub fn key() -> u64 {
 
 /// Whether the screen's map layer (roads, prefab shapes, player arrow) is drawn. On since gps-map-draw.md G6:
 /// the level, tilt and width factor come from `/def/map_data.sii` (the route advisor's level-1 camera)
-/// and were checked against stock captures of the screen's render target (the route band is not drawn yet).
+/// and were checked against stock captures of the screen's render target.
 pub fn map_layer_on() -> bool {
     true
 }
@@ -147,6 +151,11 @@ struct Painter {
     scratch: Vec<[f32; 2]>,
     /// The job's route from the truck on, copied by the frame thread before each paint.
     route: Vec<[f32; 2]>,
+    /// Map items the truck has driven (one bit each), their strips in the discovered color, and the lanes met since the
+    /// last paint (gps-map-draw.md section 10, driven roads).
+    seen: Vec<u64>,
+    driven: Vec<MapSeg>,
+    visits: Vec<u32>,
     dump: Option<String>,
 }
 
@@ -158,6 +167,9 @@ pub struct Gps {
     last: Option<([f64; 2], f32, u32, Option<usize>)>,
     sent_at: f64,
     looked_at: f64,
+    /// Map items the truck has been on, and the lanes where each was first met, not yet handed to the painter.
+    items: std::collections::HashSet<u32>,
+    visited: Vec<u32>,
     painting: Option<wts_jobs::Handle<Arc<CookedTexture>>>,
     pending: Option<Arc<CookedTexture>>,
 }
@@ -210,9 +222,12 @@ impl Gps {
             pts: Vec::new(),
             scratch: Vec::new(),
             route: Vec::new(),
+            seen: Vec::new(),
+            driven: Vec::new(),
+            visits: Vec::new(),
             dump: std::env::var("OTS_DASH_DUMP").ok(),
         };
-        Some(Gps { painter: Arc::new(Mutex::new(painter)), metric, limit: 0, last: None, sent_at: f64::NEG_INFINITY, looked_at: f64::NEG_INFINITY, painting: None, pending: None })
+        Some(Gps { painter: Arc::new(Mutex::new(painter)), metric, limit: 0, last: None, sent_at: f64::NEG_INFINITY, looked_at: f64::NEG_INFINITY, items: Default::default(), visited: Vec::new(), painting: None, pending: None })
     }
 
     /// Called every frame, seated or not: keeps the limit of the last road under the truck.
@@ -225,6 +240,9 @@ impl Gps {
         self.looked_at = now;
         if let Some(hit) = graph.nearest(st.position, 1.0).filter(|hit| hit.distance < 12.0) {
             let e = &graph.edges[hit.edge as usize];
+            if self.items.insert(e.item) {
+                self.visited.push(hit.edge);
+            }
             let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
             if kph > 0.0 {
                 self.limit = if self.metric { kph.round() as u32 } else { ((kph / 1.609_344 / 5.0).round() * 5.0) as u32 };
@@ -259,7 +277,7 @@ impl Gps {
         if let Some((p, t, l, s)) = self.last {
             let moved = (p[0] - at[0]).hypot(p[1] - at[1]) > MOVE;
             let turned = (t - turn).sin().abs() > TURN || (t - turn).cos() < 0.0;
-            if !moved && !turned && l == self.limit && s == route {
+            if !moved && !turned && l == self.limit && s == route && self.visited.is_empty() {
                 return;
             }
         }
@@ -268,6 +286,7 @@ impl Gps {
             // No paint job runs now, so the lock is free.
             let mut p = self.painter.lock().unwrap_or_else(|e| e.into_inner());
             p.route.clear();
+            p.visits.append(&mut self.visited);
             crate::ui::route::with_line(&mut |pts, seg, _| {
                 if let Some(seg) = seg.filter(|_| pts.len() >= 2) {
                     p.route.extend_from_slice(&pts[seg.min(pts.len() - 2)..]);
@@ -318,6 +337,40 @@ impl Painter {
         }
     }
 
+    /// Adds the strips of the map items the truck has met since the last paint to the driven set (ui/driven.rs does the
+    /// same for the advisor): a road item's lanes lie side by side in the edge list, a prefab is drawn from its map points.
+    fn meet_lanes(&mut self, vfs: &Vfs, graph: &Graph) {
+        if self.visits.is_empty() {
+            return;
+        }
+        let roads = RoadMap::shared(vfs, graph, &self.style);
+        for edge in std::mem::take(&mut self.visits) {
+            let Some(e) = graph.edges.get(edge as usize) else { continue };
+            let (word, bit) = ((e.item / 64) as usize, 1u64 << (e.item % 64));
+            if self.seen.len() <= word {
+                self.seen.resize(word + 1, 0);
+            }
+            if self.seen[word] & bit != 0 || self.driven.len() > MAX_DRIVEN {
+                continue;
+            }
+            self.seen[word] |= bit;
+            let same = |i: u32| graph.edges.get(i as usize).is_some_and(|x| x.item == e.item && x.sector == e.sector);
+            let (mut lo, mut hi) = (edge, edge);
+            while lo > 0 && same(lo - 1) {
+                lo -= 1;
+            }
+            while same(hi + 1) {
+                hi += 1;
+            }
+            for i in lo..=hi {
+                item_segments(graph, &roads, i, self.style.discovered, &mut self.driven, &mut self.pts, &mut self.scratch);
+            }
+            if e.kind == wts_nav::kind::PREFAB {
+                prefab_segments(graph, &roads, e.item, self.style.discovered, &mut self.driven);
+            }
+        }
+    }
+
     fn paint(&mut self, vfs: &Vfs, graph: &Graph, at: [f64; 2], turn: f32, limit: u32) -> Vec<u8> {
         self.canvas.clear([0, 0, 0, 255]);
         let mut order: Vec<usize> = (0..self.widgets.len()).collect();
@@ -361,14 +414,17 @@ impl Painter {
             end_reach: 0.0,
         };
         let w = self.canvas.w;
-        // Prefab polygons under the roads, one mask per colour (gps-map-draw.md P4; nothing is driven here).
+        let w = self.canvas.w;
+        self.meet_lanes(vfs, graph);
+        let seen = |item: u32| self.seen.get((item / 64) as usize).is_some_and(|b| b >> (item % 64) & 1 != 0);
+        // Prefab polygons under the roads, one mask per colour (gps-map-draw.md P4); driven ones take the discovered colors.
         let roads = RoadMap::shared(vfs, graph, &self.style);
-        let mut colors: Vec<[u8; 4]> = self.quads.iter().filter_map(|q| roads.poly_color(q.visual, false)).collect();
+        let mut colors: Vec<[u8; 4]> = self.quads.iter().filter_map(|q| roads.poly_color(q.visual, seen(q.item))).collect();
         colors.sort_unstable();
         colors.dedup();
         for c in colors {
             self.mask.fill(0.0);
-            for q in self.quads.iter().filter(|q| roads.poly_color(q.visual, false) == Some(c)) {
+            for q in self.quads.iter().filter(|q| roads.poly_color(q.visual, seen(q.item)) == Some(c)) {
                 if let [Some(a), Some(b), Some(c), Some(d)] = q.pts.map(|p| view.window(view.ground(p))) {
                     fill(&mut self.mask, w, rect, [a, b, c, d]);
                 }
@@ -384,23 +440,27 @@ impl Painter {
             }
         }
         self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
-        // The job's route from the truck on. Off: the band's width on this screen is not measured (gps-map-draw.md G6: the
-        // stock run had no job under the truck whose screen reads /ui/gps.sii); open: GPS-ROUTE-BAND (route band width unmeasured).
-        if ROUTE_BAND_MEASURED && self.route.len() >= 2 {
+        // Roads the truck has driven: the road fill in `road_discovered_color`, over the gray, under the band (RB3).
+        if ROUTE_BAND_MEASURED && !self.driven.is_empty() {
             self.mask.fill(0.0);
-            let half = route_half_width(CAB_LEVEL) * px;
-            let mut last = view.ground(self.route[0]);
-            for p in &self.route[1..] {
-                let q = view.ground(*p);
-                // A band deeper than a pixel at the horizon is skipped, as on the advisor.
-                if (q[0] - last[0]).hypot(q[1] - last[1]) >= 2.0 {
-                    if let Some(c) = strip(&view, last, q, half, half, 0.5) {
-                        fill(&mut self.mask, w, rect, c);
-                    }
-                    last = q;
+            for s in &self.driven {
+                if let Some(q) = strip(&view, view.ground(s.a), view.ground(s.b), s.half_width * px, s.half_end * px, 0.0) {
+                    fill(&mut self.mask, w, rect, q);
                 }
             }
+            let c = self.style.discovered;
+            self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
+        }
+        // The job's route from the truck on (gps-map-draw.md section 10): the band, then the green arrows over it.
+        if ROUTE_BAND_MEASURED && self.route.len() >= 2 {
+            let half = route_half_width(CAB_LEVEL) * px;
+            self.mask.fill(0.0);
+            route_band(&view, &self.route, half, &mut |q| fill(&mut self.mask, w, rect, q));
             let c = crate::ui::route::color();
+            self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
+            self.mask.fill(0.0);
+            route_arrows(&view, &self.route, half, &mut |q| fill(&mut self.mask, w, rect, q));
+            let c = crate::ui::route_arrows::COLOR;
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }
         // The arrow and its halo lie on the ground, so the tilt flattens them (as on the advisor).
@@ -411,6 +471,37 @@ impl Painter {
             self.canvas.pic(pic, [view.origin[0] - wd * 0.5, view.origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
         }
     }
+}
+
+/// The most strips of driven roads the screen keeps.
+const MAX_DRIVEN: usize = 60_000;
+
+/// Calls `emit` with each ground strip of the route band, `half` ground pixels to each side of the route path (RB1).
+fn route_band(view: &LineView, route: &[[f32; 2]], half: f32, emit: &mut dyn FnMut([[f32; 2]; 4])) {
+    let Some(first) = route.first() else { return };
+    let mut last = view.ground(*first);
+    for p in &route[1..] {
+        let q = view.ground(*p);
+        // A band deeper than a pixel at the horizon is skipped, as on the advisor.
+        if (q[0] - last[0]).hypot(q[1] - last[1]) >= 2.0 {
+            if let Some(c) = strip(view, last, q, half, half, 0.5) {
+                emit(c);
+            }
+            last = q;
+        }
+    }
+}
+
+/// Calls `emit` with the triangles of each crossroad arrow along the route (RB3, ui/route_arrows.rs), window pixels.
+fn route_arrows(view: &LineView, route: &[[f32; 2]], half: f32, emit: &mut dyn FnMut([[f32; 2]; 4])) {
+    use crate::ui::route_arrows as ra;
+    ra::marks(route.iter().map(|p| view.ground(*p)), ra::SPACING * view.zoom, ra::WINDOW * view.zoom, &mut |c, dir| {
+        if let [Some(a), Some(b), Some(n), Some(e)] = ra::dart(c, dir, half).map(|p| view.window(p)) {
+            for t in ra::triangles([a, b, n, e]) {
+                emit(t);
+            }
+        }
+    });
 }
 
 /// Sets the mask to full cover on the pixels whose middle lies inside the four-cornered shape `p`
@@ -477,7 +568,6 @@ mod tests {
         assert_eq!(cam.road_scale, 1.0);
         // The horizon lies focal x tan 40 = 128 pixels above the truck: on the screen's top edge.
         assert!((cam.squeeze / cam.tilt - 128.0).abs() < 0.01);
-        assert!(!super::ROUTE_BAND_MEASURED, "the route band width of this screen is not measured");
     }
 
     #[test]
@@ -505,6 +595,54 @@ mod tests {
     }
 
 
+
+    /// A route straight up the screen from 100 m behind the truck, longer than the arrows reach.
+    fn straight() -> (LineView, Vec<[f32; 2]>, f32) {
+        let cam = cab_camera(&stock(), [256.0, 256.0]);
+        let route: Vec<[f32; 2]> = (0..=80).map(|i| [0.0, 100.0 - 20.0 * i as f32]).collect(); // 20 unit steps, as the route line has
+        (view(&cam), route, 13.5 * cam.road_scale * cam.zoom)
+    }
+
+    fn mask_of(f: impl Fn(&mut dyn FnMut([[f32; 2]; 4]))) -> Vec<f32> {
+        let mut m = vec![0.0f32; 256 * 256];
+        f(&mut |q| fill(&mut m, 256, [0.0, 0.0, 256.0, 256.0], q));
+        m
+    }
+
+    #[test]
+    fn the_route_band_is_on_and_s_times_13_5_to_each_side_of_the_route() {
+        assert!(super::ROUTE_BAND_MEASURED);
+        let (v, route, half) = straight();
+        let band = mask_of(|e| super::route_band(&v, &route, half, e));
+        // At the truck's row the band is 2 x 13.5 x S map units wide, centred on the route (x = 128).
+        let row = &band[128 * 256..129 * 256];
+        let cover: f32 = row.iter().sum();
+        let zoom = cab_camera(&stock(), [256.0, 256.0]).zoom;
+        assert!((cover - 27.0 * zoom).abs() <= 1.5, "{cover} px, want {}", 27.0 * zoom);
+        let (lo, hi) = (row.iter().position(|c| *c > 0.0).unwrap(), row.iter().rposition(|c| *c > 0.0).unwrap());
+        assert!(((lo + hi + 1) as f32 * 0.5 - 128.0).abs() <= 0.5, "centred on the route");
+    }
+
+    #[test]
+    fn the_arrows_lie_inside_the_band_and_over_it() {
+        let (v, route, half) = straight();
+        let band = mask_of(|e| super::route_band(&v, &route, half, e));
+        let arrows = mask_of(|e| super::route_arrows(&v, &route, half, e));
+        let n: f32 = arrows.iter().sum();
+        assert!(n > 100.0, "arrows are drawn: {n} px");
+        // Stock draws the arrow wider than the 0.7 half width inside a band of one half width: its pixels stay on the band
+        // away from the route start (its first arrow overhangs it).
+        let stray = (0..256).flat_map(|y| (0..256).map(move |x| (x, y))).filter(|(x, y)| arrows[y * 256 + x] > 0.0 && band[y * 256 + x] == 0.0 && (60..200).contains(y)).count();
+        let rows: Vec<usize> = (0..256).filter(|y| (0..256).any(|x| arrows[y * 256 + x] > 0.0 && band[y * 256 + x] == 0.0)).collect();
+        assert_eq!(stray, 0, "arrow pixels off the band, rows {rows:?}");
+    }
+
+    #[test]
+    fn no_route_no_band_and_no_arrows() {
+        let (v, _, half) = straight();
+        assert_eq!(mask_of(|e| super::route_band(&v, &[], half, e)).iter().sum::<f32>(), 0.0);
+        assert_eq!(mask_of(|e| super::route_arrows(&v, &[], half, e)).iter().sum::<f32>(), 0.0);
+    }
     #[test]
     fn a_polygon_fills_its_inside_only() {
         let mut mask = vec![0.0f32; 32 * 32];

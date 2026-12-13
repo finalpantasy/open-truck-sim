@@ -21,6 +21,7 @@ pub mod adviser_parity;
 pub mod driven;
 pub mod map;
 pub mod route;
+pub mod route_arrows;
 pub mod screen;
 pub mod menu_controls;
 pub mod menu_faces;
