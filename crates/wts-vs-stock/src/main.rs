@@ -2,6 +2,7 @@
 //! Reference file: `$OTS_STOCK_REFS/vs-stock/<area>.tsv` (default A:/dev/wts-re/stock-refs). Without it: "stock refs not found, skipped".
 //! Heavy runs go through `spira-tool heavy` (BelowNormal, queued); full logs in `run/vs-stock/<area>-<time>/`.
 
+mod refs;
 mod render;
 mod sound;
 mod table;
@@ -128,7 +129,22 @@ fn main() {
     if area == "measure" {
         // Debug aid: `vs-stock measure seat|chase PNG...` prints the render boxes of each picture (stock refs are remeasured with it).
         let a: Vec<String> = std::env::args().skip(2).collect();
-        match render::measure_cli(a.first().map_or("", String::as_str), a.get(1..).unwrap_or(&[])) {
+        match render::measure_cli(
+            a.first().map_or("", String::as_str),
+            a.get(1..).unwrap_or(&[]),
+        ) {
+            Ok(l) => l.iter().for_each(|l| println!("{l}")),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    if area == "render-refs" {
+        // `vs-stock render-refs DIR...`: the render.tsv rows of stock stills, grouped by clock and logged sky entry.
+        let a: Vec<String> = std::env::args().skip(2).collect();
+        match refs::run(&a) {
             Ok(l) => l.iter().for_each(|l| println!("{l}")),
             Err(e) => {
                 eprintln!("{e}");

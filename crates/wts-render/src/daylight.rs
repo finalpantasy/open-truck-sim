@@ -93,7 +93,7 @@ pub struct Climate {
     pub bad: Option<Box<Climate>>,
     /// The nice-to-bad weight `w` of the sky mix. The stock source of it in a clear session is unread (G12-SKY-W-SRC, reader question in
     /// the render backlog): 0 unless `OTS_SKY_W` names a measured value (0.039 in the stock 23:00 capture).
-    /// The climate's `clear_skyboxes_count`.
+        /// The climate's `clear_skyboxes_count`.
     pub clear_count: usize,
     pub weight: Option<f32>,
     /// G12-SKY-COLOR / G12-SKY-W-SRC (spec render-frame.md 9.13 KS4): the real time of an evening or night clock set at launch (or a later
@@ -207,6 +207,26 @@ pub fn sky_w_ramp(age: f32) -> f32 {
     (0.002373 * age + 0.0185).clamp(0.0, 1.0)
 }
 
+/// `OTS_SKY_KF=16:7,17:9` pins single keyframes of the nice file to their own entries (the rest keep `variant`), to reproduce a stock
+/// launch whose pair mixed two entries (spec FHa; `vs-stock render` sets it from the entries the stock still logged). Empty without it.
+pub fn pinned_keyframes(n: usize, variant: usize) -> Vec<usize> {
+    let Ok(spec) = std::env::var("OTS_SKY_KF") else { return Vec::new() };
+    parse_pinned_keyframes(&spec, n, variant)
+}
+
+fn parse_pinned_keyframes(spec: &str, n: usize, variant: usize) -> Vec<usize> {
+    let mut v = vec![variant; n];
+    for kv in spec.split(',') {
+        if let Some((k, e)) = kv.split_once(':')
+            && let (Ok(k), Ok(e)) = (k.trim().parse::<usize>(), e.trim().parse::<usize>())
+            && k < n
+        {
+            v[k] = e;
+        }
+    }
+    v
+}
+
 /// The array entry clear weather shows. `def/climate.sii` gives each climate a
 /// `clear_skyboxes_count`: the first that many entries of every array are the
 /// clear skies (in the file they share one cloud mask and have no cloud shadow),
@@ -252,6 +272,7 @@ impl Climate {
     pub fn load(vfs: &Vfs, climate: &str) -> Self {
         let mut c = Self::load_file(vfs, &format!("def/climate/{climate}/nice.sii"));
         c.variant = clear_variant(vfs, climate);
+        c.kf_entries = pinned_keyframes(c.profiles.len(), c.variant);
         c.clear_count = clear_count(vfs, climate);
         let bad = Self::load_file(vfs, &format!("def/climate/{climate}/bad.sii"));
         c.bad = (!bad.profiles.is_empty()).then(|| Box::new(bad));
@@ -1161,6 +1182,12 @@ impl Climate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_keyframes_override_single_entries() {
+        let v = parse_pinned_keyframes("16:7, 17:9,99:1,x:2", 34, 1);
+        assert_eq!((v[15], v[16], v[17], v.len()), (1, 7, 9, 34));
+    }
 
     /// sky-weather-complete K1a: the 43 plain fields of `oracle/tables/sky-weather-complete/clim-mix.tsv`
     /// (9 fractions from -0.5 to 1.5) are `A + (B - A) x clamp(c)`; the colour triples are left out (SW-10).

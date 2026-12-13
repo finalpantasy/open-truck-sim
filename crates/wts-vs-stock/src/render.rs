@@ -1,7 +1,7 @@
 //! `vs-stock render`: stills of ours at the Barstow seat and chase poses at 13:00, 20:00 and 23:00, measured in the fixed boxes of
 //! `run/lanes/render-boxes.md` (Rec.709 luma of 8-bit sRGB, mean over the box, boxes given at 1280 wide and scaled to the picture).
-//! One release `ots play --still-list` per clock (hidden, muted, entry 1 pinned, clear weather), the three run side by side.
-//! Spot column of the reference file = clock (`1300`, `2000`, `2300`), metric = `<cam>_<box>`, unit `luma`.
+//! One release `ots play --still-list` per clock and stock sky entry (hidden, muted, clear weather; `OTS_SKY_VARIANT` and `OTS_SKY_KF` pinned to the entries the stock launch drew), side by side.
+//! Spot column of the reference file = `<clock>@<kf>:<entry>,<kf>:<entry>` (clock `1300`, `2000`, `2300`), metric = `<cam>_<box>`, unit `luma`; the table shows the worst entry per clock and box.
 
 use std::path::Path;
 
@@ -38,12 +38,24 @@ fn scaled(b: [u32; 4], width: u32) -> [usize; 4] {
 }
 
 /// Mean Rec.709 luma and mean (R, G, B) of a box of an RGB or RGBA picture. None when the box is empty or outside.
-pub fn measure(px: &[u8], w: usize, h: usize, chans: usize, b: [u32; 4]) -> Option<(f64, [f64; 3])> {
+pub fn measure(
+    px: &[u8],
+    w: usize,
+    h: usize,
+    chans: usize,
+    b: [u32; 4],
+) -> Option<(f64, [f64; 3])> {
     measure_rects(px, w, h, chans, &[b])
 }
 
 /// Same over several rects pooled by pixel count (keep them apart: overlaps count twice). None when a rect is empty or outside, or there are none.
-pub fn measure_rects(px: &[u8], w: usize, h: usize, chans: usize, rects: &[[u32; 4]]) -> Option<(f64, [f64; 3])> {
+pub fn measure_rects(
+    px: &[u8],
+    w: usize,
+    h: usize,
+    chans: usize,
+    rects: &[[u32; 4]],
+) -> Option<(f64, [f64; 3])> {
     if rects.is_empty() || px.len() < w * h * chans {
         return None;
     }
@@ -68,17 +80,26 @@ pub fn measure_rects(px: &[u8], w: usize, h: usize, chans: usize, rects: &[[u32;
     Some((0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2], m))
 }
 
-fn read_png(path: &Path) -> Result<(Vec<u8>, usize, usize, usize), String> {
+pub fn read_png(path: &Path) -> Result<(Vec<u8>, usize, usize, usize), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut d = png::Decoder::new(std::io::BufReader::new(f));
     d.set_transformations(png::Transformations::EXPAND);
-    let mut r = d.read_info().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut r = d
+        .read_info()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut buf = vec![0; r.output_buffer_size().ok_or("png too large")?];
-    let info = r.next_frame(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
+    let info = r
+        .next_frame(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let chans = match info.color_type {
         png::ColorType::Rgb => 3,
         png::ColorType::Rgba => 4,
-        t => return Err(format!("{}: color type {t:?} not supported", path.display())),
+        t => {
+            return Err(format!(
+                "{}: color type {t:?} not supported",
+                path.display()
+            ));
+        }
     };
     if info.bit_depth != png::BitDepth::Eight {
         return Err(format!("{}: not 8 bit", path.display()));
@@ -110,8 +131,14 @@ pub fn rows(refs: &[Ref], got: &[Got]) -> Vec<Row> {
             };
             let n = g.2.len() as f64;
             let mean = g.2.iter().sum::<f64>() / n;
-            let (lo, hi) = g.2.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-            let pct = if mean > 0.0 { (hi - lo) / mean * 100.0 } else { 0.0 };
+            let (lo, hi) =
+                g.2.iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+            let pct = if mean > 0.0 {
+                (hi - lo) / mean * 100.0
+            } else {
+                0.0
+            };
             let unstable = g.2.len() > 1 && pct > SPREAD_PCT && hi - lo > SPREAD_MIN_LUMA;
             let mut r = r.clone();
             let mut detail = format!("rgb {:.0},{:.0},{:.0}", g.3[0], g.3[1], g.3[2]);
@@ -122,14 +149,23 @@ pub fn rows(refs: &[Ref], got: &[Got]) -> Vec<Row> {
                     detail += " > 2%: info only";
                 }
             }
-            Row { label: format!("{} {}", r.spot, r.metric), ours: mean, detail, r }
+            Row {
+                label: format!("{} {}", r.spot, r.metric),
+                ours: mean,
+                detail,
+                r,
+            }
         })
         .collect()
 }
 
 /// Shots per pose and clock: `OTS_VS_RENDER_REPEAT` (default 1; 3 checks repeatability and demotes unstable boxes to info).
 fn repeats() -> usize {
-    std::env::var("OTS_VS_RENDER_REPEAT").ok().and_then(|v| v.parse().ok()).filter(|n| (1..=9).contains(n)).unwrap_or(1)
+    std::env::var("OTS_VS_RENDER_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (1..=9).contains(n))
+        .unwrap_or(1)
 }
 
 /// The stock stills must come from engine-default graphics: the launch recorded `r_setup_done=1` (else the game's first-run
@@ -138,10 +174,17 @@ pub fn stock_launch_ok(launch: &str, config: &str) -> Result<(), String> {
     if !launch.lines().any(|l| l.trim() == "r_setup_done=1") {
         return Err("launch-cvars.txt missing or without r_setup_done=1 (first-run auto setup makes stills GPU dependent)".into());
     }
-    for (k, v) in [("r_interior_shadow", "1"), ("r_ssao", "2"), ("r_aa", "6"), ("r_sun_shadow_quality", "3")] {
+    for (k, v) in [
+        ("r_interior_shadow", "1"),
+        ("r_ssao", "2"),
+        ("r_aa", "6"),
+        ("r_sun_shadow_quality", "3"),
+    ] {
         let want = format!("uset {k} \"{v}\"");
         if !config.lines().any(|l| l.trim() == want) {
-            return Err(format!("config.cfg missing or without {want} (engine default)"));
+            return Err(format!(
+                "config.cfg missing or without {want} (engine default)"
+            ));
         }
     }
     Ok(())
@@ -154,77 +197,226 @@ pub fn measure_cli(cam: &str, files: &[String]) -> Result<Vec<String>, String> {
         let (px, w, h, ch) = read_png(Path::new(f))?;
         let mut line = f.clone();
         for (_, bn, b) in BOXES.iter().filter(|b| b.0 == cam) {
-            let (l, c) = measure_rects(&px, w, h, ch, b).ok_or_else(|| format!("{f} is {w}x{h}: box {bn} does not fit"))?;
-            line.push_str(&format!(" {bn} {l:.1} ({:.0},{:.0},{:.0})", c[0], c[1], c[2]));
+            let (l, c) = measure_rects(&px, w, h, ch, b)
+                .ok_or_else(|| format!("{f} is {w}x{h}: box {bn} does not fit"))?;
+            line.push_str(&format!(
+                " {bn} {l:.1} ({:.0},{:.0},{:.0})",
+                c[0], c[1], c[2]
+            ));
         }
         out.push(line);
     }
     Ok(out)
 }
 
+/// Spot column of a per-entry row: `<clock>@<kf>:<entry>,<kf>:<entry>` (the entries the stock launch drew, `vs-stock render-refs`).
+fn split_spot(spot: &str) -> (&str, &str) {
+    spot.split_once('@').unwrap_or((spot, ""))
+}
+
+/// `--time` value of a spot's clock (`1300` is `13:00`).
+fn clock_arg(spot: &str) -> String {
+    let c = split_spot(spot).0;
+    CLOCKS
+        .iter()
+        .find(|x| x.0 == c)
+        .map_or(c.to_string(), |x| x.1.to_string())
+}
+
+/// Per-entry launches per clock: `OTS_VS_RENDER_ENTRIES` (default 2, `all` = every entry in the file). Each ours launch costs one queue slot,
+/// so the default covers the first and the last entry key of each clock (sorted by key).
+fn max_entries() -> usize {
+    match std::env::var("OTS_VS_RENDER_ENTRIES") {
+        Ok(v) if v == "all" => usize::MAX,
+        Ok(v) => v.parse().ok().filter(|n| *n >= 1).unwrap_or(2),
+        Err(_) => 2,
+    }
+}
+
+/// The distinct spots (`clock@key`) of the file, at most `max` per clock: the first and last of the sorted keys, then evenly between.
+pub fn entry_spots(refs: &[Ref], max: usize) -> Vec<String> {
+    let mut all: Vec<String> = refs
+        .iter()
+        .filter(|r| r.spot.contains('@'))
+        .map(|r| r.spot.clone())
+        .collect();
+    all.sort();
+    all.dedup();
+    let mut out = Vec::new();
+    for (clock, _) in CLOCKS {
+        let ks: Vec<&String> = all.iter().filter(|s| split_spot(s).0 == clock).collect();
+        let n = ks.len().min(max);
+        for i in 0..n {
+            let at = if n == 1 {
+                0
+            } else {
+                i * (ks.len() - 1) / (n - 1)
+            };
+            out.push(ks[at].clone());
+        }
+    }
+    out
+}
+
+/// The `render/<folder>/` directories of the stills the rows came from, named in the source column (`..: entry-1300-s1 ...`).
+fn stock_ref_dirs(refs: &[Ref]) -> Vec<std::path::PathBuf> {
+    let root = Path::new(&crate::table::root()).join("render");
+    let mut v: Vec<std::path::PathBuf> = refs
+        .iter()
+        .flat_map(|r| {
+            r.source
+                .split_whitespace()
+                .filter(|w| w.starts_with("entry-"))
+                .map(|w| root.join(w))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// One row per clock and box for the table: of the entries run, the one furthest from its stock range wins (a failing entry always).
+/// The detail names the entry and how many were compared.
+pub fn collapse(rows: Vec<Row>) -> Vec<Row> {
+    let miss = |r: &Row| -> f64 {
+        if r.ours.is_nan() {
+            return f64::INFINITY;
+        }
+        match (r.r.lo, r.r.hi) {
+            (Some(lo), Some(hi)) => ((r.ours - (lo + hi) / 2.0) / ((hi - lo) / 2.0)).abs(),
+            _ => r.r.stock.map_or(0.0, |s| (r.ours - s).abs() / s.max(1.0)),
+        }
+    };
+    let mut out: Vec<(String, String, usize, Row)> = Vec::new();
+    for r in rows {
+        let (clock, key) = (
+            split_spot(&r.r.spot).0.to_string(),
+            split_spot(&r.r.spot).1.to_string(),
+        );
+        let metric = r.r.metric.clone();
+        match out
+            .iter_mut()
+            .find(|o| o.0 == clock && o.3.r.metric == metric)
+        {
+            Some(o) => {
+                o.2 += 1;
+                if miss(&r) > miss(&o.3) {
+                    o.1 = key;
+                    o.3 = r;
+                }
+            }
+            None => out.push((clock, key, 1, r)),
+        }
+    }
+    out.into_iter()
+        .map(|(clock, key, n, mut r)| {
+            r.label = format!("{clock} {}", r.r.metric);
+            r.detail = format!("worst of {n} @{key}; {}", r.detail);
+            r
+        })
+        .collect()
+}
+
 pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
-    for id in ["barstow-1300", "barstow-2000", "barstow-2300"] {
-        let d = Path::new(&crate::table::root()).join("render").join(id);
+    for d in stock_ref_dirs(refs) {
         let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
-        stock_launch_ok(&read("launch-cvars.txt"), &read("config.cfg")).map_err(|e| format!("stock refs {}: {e}", d.display()))?;
+        stock_launch_ok(&read("launch-cvars.txt"), &read("config.cfg"))
+            .map_err(|e| format!("stock refs {}: {e}", d.display()))?;
     }
     let reps = repeats();
-    // Every clock and repeat is its own launch (the spread we look for is launch to launch), side by side:
-    // spira-tool's queue admits as many as the GPU and CPU budget allows.
-    let runs: Vec<(&str, &str, usize)> =
-        CLOCKS.iter().flat_map(|&(l, t)| (0..reps).map(move |k| (l, t, k))).collect();
-    let name = |label: &str, k: usize| if reps == 1 { label.to_string() } else { format!("{label}-r{k}") };
+    let spots = entry_spots(refs, max_entries());
+    if spots.is_empty() {
+        return Err("render.tsv has no per-entry rows (spot <clock>@<kf>:<entry>,...)".into());
+    }
+    // Every spot (clock + the sky entries stock drew) and repeat is its own launch, side by side: spira-tool's queue admits as many as the
+    // GPU and CPU budget allows. Ours takes the same entries per keyframe (OTS_SKY_KF) and the first as the pinned variant.
+    let runs: Vec<(String, usize)> = spots
+        .iter()
+        .flat_map(|s| (0..reps).map(move |k| (s.clone(), k)))
+        .collect();
+    let name = |spot: &str, k: usize| {
+        let l = spot.replace(['@', ':', ','], "_");
+        if reps == 1 { l } else { format!("{l}-r{k}") }
+    };
     let jobs: Vec<_> = runs
         .iter()
-        .map(|&(label, time, k)| {
-            let (dir, exe, tag) = (dir.to_path_buf(), exe.to_path_buf(), name(label, k));
+        .map(|(spot, k)| {
+            let (dir, exe, tag) = (dir.to_path_buf(), exe.to_path_buf(), name(spot, *k));
+            let time = clock_arg(spot);
+            let key = split_spot(spot).1.to_string();
+            let variant = key
+                .split(',')
+                .next()
+                .and_then(|p| p.split_once(':'))
+                .map_or("1".to_string(), |p| p.1.to_string());
             std::thread::spawn(move || -> Result<(), String> {
                 let list = dir.join(format!("{tag}.list"));
                 let out = |cam: &str| dir.join(format!("{tag}-{cam}.png")).display().to_string();
                 std::fs::write(
                     &list,
-                    format!("{STAND} cam=seat out={}\n{STAND} cam=chase out={}\n", out("seat"), out("chase")),
+                    format!(
+                        "{STAND} cam=seat out={}\n{STAND} cam=chase out={}\n",
+                        out("seat"),
+                        out("chase")
+                    ),
                 )
                 .map_err(|e| e.to_string())?;
                 let list_s = list.display().to_string();
                 let mut args = vec![
-                    "play", "--still-list", &list_s, "--hidden", "--mute", "--time", time, "--weather", "clear",
-                    "--settle", "15", "--frame", "1280x720",
+                    "play",
+                    "--still-list",
+                    &list_s,
+                    "--hidden",
+                    "--mute",
+                    "--time",
+                    &time,
+                    "--weather",
+                    "clear",
+                    "--settle",
+                    "15",
+                    "--frame",
+                    "1280x720",
                 ];
                 args.extend(TRUCK);
+                let mut env = vec![("OTS_SKY_VARIANT", variant.as_str())];
+                if !key.is_empty() {
+                    env.push(("OTS_SKY_KF", key.as_str()));
+                }
                 heavy(
                     &format!("vs-stock-render-{tag}"),
                     "--gpu",
                     580,
                     &exe,
                     &args,
-                    &[("OTS_SKY_VARIANT", "1")],
+                    &env,
                     &dir.join(format!("{tag}.log")),
                 )
             })
         })
         .collect();
     let mut errs = Vec::new();
-    for (j, (label, _, k)) in jobs.into_iter().zip(&runs) {
+    for (j, (spot, k)) in jobs.into_iter().zip(&runs) {
         match j.join() {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => errs.push(format!("{}: {e}", name(label, *k))),
-            Err(_) => errs.push(format!("{label}: thread panicked")),
+            Ok(Err(e)) => errs.push(format!("{}: {e}", name(spot, *k))),
+            Err(_) => errs.push(format!("{spot}: thread panicked")),
         }
     }
     if !errs.is_empty() {
         return Err(errs.join("; "));
     }
     let mut got: Vec<Got> = Vec::new();
-    for (label, _) in CLOCKS {
+    for spot in &spots {
         for cam in ["seat", "chase"] {
             let mut per: Vec<(String, Vec<f64>, [f64; 3])> = Vec::new();
             for k in 0..reps {
-                let tag = name(label, k);
+                let tag = name(spot, k);
                 let (px, w, h, ch) = read_png(&dir.join(format!("{tag}-{cam}.png")))?;
                 for (i, (_, bn, b)) in BOXES.iter().filter(|b| b.0 == cam).enumerate() {
-                    let (l, rgb) = measure_rects(&px, w, h, ch, b)
-                        .ok_or_else(|| format!("{tag}-{cam}.png is {w}x{h}: box {bn} does not fit"))?;
+                    let (l, rgb) = measure_rects(&px, w, h, ch, b).ok_or_else(|| {
+                        format!("{tag}-{cam}.png is {w}x{h}: box {bn} does not fit")
+                    })?;
                     if per.len() <= i {
                         per.push((format!("{cam}_{bn}"), Vec::new(), [0.0; 3]));
                     }
@@ -234,10 +426,16 @@ pub fn run(refs: &[Ref], exe: &Path, dir: &Path) -> Result<Vec<Row>, String> {
                     }
                 }
             }
-            got.extend(per.into_iter().map(|(m, l, rgb)| (label.to_string(), m, l, rgb)));
+            got.extend(per.into_iter().map(|(m, l, rgb)| (spot.clone(), m, l, rgb)));
         }
     }
-    Ok(rows(refs, &got))
+    // Only the entries that were run are judged; the rest of the file is the pool they were chosen from.
+    let run_refs: Vec<Ref> = refs
+        .iter()
+        .filter(|r| spots.contains(&r.spot))
+        .cloned()
+        .collect();
+    Ok(collapse(rows(&run_refs, &got)))
 }
 
 #[cfg(test)]
@@ -248,10 +446,16 @@ mod tests {
     fn stock_refs_must_come_from_engine_default_graphics() {
         let cfg = "uset r_interior_shadow \"1\"\nuset r_ssao \"2\"\nuset r_aa \"6\"\nuset r_sun_shadow_quality \"3\"\n";
         assert!(stock_launch_ok("g_traffic=0\nr_setup_done=1\n", cfg).is_ok());
-        assert!(stock_launch_ok("g_traffic=0\n", cfg).is_err(), "no r_setup_done");
+        assert!(
+            stock_launch_ok("g_traffic=0\n", cfg).is_err(),
+            "no r_setup_done"
+        );
         assert!(stock_launch_ok("", cfg).is_err(), "no launch record");
         let auto = cfg.replace("r_interior_shadow \"1\"", "r_interior_shadow \"0\"");
-        assert!(stock_launch_ok("r_setup_done=1\n", &auto).is_err(), "auto-setup value in the config");
+        assert!(
+            stock_launch_ok("r_setup_done=1\n", &auto).is_err(),
+            "auto-setup value in the config"
+        );
     }
 
     #[test]
@@ -285,9 +489,15 @@ mod tests {
 
     #[test]
     fn rows_pair_by_clock_and_box_and_name_a_missing_one() {
-        let t = "r\t2300\tseat_sky\t6.1\t1.1\t11.1\tluma\tx\td\nr\t2300\tnope\t1\t0\t2\tluma\tx\td\n";
+        let t =
+            "r\t2300\tseat_sky\t6.1\t1.1\t11.1\tluma\tx\td\nr\t2300\tnope\t1\t0\t2\tluma\tx\td\n";
         let refs = crate::table::parse(t).unwrap();
-        let got = vec![("2300".to_string(), "seat_sky".to_string(), vec![5.0], [5.0, 5.0, 5.0])];
+        let got = vec![(
+            "2300".to_string(),
+            "seat_sky".to_string(),
+            vec![5.0],
+            [5.0, 5.0, 5.0],
+        )];
         let r = rows(&refs, &got);
         assert_eq!(r[0].verdict().name(), "PASS");
         assert!(r[1].ours.is_nan() && r[1].verdict().name() == "FAIL");
@@ -299,8 +509,18 @@ mod tests {
         let refs = crate::table::parse(t).unwrap();
         let rgb = [1.0; 3];
         let got = vec![
-            ("1300".to_string(), "seat_headliner".to_string(), vec![25.0, 31.0, 33.0], rgb),
-            ("1300".to_string(), "chase_road".to_string(), vec![137.0, 137.5, 138.0], rgb),
+            (
+                "1300".to_string(),
+                "seat_headliner".to_string(),
+                vec![25.0, 31.0, 33.0],
+                rgb,
+            ),
+            (
+                "1300".to_string(),
+                "chase_road".to_string(),
+                vec![137.0, 137.5, 138.0],
+                rgb,
+            ),
         ];
         let r = rows(&refs, &got);
         assert_eq!(r[0].verdict().name(), "info");
@@ -338,9 +558,92 @@ mod tests {
         assert!(measure_rects(&q, w, h, 3, &[]).is_none());
     }
 
+    fn ref_row(spot: &str, metric: &str, stock: f64) -> Ref {
+        let (lo, hi) = crate::refs::tolerance(stock);
+        Ref {
+            id: "render".into(),
+            spot: spot.into(),
+            metric: metric.into(),
+            stock: Some(stock),
+            lo: Some(lo),
+            hi: Some(hi),
+            unit: "luma".into(),
+            source: "s".into(),
+            date: "d".into(),
+        }
+    }
+
+    #[test]
+    fn entry_spots_take_first_and_last_key_per_clock() {
+        let refs: Vec<Ref> = [
+            "1300@16:2,17:8",
+            "1300@16:0,17:10",
+            "1300@16:6,17:5",
+            "2300@33:0,32:0",
+        ]
+        .iter()
+        .map(|s| ref_row(s, "seat_sky", 50.0))
+        .collect();
+        assert_eq!(
+            entry_spots(&refs, 2),
+            vec!["1300@16:0,17:10", "1300@16:6,17:5", "2300@33:0,32:0"]
+        );
+        assert_eq!(entry_spots(&refs, usize::MAX).len(), 4);
+        assert_eq!(clock_arg("1300@16:2,17:8"), "13:00");
+    }
+
+    #[test]
+    fn compare_is_per_entry_and_the_table_shows_the_worst() {
+        // Two stock entries of one clock: 50 and 100. Ours matches both (50, 100): both pass. Against the mean (75) neither would.
+        let refs = vec![
+            ref_row("1300@a", "seat_roof", 50.0),
+            ref_row("1300@b", "seat_roof", 100.0),
+        ];
+        let rgb = [1.0; 3];
+        let got = vec![
+            (
+                "1300@a".to_string(),
+                "seat_roof".to_string(),
+                vec![52.0],
+                rgb,
+            ),
+            (
+                "1300@b".to_string(),
+                "seat_roof".to_string(),
+                vec![95.0],
+                rgb,
+            ),
+        ];
+        let r = collapse(rows(&refs, &got));
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].verdict().name(), "PASS");
+        assert!(r[0].detail.starts_with("worst of 2 @b"), "{}", r[0].detail);
+        // one entry out of range fails the row
+        let got = vec![
+            (
+                "1300@a".to_string(),
+                "seat_roof".to_string(),
+                vec![52.0],
+                rgb,
+            ),
+            (
+                "1300@b".to_string(),
+                "seat_roof".to_string(),
+                vec![70.0],
+                rgb,
+            ),
+        ];
+        let r = collapse(rows(&refs, &got));
+        assert_eq!(r[0].verdict().name(), "FAIL");
+        assert_eq!(r[0].label, "1300 seat_roof");
+    }
     #[test]
     fn side_window_is_named_for_its_content_and_pillar_is_gone() {
-        assert!(BOXES.iter().any(|b| b.0 == "seat" && b.1 == "window_left" && b.2 == [[110, 200, 170, 400]]));
+        assert!(
+            BOXES
+                .iter()
+                .any(|b| b.0 == "seat" && b.1 == "window_left" && b.2 == [[110, 200, 170, 400]])
+        );
         assert!(!BOXES.iter().any(|b| b.1 == "pillar"));
     }
 }
