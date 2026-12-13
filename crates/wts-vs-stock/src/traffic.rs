@@ -42,6 +42,12 @@ fn in_join_zone(p: [f64; 2]) -> bool {
     p[0] >= JOIN_ZONE[0] && p[0] <= JOIN_ZONE[1] && p[1] >= JOIN_ZONE[2] && p[1] <= JOIN_ZONE[3]
 }
 
+/// Lane count Q of the lane left, from "P1/Q2 -> P0/Q2".
+fn lane_q(l: &str) -> Option<u32> {
+    let a = l.split_once(" -> P")?.0;
+    a.rsplit_once("/Q")?.1.parse().ok()
+}
+
 /// Lane index P before and after, from "P1/Q2 -> P0/Q2".
 fn lane_p(l: &str) -> Option<(u32, u32)> {
     let (a, b) = l.split_once(" -> P")?;
@@ -72,7 +78,7 @@ pub fn count_trace(text: &str, spot: [f64; 2]) -> Counts {
         }
         match (lane_p(l), trace_xz(l)) {
             (Some((from, to)), _) if to > from => c.keep_right += 1,
-            (Some((from, to)), Some(p)) if to < from && in_join_zone(p) => c.join += 1,
+            (Some((from, to)), Some(p)) if to < from && (in_join_zone(p) || lane_q(l) >= Some(3)) => c.join += 1,
             _ => c.other += 1,
         }
     }
@@ -328,16 +334,19 @@ window lane changes 5 within 400 m of -95700.0,12500.0 over 80.0 km on lanes of 
         let l = |x: &str, from: u32, to: u32, why: &str| {
             format!("lc trace t 1.0: slot 1 at {x} v 20.0 age 5.0 P{from}/Q2 -> P{to}/Q2 edge 4 -> 5 item 9 why {why} fx 0.10 left 50\n")
         };
+        let l3 = |x: &str, from: u32, to: u32, why: &str| l(x, from, to, why).replace("/Q2", "/Q3");
         let t = [
             l("-95900.0,12440.0", 2, 1, "junction_pair"),   // left inside the zone: join
             l("-95900.0,12440.0", 1, 2, "overtake_return"), // P rises: keep right
             l("-95900.0,12440.0", 2, 1, "route_record"),    // record held: route
             l("-95500.0,12440.0", 2, 1, "lane_join"),       // left outside the zone: other
+            // 3-lane lane, P falls outside the box: join (27.22 item 4)
+            l3("-95900.0,12560.0", 3, 2, "lane_join"),
             l("-95900.0,12440.0", 1, 2, "keep_right"),
         ]
         .concat();
         let c = count_trace(&t, [-95900.0, 12440.0]);
-        assert_eq!(c, Counts { keep_right: 2, join: 1, route: 1, other: 1, lines: 5 });
+        assert_eq!(c, Counts { keep_right: 2, join: 2, route: 1, other: 1, lines: 6 });
     }
 
     #[test]
