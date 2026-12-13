@@ -16,7 +16,7 @@ use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::cab_eq::{CabUnits, cab_paths};
 use crate::mixer::{Filter, Handle, Sound, VoiceParams};
-use crate::truck_buses::{Rolloff, cone_angle_deg, listener_rolloff};
+use crate::truck_buses::{Rolloff, aero_offset, cone_angle_deg, listener_rolloff};
 use crate::truck_slots::{SlotEvents, SlotProto};
 use crate::truck_sound::MAX_SIDES;
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
@@ -413,6 +413,8 @@ impl TruckSound for EventTruck {
         let cab_gain = 1.0;
         let listener = s.listener;
         let far = |ev: &EventInstance, event: &str| listener_rolloff(event, None, ev.min_distance, ev.max_distance, Rolloff::from_bank(ev.rolloff), listener);
+        // `sound-rules` E6-3b: aero instance `k` sits at its own emitter.
+        let aero_far = |ev: &EventInstance, k: usize| listener_rolloff("noise/aero_noise", Some(aero_offset(k)), ev.min_distance, ev.max_distance, Rolloff::from_bank(ev.rolloff), listener);
         // No pitch change in the cab: stock applies no `interior_sound_pitch` to the truck (`sound-rules` 7; audit E6).
         let kmh = (s.speed.abs() * KMH).min(200.0);
         let play = engine_play(s.engine_on, s.cranking);
@@ -473,16 +475,16 @@ impl TruckSound for EventTruck {
             ev.advance(dt);
             // audio-mixer MX-15 [code]: the aero events run at aero_speed >= 3.0 with s_noise_aero nonzero (registration default 1; the cvar is not read here yet).
             let active = f32::from(u8::from(wi_on && wind_runs(kmh, s.in_cab)));
-            let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
+            let bus = self.buses.noise * cab_gain * aero_far(ev, 0) * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }
 
-        for ev in &mut self.wind_more {
+        for (k, ev) in self.wind_more.iter_mut().enumerate() {
             ev.set_parameter("aero_speed", kmh);
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
             let active = f32::from(u8::from(wi_on && wind_runs(kmh, s.in_cab)));
-            let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
+            let bus = self.buses.noise * cab_gain * aero_far(ev, k + 1) * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }
 
