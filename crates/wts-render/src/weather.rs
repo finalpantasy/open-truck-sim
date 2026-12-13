@@ -58,6 +58,8 @@ pub struct WeatherState {
     pub wetness: f32,
     /// Active rainfall strength, 0..1.
     pub rain_intensity: f32,
+    /// The mixed keyframe `rain_max_wetness`, 0..1 as the file holds it (ceiling of the road wetness step, sky-weather-complete SW-9).
+    pub rain_max_wetness: f32,
     /// Specular boost multiplier on wet horizontal surfaces.
     pub specular_strength: f32,
     /// Environment reflection multiplier on wet horizontal surfaces.
@@ -77,6 +79,7 @@ impl Default for WeatherState {
         Self {
             wetness: 0.0,
             rain_intensity: 0.0,
+            rain_max_wetness: 0.0,
             specular_strength: 0.0,
             env_strength: 0.0,
             shadow_strength: 1.0,
@@ -143,6 +146,7 @@ impl BadWeather {
         let state = WeatherState {
             wetness,
             rain_intensity,
+            rain_max_wetness: max_wetness,
             specular_strength: self.rain.specular_strength * wetness,
             env_strength: self.rain.cube_strength.max(self.rain.planar_strength) * wetness,
             shadow_strength: effective_shadow,

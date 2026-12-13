@@ -86,6 +86,8 @@ pub struct Climate {
     pub variant: usize,
     /// The climate's `weights[]` (sky-weather-complete S2); empty counts as 1 for every entry.
     pub weights: Vec<f32>,
+    /// The climate's `temperatures[]` offsets, empty unless the profile has a `copy:` (climate-env 11.1: without it the list is not applied).
+    pub temperatures: Vec<f32>,
     /// The same climate's `bad.sii` (the other end of the sky mix, spec render-frame.md 9.10 W1); `None` when it is not there.
     pub bad: Option<Box<Climate>>,
     /// The nice-to-bad weight `w` of the sky mix. The stock source of it in a clear session is unread (G12-SKY-W-SRC, reader question in
@@ -283,7 +285,45 @@ impl Climate {
                 v
             })
             .unwrap_or_default();
+        c.temperatures = units(vfs, "def/climate.sii")
+            .iter()
+            .find(|u| u.kind == "climate_profile" && u.name == name)
+            .filter(|u| u.get("copy").is_some_and(|v| !v.trim().trim_matches('"').is_empty()))
+            .map(|u| {
+                // An array is written as its length, then its entries.
+                let mut v: Vec<f32> = u.attributes.iter().filter(|(k, _)| k.starts_with("temperatures")).filter_map(|(_, v)| number(v)).collect();
+                if !v.is_empty() {
+                    v.remove(0);
+                }
+                v
+            })
+            .unwrap_or_default();
         c
+    }
+
+    /// The air temperature of the weather sample at `hours` (climate-env T3, T4, 11.1, 11.2; truck-physics GA-8 item 1): the keyframe
+    /// pair by the sun elevation (radians) and the rising or setting side, the two keyframes' values at their sky entries plus the
+    /// profile's offset, mixed by the elevation fraction. `bad_entry` is the sky entry shown by the bad list when the weather is bad (T5), `None` for the nice list. Outside a weather transition only; the
+    /// old-to-new mix is open (RUN SW-11).
+    pub fn air_temperature(&self, hours: f32, bad_entry: Option<usize>) -> Option<f32> {
+        use wts_world::air_temperature as at;
+        let list = if bad_entry.is_some() { self.bad.as_deref()? } else { self };
+        // N: the sky entries of the nice list; the bad list's offsets start after them (climate-env 11.1).
+        let nice_entries = self.profiles.first().map_or(0, |p| p.values.get("temperature").map_or(0, Vec::len));
+        let kfs: Vec<at::Keyframe> = list
+            .profiles
+            .iter()
+            .map(|p| {
+                let i = bad_entry.unwrap_or_else(|| list.entry_or(p, self.variant));
+                let j = if bad_entry.is_some() { nice_entries + i } else { i };
+                let offset = self.temperatures.get(j.min(self.temperatures.len().saturating_sub(1))).copied().unwrap_or(0.0);
+                let high = p.values.get("high_elevation").and_then(|r| r.first()).and_then(|r| r.first()).copied().unwrap_or(p.elevation);
+                at::Keyframe { low: at::elevation_rad(p.elevation), high: at::elevation_rad(high), dir: p.direction, temp: p.get::<1>("temperature", i)[0] + offset }
+            })
+            .collect();
+        let hours = hours.rem_euclid(24.0);
+        let s = sun_state(hours);
+        at::air_temperature(s.elevation, !self.rising_at(hours), &kfs)
     }
 
     /// The entry keyframe `p` of this file shows (spec FHa): its own stored entry, or `variant` when no chain has run (a pinned entry).
@@ -1989,5 +2029,22 @@ mod spot_tests {
         let (c, r) = low().bound();
         let corner = Vec3::new(0.6370703 * 80.0, 0.6370703 * 80.0 / 2.0, -80.0);
         assert!((corner - c).length() <= r + 1e-3 && c.length() <= r);
+    }
+    /// Climate-env T3 and 11.1: the profile offset is added to the keyframe value at its sky entry; the bad list's offset index
+    /// starts after the nice list's entries and a short list repeats its last entry. Desert noon: nice 31 + 6 = 37, bad 28 + 6 = 34.
+    #[test]
+    fn air_temperature_adds_the_profile_offset() {
+        let kf = |t: f32| {
+            let mut values = HashMap::new();
+            values.insert("temperature".to_string(), vec![vec![t]]);
+            values.insert("high_elevation".to_string(), vec![vec![89.0]]);
+            Profile { name: "noon".into(), elevation: 89.0, direction: 0, values, strings: HashMap::new() }
+        };
+        let bad = Climate { profiles: vec![kf(28.0)], temperatures: vec![6.0], ..Default::default() };
+        let mut c = Climate { profiles: vec![kf(31.0)], temperatures: vec![6.0], bad: Some(Box::new(bad)), ..Default::default() };
+        assert_eq!(c.air_temperature(12.8, None), Some(37.0));
+        assert_eq!(c.air_temperature(12.8, Some(0)), Some(34.0));
+        c.temperatures.clear();
+        assert_eq!(c.air_temperature(12.8, None), Some(31.0), "no copy: the list is not applied");
     }
 }

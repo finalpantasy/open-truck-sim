@@ -1575,6 +1575,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         day.frame(&mut f.renderer, dt as f32, Some((pos, rot)));
         crate::meter_hook::frame(f.renderer.sun_elevation(), view_mode == View::Interior, |c| f.renderer.set_meter_centre_c(c)); // G12 hook
         weather.frame(&mut f.renderer, day.hours(), dt as f32);
+        crate::weather_feed::publish(weather.road_wetness(), weather.air_temperature(&day, day.hours())); // weather feed hook (weather_feed.rs)
         day.map_lights(&vfs, &f.loader, &f.jobs, &mut f.renderer, pos);
         crate::hud::world(day.hours(), app.lights); // HUD hook (hud.rs): the advisor's clock and beam lamp
         crate::spikes::section("play: wheels, mirrors, dash, cab");

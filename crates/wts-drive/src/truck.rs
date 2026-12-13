@@ -127,12 +127,12 @@ pub struct Tuning {
     pub rolling_hold: f32,
     /// Ground rolling resistance over the reference road's: `crr / crr_ref`, `crr_ref` the road substance's (0.02), so 1 on road (GA-2, SP-4 [code]).
     pub crr_ratio: f32,
-    /// Road wetness 0..1 at the start (5.2, GA-7.5): the one world rain wetness `w` (`Truck::set_wetness`). Its rain input is
-    /// unread (sky-weather SW-9), so no caller sets it and it stays 0 (dry). The tire wear value `X` is 0 for new tires [code].
+    /// Road wetness 0..1 at the start (5.2, GA-7.5): the one world rain wetness `w` (`Truck::set_wetness`). The app sets it each simulation step from the weather's
+    /// rain and ceiling (`wts-app` `weather_feed.rs`, SW-9 closed); a caller with none leaves it 0 (dry). The tire wear value `X` is 0 for new tires [code].
     pub wetness: f32,
     /// The weather's air temperature, degrees C: the brakes start at it and cool toward it
-    /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`), and the engine temperature starts at it (N4). Its source (the weather and
-    /// climate) is unread (GA-6, RQ-GA-BRKAMB), so it is `None`: brake fade is off (P = 1), the brake and engine
+    /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`), and the engine temperature starts at it (N4). Its source is the weather sample's `temperature`
+    /// (climate-env T3, T4; truck-physics GA-8 item 1), which the app gives each step (`weather_feed.rs`). `None` without one: brake fade is off (P = 1), the brake and engine
     /// temperatures are not stepped and the cold-idle boost is off, until a caller gives it (`Truck::set_air_temperature`).
     pub ambient_c: Option<f32>,
     /// `g_brake_intensity`. 5.7 `[code]`: default 1.

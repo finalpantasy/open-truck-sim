@@ -132,6 +132,11 @@ impl DayNight {
         self.clock.as_ref().map(|c| c.hours)
     }
 
+    /// The air temperature of the weather sample at `hours` (see `Climate::air_temperature`), for the truck's brakes.
+    pub fn air_temperature(&self, hours: f32, bad_entry: Option<usize>) -> Option<f32> {
+        self.climate.air_temperature(hours, bad_entry)
+    }
+
     /// The running clock rate, game hours per real second.
     pub fn rate(&self) -> f32 {
         self.clock.as_ref().map_or(self.rate, |c| if c.rate != 0.0 { c.rate } else { self.rate })
