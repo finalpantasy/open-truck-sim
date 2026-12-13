@@ -137,7 +137,7 @@ impl Weather {
     /// `rain_max_wetness`, plain 0..1 file values; the nice list gives 0 and 0).
     fn step_dynamics(&mut self, dt: f32, hours: Option<f32>, rain: f32, max_wet: f32) {
         if let Some(d) = &mut self.dynamics {
-            d.update(dt.clamp(0.0, 0.25), hours.unwrap_or(13.0), rain, max_wet);
+            d.update_with(dt.clamp(0.0, 0.25), dt.max(0.0), hours.unwrap_or(13.0), rain, max_wet); // the wetness step takes the real frame seconds
             if let Some(raw) = d.sky_raw.take() {
                 SKY_REDRAW.store(raw as u64 | 1 << 32, std::sync::atomic::Ordering::Relaxed);
             }
@@ -272,6 +272,11 @@ impl Dynamics {
     /// One frame. `rain` and `max_wet` are the sample's `rain_intensity` and `rain_max_wetness` (SW-9 closed; 0 and 0 in nice weather);
     /// `hours` the clock; `real_dt` seconds.
     pub fn update(&mut self, real_dt: f32, hours: f32, rain: f32, max_wet: f32) {
+        self.update_with(real_dt, real_dt, hours, rain, max_wet);
+    }
+
+    /// [`Dynamics::update`] with the frame time of the wetness step apart from the timers' (SW-9: real frame seconds, unclamped).
+    pub fn update_with(&mut self, real_dt: f32, wet_dt: f32, hours: f32, rain: f32, max_wet: f32) {
         use wts_world::weather as w;
         let g = w::DEFAULT_BAD_WEATHER_SETTING;
         // C1: the climate lookup is the one stock climate, so an expiry changes nothing.
@@ -305,7 +310,7 @@ impl Dynamics {
                 }
             }
         }
-        self.wetness = wts_drive::translated::road_wetness_step(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(real_dt));
+        self.wetness = wts_drive::translated::road_wetness_step(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(wet_dt));
         let mut rng = self.rng;
         self.wind.step(real_dt, || {
             rng ^= rng << 13;

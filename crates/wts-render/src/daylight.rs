@@ -323,7 +323,7 @@ impl Climate {
             .collect();
         let hours = hours.rem_euclid(24.0);
         let s = sun_state(hours);
-        at::air_temperature(s.elevation, !self.rising_at(hours), &kfs)
+        at::air_temperature(s.elevation, s.setting, &kfs)
     }
 
     /// The entry keyframe `p` of this file shows (spec FHa): its own stored entry, or `variant` when no chain has run (a pinned entry).
@@ -2046,5 +2046,23 @@ mod spot_tests {
         assert_eq!(c.air_temperature(12.8, Some(0)), Some(34.0));
         c.temperatures.clear();
         assert_eq!(c.air_temperature(12.8, None), Some(31.0), "no copy: the list is not applied");
+
+    // climate-env 11.2: the side is the wrapped solar hour, not the evening-set override of the sky side.
+    #[test]
+    fn air_temperature_side_ignores_evening_set() {
+        let kf = |t: f32, el: f32, dir: i32| {
+            let mut values = HashMap::new();
+            values.insert("temperature".to_string(), vec![vec![t]]);
+            Profile { name: "k".into(), elevation: el, direction: dir, values, strings: HashMap::new() }
+        };
+        // Rising keyframe 10 C and setting keyframe 20 C, both at 45 degrees: the sun is below 45 degrees at 08:00 (rising side).
+        let mut c = Climate { profiles: vec![kf(10.0, 45.0, 1), kf(20.0, 45.0, -1)], ..Default::default() };
+        let morning = c.air_temperature(8.0, None);
+        c.evening_set = Some(std::time::Instant::now());
+        assert!(c.rising_at(8.0) && c.rising_at(18.0), "the override holds the sky side rising");
+        assert_eq!(c.air_temperature(8.0, None), morning);
+        assert_eq!(c.air_temperature(8.0, None), Some(10.0), "morning uses the rising keyframe");
+        assert_eq!(c.air_temperature(18.0, None), Some(20.0), "evening uses the setting keyframe even with evening_set on");
+    }
     }
 }
