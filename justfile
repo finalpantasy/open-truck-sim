@@ -232,7 +232,7 @@ play-check scenario="career-two" *args="":
 vs-stock area:
     #!/usr/bin/env bash
     set -uo pipefail
-    export RUSTC_WRAPPER= CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
+    unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER; export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/vs-stock}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe
     case "{{area}}" in
       traffic) pkgs="-p wts-traffic --bin wts-traffic" ;;
       sound) pkgs="-p wts-app --bin ots" ;;
