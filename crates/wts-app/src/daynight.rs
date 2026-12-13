@@ -84,10 +84,9 @@ impl Beams {
     }
 }
 
-/// Share of the file's low beam colour that is used. Fitted: the beams were sized by eye at
-/// the night exposure of 0.6; the exposure is 1.0 now that lamp pools set it, and 0.6 keeps
-/// the beam on the road as bright on screen as it was.
-const BEAM_GAIN: f32 = 0.6;
+/// Whether the head light beams are drawn. Off: how `accessory_head_lights_data` (bias, attenuation, ambient, refracted cone, sign
+/// range) becomes the spot record is unread (spec render-frame.md RA4-L2); the file colour is no stand-in for it.
+const BEAMS_READ: bool = false;
 
 pub struct DayNight {
     vfs: Arc<Vfs>,
@@ -329,7 +328,7 @@ impl DayNight {
     fn beams(&mut self, r: &mut Renderer, truck: Option<(DVec3, Quat)>) {
         let mut lights = [SpotLight::default(); 2];
         // Parking lights only (the light switch's first stage, truck_lights.rs) throw no beam.
-        if let (true, Some(b), Some((pos, rot))) = (self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
+        if let (true, Some(b), Some((pos, rot))) = (BEAMS_READ && self.headlights && crate::truck_lights::low_beam() > 0.0, &self.beams, truck) {
             // The high beam (K): the file's hi_beam colour, range and angle (80 to 180 m on the W900).
             let (color, specular, range, tan_h, tan_v) = match b.high.filter(|_| crate::truck_lights::last().high_beam) {
                 Some(h) => h,
@@ -341,7 +340,7 @@ impl DayNight {
                     position: (pos + (rot * b.at[i]).as_dvec3()).to_array(),
                     forward: q * Vec3::NEG_Z,
                     right: q * Vec3::X,
-                    color: color.map(|c| c * BEAM_GAIN),
+                    color,
                     specular,
                     range,
                     tan_h,

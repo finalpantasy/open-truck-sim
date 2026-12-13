@@ -729,7 +729,6 @@ impl Daylight {
         let mix_geo1 = |key: &str| around.map_or(0.0, |(a, b, w)| mix_geo(a.get::<1>(key, ent(a))[0], b.get::<1>(key, ent(b))[0], w));
         let ambient = mix3("ambient");
         let night = if el < lamps_on { 1.0 } else { 0.0 };
-        let dark = ((-el - 4.0) / 6.0).clamp(0.0, 1.0);
         let lo = mix_exp("min_scale");
         let hi = mix_exp("max_scale").max(lo);
         let gray = mix_exp("target_gray").max(0.01);
@@ -738,7 +737,7 @@ impl Daylight {
         // throw (no lamp pools yet).
         // The sky has no night stand-in (spec render-frame.md 9.9 S2/S5): the textured sky is drawn from the keyframe colours (common.glsl).
         let sky_top = [0.0; 3];
-        let stars = if mix1("stars_color") > 0.0 { NIGHT_STARS * dark } else { 0.0 };
+        let stars = 0.0; // the hashed star field is not stock (RA4-Q1: the 52,716-point mesh is unread); the starmap dome stays
         // No stand-in fill: the stock light pass adds only the records' own rows (spec render-frame.md 9.8c G1).
         let lamp_fill = [0.0; 3];
         Daylight {
@@ -873,8 +872,6 @@ impl Climate {
     }
 }
 
-/// Brightness on screen (linear) of the night sky at the zenith and of a bright star.
-const NIGHT_STARS: f32 = 0.5;
 
 /// Fog height offset (m) of the stock day frame; the file has no such key.
 const FOG_HEIGHT_OFFSET: f32 = 4.306;

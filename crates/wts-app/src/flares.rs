@@ -18,11 +18,8 @@
 //! `fade_distance`, `fade_span`, `light_type`, and for a vehicle lamp's light
 //! the candela, hue, saturation, range and cone angles.
 //!
-//! Ours (fitted or open (reader question NG-9), listed in docs/day-night.md): how
-//! `luminance_night` maps to brightness on screen ([`GAIN_NIGHT`],
-//! [`GAIN_DAY`]), how size follows distance, what `wide` and `narrow` mean
-//! in degrees, and the falloff of a lamp's light (inverse square, in the
-//! shader).
+//! Unread (RA4-L3), so the sprites are off: how `luminance_night` maps to brightness, how size follows distance and what
+//! `wide` and `narrow` mean in degrees. A lamp's light falls off by the inverse square, in the shader.
 //!
 //! Nothing here allocates per frame.
 
@@ -43,11 +40,9 @@ use wts_render::daylight::{Flare, MapLight};
 use wts_render::gpu_types::{MAX_FLARES, MAX_VEHICLE_LIGHTS, NO_TEXTURE};
 use wts_render::{Camera, Renderer};
 
-/// Display brightness of a flare texel of full colour per unit of the material's
-/// `luminance_night`, while lamps are lit (fitted to the stock 11:00 pm picture).
-const GAIN_NIGHT: f32 = 0.18;
-/// The same by day (fitted: a brake lamp shows, a signal lamp reads as lit).
-const GAIN_DAY: f32 = 0.05;
+/// Whether flares are drawn. Off: the colour constants of the flare draw, the size rule and the `wide`/`narrow` degrees are unread
+/// (spec render-frame.md RA4-L3); the vehicle lamps' light (not the sprites) still follows the unit.
+const FLARES_READ: bool = false;
 /// The flare's facing direction in its locator's frame (the lights' cone axis, crate::maplights).
 const AXIS: Vec3 = Vec3::NEG_Z;
 /// Map flares farther than this are left out, metres (units without `fade_distance`).
@@ -361,7 +356,10 @@ impl Flares {
     }
 
     /// Adds one flare's rectangles to the pick. `on` is 0 to 1.
-    fn add(near: &mut Vec<(f32, Flare)>, r: &mut Renderer, cam: DVec3, position: DVec3, dir: Vec3, def: &FlareDef, on: f32, night: bool) {
+    fn add(near: &mut Vec<(f32, Flare)>, r: &mut Renderer, cam: DVec3, position: DVec3, dir: Vec3, def: &FlareDef, on: f32, _night: bool) {
+        if !FLARES_READ {
+            return;
+        }
         let Some(m) = &def.model else { return };
         let to = (cam - position).as_vec3();
         let d = to.length();
@@ -379,7 +377,7 @@ impl Flares {
             return;
         }
         let size = def.size[0] + (def.size[1] - def.size[0]) * ((d - def.start) / (def.end - def.start).max(0.01)).clamp(0.0, 1.0);
-        let gain = w * m.lum * if night { GAIN_NIGHT } else { GAIN_DAY };
+        let gain = w * m.lum;
         for q in &m.quads {
             near.push((d, Flare { position: position.to_array(), rect: q.rect.map(|v| v * size), uv: q.uv, color: q.color.map(|c| c * gain), pull: def.pull, texture: slot }));
         }

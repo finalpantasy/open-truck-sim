@@ -3734,7 +3734,7 @@ impl Renderer {
                     mark(4 + bucket);
                 }
             }
-            if self.rain_streaks.count() > 0 && self.weather.rain_tex != NO_TEXTURE {
+            if rain_streaks::STREAKS_READ && self.rain_streaks.count() > 0 && self.weather.rain_tex != NO_TEXTURE {
                 // Rain streaks before additive flares, depth tested against the scene.
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, self.pipes.rain);
                 d.cmd_draw(cb, 3, self.rain_streaks.count(), 0, 0); // one triangle per live particle (P2, P5)

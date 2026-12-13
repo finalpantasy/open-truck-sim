@@ -469,48 +469,18 @@ vec3 sky_radiance(vec3 dir, float disc) {
             float vs = clamp(polar / PI, 0.001, 0.999);
             vec3 st = max(textureLod(sampler2D(textures[nonuniformEXT(F.sky_tex.z)], samp), vec2(u, vs), 0.0).rgb - vec3(0.0165), vec3(0.0));
             sky += (1.0 - layer_alpha) * st * (F.sky_bot.w * 20.0 * smoothstep(0.0, 0.12, dir.y) / max(F.sun_color.w, 0.05)) * (1.0 - rain);
-        } else if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
-            vec3 g = dir * 190.0, cell = floor(g);
-            float h = sky_hash(cell.xy + cell.z * 37.0);
-            float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
-            sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
         }
-        sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc * F.sky_col.w) * clear_sun;
         sky += F.sun_halo.rgb * (pow(sd, 24.0) * 0.10) * clear_sun;
         if (F.sun.w > 0.0 && dot(F.moon_col.rgb, vec3(1.0)) > 0.0) {
             float md = max(dot(dir, F.moon_dir.xyz), 0.0);
             sky += (F.moon_col.rgb * (pow(md, 4000.0) * 12.0 * disc) + F.moon_halo.rgb * (pow(md, 64.0) * 2.0)) * (1.0 - rain) * (1.0 - layer_alpha);
         }
-        if (rain > 0.001) {
-            sky = mix(sky, max(sky * 0.55, F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
-        }
         return sky_bottom_layer(sky, dir.y, fog_color(dir));
     }
 
-    vec3 sky = mix(fog_color(dir), max(fog_color(dir), F.sky_amb.rgb * 0.95), rain * smoothstep(-0.02, 0.25, dir.y));
-    // With a clock: the game's night sky colour towards the zenith, and stars. Both stand in
-    // for the game's sky and star textures (docs/day-night.md).
-    sky += F.sky_top.rgb * smoothstep(0.0, 0.6, dir.y);
-    if (F.sun_disc.w > 0.0 && dir.y > 0.0) {
-        vec3 g = dir * 190.0, cell = floor(g);
-        float h = sky_hash(cell.xy + cell.z * 37.0);
-        float dot_ = 1.0 - smoothstep(0.0, 0.3, length(fract(g) - 0.5));
-        sky += vec3(F.sun_disc.w) * dot_ * smoothstep(0.985, 1.0, h) * (0.3 + 0.7 * sky_hash(cell.zy)) * smoothstep(0.0, 0.15, dir.y) * (1.0 - rain);
-    }
-    sky += F.disc_color.rgb * (pow(sd, 2000.0) * 8.0 * disc + pow(sd, 24.0) * 0.06) * clear_sun;
-    if (dir.y > 0.01) {
-        // A sheet 2 km up; the world position keeps clouds fixed as the camera moves.
-        vec2 at = (F.cam_hi.xz + F.cam_lo.xz + dir.xz * (2000.0 / dir.y)) * 0.00022;
-        float v = sky_fbm(at);
-        float cover = mix(smoothstep(0.50, 0.66, v), smoothstep(0.20, 0.62, v), rain);
-        // Thick middles are brighter than thin edges; one noise lookup serves both.
-        float lit = 0.7 + 0.3 * smoothstep(0.55, 0.80, v);
-        vec3 cloud_clear = (F.sun_color.rgb * 0.55 + F.sky_amb.rgb * 0.7) * lit;
-        vec3 cloud_rain = max(F.sky_amb.rgb * 0.90, F.fog.rgb * 1.15) * (0.78 + 0.22 * lit);
-        vec3 cloud = mix(cloud_clear, cloud_rain, rain);
-        sky = mix(sky, cloud, cover * smoothstep(0.01, 0.12, dir.y));
-    }
-    return sky;
+    // No sky picture: the fog colour only. The sun disc and glow, the hashed stars, the rain mix and the cloud sheet that stood here were
+    // not stock values (spec render-frame.md RA4-Q1, Q2: unread, off).
+    return fog_color(dir);
 }
 
 // What a shiny surface sees towards `dir`: the sky above the horizon and a flat sunlit
