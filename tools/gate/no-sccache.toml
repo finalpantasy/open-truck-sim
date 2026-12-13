@@ -1,0 +1,4 @@
+# cargo --config file for `just vs-stock`: no rustc wrapper, no incremental. A file because spira-tool strips quotes from an inline --config value.
+[build]
+rustc-wrapper = ""
+incremental = false

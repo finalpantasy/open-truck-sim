@@ -21,6 +21,7 @@ pub mod gate;
 pub mod gather;
 pub mod lane_change;
 pub mod lane_rules;
+mod access_rows;
 pub mod life;
 pub mod lanes;
 pub mod lights;

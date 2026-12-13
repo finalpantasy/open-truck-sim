@@ -27,6 +27,7 @@ pub mod curve_coll;
 pub mod item_curve;
 pub mod map;
 pub mod movers;
+pub mod access_word;
 pub mod trajectory;
 pub mod sector;
 pub mod tollgate;
