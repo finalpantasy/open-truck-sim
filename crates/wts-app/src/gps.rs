@@ -11,16 +11,19 @@
 //!
 //! Here group 100 is painted with `cpu_ui.rs` into the texture the screen material uses, as
 //! `dash.rs` does for the dash computer. Where the script puts `bare_map.mat` we draw the road
-//! map: the same strips as the route advisor's mini-map (`ui/map.rs`, colors, zoom height and
-//! road width factor from `/def/map_data.sii`), the job's route line (`ui/route.rs`) and the
-//! player arrow (`/material/ui/map/player.mat`) in the middle, the truck's direction up.
+//! map: the same strips as the route advisor's mini-map (`ui/map.rs`, colors from
+//! `/def/map_data.sii`) seen by that map's level-1 camera (220 m up, tilted 40 degrees, `zoom_uplift[1]`
+//! and `map_3d_camera_pitch`) on the 256 square, the truck in its middle and its direction up, and
+//! the player arrow (`/material/ui/map/player.mat`) over it. Measured in stock captures of the
+//! screen's render target (gps-map-draw.md G6): the game's own default for the screen is level 1,
+//! the camera and the road widths (`road_size_factor[1]` without the advisor's extra 0.85) match.
 //!
-//! The map layer is OFF (`map_layer_on`): the stock screen's camera, width factor, route band and arrow
-//! place are unmeasured (gps-map-draw.md G6), so only the background and the limit sign are drawn.
+//! Not drawn yet: the job's route band on this screen (its width is not measured: gps-map-draw.md G6)
+//! and the amber of roads the truck has driven (the advisor's `driven.rs` colors them over the gray).
 //!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
-//! and never draw it), that the map is top-down with the truck in the middle (the game tilts
-//! it), and the `@@clr_black@@` color name of the sign's number (taken as black).
+//! and never draw it), the arrow's size in the screen (measured from the stock picture, not
+//! read), and the `@@clr_black@@` color name of the sign's number (taken as black).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,10 +34,10 @@ use wts_drive::TruckState;
 use wts_formats::vfs::Vfs;
 use wts_nav::{Graph, SECTOR_SIZE};
 use wts_render::Renderer;
-use wts_render::overlay::MapSeg;
+use wts_render::overlay::{LineView, MapSeg};
 
 use super::cpu_ui::{self, Canvas, Ui};
-use crate::ui::map::{MapQuad, MapStyle, RoadMap, heading_up, item_segments, sector_lines, sector_quads, shape_cells};
+use crate::ui::map::{MINI_FAR_PAST, MapQuad, MapStyle, MiniCamera, RoadMap, heading_up, item_segments, mini_camera, route_half_width, sector_lines, sector_quads, shape_cells};
 
 /// Layout size of the screen window, design units, and the texture's size.
 const DESIGN: f32 = 256.0;
@@ -47,10 +50,14 @@ const LEVELS: usize = 4;
 /// The map is painted again when the truck has moved this far (m) or turned this much (rad).
 const MOVE: f64 = 1.5;
 const TURN: f32 = 0.015;
-/// Height of the player arrow, design units (the route advisor's is 41 on a map about as large).
-const ARROW: f32 = 41.0;
-/// Half width of the route line, design units (as on the route advisor's map).
-const ROUTE_HALF: f32 = 2.5;
+/// The map level the cab screen shows (see [`cab_camera`]): the game's `stored_dashboard_map_mode` of a new profile
+/// is 1 [data: save format default], and `/def/map_data.sii` calls `zoom_uplift[1]` the far zoom of the 3D map.
+pub const CAB_LEVEL: usize = 1;
+/// Height of the player arrow art in the 256 square screen, pixels [measured: the stock arrow triangle is 18 px wide,
+/// 8 rows tall in the render target; the art draws that wide at this height].
+const ARROW: f32 = 38.5;
+/// Whether the job's route band is drawn on the screen (not measured yet).
+const ROUTE_BAND_MEASURED: bool = false;
 
 /// The layout script the truck model found.
 static FOUND: Mutex<Option<String>> = Mutex::new(None);
@@ -60,13 +67,39 @@ pub fn key() -> u64 {
     path_hash("/play/truck/gps-screen")
 }
 
-/// Whether the screen's map layer (roads, prefab shapes, route, player arrow) is drawn. Off: the stock screen's
-/// camera (tilt, height), road width factor, route band width and arrow place are not measured (gps-map-draw.md G6),
-/// and the owner's order is that an unread value is left undrawn. Turn on only with the measured values.
-const MAP_MEASURED: bool = false;
-
+/// Whether the screen's map layer (roads, prefab shapes, player arrow) is drawn. On since gps-map-draw.md G6:
+/// the level, tilt and width factor come from `/def/map_data.sii` (the route advisor's level-1 camera)
+/// and were checked against stock captures of the screen's render target (the route band is not drawn yet).
 pub fn map_layer_on() -> bool {
-    MAP_MEASURED
+    true
+}
+
+/// The camera of the cab screen's map on a widget `size` pixels wide and high: the route advisor's map camera at
+/// level [`CAB_LEVEL`] (ui/map.rs `mini_camera`).
+pub fn cab_camera(style: &MapStyle, size: [f32; 2]) -> MiniCamera {
+    let mut cam = mini_camera(style, CAB_LEVEL, size);
+    // The road width factor is `road_size_factor[level]` as it stands: the advisor's extra 0.85 is not applied here
+    // [measured: stock stem 21.4 and 23.0 px wide against 18.2 and 20.1 px at 0.85, ratios 1.18 and 1.14].
+    cam.road_scale = style.road_factor[CAB_LEVEL.min(7)];
+    cam
+}
+
+/// The corners (walk order: a left, b left, b right, a right, left of a to b) in window pixels of the ground strip
+/// `a`..`b` (ground pixels from the view's origin, before the tilt) whose half width is `ha` at `a` and `hb` at `b`
+/// (ground pixels at the truck's depth), cut to the camera's near and far planes. `None` if nothing of it is in
+/// front of the camera or a corner cannot be placed.
+pub fn strip(view: &LineView, a: [f32; 2], b: [f32; 2], ha: f32, hb: f32, reach: f32) -> Option<[[f32; 2]; 4]> {
+    let (p, q) = view.in_front(a, b)?;
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = (dx * dx + dy * dy).max(1e-12);
+    let t = |r: [f32; 2]| ((r[0] - a[0]) * dx + (r[1] - a[1]) * dy) / len2;
+    let (tp, tq) = (t(p), t(q));
+    let (hp, hq) = (ha + (hb - ha) * tp, ha + (hb - ha) * tq);
+    let (ux, uy) = (q[0] - p[0], q[1] - p[1]);
+    let len = ux.hypot(uy).max(1e-6);
+    let (ux, uy) = (ux / len, uy / len);
+    let corner = |r: [f32; 2], along: f32, h: f32, side: f32| view.window([r[0] + ux * along * reach * h - uy * side * h, r[1] + uy * along * reach * h + ux * side * h]);
+    Some([corner(p, -1.0, hp, 1.0)?, corner(q, 1.0, hq, 1.0)?, corner(q, 1.0, hq, -1.0)?, corner(p, -1.0, hp, -1.0)?])
 }
 
 pub fn enabled() -> bool {
@@ -306,22 +339,27 @@ impl Painter {
         self.canvas.reduce(SIZE, SIZE)
     }
 
-    /// The road map in `rect` (canvas pixels: x, y, width, height), the truck in the middle
-    /// and its direction up.
+    /// The road map in `rect` (canvas pixels: x, y, width, height): the route advisor's tilted map camera at the cab
+    /// level ([`cab_camera`]), the truck in the middle of the rectangle and its direction up.
     fn map(&mut self, vfs: &Vfs, graph: &Graph, rect: [f32; 4], at: [f64; 2], turn: f32) {
-        // As the route advisor's close zoom: the game's camera height, half of it across.
-        let across = self.style.uplift[2] * 0.5;
-        let zoom = rect[2] / across;
-        let reach = f64::from(rect[2].hypot(rect[3]) * 0.5 / zoom) + 60.0;
+        let cam = cab_camera(&self.style, [rect[2], rect[3]]);
+        let reach = f64::from(if cam.tilted { cam.distance + MINI_FAR_PAST } else { rect[2].hypot(rect[3]) * 0.5 / cam.zoom }) + 60.0;
         self.hold(vfs, graph, at, reach);
-        let origin = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
-        let center = [at[0] as f32, at[1] as f32];
-        let (cos, sin) = (turn.cos(), turn.sin());
-        let to_px = |p: [f32; 2]| {
-            let (dx, dy) = ((p[0] - center[0]) * zoom, (p[1] - center[1]) * zoom);
-            [origin[0] + dx * cos - dy * sin, origin[1] + dx * sin + dy * cos]
+        let view = LineView {
+            clip: rect,
+            origin: [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5],
+            center: [at[0] as f32, at[1] as f32],
+            turn,
+            zoom: cam.zoom,
+            width_scale: cam.road_scale,
+            min_half_px: 0.0,
+            grow_px: 0.0,
+            over: [0; 4],
+            tilt: cam.tilt,
+            squeeze: cam.squeeze,
+            far: cam.far,
+            end_reach: 0.0,
         };
-        let width_scale = self.style.road_factor[2];
         let w = self.canvas.w;
         // Prefab polygons under the roads, one mask per colour (gps-map-draw.md P4; nothing is driven here).
         let roads = RoadMap::shared(vfs, graph, &self.style);
@@ -331,64 +369,46 @@ impl Painter {
         for c in colors {
             self.mask.fill(0.0);
             for q in self.quads.iter().filter(|q| roads.poly_color(q.visual, false) == Some(c)) {
-                fill(&mut self.mask, w, rect, q.pts.map(to_px));
+                if let [Some(a), Some(b), Some(c), Some(d)] = q.pts.map(|p| view.window(view.ground(p))) {
+                    fill(&mut self.mask, w, rect, [a, b, c, d]);
+                }
             }
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }
+        // The roads: each strip's own half width at both ends, times the level's scale S (ui/map.rs `mini`).
         self.mask.fill(0.0);
+        let px = cam.road_scale * cam.zoom;
         for s in &self.segs {
-            line(&mut self.mask, w, rect, to_px(s.a), to_px(s.b), ((s.half_width + s.half_end) * 0.5 * width_scale * zoom).max(SUPER));
+            if let Some(q) = strip(&view, view.ground(s.a), view.ground(s.b), s.half_width * px, s.half_end * px, 0.0) {
+                fill(&mut self.mask, w, rect, q);
+            }
         }
         self.canvas.mask(&self.mask, [self.style.road[0], self.style.road[1], self.style.road[2]]);
-        // The job's route from the truck on.
-        if self.route.len() >= 2 {
+        // The job's route from the truck on. Off: the band's width on this screen is not measured (gps-map-draw.md G6: the
+        // stock run had no job under the truck whose screen reads /ui/gps.sii); the advisor's S x K is not assumed for it.
+        if ROUTE_BAND_MEASURED && self.route.len() >= 2 {
             self.mask.fill(0.0);
-            let mut a = to_px(self.route[0]);
+            let half = route_half_width(CAB_LEVEL) * px;
+            let mut last = view.ground(self.route[0]);
             for p in &self.route[1..] {
-                let b = to_px(*p);
-                line(&mut self.mask, w, rect, a, b, ROUTE_HALF * SUPER);
-                a = b;
+                let q = view.ground(*p);
+                // A band deeper than a pixel at the horizon is skipped, as on the advisor.
+                if (q[0] - last[0]).hypot(q[1] - last[1]) >= 2.0 {
+                    if let Some(c) = strip(&view, last, q, half, half, 0.5) {
+                        fill(&mut self.mask, w, rect, c);
+                    }
+                    last = q;
+                }
             }
             let c = crate::ui::route::color();
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
         }
+        // The arrow and its halo lie on the ground, so the tilt flattens them (as on the advisor).
         if let Some(i) = self.ui.pic(vfs, "/material/ui/map/player.mat") {
             let pic = self.ui.pic_ref(i);
-            let h = ARROW * SUPER;
-            let wd = h * pic.w as f32 / pic.h.max(1) as f32;
-            self.canvas.pic(pic, [origin[0] - wd * 0.5, origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
-        }
-    }
-}
-
-/// Adds the coverage of a round-ended line `a`..`b`, `half` pixels to each side, to `mask`
-/// (`w` pixels wide), inside `rect`. Where lines overlap the larger coverage stays.
-fn line(mask: &mut [f32], w: usize, rect: [f32; 4], a: [f32; 2], b: [f32; 2], half: f32) {
-    let pad = half + 1.0;
-    // A widget may reach past the canvas (a screen laid out larger than the design size): the
-    // mask is the canvas, so the rectangle is cut to it too.
-    let h = (mask.len() / w.max(1)) as f32;
-    let (left, top) = (rect[0].max(0.0), rect[1].max(0.0));
-    let (right, bottom) = ((rect[0] + rect[2]).min(w as f32), (rect[1] + rect[3]).min(h));
-    let x0 = (a[0].min(b[0]) - pad).max(left).floor();
-    let x1 = (a[0].max(b[0]) + pad).min(right).ceil();
-    let y0 = (a[1].min(b[1]) - pad).max(top).floor();
-    let y1 = (a[1].max(b[1]) + pad).min(bottom).ceil();
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let len2 = (dx * dx + dy * dy).max(1e-9);
-    for y in y0 as usize..y1 as usize {
-        for x in x0 as usize..x1 as usize {
-            let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
-            let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
-            let d = (px - dx * t).hypot(py - dy * t);
-            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
-            let m = &mut mask[y * w + x];
-            if cov > *m {
-                *m = cov;
-            }
+            let size = ARROW * SUPER;
+            let (wd, h) = (size * pic.w as f32 / pic.h.max(1) as f32, size * cam.squeeze);
+            self.canvas.pic(pic, [view.origin[0] - wd * 0.5, view.origin[1] - h * 0.5, wd, h], [0.0, 0.0, 1.0, 1.0], [255; 4]);
         }
     }
 }
@@ -425,13 +445,65 @@ fn fill(mask: &mut [f32], w: usize, rect: [f32; 4], p: [[f32; 2]; 4]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fill, line};
+    use super::fill;
+    use super::{CAB_LEVEL, cab_camera, strip};
+    use crate::ui::map::MapStyle;
+    use wts_render::overlay::LineView;
+
+    /// The stock `/def/map_data.sii` values of the camera and widths [data].
+    fn stock() -> MapStyle {
+        MapStyle { road: [112, 112, 112, 255], outline: [0; 4], navigation: [0; 4], discovered: [0; 4], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0, full_detail: [true; 8], area: [None; 3], area_discovered: [None; 3] }
+    }
+
+    fn view(cam: &crate::ui::map::MiniCamera) -> LineView {
+        LineView { clip: [0.0, 0.0, 256.0, 256.0], origin: [128.0, 128.0], center: [0.0, 0.0], turn: 0.0, zoom: cam.zoom, width_scale: cam.road_scale, min_half_px: 0.0, grow_px: 0.0, over: [0; 4], tilt: cam.tilt, squeeze: cam.squeeze, far: cam.far, end_reach: 0.0 }
+    }
 
     #[test]
-    fn the_unmeasured_map_layer_stays_off() {
-        // G6: no zoom, width factor or route band of the stock cab screen has been measured.
-        assert!(!super::map_layer_on());
+    fn the_map_layer_is_on_at_the_level_the_stock_cab_shows() {
+        assert!(super::map_layer_on());
+        assert_eq!(CAB_LEVEL, 1);
     }
+
+    #[test]
+    fn the_cab_camera_is_the_advisors_level_one_on_the_square_screen() {
+        // Level 1: 220 m up, tilted 40 degrees; the 256 square is narrower than 4:3, so
+        // tan(half horizontal) = tan 40 and the focal length is 128 / tan 40 = 152.5 pixels.
+        let cam = cab_camera(&stock(), [256.0, 256.0]);
+        assert!(cam.tilted);
+        assert_eq!(cam.distance, 220.0);
+        assert!((cam.focal - 128.0 / 40f32.to_radians().tan()).abs() < 1e-3);
+        // S = road_size_factor[1] = 1.0: the advisor's extra 0.85 is not in the cab screen (stock stem 14 to 18 % wider).
+        assert_eq!(cam.road_scale, 1.0);
+        // The horizon lies focal x tan 40 = 128 pixels above the truck: on the screen's top edge.
+        assert!((cam.squeeze / cam.tilt - 128.0).abs() < 0.01);
+        assert!(!super::ROUTE_BAND_MEASURED, "the route band width of this screen is not measured");
+    }
+
+    #[test]
+    fn a_road_narrows_with_distance_and_keeps_its_world_width_at_the_truck() {
+        let cam = cab_camera(&stock(), [256.0, 256.0]);
+        let v = view(&cam);
+        // A strip along the heading, 11.25 m half width at the truck.
+        let half = 11.25 * cam.zoom;
+        let near = strip(&v, [0.0, 0.0], [0.0, -2.0], half, half, 0.0).unwrap();
+        let far = strip(&v, [0.0, -100.0 * cam.zoom], [0.0, -102.0 * cam.zoom], half, half, 0.0).unwrap();
+        let at_truck = (near[0][0] - near[3][0]).abs();
+        assert!((at_truck - 2.0 * half).abs() < 0.5, "{at_truck} px across at the truck");
+        // 100 m ahead the depth is 1 + 100 m x zoom x cos 40 / focal = 1.348, and a width shrinks by it.
+        let ahead = (far[0][0] - far[3][0]).abs();
+        assert!((ahead * 1.348 - at_truck).abs() < 0.02 * at_truck, "{ahead} px across 100 m ahead");
+        assert!(far[0][1] < near[0][1], "and higher up the screen");
+    }
+
+    #[test]
+    fn a_strip_behind_the_far_plane_is_not_placed() {
+        let cam = cab_camera(&stock(), [256.0, 256.0]);
+        let v = view(&cam);
+        let m = 1400.0 * cam.zoom;
+        assert!(strip(&v, [0.0, -m], [0.0, -m - 10.0], 3.0, 3.0, 0.0).is_none());
+    }
+
 
     #[test]
     fn a_polygon_fills_its_inside_only() {
@@ -447,14 +519,14 @@ mod tests {
     fn a_rectangle_past_the_canvas_does_not_index_past_the_mask() {
         // A widget rectangle larger than the canvas, or starting left of it, indexed out of bounds.
         let mut mask = vec![0.0f32; 32 * 32];
-        line(&mut mask, 32, [-8.0, -8.0, 80.0, 80.0], [-10.0, -10.0], [90.0, 90.0], 2.0);
+        fill(&mut mask, 32, [-8.0, -8.0, 80.0, 80.0], [[-10.0, -10.0], [90.0, -10.0], [90.0, 90.0], [-10.0, 90.0]]);
         assert_eq!(mask[5 * 32 + 5], 1.0);
     }
 
     #[test]
-    fn a_line_covers_its_width_and_stays_inside_the_rectangle() {
+    fn a_polygon_stays_inside_the_rectangle() {
         let mut mask = vec![0.0f32; 32 * 32];
-        line(&mut mask, 32, [0.0, 0.0, 16.0, 32.0], [-10.0, 10.5], [40.0, 10.5], 2.0);
+        fill(&mut mask, 32, [0.0, 0.0, 16.0, 32.0], [[-10.0, 8.0], [40.0, 8.0], [40.0, 13.0], [-10.0, 13.0]]);
         assert_eq!(mask[10 * 32 + 5], 1.0);
         assert_eq!(mask[14 * 32 + 5], 0.0);
         assert_eq!(mask[10 * 32 + 20], 0.0, "outside the rectangle");

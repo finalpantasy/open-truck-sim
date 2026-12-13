@@ -601,7 +601,7 @@ pub const MINI_START: usize = 1;
 /// 3/4 of it the vertical half angle once it is 4:3 or wider.
 const MINI_TAN_HALF: f32 = 0.839_099_6;
 /// The far plane is this far past the camera distance (4.8: far = `zoom_uplift` + 1000).
-const MINI_FAR_PAST: f32 = 1000.0;
+pub const MINI_FAR_PAST: f32 = 1000.0;
 /// Scale on `road_size_factor[L]` (4.8 zoom state: S = `road_size_factor[L]` x 0.85).
 const MINI_ROAD_SCALE: f32 = 0.85;
 

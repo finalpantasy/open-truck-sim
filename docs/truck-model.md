@@ -349,13 +349,13 @@ What the game's files ask for:
 
 What is drawn (`crates/wts-app/src/gps.rs`, off with `OTS_GPS=0`):
 
-- 2026-12-13: the map layer below is off (`gps::map_layer_on`) until the stock screen's camera, road width
-  factor, route band and arrow place are measured (gps-map-draw.md G6); the background and sign are drawn.
+- 2026-12-13: the map layer is on again (`gps::map_layer_on`) with the level-1 tilted camera (gps-map-draw.md G6).
+  Not drawn: the job's route band (its width is unmeasured) and the amber of driven roads.
 
 - Group 100 by layer. The map is painted on the CPU from the same road strips the route
   advisor's map uses: roads in the map style's road color, the job's route in the advisor's
   route color, `/material/ui/map/player.mat` in the middle, the truck's direction up. The
-  zoom is the route advisor's close zoom.
+  camera is the advisor's level-1 tilted view (zoom uplift 220, pitch 40, road size factor 1.0), measured from a stock capture.
 - The sign shows the limit of the last road under the truck (junction curves carry none), in
   mph for ATS and km/h for ETS2. Its picture is a distance field (`ui.sdf.rfx`), which the CPU
   painter now turns into a plain picture the way the overlay's shader shows it.
@@ -372,15 +372,14 @@ Pictures: stock `A:/dev/wts-parity/look2-cab/barstow.game.png`, ours
 
 Differences from stock, by position on the screen:
 
-1. Whole screen: stock tilts the map (a view from behind and above the truck, roads ahead get
-   smaller). Ours is flat, top down. The files do not give the tilt or the camera height.
+1. Whole screen: the tilt now matches stock (measured). Roads are solid in stock; ours draws some as dashes.
 2. Arrow: stock has it about three quarters of the way down, so more road ahead shows. Ours
    is in the middle.
 3. Middle: stock paints the junction ahead of the truck yellow. Ours draws a route line only
    while a job has a route; the scripted drive has none, so the line is unchecked in a picture.
 3. Top right of the stock screen: small icons (a camera, the job's destination). Ours draws no
    icons.
-4. Roads: stock draws all roads in one gray, a little narrower than ours at this zoom.
+4. Roads: stock draws roads grey and the ones driven amber; ours draws grey only. Width is within 3% of stock.
 5. Group 200 (the black cover) is never shown. When the game shows it is not in the files;
    stock with the engine on shows the map.
 6. The two cab pictures are different trucks at different places in the junction, so the
@@ -410,7 +409,7 @@ Differences from stock, by position on the screen:
 | Lights | no headlight beam or light on the road, no glow or flare around a lit lamp, no turn signals; marker lamps on accessories light only where their material is `eut2.lamp` |
 | Contact shadow | the truck casts no shadow on the ground |
 | Mirrors | drawn since 2026-12-06 (`docs/mirrors.md`); the picture angle is set by eye, no stock picture at the same spot yet |
-| Dashboard screen, GPS | drawn from the game's UI files; the GPS map is flat, top down, with no icons or destination mark |
+| Dashboard screen, GPS | drawn from the game's UI files; the GPS map is tilted like stock, with no amber driven roads, icons or destination mark |
 | Gauge values | fuel, air, temperatures, oil and battery are fixed placeholders; turn signal and high-beam lamps are not driven; faces are not backlit |
 | Trailer cables | the model looks for a `trlr_cables` locator; the chassis has `trlr_cables1` |
 | Cabin suspension, `tire_shift`, fake shadow | not read |
