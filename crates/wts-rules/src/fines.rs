@@ -230,6 +230,8 @@ impl Offences {
         if !due {
             return;
         }
+        // FINE-59: an attempt ends the report hold too; the timer stays 0 until the next report.
+        self.hold_s[n] = 0.0;
         self.timer_s[n] = 0.0;
         let u = self.draw();
         let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
@@ -317,6 +319,184 @@ mod tests {
             o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0, latched: None }).into(), ..Default::default() }, &mut ev);
         }
         assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 140), (OffenceKind::SkippedWeighing, 480), (OffenceKind::SkippedInspection, 2040)]);
+    }
+
+    // rules-complete FINE-56 b.3 (re-fit of the stock report frames): the offence timer is not cleared when a hold ends, it drains
+    // 0.1 per second; a fine or an attempt sets it to 0. Offence 2, level 6, no police, normal delay 15 s, probability 0.4.
+    const TIMER_DT: f32 = 0.01;
+
+    /// An offence state whose next draw is near `u` (the generator is ours, so the test picks a seed).
+    fn offences_drawing(u: f32) -> Offences {
+        for k in 1u64.. {
+            // Spread seeds over the whole range: counting up from 1 needs billions of tries to reach a draw near 0.3.
+            let seed = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut o = Offences { seed, ..Offences::default() };
+            if (o.draw() - u).abs() < 0.01 {
+                return Offences { seed, ..Offences::default() };
+            }
+        }
+        unreachable!()
+    }
+
+    fn timer_input(report: Option<f32>) -> RulesInput {
+        let reported = report.map(|hold_s| Report { offence: 2, hold_s, latched: None }).into();
+        RulesInput { dt: TIMER_DT, player_level: 6, reported, ..Default::default() }
+    }
+
+    /// Reports offence 2 with `hold` seconds and runs the hold; the seconds after the report at which a fine came.
+    fn run_hold(o: &mut Offences, d: &RulesDefs, hold: f32) -> Option<f32> {
+        let mut ev = Vec::new();
+        let frames = (hold / TIMER_DT).round() as u32;
+        let mut fined = None;
+        for f in 0..frames {
+            let before = o.issued.len();
+            o.step(d, &timer_input((f == 0).then_some(hold)), &mut ev);
+            if fined.is_none() && o.issued.len() > before {
+                fined = Some((f + 1) as f32 * TIMER_DT);
+            }
+        }
+        fined
+    }
+
+    fn idle(o: &mut Offences, d: &RulesDefs, seconds: f32) {
+        run(o, d, RulesInput { dt: TIMER_DT, player_level: 6, ..Default::default() }, (seconds / TIMER_DT).round() as u32);
+    }
+
+    #[test]
+    // FINE-56 b.3 rows (a) and (b): PATROL-k3 wrongway #1 predicted 6.3 s, #2 predicted 5.8 s
+    fn a_second_hold_reaches_the_delay_after_the_residual_timer() {
+        let d = spec_defs();
+        for (inactive, expect) in [(33.0, 6.3), (28.3, 5.8)] {
+            let mut o = offences_drawing(0.3);
+            assert_eq!(run_hold(&mut o, &d, 12.0), None, "the first 12 s hold ends at t = 12, under 15");
+            idle(&mut o, &d, inactive);
+            let t = run_hold(&mut o, &d, 12.0).expect("fined within the second hold");
+            assert!((t - expect).abs() <= 0.1, "{inactive} s inactive: fine at {t}, want {expect}");
+            assert_eq!(o.issued, vec![(OffenceKind::WrongWay, 180)], "never doubled");
+        }
+    }
+
+    #[test]
+    // FINE-56 b.3 row (b) with a draw above the probability: the attempt runs and nothing is fined, the timer restarts at 0
+    fn an_attempt_that_fails_the_draw_resets_the_timer() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.5);
+        run_hold(&mut o, &d, 12.0);
+        idle(&mut o, &d, 33.0);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None, "u 0.5 is not under 0.4");
+        assert!(o.issued.is_empty());
+        assert_eq!(run_hold(&mut o, &d, 12.0), None, "t = 0 after the attempt: none within the next 12 s hold");
+        assert!(o.issued.is_empty());
+    }
+
+    #[test]
+    // FINE-56 b.3 row (c): a fine sets t = 0, so a new 12 s hold from that frame makes no attempt
+    fn after_a_fine_the_next_hold_makes_no_attempt() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        run_hold(&mut o, &d, 12.0);
+        idle(&mut o, &d, 33.0);
+        // Step the second hold to the frame of the fine: t is 0 there.
+        let mut ev = Vec::new();
+        let mut f = 0;
+        while o.issued.is_empty() {
+            o.step(&d, &timer_input((f == 0).then_some(12.0)), &mut ev);
+            f += 1;
+            assert!(f < 1300, "no fine");
+        }
+        assert_eq!(o.timer_s[2], 0.0);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None);
+        assert_eq!(o.issued.len(), 1);
+    }
+
+    #[test]
+    // FINE-59 rows (1), (2): a hold of 12 starting at t 11.7 attempts at 3.3 s and the timer is 0 at its end (not 8.7)
+    fn an_attempt_ends_the_report_hold() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None);
+        assert!((o.timer_s[2] - 12.0).abs() < 0.05);
+        idle(&mut o, &d, 3.0);
+        let t = run_hold(&mut o, &d, 12.0).expect("attempt in the second hold");
+        assert!((t - 3.3).abs() <= 0.1, "attempt at {t}");
+        assert!(o.timer_s[2].abs() < 1e-3, "timer {} at the end of the hold", o.timer_s[2]);
+    }
+
+    /// Reports offence 2 (hold 12) with `gaps` idle seconds between holds, from timer `t0`; per report the seconds after it
+    /// at which an attempt ran (the timer fell to 0 inside the hold), or None.
+    fn attempts_per_report(t0: f32, gaps: &[f32], reports: usize) -> Vec<Option<f32>> {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        o.timer_s[2] = t0;
+        let mut ev = Vec::new();
+        let mut out = Vec::new();
+        for r in 0..reports {
+            let mut at = None;
+            for f in 0..(12.0 / TIMER_DT).round() as u32 {
+                let before = o.timer_s[2];
+                o.step(&d, &timer_input((f == 0).then_some(12.0)), &mut ev);
+                if at.is_none() && before > 0.0 && o.timer_s[2] == 0.0 {
+                    at = Some((f + 1) as f32 * TIMER_DT);
+                }
+            }
+            out.push(at);
+            idle(&mut o, &d, gaps[r % gaps.len()]);
+        }
+        out
+    }
+
+    #[test]
+    // FINE-59 row (3): start timer 14.45 (the spec t0 2.58 fixes the first attempt at 0.55 s, the fit start value of the capture), gaps 1, 2, 1, 3 s: attempts 0.55 s after report 1, 3.14 s after reports 3, 5, 7, 9, 11, none at 2, 4, 6, 8
+    fn gap_pattern_one_two_one_three_attempts_on_every_second_report() {
+        let a = attempts_per_report(14.45, &[1.0, 2.0, 1.0, 3.0], 11);
+        for (r, got) in a.iter().enumerate() {
+            let want = match r + 1 {
+                1 => Some(0.55),
+                n if n % 2 == 1 => Some(3.14),
+                _ => None,
+            };
+            match (got, want) {
+                (Some(g), Some(w)) => assert!((g - w).abs() <= 0.17, "report {}: attempt at {g}, want {w}", r + 1),
+                (None, None) => {}
+                _ => panic!("report {}: got {got:?}, want {want:?}", r + 1),
+            }
+        }
+    }
+
+    #[test]
+    // FINE-59 row (4): fresh timer 0, a constant 3.0 s gap: an attempt 3.34 s after every second report
+    fn a_three_second_gap_attempts_on_every_second_report() {
+        let a = attempts_per_report(0.0, &[3.0], 10);
+        for (r, got) in a.iter().enumerate() {
+            if r % 2 == 1 {
+                let g = got.unwrap_or_else(|| panic!("report {}: no attempt", r + 1));
+                assert!((g - 3.34).abs() <= 0.17, "report {}: attempt at {g}", r + 1);
+            }
+        }
+    }
+
+    #[test]
+    // FINE-56 b.3 row (d): 150 s inactive from t = 12 drains to 0 (never below), then no attempt within a 12 s hold
+    fn a_long_pause_drains_the_timer_to_zero() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        run_hold(&mut o, &d, 12.0);
+        idle(&mut o, &d, 150.0);
+        assert!(o.timer_s[2].abs() < 1e-3, "t0 = {}", o.timer_s[2]);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None);
+        assert!(o.issued.is_empty());
+    }
+
+    #[test]
+    // FINE-56 b.3 row (e): a report held 12 s from t = 0 makes no attempt and ends with t = 12
+    fn a_first_hold_ends_with_the_timer_at_twelve() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None);
+        assert!(o.issued.is_empty());
+        assert!((o.timer_s[2] - 12.0).abs() < 0.05, "t = {}", o.timer_s[2]);
+        idle(&mut o, &d, 10.0);
+        assert!((o.timer_s[2] - 11.0).abs() < 0.06, "drains 0.1 per second, not cleared: {}", o.timer_s[2]);
     }
 
     #[test]
