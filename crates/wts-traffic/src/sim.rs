@@ -400,6 +400,8 @@ pub struct Stats {
     /// The same two counts for vehicles within the measurement window (stock's 400 m reading window); measurement only.
     pub win_lane_changes: u64,
     pub win_multilane_m: f64,
+    /// Meters driven in the window on lanes (edges) of 80 m or more of any kind: stock's window km definition (27.77 item 5); measurement only.
+    pub win_long_m: f64,
     /// Route tasks created, tasks that ran out of patience, and ticks where the planned next road lane had another index.
     pub lc_tasks: u64,
     pub lc_failed: u64,
@@ -2306,6 +2308,14 @@ impl Sim {
             let step = speed * dt;
             c.s += step;
             c.travelled += step;
+            if let Some((w, r)) = self.window {
+                // 27.78 item 3: "ours cuts roads into 74 to 223 m edges, so about 7 km per 300 s of cruise km sits on edges the row does not
+                // count; that part is a partition artifact". 27.78 item 7: merge consecutive same-road edges into lanes before the 80 m test.
+                // The stock lane is the whole chain (27.19), so the test is on the chain's length, not the edge's.
+                if self.chains.total(c.edge).max(g.edges[c.edge as usize].length) >= 80.0 && (c.position[0] - w[0]).hypot(c.position[2] - w[1]) <= r {
+                    self.stats.win_long_m += f64::from(step);
+                }
+            }
             if self.slots[c.edge as usize].1 >= 2 {
                 self.stats.multilane_m += f64::from(step);
                 if let Some((w, r)) = self.window {
@@ -3700,6 +3710,30 @@ mod tests {
     }
 
     #[test]
+    fn the_window_row_tests_the_stock_lane_not_the_cut_edge_27_78_item_3() {
+        // 27.78 item 3: ours cuts roads into pieces under 80 m that stock books inside its long lane objects. Pieces 0 and 2 are one lane
+        // (chain). Row (piece 60 m): chain 60 + 1000 m counts; the same piece in a chain of 60 + 10 m does not.
+        let run = |second: f32| {
+            let mut g = linked_pieces();
+            let mut edges = g.edges.to_vec();
+            edges[0].length = 60.0;
+            edges[2].length = second;
+            g.edges = edges.into();
+            let mut sim = Sim::new(Arc::new(g), Arc::new(SignalSet::default()), vec![Kind::sized(2.3, 2.3, 1.0, false); 4], 0, None);
+            sim.slots[0] = (1, 2);
+            sim.cars[0] = Car { alive: true, edge: 0, s: 10.0, speed: 13.9, age: 20.0, position: [1400.0, 0.0, 2004.0], forward: [1.0, 0.0, 0.0], ..NO_CAR };
+            sim.cars[0].prev_edge = NONE;
+            sim.window = Some(([1400.0, 2004.0], 400.0));
+            let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+            let mut out = [Pose::default(); MAX_VEHICLES];
+            sim.step(1.0 / 30.0, &player, &mut out);
+            sim.stats.win_long_m
+        };
+        assert!(run(1000.0) > 0.0, "a 60 m piece of a 1060 m lane counts");
+        assert_eq!(run(10.0), 0.0, "a 60 m piece of a 70 m lane does not");
+    }
+
+    #[test]
     fn the_left_move_fits_the_lane_not_the_short_first_piece_27_22() {
         // Rows (s on the 25.3 m first piece, speed): stock opened the task at s 1.7 to 3.2 m of the 182.2 m lane and moved at once;
         // ours judged "does the curve fit" on the 25.3 m piece, so the move waited for the next piece (27 m after entry).
@@ -4634,14 +4668,15 @@ mod tests {
         assert!(b.iter().any(|l| (l - 30.0).abs() <= 0.15), "2-lane record holds the 30.0 m chain: ours {b:?}, all {p:?}");
     }
 
-    /// 27.76 item 6 (RT-X-KEEP15-R4, open): the 2-lane record also holds the 44.8 m end lane (228024 chain, offset 44.7958, rest 0.004 m), whose
-    /// successors by the nav graph (227490, 3.2 m, then a fork) do not reach 15 m; stock keeps it and the cause is unread (RT-X-KEEP15-R4 stays open: ours keeps it through the cluster successors, which is not proof of the stock path). Do not tune to it.
+    /// 27.77 items 1 to 3 (RT-X-KEEP15-R4): the 2-lane record also holds the 44.8 m end lane, the 228037-228038-228026-228042 chain (crossed at its last
+    /// 4 mm, rest 0.004 m), not the 228024 chain. Its one successor is the 30.0 m chain 227487-227481, so the 15 m rule keeps it (0.004 + 30.0 > 15).
+    /// By edge ids: the record holds exactly the 30.0 m chain (head 227487, offset 0) and the 44.8 m chain (crossed in its last curve 228042).
     #[test]
-        fn the_x_place_two_lane_record_keeps_its_44_8_end_lane_27_76() {
+    fn the_x_place_two_lane_record_keeps_its_44_8_end_lane_27_77() {
         let Some(p) = x_place_points() else { return };
-        let mut b: Vec<f32> = p.iter().filter(|r| r.1 < 0.0).map(|r| r.4).collect();
-        b.sort_by(f32::total_cmp);
-        assert!(b.len() == 2 && (b[0] - 30.0).abs() <= 0.15 && (b[1] - 44.8).abs() <= 0.15, "2-lane record: ours {b:?}");
+        let mut b: Vec<(u32, f32)> = p.iter().filter(|r| r.1 < 0.0).map(|r| (r.2, r.4)).collect();
+        b.sort_by(|a, c| a.1.total_cmp(&c.1));
+        assert!(b.len() == 2 && b[0].0 == 227_487 && (b[0].1 - 30.0).abs() <= 0.15 && b[1].0 == 228_042 && (b[1].1 - 44.8).abs() <= 0.15, "2-lane record (edge, length): ours {b:?}");
     }
 
     /// 27.55: stock's prefab spawn point sits on the prefab item's own map node (2.2 other lane items: node 0, or the farthest later

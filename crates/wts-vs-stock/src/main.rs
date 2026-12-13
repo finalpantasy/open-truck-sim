@@ -8,6 +8,7 @@ mod render;
 mod sound;
 mod table;
 mod traffic;
+mod windowkm;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -145,6 +146,18 @@ fn main() {
         if let Err(e) = r {
             eprintln!("vs-stock stamp {a}: {e}");
             std::process::exit(2);
+        }
+        return;
+    }
+    if area == "window-km" {
+        // `vs-stock window-km [--write]`: counts the stored stock sessions and (with --write) rewrites the traffic.tsv window km row.
+        let write = std::env::args().any(|a| a == "--write");
+        match windowkm::cli(write, std::env::args().position(|a| a == "--min-q").and_then(|i| std::env::args().nth(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(0)) {
+            Ok(l) => l.iter().for_each(|l| println!("{l}")),
+            Err(e) => {
+                eprintln!("vs-stock window-km: {e}");
+                std::process::exit(2);
+            }
         }
         return;
     }

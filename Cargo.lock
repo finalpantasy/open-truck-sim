@@ -13804,7 +13804,9 @@ dependencies = [
 name = "wts-vs-stock"
 version = "0.0.1"
 dependencies = [
+ "flate2",
  "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]
