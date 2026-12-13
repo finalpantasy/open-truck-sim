@@ -116,7 +116,6 @@ pub(super) fn sim_thread(sim: &Sim, mut spec: TruckSpec, mode: SteeringMode, mut
             let t = Instant::now();
             crate::brakes::apply(truck); // engine brake and retarder keys (brakes.rs)
             lift_axle::apply(truck); // trailer lift axles (lift_axle.rs)
-            truck.set_wetness(crate::weather::wetness()); // weather hook: road wetness for the tire grip (GA-7.5)
             let state = collide_view::tick(truck, c, &view); // collision hook
             rules_hook::sim_tick(truck); // rules hook
             crate::sound_extra::sim_tick(truck); // engine load from its own torque (sound-rules 1.3)

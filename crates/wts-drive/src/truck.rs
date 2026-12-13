@@ -127,8 +127,8 @@ pub struct Tuning {
     pub rolling_hold: f32,
     /// Ground rolling resistance over the reference road's: `crr / crr_ref`, `crr_ref` the road substance's (0.02), so 1 on road (GA-2, SP-4 [code]).
     pub crr_ratio: f32,
-    /// Road wetness 0..1 at the start (5.2, GA-7.5): the one world rain wetness `w`; a caller with weather sets it each tick
-    /// (`Truck::set_wetness`). The tire wear value `X` is 0 for new tires [code].
+    /// Road wetness 0..1 at the start (5.2, GA-7.5): the one world rain wetness `w` (`Truck::set_wetness`). Its rain input is
+    /// unread (sky-weather SW-9), so no caller sets it and it stays 0 (dry). The tire wear value `X` is 0 for new tires [code].
     pub wetness: f32,
     /// The weather's air temperature, degrees C: the brakes start at it and cool toward it
     /// (behavior spec `brake-torque` 3.1, 3.2 `[code]`), and the engine temperature starts at it (N4). Its source (the weather and
@@ -333,7 +333,7 @@ struct Consts {
     work: f32,
     // Steering.
     lock_deg: f32,
-    /// Wheelbase (`TruckSpec::wheelbase`), metres: the anti-slip yaw reference.
+    /// Wheelbase (`TruckSpec::chassis_wheelbase`), metres: the anti-slip yaw reference.
     wheelbase: f32,
     table_n: usize,
 }
@@ -575,7 +575,7 @@ impl Truck {
                 curve_rpm: ph.brake_characteristic_rpm,
             },
             lock_deg,
-            wheelbase: spec.wheelbase(),
+            wheelbase: spec.chassis_wheelbase,
             table_n,
             work,
         };
@@ -1509,6 +1509,7 @@ impl Truck {
                 *a = crate::anti_slip::AsrWheel {
                     rho: if v_f.abs() < 0.5 { 1.0 } else { w.omega * w.radius / v_f },
                     powered: w.powered,
+                    // GA-7.1 step 2: the rear group of mass-and-centre 11.4 at setup (axle z at or behind the model origin, 0 counts).
                     rear: w.mount.z >= 0.0,
                     brake_full: w.brake * self.weather * fade * crate::brake_torque::curve_factor(self.c.wheel.curve_peak, self.c.wheel.curve_rpm, w.omega),
                     tire_torque: w.tire_torque,
@@ -2062,6 +2063,7 @@ mod tests {
             cog_height: 0.9,
             air_resistance: None,
             max_steering_angle: 40.0,
+            chassis_wheelbase: 4.65,
             sway_bar_stiffness: 1.0,
             suspension_class: SuspensionClass::Heavy,
             tank_liters: 800.0,

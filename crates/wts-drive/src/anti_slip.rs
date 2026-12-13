@@ -127,6 +127,16 @@ mod tests {
     }
 
     #[test]
+    fn wheelbase_is_first_axle_to_the_fixed_axles_or_the_last_two() {
+        use crate::data::chassis_wheelbase;
+        assert!((chassis_wheelbase(&[-2.6, 1.4, 2.7], &[false, true, true]) - 4.65).abs() < 1e-6);
+        // No `false` entry (or no array): the mean of the last two axles.
+        assert!((chassis_wheelbase(&[-3.0, 2.0, 3.4], &[]) - 5.7).abs() < 1e-6);
+        assert_eq!(chassis_wheelbase(&[-1.0], &[]), 0.0);
+        assert_eq!(chassis_wheelbase(&[], &[]), 0.0);
+    }
+
+    #[test]
     fn no_spin_no_yaw_keeps_everything_off() {
         let w = [AsrWheel { rho: 1.0, powered: true, rear: true, brake_full: 500.0, tire_torque: 100.0 }; 4];
         let mut q = [0.0; 4];
