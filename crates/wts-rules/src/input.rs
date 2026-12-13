@@ -34,8 +34,8 @@ pub struct RulesInput {
     pub reported: Reports,
     /// The police list is non-empty (FINE-45 a): gates the timer early check.
     pub police_listed: bool,
-    /// Police near at an attempt (FINE-45 b): probability and fine factor. The region lookup is the declared stub
-    /// FINE-POLICE-REGION; until it exists use `set_police_listed`, which makes it equal `police_listed`.
+    /// Police near at an attempt (FINE-45 b): probability and fine factor. Set it with `set_police`
+    /// (region test, FINE-45/50); parked cars use `ListedPolice::parked()` (byte 0), so they are not near inside a state.
     pub police_near_attempt: bool,
     /// The player drives a car: no break rule (R5F-4).
     pub car_mode: bool,
@@ -78,7 +78,8 @@ pub struct Reports {
 }
 
 impl RulesInput {
-    /// Declared stub for FINE-POLICE-REGION: with no region data the attempt value equals the list value (FINE-45).
+    /// None-region shortcut only: the attempt value equals the list value (FINE-45 none-region branch). For real cars,
+    /// including parked ones (`ListedPolice::parked()`), use `set_police`, which applies the region test.
     pub fn set_police_listed(&mut self, listed: bool) {
         self.police_listed = listed;
         self.police_near_attempt = listed;
