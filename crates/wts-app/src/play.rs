@@ -1552,6 +1552,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let pos = p0 + (p1 - p0) * t;
         let rot = Quat::from_array(prev.orientation).slerp(Quat::from_array(cur.orientation), t as f32).normalize();
         f.renderer.set_dynamic_pose(pos.to_array(), rot.to_array());
+        crate::ai_beams::set_clear(!weather.is_rain()); // AI beams hook: clear weather only (ai_beams.rs)
         crate::spikes::section("play: traffic");
         if let Some(t) = traffic.as_mut() {
             t.frame(&f.jobs, &mut f.renderer, dt, pos, rot, cur.speed, day.hours(), trailer.as_ref().filter(|_| tcur.wheel_count > 0).map(|tr| (tcur.position, tcur.orientation, tr.reach))); // traffic hook 4 of 7

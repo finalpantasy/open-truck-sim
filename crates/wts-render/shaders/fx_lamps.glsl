@@ -31,14 +31,14 @@ void night_light_quad(vec4 c) {
 #endif
 }
 
-// Head-light beams (spec render-frame.md RA5-4, RA5-5): up to four projected-texture records. A fragment goes through
+// Head-light beams (spec render-frame.md RA5-4, RA5-5): up to sixteen projected-texture records (the player truck's four, then AI traffic). A fragment goes through
 // the record's four rows to a mask coordinate (u, v) = (r0, r1) / r3 and a forward distance z = r2; nothing behind the
 // lamp (z < 0) or outside the mask's square (black border). Lit light = the usual Lambert and specular terms times
 // 1 / (z^2 + 1) times the window (1 - min(1, (z / range)^4))^2 times the mask texel. No cone term: the mask is the shape.
 // The ambient row is recorded but not applied (how the stock shader adds it to a beam is unread). The interior-fragment
 // gobo shadow is off (open: RUN RA5-GOBO). No shadows.
 void headlights(vec3 n, vec3 V, vec4 c, vec3 spec_c, float spec_exp, inout vec3 body, inout vec3 shine) {
-    for (int s = 0; s < 4; ++s) {
+    for (int s = 0; s < 16; ++s) {
         float range = F.spot_pos[s].w;
         if (range <= 0.0) continue;
         uint slot = F.spot_mask[s].x;
