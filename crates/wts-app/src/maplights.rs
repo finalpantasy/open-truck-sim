@@ -9,9 +9,7 @@
 //! renderer, which lights the picture with them while lamps are on.
 //!
 //! Read from the files: colour (as lumen or lux, hue, saturation), `range`,
-//! `cut_range`, `inner_angle`, `outer_angle`, `type: point`. Ours: how
-//! lumens map to scene units ([`LUMEN`], fitted to the stock 11:00 pm
-//! picture), the falloff (in the shader) and the cone axis ([`AXIS`]).
+//! `cut_range`, `inner_angle`, `outer_angle`, `type: point`. Ours: the falloff (in the shader) and the cone axis ([`AXIS`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,9 +27,6 @@ use wts_render::gpu_types::MAX_LAMPS;
 use wts_stream::SectorId;
 use wts_world::{SECTOR_SIZE, SectorPackage, WorldLoader};
 
-/// Scene light units per candela of a vehicle lamp (crate::flares, fitted; the map lights use the stock rule
-/// of spec render-frame.md L2a and have no such constant).
-pub(crate) const LUX: f32 = 0.06;
 /// The cone's axis in the locator's own frame.
 const AXIS: Vec3 = Vec3::NEG_Z;
 /// Lights farther than this from the camera are left out, metres.
@@ -101,23 +96,9 @@ struct ModelLight {
     def: LightDef,
 }
 
-/// `(amount, hue in degrees, saturation in percent)` to linear rgb times the amount. Fitted (gamma 1.8): only the
-/// vehicle lamps of crate::flares still use it; the map lights use [`record_colour`].
-pub(crate) fn hue_sat(v: [f32; 3]) -> [f32; 3] {
-    let (h, s) = (v[1].rem_euclid(360.0) / 60.0, (v[2] / 100.0).clamp(0.0, 1.0));
-    let f = |n: f32| {
-        let k = (n + h).rem_euclid(6.0);
-        let srgb = 1.0 - s * k.min(4.0 - k).clamp(0.0, 1.0);
-        // 1.8, not 2.2: with it the stock lamp of hue 41, saturation 54 comes out in the colour
-        // ratio measured in the stock night frame (1 : 0.72 : 0.26).
-        srgb.powf(1.8) * v[0]
-    };
-    [f(5.0), f(3.0), f(1.0)]
-}
-
 /// The colour a hue/saturation triple becomes (spec render-frame.md L2a, `[code]`): HSV(hue, saturation, 1), each channel
 /// decoded from sRGB, then scaled so its luminance is `intensity / omega / (1000 pi)`.
-fn record_colour(t: [f32; 3], omega: f32) -> [f32; 3] {
+pub(crate) fn record_colour(t: [f32; 3], omega: f32) -> [f32; 3] {
     let (h, s) = ((t[1] / 360.0).clamp(0.0, 1.0) * 6.0, (t[2] / 100.0).clamp(0.0, 1.0));
     let f = |n: f32| {
         let k = (n + h).rem_euclid(6.0);
@@ -463,6 +444,16 @@ mod tests {
     use super::*;
 
     /// Spec render-frame.md L2e worked example: 6,500 lm, hue 41, saturation 54, spot 5 to 130 degrees.
+    #[test]
+    fn vehicle_lamp_converts_like_a_map_light() {
+        // Spec RA4-L1: candela_hue_saturation, omega 1: luminance is candela x 0.001 / pi whatever the hue (Y inside 0.001..1).
+        for (cd, hue, sat) in [(5000.0f32, 41.0f32, 54.0f32), (1200.0, 0.0, 100.0), (800.0, 200.0, 0.0)] {
+            let c = record_colour([cd, hue, sat], 1.0);
+            let y = 0.2126729 * c[0] + 0.7151522 * c[1] + 0.072175 * c[2];
+            assert!((y - cd * 0.001 / std::f32::consts::PI).abs() / y < 1e-4, "{cd} {hue} {sat}: {c:?}");
+        }
+    }
+
     #[test]
     fn record_colour_matches_the_worked_example() {
         let omega = 0.5 * (2.0 * std::f32::consts::PI * (1.0 - (2.5f32).to_radians().cos()) + 2.0 * std::f32::consts::PI * (1.0 - (65.0f32).to_radians().cos()));

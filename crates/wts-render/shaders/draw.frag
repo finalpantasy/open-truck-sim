@@ -355,14 +355,12 @@ void main() {
         vec3 rd = reflect(-V, n);
         // The live cube (src/cube.rs) once every face holds a picture: HDR, not clipped (behaviour spec of
         // the stock game: the cube is float scene radiance). Not inside the cube's own faces, which it is
-        // being drawn from. Blurred maps (ENV_SOFT) keep the stand-in: stock keeps their own static cubes.
+        // being drawn from. Blurred maps (ENV_SOFT) and vehicles without a live cube reflect nothing: stock keeps their own static
+        // cubes (unread), and there is no stand-in sky (spec render-frame.md RA4-R1).
         // Quality 1 binds the game's static cube (cube_info.y bit 31), which stock samples for paint only.
         bool static_cube = (F.cube_info.y & 0x80000000u) != 0u;
         bool cube = (ek & (ENV_VEHICLE | ENV_SOFT)) == ENV_VEHICLE && F.cube_info.z != 0u && !is_cube_view();
-        vec3 env = cube ? cube_env(rd, dist) : (ek & ENV_VEHICLE) != 0u ? env_vehicle(rd, (ek & ENV_SOFT) != 0u) : env_radiance(rd);
-        // At night the road under the truck is lit by street lamps, and the stock cube map shows it.
-        // `env_vehicle` knows only sun and sky, so the lamp-lit road (its albedo there, 0.07) is added here.
-        if ((ek & ENV_VEHICLE) != 0u && !cube) env +=vec3(0.07, 0.068, 0.064) * lamp_ground * smoothstep(0.0, (ek & ENV_SOFT) != 0u ? 0.3 : 0.06, -rd.y);
+        vec3 env = cube ? cube_env(rd, dist) : (ek & ENV_VEHICLE) != 0u ? vec3(0.0) : env_radiance(rd);
         // Truck paint (behaviour spec of the stock game): cube x 2 x vertex colour x Schlick Fresnel x base
         // alpha; no env_factor and no specular colour.
         // The paint's reflection strength rides in cube_info.w (cube.rs): 4.377 static, 0.761 live.

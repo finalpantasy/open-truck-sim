@@ -15,8 +15,8 @@
 //!    next frame's history as well, so no copy is needed (two history images swap each frame);
 //! 4. quality 1 only: `ssao_upscale` from half to full resolution.
 //!
-//! Quality (env `WTS_SSAO_QUALITY` 1, 2 or 3, default 2): 1 half resolution with the upscale, 2 full, 3 full with
-//! 16 samples a side and no temporal filter (the stock table; the temporal flag at 3 is inferred). `WTS_SSAO=0`
+//! Quality (env `WTS_SSAO_QUALITY` 1 or 2, default 2): 1 half resolution with the upscale, 2 full (the captured stock level).
+//! Quality 3 is off: its per-quality table is unread (spec render-frame.md RA4-O1). `WTS_SSAO=0`
 //! turns the whole effect off: no pre-pass, no compute, the shading as before it existed.
 
 use anyhow::Result;
@@ -124,7 +124,7 @@ impl Ssao {
     /// Reads the env, makes the images, pipelines and sets. Returns the effect off when `WTS_SSAO=0`.
     pub(crate) fn new(ctx: &mut Ctx, w: u32, h: u32) -> Result<Self> {
         let off = std::env::var("WTS_SSAO").is_ok_and(|v| v.trim() == "0");
-        let quality = std::env::var("WTS_SSAO_QUALITY").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|q| (1..=3).contains(q)).unwrap_or(2);
+        let quality = std::env::var("WTS_SSAO_QUALITY").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|q| (1..=2).contains(q)).unwrap_or(2);
         if off {
             return Ok(Ssao { quality, ..Ssao::default() });
         }
