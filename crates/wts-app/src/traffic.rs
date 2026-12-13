@@ -94,6 +94,24 @@ mod activation_tests {
     }
 }
 
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    /// Traffic wheels: no locator rotation reaches the wheel; the axle stays on the vehicle's
+    /// lateral axis at any spin, whatever yaw the chassis locator carries.
+    #[test]
+    fn wheel_axle_stays_lateral_whatever_the_locator_rotation() {
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let kenworth = Quat::from_xyzw(0.0, h, 0.0, h);
+        assert!((kenworth * Vec3::X).x.abs() < 0.01, "the locator turns the axle, which is what must not be applied");
+        for spin in [0.0f32, 1.0, -2.5] {
+            let axle = wheel_rest_basis() * Mat3::from_rotation_x(spin) * Vec3::X;
+            assert!((axle - Vec3::X).length() < 1e-5, "spin {spin}: axle {axle}");
+        }
+    }
+}
+
 /// Different car and truck models loaded.
 const CAR_MODELS: usize = 8;
 const TRUCK_MODELS: usize = 2;
@@ -117,6 +135,17 @@ pub(super) const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.
 /// Red, orange and green lens colours: the hue of the stock lamp colour file, else [`LENS_COLORS`].
 pub(super) fn lens_colors(vfs: &Vfs) -> [[f32; 3]; 3] {
     wts_traffic::signals::lamp_colors(vfs).unwrap_or(LENS_COLORS)
+}
+
+/// A traffic wheel's orientation on its vehicle before it spins. The AI chassis' `wheel_*`
+/// locators carry authoring rotations (a quarter or half turn about the vertical on the
+/// Kenworth chassis, a tilt on a car). Every wheel model has its axle along its own X, so
+/// applying them turned the wheels sideways. The wheel stays on the lateral axis whatever the
+/// locator says; the locator gives only the place. Traffic does not steer its wheels.
+/// [data] wheel models: axle along X (0.42 m wide in X, 1.04 m in Y and Z).
+/// [data] AI chassis locators: T680 +-90 deg, W900 180 deg about Y.
+fn wheel_rest_basis() -> Mat3 {
+    Mat3::IDENTITY
 }
 
 /// One model instance of a pool slot's vehicle.
@@ -232,8 +261,8 @@ pub(super) fn disc() -> CookedMesh {
 struct Choice {
     def: vehicles::VehicleDef,
     chassis: usize,
-    /// (wheel locator position, rotation, model index, left side).
-    wheels: Vec<(Vec3, Quat, usize, bool)>,
+    /// (wheel locator position, model index, left side).
+    wheels: Vec<(Vec3, usize, bool)>,
 }
 
 /// Reads the vehicles and the signals around `at`, puts them in the renderer
@@ -296,7 +325,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
             let axle = l.name.rsplit('_').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) / 2;
             let model = if front { def.front_wheel.as_deref() } else { def.rear_wheels.iter().rev().find(|w| w.0 <= axle).or(def.rear_wheels.first()).map(|w| w.1.as_str()) };
             if let Some(&m) = model.and_then(|m| model_at.get(m)) {
-                wheels.push((Vec3::from_array(l.position), Quat::from_array(l.rotation).normalize(), m, l.position[0] < 0.0));
+                wheels.push((Vec3::from_array(l.position), m, l.position[0] < 0.0));
             }
         }
         if wheels.is_empty() {
@@ -358,10 +387,10 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         let mut parts = Vec::new();
         parts.push(PartInst { instance: placed.len(), pos: Vec3::ZERO, basis: Mat3::IDENTITY, radius: 0.0 });
         placed.push(Placed { mesh: c.chassis as u32, draws: draws_of(c.chassis, &c.def.variant, &c.def.look) });
-        for &(pos, rot, model, left) in &c.wheels {
+        for &(pos, model, left) in &c.wheels {
             let mesh = &models[model].mesh;
             let radius = ((mesh.max[1] - mesh.min[1]) * 0.5).max(0.15);
-            parts.push(PartInst { instance: placed.len(), pos, basis: Mat3::from_quat(rot), radius });
+            parts.push(PartInst { instance: placed.len(), pos, basis: wheel_rest_basis(), radius });
             placed.push(Placed { mesh: model as u32, draws: draws_of(model, if left { "left" } else { "right" }, "default") });
         }
         slots.push(parts);
