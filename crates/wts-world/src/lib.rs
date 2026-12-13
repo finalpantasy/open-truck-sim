@@ -41,6 +41,7 @@ pub mod signs;
 pub mod terrain;
 pub mod terrain_rules;
 pub mod vegetation;
+pub mod air_temperature;
 pub mod sun;
 pub mod visibility;
 pub mod weather;

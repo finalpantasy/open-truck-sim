@@ -133,16 +133,40 @@ impl Weather {
         }
     }
 
-    /// Updates renderer lighting and weather state once per frame.
-    pub fn frame(&mut self, r: &mut Renderer, hours: Option<f32>, dt: f32) {
+    /// Steps the world weather timers and road wetness with the sample's two scalars (SW-9 closed: `rain_intensity` and
+    /// `rain_max_wetness`, plain 0..1 file values; the nice list gives 0 and 0).
+    fn step_dynamics(&mut self, dt: f32, hours: Option<f32>, rain: f32, max_wet: f32) {
         if let Some(d) = &mut self.dynamics {
-            let (rain, max_wet) = if self.mode == WeatherMode::Rain { (self.intensity, 1.0) } else { (0.0, 1.0) };
-            d.update(dt.clamp(0.0, 0.25), hours.unwrap_or(13.0), rain, max_wet);
+            d.update_with(dt.clamp(0.0, 0.25), dt.max(0.0), hours.unwrap_or(13.0), rain, max_wet); // the wetness step takes the real frame seconds
             if let Some(raw) = d.sky_raw.take() {
                 SKY_REDRAW.store(raw as u64 | 1 << 32, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        let Some(bad) = &self.bad else { return };
+    }
+
+    /// The road wetness `w` the tires read (truck-physics GA-7.5a); 0 with `--weather-dynamics off`.
+    pub fn road_wetness(&self) -> f32 {
+        self.dynamics.as_ref().map_or(0.0, |d| d.wetness)
+    }
+
+    /// The air temperature of the weather sample, degrees C (climate-env T3, T4; truck-physics GA-8 item 1): the bad list of the
+    /// shown rain entry in rain, the nice list otherwise. `None` when the climate files give no keyframes.
+    pub fn air_temperature(&self, day: &crate::daynight::DayNight, hours: Option<f32>) -> Option<f32> {
+        let bad_entry = match (&self.mode, &self.bad) {
+            (WeatherMode::Rain, Some(b)) => Some(b.variant),
+            _ => None,
+        };
+        day.air_temperature(hours.unwrap_or(13.0), bad_entry)
+    }
+
+    /// Updates renderer lighting and weather state once per frame.
+    pub fn frame(&mut self, r: &mut Renderer, hours: Option<f32>, dt: f32) {
+        // Nice list: rain 0 and ceiling 0 (truck-physics GA-7.5a). Bad weather overwrites them below.
+        let (mut rain, mut max_wet) = (0.0, 0.0);
+        let Some(bad) = &self.bad else {
+            self.step_dynamics(dt, hours, rain, max_wet);
+            return;
+        };
         self.time_s = (self.time_s + dt.clamp(0.0, 0.25)) % 3600.0;
         let h = hours.unwrap_or(13.0);
         if bad.is_empty() {
@@ -150,6 +174,7 @@ impl Weather {
             r.set_weather(WeatherState {
                 wetness: 0.9,
                 rain_intensity: 0.75,
+                rain_max_wetness: 0.0,
                 specular_strength: bad.rain.specular_strength * 0.9,
                 env_strength: bad.rain.cube_strength * 0.9,
                 shadow_strength: 0.25,
@@ -157,10 +182,12 @@ impl Weather {
                 rain_tex: self.rain_tex,
                 rain_alpha: 1.0,
             });
+            self.step_dynamics(dt, hours, rain, max_wet); // bad.sii unread: no rain or ceiling to feed
             return;
         }
         let (day, state) = bad.at(h, self.time_s, self.rain_tex);
         self.intensity = state.rain_intensity;
+        (rain, max_wet) = (state.rain_intensity, state.rain_max_wetness);
         // Also when the clear light was set this frame (daynight.rs does that every frame while a sky picture loads).
         let overwritten = crate::daynight::take_clear_light_set();
         if overwritten || self.last_hours.is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0) {
@@ -168,6 +195,7 @@ impl Weather {
             r.set_daylight(Some(day));
         }
         r.set_weather(state);
+        self.step_dynamics(dt, hours, rain, max_wet);
     }
 }
 
@@ -182,8 +210,7 @@ pub fn take_sky_redraw() -> Option<u32> {
 
 /// Live weather state from the world rules (spec sky-weather-complete 2, 4, 5). Runs beside the
 /// CLI-chosen look: `--weather` is a forced weather (W5), so the state here never changes what
-/// the renderer is given. Wetness binding is open (sky-weather-complete SW-9), so nothing reads
-/// `wetness` for drawing yet; `--weather-dynamics off` skips all of it.
+/// the renderer is given. Its `wetness` (SW-9 closed) goes to the truck's tires (`weather_feed.rs`); `--weather-dynamics off` skips all of it.
 pub struct Dynamics {
     pub timer: wts_world::weather::WeatherTimer,
     pub climate: wts_world::weather::ClimateTimer,
@@ -242,9 +269,14 @@ impl Dynamics {
         x
     }
 
-    /// One frame. `rain` and `max_wet` are the mixed keyframe values (binding open, SW-9);
+    /// One frame. `rain` and `max_wet` are the sample's `rain_intensity` and `rain_max_wetness` (SW-9 closed; 0 and 0 in nice weather);
     /// `hours` the clock; `real_dt` seconds.
     pub fn update(&mut self, real_dt: f32, hours: f32, rain: f32, max_wet: f32) {
+        self.update_with(real_dt, real_dt, hours, rain, max_wet);
+    }
+
+    /// [`Dynamics::update`] with the frame time of the wetness step apart from the timers' (SW-9: real frame seconds, unclamped).
+    pub fn update_with(&mut self, real_dt: f32, wet_dt: f32, hours: f32, rain: f32, max_wet: f32) {
         use wts_world::weather as w;
         let g = w::DEFAULT_BAD_WEATHER_SETTING;
         // C1: the climate lookup is the one stock climate, so an expiry changes nothing.
@@ -278,7 +310,7 @@ impl Dynamics {
                 }
             }
         }
-        self.wetness = wts_drive::translated::road_wetness_step(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(real_dt));
+        self.wetness = wts_drive::translated::road_wetness_step(self.wetness, w::WETTING_FACTOR, w::DRYING_FACTOR, rain, max_wet, w::timer_dt(wet_dt));
         let mut rng = self.rng;
         self.wind.step(real_dt, || {
             rng ^= rng << 13;
@@ -322,6 +354,28 @@ mod dynamics_tests {
         assert!(d.fade.is_none());
         assert_eq!(d.timer.state, w::Weather::Bad);
         assert!(d.timer.remaining > 0.0);
+    }
+
+    // truck-physics GA-7.5a: the wetness follows the sample's two scalars: ceiling under rain 1, zero in nice weather.
+    #[test]
+    fn wetness_follows_rain_and_ceiling() {
+        let mut d = Dynamics::forced(WeatherMode::Clear);
+        for _ in 0..100 {
+            d.update(0.1, 13.0, 0.0, 0.0);
+        }
+        assert_eq!(d.wetness, 0.0, "nice weather: rain 0, ceiling 0");
+        for _ in 0..100 {
+            d.update(0.1, 13.0, 1.0, 0.8);
+        }
+        assert!((d.wetness - 0.8).abs() < 1e-6, "{}", d.wetness);
+        d.update(0.1, 13.0, 0.0, 0.0);
+        assert_eq!(d.wetness, 0.0, "the ceiling clamp drops it in the same frame");
+    }
+
+    // open: RUN SW-11. The weather mix weight is not chosen, so the mix stays off.
+    #[test]
+    fn weather_mix_stays_off_until_sw11() {
+        assert!(!w::OLD_NEW_MIX_CHOSEN);
     }
 
     // sky-weather-complete S4: a transition start redraws once when the target index is cleared, not again while set.

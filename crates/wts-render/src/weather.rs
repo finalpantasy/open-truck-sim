@@ -58,6 +58,8 @@ pub struct WeatherState {
     pub wetness: f32,
     /// Active rainfall strength, 0..1.
     pub rain_intensity: f32,
+    /// The mixed keyframe `rain_max_wetness`, 0..1 as the file holds it (ceiling of the road wetness step, sky-weather-complete SW-9).
+    pub rain_max_wetness: f32,
     /// Specular boost multiplier on wet horizontal surfaces.
     pub specular_strength: f32,
     /// Environment reflection multiplier on wet horizontal surfaces.
@@ -77,6 +79,7 @@ impl Default for WeatherState {
         Self {
             wetness: 0.0,
             rain_intensity: 0.0,
+            rain_max_wetness: 0.0,
             specular_strength: 0.0,
             env_strength: 0.0,
             shadow_strength: 1.0,
@@ -125,12 +128,12 @@ impl BadWeather {
                     if v == 0.0 && a.values.get(key).is_none() { fallback } else { v }
                 };
                 (
-                    lerp("rain_intensity", 0.7).clamp(0.0, 1.0),
-                    lerp("rain_max_wetness", 0.9).clamp(0.0, 1.0),
+                    lerp("rain_intensity", 0.0).clamp(0.0, 1.0),
+                    lerp("rain_max_wetness", 0.0).clamp(0.0, 1.0),
                     lerp("sun_shadow_strength", 1.0).clamp(0.0, 1.0),
                 )
             }
-            None => (0.7, 0.9, 0.25),
+            None => (0.0, 0.0, 0.25), // no keyframes: rain off (open: RUN SW-9-MISSING-KEY)
         };
         // Under overcast rain the stock frame shows almost no hard directional shadow;
         // scale shadow contrast down with diffuse/ambient ratio as well as `sun_shadow_strength`.
@@ -143,6 +146,7 @@ impl BadWeather {
         let state = WeatherState {
             wetness,
             rain_intensity,
+            rain_max_wetness: max_wetness,
             specular_strength: self.rain.specular_strength * wetness,
             env_strength: self.rain.cube_strength.max(self.rain.planar_strength) * wetness,
             shadow_strength: effective_shadow,

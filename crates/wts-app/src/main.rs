@@ -52,6 +52,7 @@ mod effect_cov;
 mod effect_flags;
 mod compare;
 mod brakes;
+mod weather_feed; // road wetness and air temperature to the truck (weather_feed.rs)
 mod cam_look_hook; // --cam-physics: driver-body head movement of the cab view (cameras-complete IC-P1)
 mod cam_hook; // horizon lock in the cab view, look presets, auto-center
 mod toll_hook; // --toll-gate: toll gate activation and payment (wts-rules tollgate, tolls)
