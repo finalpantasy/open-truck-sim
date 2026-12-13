@@ -342,8 +342,10 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     if cam != a.cam {
         pipe.ask(&format!("{}\n", json!({ "cmd": "press", "input": a.cam })))?;
     }
+    let env = env_entries(pipe, home, a.also.last().map_or(0.0, |x| x.1))?;
     let pose = json!({
         "id": spot.id,
+        "sky_entries": env,
         "position": v["position"],
         "heading_turns": v["heading"],
         "pitch_turns": v["pitch"],
@@ -356,6 +358,20 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     });
     std::fs::write(a.out.join(format!("{}.game.json", spot.id)), serde_json::to_string_pretty(&pose)?)?;
     Ok(v)
+}
+
+/// The sky/fog entries the game drew this launch (RENDER-REF-ENTRY, spec FHa): `g_debug_environment 2` makes the game log its
+/// "Regular weather" (in a fade "Active change") line `profile <name>[keyframe][entry]/<name>[keyframe][entry]` every frame;
+/// one second of it is enough. Returns the first such line as text, or null when none was logged.
+fn env_entries(pipe: &mut Pipe, home: &Path, steer: f64) -> Result<Value> {
+    let log = home.join("American Truck Simulator").join("game.log.txt");
+    let before = std::fs::read_to_string(&log).map(|t| t.lines().count()).unwrap_or(0);
+    console(pipe, "g_debug_environment 2")?;
+    hold_steer(pipe, 1.0, steer)?;
+    console(pipe, "g_debug_environment 0")?;
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let line = text.lines().skip(before).find(|l| l.contains("Active change") || l.contains("Regular weather"));
+    Ok(line.map_or(Value::Null, |l| json!(l.trim())))
 }
 
 /// Takes the game's own screenshot and moves it to `<out>/<name>.game.png`.
