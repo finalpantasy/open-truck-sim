@@ -49,8 +49,8 @@ pub struct Roads {
     lists: Vec<Vec<(u32, LaneNo)>>,
     /// Per edge: the list and the position in it; `u32::MAX` for anything that is not a road lane.
     at: Vec<(u32, u32)>,
-    /// Per edge: a road lane on the stretch that starts at a prefab lane carrying the `lane_join` rule and runs on through road lanes up to the
-    /// next prefab (27.22 item 2: stock's one 182.2 m lane there; ours is cut into three road pieces).
+    /// Per edge: the first road lane piece after a prefab lane carrying the `lane_join` rule (the entry piece of stock's lane; its later
+    /// pieces are not armed: 27.22 item 2 measured entry only).
     join_lane: Vec<bool>,
 }
 
@@ -82,15 +82,19 @@ impl Roads {
             }
             lists.push(list);
         }
-        // Flood forward from each `lane_join` prefab lane over CONTINUE links into road lanes; a lateral link ends the walk.
+        // The first road piece after each `lane_join` prefab lane (CONTINUE link; a lateral link does not count). Measured (27.22 item 2): stock
+        // vehicles entering the lane from that prefab have bit 40 from s 0.1 to 0.9 m. Whether vehicles that spawn or enter further along the
+        // chain are armed is not measured, so only the entry piece is (RT-SPAWN-LANE holds the question).
         let mut join_lane = vec![false; g.edges.len()];
-        let mut stack: Vec<u32> = (0..g.edges.len() as u32).filter(|&e| { let r = g.edges[e as usize].traffic_rule; r != u16::MAX && g.name(u32::from(r)) == "lane_join" }).collect();
-        while let Some(e) = stack.pop() {
+        for e in 0..g.edges.len() as u32 {
+            let r = g.edges[e as usize].traffic_rule;
+            if r == u16::MAX || g.name(u32::from(r)) != "lane_join" {
+                continue;
+            }
             for &v in g.successors(e) {
-                let t = wts_nav::link::edge(v);
-                if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && (t as usize) < join_lane.len() && !join_lane[t as usize] && road(t as usize) {
-                    join_lane[t as usize] = true;
-                    stack.push(t);
+                let t = wts_nav::link::edge(v) as usize;
+                if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && t < join_lane.len() && road(t) {
+                    join_lane[t] = true;
                 }
             }
         }
@@ -164,25 +168,62 @@ impl Sim {
         let g = &*self.graph;
         let (sa, wa) = lc::leader_window(o, g.edges[t as usize].length);
         let (sb, _wb) = lc::follower_window(o);
-        // Leader: rear of the candidate to the own front.
         let mk = |j: usize, gap: f32| Neighbor { v: self.cars[j].speed, a: self.cars[j].a, gap: gap + o.front + o.rear, lane_flags: u32::from(self.slots[t as usize].0) << 4, mp_owned: false };
+        // Leader: rear of the candidate to the own front. When the target piece holds none, the search continues along the lane (the chain of
+        // pieces is one stock lane, 27.22 item 1) until the window ends; stock looks "into the lane after it".
         let leader = if let Some((p, j)) = self.lc_pick(i, t, sa, true) {
             Some(mk(j, p - self.kinds[j].back - (o.x + o.front)))
         } else {
-            let rem = wa - (g.edges[t as usize].length - sa);
-            let next = g.successors(t).iter().find(|&&v| link::kind(v) == link::CONTINUE && drivable(g, link::edge(v))).map(|&v| link::edge(v));
-            next.and_then(|n| self.lc_pick(i, n, -1.0, true).filter(|&(p, j)| p - self.kinds[j].back < rem).map(|(p, j)| mk(j, g.edges[t as usize].length - (o.x + o.front) + p - self.kinds[j].back)))
+            let (mut cur, mut base, mut rem) = (t, g.edges[t as usize].length, wa - (g.edges[t as usize].length - sa));
+            let mut found = None;
+            for _ in 0..8 {
+                let Some(n) = g.successors(cur).iter().find(|&&v| link::kind(v) == link::CONTINUE && drivable(g, link::edge(v))).map(|&v| link::edge(v)) else { break };
+                if let Some((p, j)) = self.lc_pick(i, n, -1.0, true).filter(|&(p, j)| p - self.kinds[j].back < rem) {
+                    found = Some(mk(j, base - (o.x + o.front) + p - self.kinds[j].back));
+                    break;
+                }
+                base += g.edges[n as usize].length;
+                rem -= g.edges[n as usize].length;
+                if rem <= 0.0 {
+                    break;
+                }
+                cur = n;
+            }
+            found
         };
         let follower = if let Some((p, j)) = self.lc_pick(i, t, sb, false) {
             Some(mk(j, (o.x - o.rear) - (p + self.kinds[j].front)))
         } else {
-            let prev = &self.prev[self.prev_at[t as usize] as usize..self.prev_at[t as usize + 1] as usize];
             // Every vehicle on a lane before is behind its end (the bound was -1.0, which found none). Stock steps to "the" previous
-            // lane; where our graph has several (lanes merging), the nearest follower over all of them.
-            prev.iter().copied().filter(|&e| drivable(g, e)).filter_map(|pe| {
-                let len = g.edges[pe as usize].length;
-                self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + (len - p - self.kinds[j].front) < 100.0 + o.x).map(|(p, j)| mk(j, (o.x - o.rear) + (len - p) - self.kinds[j].front))
-            }).min_by(|a, b| a.gap.total_cmp(&b.gap))
+            // lane; where our graph has several (lanes merging), the nearest follower over all of them. The walk goes back piece by piece
+            // while the 100 m window is not used up, so a vehicle two or three pieces behind is seen too.
+            let mut best: Option<Neighbor> = None;
+            let mut frontier: Vec<(u32, f32)> = vec![(t, 0.0)];
+            for _ in 0..8 {
+                let mut next = Vec::new();
+                for (e, dist) in frontier {
+                    for &pe in &self.prev[self.prev_at[e as usize] as usize..self.prev_at[e as usize + 1] as usize] {
+                        if !drivable(g, pe) {
+                            continue;
+                        }
+                        let len = g.edges[pe as usize].length;
+                        let hit = self.lc_pick(i, pe, f32::INFINITY, false).filter(|&(p, j)| (o.x - o.rear) + dist + (len - p - self.kinds[j].front) < 100.0 + o.x);
+                        if let Some((p, j)) = hit {
+                            let n = mk(j, (o.x - o.rear) + dist + (len - p) - self.kinds[j].front);
+                            if best.as_ref().is_none_or(|b| n.gap < b.gap) {
+                                best = Some(n);
+                            }
+                        } else if (o.x - o.rear) + dist + len < 100.0 + o.x {
+                            next.push((pe, dist + len));
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            best
         };
         (follower, leader)
     }
