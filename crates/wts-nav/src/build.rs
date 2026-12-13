@@ -971,6 +971,10 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index, &node_links);
     graph.snap_nodes = snap_pos.into();
     graph.exits = exits.into();
+    // 27.55: the item's own map nodes (file order), found by uid, sorted by prefab uid (stable).
+    let mut prefab_nodes: Vec<crate::PrefabNode> = raw.prefabs.iter().flat_map(|p| p.nodes.iter().filter_map(|u| node_index.get(u)).map(|&i| crate::PrefabNode { prefab: p.uid, pos: nodes[i as usize].pos })).collect();
+    prefab_nodes.sort_by_key(|n| n.prefab);
+    graph.prefab_nodes = prefab_nodes.into();
     mark_main(&mut graph);
     let landmark_start = std::time::Instant::now();
     let landmarks = crate::alt::build(&mut graph);
