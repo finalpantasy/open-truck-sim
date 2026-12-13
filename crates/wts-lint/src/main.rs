@@ -90,6 +90,7 @@ fn main() -> ExitCode {
     }
     let exists = |p: &str| known.contains(p);
     let mut root_sizes = Vec::new();
+    let mut guess_hits: Vec<wts_lint::guess::Hit> = Vec::new();
     for f in &files {
         bad.extend(check_path(f));
         let Ok(bytes) = std::fs::read(format!("{root}/{f}")) else {
@@ -106,8 +107,18 @@ fn main() -> ExitCode {
             continue;
         };
         bad.extend(check_file(f, text, &exists));
+        guess_hits.extend(wts_lint::guess::scan(f, text));
     }
     bad.extend(check_root_budget(&root_sizes));
+    if args.iter().any(|a| a == "--write-no-guess-baseline") {
+        let _ = std::fs::write(format!("{root}/{}", wts_lint::guess::BASELINE), wts_lint::guess::render_baseline(&guess_hits));
+    }
+    let baseline = std::fs::read_to_string(format!("{root}/{}", wts_lint::guess::BASELINE)).unwrap_or_default();
+    let (gbad, stale) = wts_lint::guess::compare(&guess_hits, &baseline);
+    bad.extend(gbad);
+    for s in &stale {
+        println!("wts-lint: no-guess marker gone, delete its row from {}: {s}", wts_lint::guess::BASELINE);
+    }
     for b in &bad {
         println!("{b}");
     }
