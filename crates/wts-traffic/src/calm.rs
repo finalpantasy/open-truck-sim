@@ -7,6 +7,9 @@
 //! [`Calm::stuck_at_slot`] (case A) and [`Calm::moving_at_slot`] (case B); the conditions in front of them (the
 //! conflict mode, once per vehicle, standing over 10 s, the obstacle or route-chunk test) belong to the slot code.
 
+/// The once-only mark of a vehicle that started a calm: its writers are unread (27.91 item 4), so it is never set.
+const MARK_WRITERS_READ: bool = false;
+
 /// traffic-complete 9.2 (f_calm).
 /// The limit multiplier for timer value `s`: clamp(1 - 0.1 s, 0, 1) for s <= 35, clamp(0.1 (s - 35), 0, 1) above.
 pub fn scale(s: f32) -> f32 {
@@ -56,7 +59,8 @@ impl Calm {
         if scale(self.s) >= 1.0 {
             if !marked && r.waited > 10.0 && (r.slot_blocked > 10.0 || r.obstacle_ahead_m < 10.0) {
                 self.stuck_at_slot();
-                return true;
+                // 27.91 item 4 (TF8, open RT-CALM-MARK): the once-only mark's writers are unread, so no mark is set and each crash calms.
+                return MARK_WRITERS_READ;
             }
         } else {
             self.moving_at_slot(r.speed);
@@ -133,18 +137,19 @@ mod tests {
     }
 
     #[test]
-    fn slot_report_starts_a_calm_once_per_vehicle_in_modes_0_1_3_5() {
+    fn slot_report_starts_a_calm_in_modes_0_1_3_5_and_sets_no_mark() {
         let mut c = Calm::default();
         assert!(!c.slot_report(&report(3, 5.0, 20.0, 1.0, 0.0), false), "waited under 10 s");
         assert!(!c.slot_report(&report(3, 12.0, 5.0, 20.0, 0.0), false), "neither blocked nor an object near");
         assert!(!c.slot_report(&report(4, 12.0, 20.0, 1.0, 0.0), false) && c.s == 0.0, "mode 4 never");
         assert!(!c.slot_report(&report(2, 12.0, 20.0, 1.0, 0.0), false) && c.s == 0.0, "mode 2 never");
-        assert!(c.slot_report(&report(1, 12.0, 11.0, 50.0, 0.0), false));
+        assert!(!c.slot_report(&report(1, 12.0, 11.0, 50.0, 0.0), false), "27.91 item 4: no mark is set");
         assert!(near(c.s, 45.0));
         let mut d = Calm::default();
-        assert!(d.slot_report(&report(5, 12.0, 0.0, 9.0, 0.0), false), "an object within 10 m ahead");
+        d.slot_report(&report(5, 12.0, 0.0, 9.0, 0.0), false);
+        assert!(near(d.s, 45.0), "an object within 10 m ahead");
         let mut e = Calm::default();
-        assert!(e.slot_report(&report(0, 12.0, 11.0, 50.0, 0.0), true), "a marked vehicle keeps its mark");
+        assert!(e.slot_report(&report(0, 12.0, 11.0, 50.0, 0.0), true), "a marked vehicle keeps its mark (a caller that holds one)");
         assert!(e.s == 0.0, "and starts nothing");
     }
 

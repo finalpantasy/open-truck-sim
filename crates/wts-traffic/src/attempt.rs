@@ -120,10 +120,13 @@ pub fn pending_matches(rec: (u32, f32, u32), lane: u32, pos: f32, rule: Option<u
     rec.0 == lane && (rec.1 - pos).abs() <= 1.0 && rule.is_none_or(|r| r == rec.2)
 }
 
+/// 27.91 item 5 (TF9, open RT-REFF-105): the 1.05 s added to the cycle is unread, so it is 0 (R_eff = 1 / (1 / R + P)).
+const CYCLE_ADD: f32 = 0.0;
+
 /// Cycle per spawn for a rule below its limit: T = 1 / R + 1.05 + 1.0 x P(second wait); returns R_eff = 1 / T.
 /// traffic-complete 6.2 [code, inferred]; with P = 0 this is the count model's R_eff = 1 / (1 / R + 1.05).
 pub fn effective_rate(r: f32, p_second_wait: f32) -> f32 {
-    1.0 / (1.0 / r + 1.05 + p_second_wait)
+    1.0 / (1.0 / r + CYCLE_ADD + p_second_wait)
 }
 
 /// Lanes behind are walked only when the lane has previous lanes and s < 3.0 x v0. traffic-complete 6.7.
@@ -338,8 +341,8 @@ mod tests {
         // traffic-complete 6.1, 6.2
         assert!(pending_matches((1, 10.0, 3), 1, 11.0, Some(3)) && !pending_matches((1, 10.0, 3), 1, 11.01, Some(3)));
         assert!(pending_matches((1, 10.0, 3), 1, 10.5, None) && !pending_matches((1, 10.0, 3), 1, 10.5, Some(4)));
-        // 12.1: R_eff = 1 / (1 / R + 1.05).
-        assert!((effective_rate(0.5, 0.0) - 1.0 / 3.05).abs() < 1e-6);
+        // 27.91 item 5: no 1.05 s term while it is unread: R_eff = 1 / (1 / R + P).
+        assert!((effective_rate(0.5, 0.0) - 0.5).abs() < 1e-6);
         assert!(effective_rate(0.5, 0.106) < effective_rate(0.5, 0.0));
     }
 

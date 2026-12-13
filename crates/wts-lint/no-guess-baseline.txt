@@ -70,9 +70,7 @@ crates/wts-traffic-real/src/merge.rs:/// free. Chosen; deterministic stand-in fo
 crates/wts-traffic/src/attempt.rs:/// traffic-complete 6.2 [code, inferred]; with P = 0 this is the count model's R_eff = 1 / (1 / R + 1.05).
 crates/wts-traffic/src/birth_danger.rs:// [inferred] (27.57 item 4, [OPEN] RT-BORN-SLOTPOS): the slot stands at its start along the lane; the distance field was not re-read.
 crates/wts-traffic/src/calm.rs:/// vehicle's once-only mark; the return value is its new mark. INFERRED (open): the mark is set by a start only,
-crates/wts-traffic/src/conflict.rs:// INFERRED: a class above 6 does not occur in stock data; it ranks lowest.
 crates/wts-traffic/src/conflict.rs://! exact arguments of the two motion queries. Each is marked `INFERRED` below.
-crates/wts-traffic/src/conflict.rs:/// INFERRED (open, 22.7): records of one item with the same sibling count (flag bits 4 to 7, at least 2) whose
 crates/wts-traffic/src/conflict.rs:/// Meters covered in `secs` seconds. INFERRED: constant acceleration toward the goal speed, then the goal speed.
 crates/wts-traffic/src/conflict.rs:/// hitch float it adds when chained. OROW-1 (open): the meaning of the hitch beyond its use here is inferred.
 crates/wts-traffic/src/lane_rules.rs:/// Flagged stop or terminal [meaning inferred in the spec].
@@ -82,12 +80,7 @@ crates/wts-traffic/src/lateral.rs://! [inferred] in the spec) and the gap term `
 crates/wts-traffic/src/life.rs:/// Crash-calm trigger test at a junction slot. traffic-complete 9.2 [code; the wait-time meaning is inferred]: slot state 0, 1,
 crates/wts-traffic/src/oracle_rows.rs:/// lane_urban -> lane-flag bit 20; own_lane_oncoming -> ONCOMING; left_lane `oncoming_view_assumed` -> the left lookup finds the oncoming lane (leftmost lane, 27.31 addendum; valid only where stock has one); state_bits -> bit 0 = state_low5 (any of bits 0 to 4), bit 8 = state_bit8.
 crates/wts-traffic/src/oracle_rows.rs:lane_found: if dir < 0 { p > 1 || row.s("left_lane") == "oncoming_view_assumed" } else { p < q },
-crates/wts-traffic/src/prefab_points.rs:// Order of the point's lanes: the SIGNED lateral key ascending (27.70 item 5), not nearest first. INFERRED: 27.70 leaves the sign and the
-crates/wts-traffic/src/prefab_points.rs:/// (wts-nav keeps no node direction). A point's lanes are the lanes whose chords cross the cross-line, sorted by the signed lateral key ascending (INFERRED, below), then filtered by the length left past the crossing (2.3 items 2, 3). A direction with no lane makes no point.
-crates/wts-traffic/src/prefab_points.rs:/// Half-length of the cross-line (27.62 item 2). INFERRED (about 27 m from stock rows, not read from code).
-crates/wts-traffic/src/prefab_points.rs:/// Search radius around a node for the lane that gives the point its direction (our stand-in: wts-nav keeps no node direction).
 crates/wts-traffic/src/route.rs:/// The best path so far of one extend call (27.2): its score, tie value and the road item it ends on (our stand-in for the end node,
-crates/wts-traffic/src/signals.rs:// A model whose file name says `no_lamp` (`dbl_sh_nl`, `single_nl`) has no lamps to light: stock shows those heads dark (a10, left mast arm) [inferred from the name].
 crates/wts-traffic/src/sim.rs:/// no lane of this spawn query. Ours has no rule queue object; its stand-in is the set of standing vehicles held at a red or a
 crates/wts-traffic/src/sim.rs:/// right-of-way slot (STUB, inferred: the queue rule and its offset key are the spec's, the group is ours). Ahead: (1) the other
 crates/wts-traffic/src/sim.rs:/// start (declared stand-in for the per-position test), once per edge, then cached.
