@@ -882,6 +882,14 @@ impl Sim {
         self.world_rules = rules;
     }
 
+    /// Another random stream for repeat runs (tooling: `wts-traffic run --seed N`). Seed 0 keeps the default stream.
+    pub fn set_seed(&mut self, seed: u64) {
+        if seed != 0 {
+            let z = (seed.wrapping_add(0x9E37_79B9_7F4A_7C15) ^ (seed << 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            self.rng ^= z | 1;
+        }
+    }
+
     /// The game hour for the density tables, 0..24.
     pub fn set_hour(&mut self, hour: f32) {
         self.hour = hour.rem_euclid(24.0);
