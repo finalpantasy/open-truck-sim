@@ -105,41 +105,6 @@ pub fn adviser_message_key(token: &str) -> Option<&'static str> {
     })
 }
 
-/// One row of the access-rule table (spec 25.4, `def/world/traffic_rules.sii`).
-#[derive(Clone, Copy, Debug)]
-pub struct AccessRule {
-    pub allow: bool,
-    pub exclusive: bool,
-    pub kinds: &'static [&'static str],
-}
-
-pub fn access_rule(name: &str) -> Option<AccessRule> {
-    const T: bool = true;
-    const F: bool = false;
-    let r = |allow, exclusive, kinds| Some(AccessRule { allow, exclusive, kinds });
-    match name {
-        "_tj_default" => None,
-        "trucks_only" => r(T, T, &["truck", "truck_semi", "truck_heavy", "escort_all"]),
-        "car_only" => r(T, T, &["car", "escort_all"]),
-        "bus_only" => r(T, T, &["bus"]),
-        "custom_only" => r(T, T, &["custom_all"]),
-        "es_only" => r(T, T, &["escort_all"]),
-        "es_fr_only" => r(T, T, &["escort_front"]),
-        "es_ba_only" => r(T, T, &["escort_back"]),
-        "no_trucks" => r(F, F, &["truck_semi", "truck_heavy", "truck_long"]),
-        "agri_check_t" => r(T, T, &["truck_semi", "truck_heavy", "truck_medium", "truck_long"]),
-        "agri_check_o" => r(F, F, &["truck_semi", "truck_heavy", "truck_medium", "truck_long"]),
-        _ => None,
-    }
-}
-
-/// Whether a vehicle with the given kind names may use a lane under access rule `name` (no rule or unknown: open to all).
-pub fn access_admits(name: &str, vehicle_kinds: &[&str]) -> bool {
-    let Some(r) = access_rule(name) else { return true };
-    let hit = vehicle_kinds.iter().any(|k| r.kinds.contains(k));
-    if r.allow { hit } else { !hit }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,14 +179,5 @@ mod tests {
         assert_eq!(adviser_message_key("pl_mess_stop"), Some("@@adviser_compulsory_stop@@"));
         assert_eq!(adviser_message_key("pl_mess_near"), Some("@@adviser_escorts_nearby@@"));
         assert_eq!(adviser_message_key("pl_mess_slow"), None);
-    }
-
-    #[test]
-    fn s25_4_access_rules() {
-        assert!(access_admits("_tj_default", &["car"]));
-        assert!(access_admits("car_only", &["car"]) && access_admits("car_only", &["escort_all"]) && !access_admits("car_only", &["truck"]));
-        assert!(access_admits("trucks_only", &["truck_semi"]) && !access_admits("trucks_only", &["bus"]));
-        assert!(!access_admits("no_trucks", &["truck_heavy"]) && access_admits("no_trucks", &["car"]));
-        assert!(access_admits("es_fr_only", &["escort_front"]) && !access_admits("es_fr_only", &["escort_back"]));
     }
 }
