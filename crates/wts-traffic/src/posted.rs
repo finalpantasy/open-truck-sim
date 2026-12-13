@@ -101,8 +101,8 @@ pub fn passed(rule: &Rule, applies: bool, current: Option<f32>, lookup: impl FnO
     }
 }
 
-//// The speed a rule ahead asks for: its limit cut by the lane's `max_limit` `cap`. `limit_end` asks nothing: the table value it would ask for
-/// is not given for a vehicle class in 27.80 item 3 (open check RT-LIMITEND-CLASS).
+/// The speed a rule ahead asks for: its limit cut by the lane's `max_limit` `cap`. `limit_end` asks nothing: its event value is none and the
+/// lane-speed step then applies the car-row table value (27.92 item 3).
 pub fn asked(rule: &Rule, applies: bool, cap: f32) -> Option<f32> {
     if !applies || !rule.plain() {
         return None;
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(ask(&sim, &car), 25.0, "no lane table: no request, not an uncapped one");
         let mut sim = rig(&[(0, 60.0, 0.0, all())], f32::INFINITY);
         let car = c(&mut sim);
-        assert_eq!(ask(&sim, &car), 25.0, "limit_end: the table class is unread (RT-LIMITEND-CLASS), no request");
+        assert_eq!(ask(&sim, &car), 25.0, "limit_end: the event value is none (27.92 item 3), no request");
     }
 
     #[test]
@@ -556,5 +556,15 @@ mod tests {
         on(&mut sim, 0, 0, 50.0, 10.0, Some(5.0));
         assert!((sim.overtake_score(0, &e, vmax - 2.0) - 0.4).abs() < 1e-4, "score x clamp(0.2 (Vmax - v_lead), 0, 1), with R at 5 m/s");
         assert_eq!(sim.overtake_score(0, &Eval { target: None, ..e }, vmax - 2.0), -1.0);
+    }
+
+    #[test]
+    fn with_r_none_the_table_value_is_the_car_row_and_the_own_class_only_caps_27_92() {
+        // California freeway, a truck AI: car limit 65 mph, truck max_limit 55 mph (27.92 item 4): M = min(65, 55) = 55.
+        let lanes = LaneLimits { posted_default: 65.0 * MPH, cap_default: f32::INFINITY, posted_own: 30.0 * MPH, cap_own: 55.0 * MPH, urban: false, k: 1, n: 1, no_speed_class: false };
+        let own_row_lower = lane_speed(&lanes, None, 60.0, 0.0);
+        let own_row_same = lane_speed(&LaneLimits { posted_own: 65.0 * MPH, ..lanes }, None, 60.0, 0.0);
+        assert_eq!(own_row_lower, own_row_same, "the own class's table row plays no part when R is none");
+        assert!((own_row_lower - 1.1 * 55.0 * MPH).abs() < 1e-3, "capped by 1.10 x the own max_limit: {own_row_lower}");
     }
 }

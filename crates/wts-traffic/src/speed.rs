@@ -51,7 +51,8 @@ pub fn lane_speed(l: &LaneLimits, rule: Option<f32>, vmax: f32, p: f32) -> f32 {
         }
     }
     let mut low = top - w;
-    let m = v.min(l.cap_own).min(rule.unwrap_or(l.posted_own));
+    // 27.92 item 2: the own class enters only through its max_limit; P (R none) is the default (car) class row.
+    let m = v.min(l.cap_own);
     let cap = (c_hi * m).min(vmax);
     if cap < top {
         top = cap;
