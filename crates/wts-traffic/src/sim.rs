@@ -2549,6 +2549,52 @@ mod tests {
         }
     }
 
+
+    /// RT-OURS-LC (traffic-complete 27.22 item 2, measured at spot c): a vehicle that enters the rightmost lane of a multi-lane road
+    /// from a prefab lane carrying the `lane_join` rule has bit 40 from its first sample on the lane, and opens the left task within
+    /// 3.2 m of the lane start (4 of 4 stock P3/Q3 entrants; the P2/Q3 entrants from a prefab lane without the rule never opened one).
+    fn entered_from(rule: bool, slots: (u8, u8), s: f32) -> Sim {
+        let mut sim = merge_sim_with(false, false, false);
+        let g = Arc::get_mut(&mut sim.graph).expect("the graph is not shared yet");
+        let mut edges = g.edges.to_vec();
+        edges[0].traffic_rule = if rule { 0 } else { u16::MAX };
+        g.edges = edges.into();
+        g.names = vec!["lane_join".to_string()].into();
+        let mut succ = g.succ.to_vec();
+        succ[0] = 1; // the rule lane (edge 0) continues into the road lane edge 1
+        g.succ = succ.into();
+        sim.roads = lane_wire::Roads::build(&sim.graph);
+        sim.slots[1] = slots;
+        sim.cars[0].s = s;
+        sim.cars[0].path_len = 0;
+        sim
+    }
+
+    #[test]
+    fn a_lane_entered_from_a_lane_join_prefab_lane_arms_the_join_at_its_start_27_22() {
+        // Rows: (rule on the lane before, P/Q, s on the lane, bit 40 expected). Stock: P3/Q3 from the rule lane: bit 40 at s 0.1 to 0.9
+        // m; P2/Q3 and P1 entrants (no rule lane) never.
+        let rows = [(true, (3, 3), 0.5, true), (true, (3, 3), 3.0, true), (false, (3, 3), 0.5, false), (true, (2, 3), 0.5, false), (false, (2, 3), 0.5, false)];
+        for (rule, pq, s, want) in rows {
+            let sim = entered_from(rule, pq, s);
+            assert_eq!(sim.lc_restrict(0).bit(40), want, "rule {rule} P{}/Q{} s {s}", pq.0, pq.1);
+        }
+    }
+
+    #[test]
+    fn a_vehicle_entering_the_p3_lane_from_a_lane_join_prefab_lane_moves_left_within_3_m_27_22() {
+        let mut sim = entered_from(true, (3, 3), 1.0);
+        let player = Player { position: [1200.0, 0.0, 1500.0], ..Player::default() };
+        let mut out = [Pose::default(); MAX_VEHICLES];
+        let mut at = None;
+        for _ in 0..12 {
+            sim.step(1.0 / 30.0, &player, &mut out);
+            if at.is_none() && (sim.cars[0].lc_task.is_some() || sim.cars[0].lc_child.is_some()) {
+                at = Some(sim.cars[0].s);
+            }
+        }
+        assert!(at.is_some_and(|s| s <= 3.2 + 1.0), "the left task opens within 3.2 m of the lane start (s 1.0 here): {at:?}");
+    }
     #[test]
     fn keep_right_needs_an_empty_route_record_even_for_a_lane_on_another_road_item_27_12_rule_2() {
         // P 1 of 2 on edge 0, old and fast: keep right asks for +1. A record lane on another road item (edge 3, item 8) is no route-rule step

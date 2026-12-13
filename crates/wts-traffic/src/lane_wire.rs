@@ -49,6 +49,9 @@ pub struct Roads {
     lists: Vec<Vec<(u32, LaneNo)>>,
     /// Per edge: the list and the position in it; `u32::MAX` for anything that is not a road lane.
     at: Vec<(u32, u32)>,
+    /// Per edge: a road lane on the stretch that starts at a prefab lane carrying the `lane_join` rule and runs on through road lanes up to the
+    /// next prefab (27.22 item 2: stock's one 182.2 m lane there; ours is cut into three road pieces).
+    join_lane: Vec<bool>,
 }
 
 impl Roads {
@@ -79,7 +82,24 @@ impl Roads {
             }
             lists.push(list);
         }
-        Roads { lists, at }
+        // Flood forward from each `lane_join` prefab lane over CONTINUE links into road lanes; a lateral link ends the walk.
+        let mut join_lane = vec![false; g.edges.len()];
+        let mut stack: Vec<u32> = (0..g.edges.len() as u32).filter(|&e| { let r = g.edges[e as usize].traffic_rule; r != u16::MAX && g.name(u32::from(r)) == "lane_join" }).collect();
+        while let Some(e) = stack.pop() {
+            for &v in g.successors(e) {
+                let t = wts_nav::link::edge(v);
+                if wts_nav::link::kind(v) == wts_nav::link::CONTINUE && (t as usize) < join_lane.len() && !join_lane[t as usize] && road(t as usize) {
+                    join_lane[t as usize] = true;
+                    stack.push(t);
+                }
+            }
+        }
+        Roads { lists, at, join_lane }
+    }
+
+    /// See [`Roads::join_lane`]: the lane is armed for the `lane_join` rule from its first metre.
+    pub fn on_join_lane(&self, edge: u32) -> bool {
+        self.join_lane.get(edge as usize).copied().unwrap_or(false)
     }
 
     /// The neighbor lane of `edge` by dir (24.11): the lookup result and the edge, or None.
@@ -293,7 +313,10 @@ impl Sim {
         let map = if self.row { self.conflicts.as_deref() } else { None };
         // The participant scan is O(vehicles); bit 41 only acts together with bit 39 or 40. Those come from a lane_join ahead (25.4 id 17)
         // or from a turning vehicle at the slot (J6, 27.8), so the scan is made only for one of the two (C9-FIX 2, C11-FIX).
-        let (mut join, mut merge_at) = (false, None);
+        // RT-OURS-LC (27.22 item 2, measured at spot c): the road lane stretch after a prefab lane carrying the `lane_join` rule is armed from
+        // its first metre (stock: bit 40 at s 0.1 to 0.9 m of the 182.2 m lane), not only within the look-ahead of the rule at its far end.
+        let entered_by_join = self.roads.on_join_lane(c.edge);
+        let (mut join, mut merge_at) = (entered_by_join, None);
         let mut start = -c.s;
         for n in 0..=c.path_len as usize {
             let e = if n == 0 { c.edge } else { c.path[n - 1] };
@@ -320,7 +343,10 @@ impl Sim {
         let turning = q >= 2 && merge_at.is_some_and(|m| m.2) && merge.is_some_and(|(_, n)| n >= 2);
         // J6's bit 46 test (clear bits 20 and 40 at mode 5): this word is built fresh each call and nothing here sets bit 46, so it never fires.
         // J6 sets bit 40 (P = Q) or 39 (P = 1) for a turning vehicle: the same nibble split as the join rule.
-        lc::join_bits(p, q, join || turning, merge)
+        let bits = lc::join_bits(p, q, join || turning, merge);
+        // Bit 41 was set 0.1 to 0.2 s after bit 40 on every entrant of that lane, occupied merge or not (27.22 item 2); its writer is not read
+        // (27.22 item 7), so the lane entered from a `lane_join` prefab lane carries it as a stand-in.
+        if entered_by_join { Restrict(bits.0 | 1 << 41) } else { bits }
     }
 
     /// Slots of conflict object `object` that have a participant vehicle (counted up to 2), by the stub of [`Sim::lc_restrict`].
