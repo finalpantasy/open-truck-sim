@@ -230,6 +230,8 @@ impl Offences {
         if !due {
             return;
         }
+        // FINE-59: an attempt ends the report hold too; the timer stays 0 until the next report.
+        self.hold_s[n] = 0.0;
         self.timer_s[n] = 0.0;
         let u = self.draw();
         let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
@@ -403,6 +405,19 @@ mod tests {
         assert_eq!(o.timer_s[2], 0.0);
         assert_eq!(run_hold(&mut o, &d, 12.0), None);
         assert_eq!(o.issued.len(), 1);
+    }
+
+    #[test]
+    // FINE-59 rows (1), (2): a hold of 12 starting at t 11.7 attempts at 3.3 s and the timer is 0 at its end (not 8.7)
+    fn an_attempt_ends_the_report_hold() {
+        let d = spec_defs();
+        let mut o = offences_drawing(0.3);
+        assert_eq!(run_hold(&mut o, &d, 12.0), None);
+        assert!((o.timer_s[2] - 12.0).abs() < 0.05);
+        idle(&mut o, &d, 3.0);
+        let t = run_hold(&mut o, &d, 12.0).expect("attempt in the second hold");
+        assert!((t - 3.3).abs() <= 0.1, "attempt at {t}");
+        assert!(o.timer_s[2].abs() < 1e-3, "timer {} at the end of the hold", o.timer_s[2]);
     }
 
     #[test]
