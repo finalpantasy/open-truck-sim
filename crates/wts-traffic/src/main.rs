@@ -170,6 +170,7 @@ fn main() -> Result<()> {
                 kinds.truncate(s.parse()?);
             }
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
+            sim.set_class_free();
             sim.window = Some(([at[0], at[2]], 400.0));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
             let no_row = flag(&mut args, "--no-row");
@@ -395,6 +396,13 @@ fn main() -> Result<()> {
                 let k = w.len() as f64;
                 let mean = |f: fn(&&(f64, u32, u32, u32)) -> u32| w.iter().map(|s| f64::from(f(s))).sum::<f64>() / k;
                 println!("window {lo:.0}-{hi:.0} s ({} samples): live {:.2}, within 150 m {:.2}, within 300 m {:.2}, peak {}", w.len(), mean(|s| s.1), mean(|s| s.2), mean(|s| s.3), w.iter().map(|s| s.1).max().unwrap_or(0));
+            }
+            {
+                // 1 Hz live samples from 25 s: the mean and the shares at or above the cap (27.43 / 27.72 compare stock's 48.9 and 45 %).
+                let late: Vec<u32> = samples.iter().filter(|s| s.0 >= 25.0).map(|s| s.1).collect();
+                let k = late.len().max(1) as f64;
+                let share = |m: u32| 100.0 * late.iter().filter(|&&l| l >= m).count() as f64 / k;
+                println!("live samples t >= 25 s ({}): mean {:.1}, >= 50 {:.1} %, >= 49 {:.1} %, >= 45 {:.1} %", late.len(), late.iter().map(|&l| f64::from(l)).sum::<f64>() / k, share(50), share(49), share(45));
             }
             // Least-squares slope of live against t over 5 <= t < 40 s.
             let fill: Vec<(f64, f64)> = samples.iter().filter(|s| s.0.round() >= 5.0 && s.0.round() < 40.0).map(|s| (s.0, f64::from(s.1))).collect();

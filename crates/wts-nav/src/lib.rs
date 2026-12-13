@@ -263,6 +263,8 @@ pub struct PrefabNode {
     /// Uid of the prefab item.
     pub prefab: u64,
     pub pos: [f64; 3],
+    /// The node's own forward direction in the ground plane (x, z), unit length (27.74 item 3).
+    pub dir: [f32; 2],
 }
 
 /// Road look of a road item (`def/world/road_look*.sii`).

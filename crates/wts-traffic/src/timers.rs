@@ -100,6 +100,17 @@ impl RuleTimer {
         g
     }
 
+    /// 27.73 item 1: the point at `index` of `group` (1-based) is released; the last entry moves into its hole. A group left
+    /// with no point gives up its tokens (ours: with no list nothing can spend them, and the refill waits for the total to reach 0).
+    pub fn remove_point(&mut self, group: usize, index: usize) {
+        let g = &mut self.groups[group - 1];
+        g.points.swap_remove(index);
+        if g.points.is_empty() {
+            self.total -= g.tokens;
+            g.tokens = 0;
+        }
+    }
+
     /// 5.2 step 1: skipped unless the rule has at least one group.
     pub fn has_points(&self) -> bool {
         self.groups.iter().any(|g| !g.points.is_empty())
@@ -370,6 +381,56 @@ mod tests {
         assert_eq!(draw(4, 32000, 0), 2);
         assert_eq!(draw(4, 32000, 20000), 3);
         assert_eq!(draw(5, 32000, 32767), 4);
+    }
+
+    /// 27.73 item 2: a create ends the walk and the points after it are not visited.
+    #[test]
+    fn a_create_ends_the_walk_27_73() {
+        let mut t = barstow();
+        let mut seen = vec![];
+        let mut rng = scripted(vec![0]);
+        let r = t.expire(&mut rng, |g, p, _| {
+            seen.push((g, p));
+            if seen.len() == 3 { Attempt::Create } else { Attempt::Fail }
+        });
+        assert_eq!(r, Expiry::Created);
+        assert_eq!(seen, vec![(3, 0), (3, 1), (3, 2)]);
+    }
+
+    /// 27.73 item 2: model not ready ends the walk too (timer 1.0 s); plain failures go on to the next point and group.
+    #[test]
+    fn model_not_ready_ends_the_walk_and_failures_go_on_27_73() {
+        let mut t = barstow();
+        let mut seen = vec![];
+        let mut rng = scripted(vec![0]);
+        let r = t.expire(&mut rng, |g, p, _| {
+            seen.push((g, p));
+            if g == 2 && p == 1 { Attempt::ModelNotReady } else { Attempt::Fail }
+        });
+        assert_eq!(r, Expiry::ModelWait);
+        assert_eq!(seen.len(), 4 + 2, "all 4 points of group 3 fail, then group 2 points 0 and 1");
+        assert_eq!(t.timer, 1.0);
+    }
+
+    /// 27.73 item 1 with 5.3: a released point is gone from the walk, the moved last entry takes its place in the order.
+    #[test]
+    fn a_released_point_leaves_the_walk_by_swap_remove_27_73() {
+        let mut t = barstow();
+        t.remove_point(3, 1);
+        let mut order = vec![];
+        t.expire(&mut scripted(vec![0]), |g, p, _| {
+            if g == 3 {
+                order.push(p);
+            }
+            Attempt::Fail
+        });
+        assert_eq!(order, vec![0, 1, 2], "three points left");
+        assert_eq!(t.group_points(3), 3);
+        for _ in 0..3 {
+            t.remove_point(3, 0);
+        }
+        assert_eq!(t.group_points(3), 0);
+        assert_eq!(t.tokens(), 3, "group 3's tokens left with its last point");
     }
 
     #[test]
