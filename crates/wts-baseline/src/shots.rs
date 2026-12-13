@@ -331,11 +331,13 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     let env_log = active_changes(&std::fs::read_to_string(&log).unwrap_or_default(), mark, 3);
     hold(pipe, (a.settle - 2.0).max(0.0))?;
     // The clock ran during the settle; set it again so every picture has the same sun.
+    let mark2 = std::fs::read_to_string(&log).map(|t| t.lines().count()).unwrap_or(0);
     console(pipe, &format!("g_set_time {}", a.time))?;
     let v = hold(pipe, 2.0)?;
+    let set2_s = first_stamp(&std::fs::read_to_string(&log).unwrap_or_default(), mark2, "");
     let d = (f(&v["position"][0]) - spot.pos[0]).hypot(f(&v["position"][2]) - spot.pos[2]);
     ensure!(d < 30.0 && (f(&v["position"][1]) - spot.pos[1]).abs() < 15.0, "{}: the truck is {d:.0} m from the spot at height {:.1} (spot {:.1})", spot.id, f(&v["position"][1]), spot.pos[1]);
-    snap(a, pipe, home, &spot.id, 0.0)?;
+    let shot_s = snap(a, pipe, home, &spot.id, 0.0)?;
     let mut cam = a.cam.as_str();
     for (n, (also, steer)) in a.also.iter().enumerate() {
         if also != cam {
@@ -360,6 +362,9 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
         "pitch_turns": v["pitch"],
         "roll_turns": v["roll"],
         "game_time_min": v["game_time_min"],
+        // Game-log seconds since launch (the log's own stamps, ms): the first log line after the second clock set and the screenshot line of the main picture.
+        // With the first Active change stamp in env_log they give the real time since a cloud key first appeared (cloud shadow phase, spec render-frame.md FPd).
+        "log_s": { "set2": set2_s, "shot": shot_s },
         "time": a.time,
         "weather": a.weather,
         "camera": a.cam,
@@ -367,6 +372,19 @@ fn shot(a: &Args, pipe: &mut Pipe, home: &Path, spot: &Spot) -> Result<Value> {
     });
     std::fs::write(a.out.join(format!("{}.game.json", spot.id)), serde_json::to_string_pretty(&pose)?)?;
     Ok(v)
+}
+
+/// Seconds of the log stamp `HH:MM:SS.mmm :` that starts a log line.
+fn stamp_of(line: &str) -> Option<f64> {
+    let s = line.trim_start().get(..12)?;
+    let (h, rest) = s.split_once(':')?;
+    let (m, rest) = rest.split_once(':')?;
+    Some(h.parse::<f64>().ok()? * 3600.0 + m.parse::<f64>().ok()? * 60.0 + rest.parse::<f64>().ok()?)
+}
+
+/// The stamp of the first log line after line `skip` that contains `needle` (any line for an empty needle).
+fn first_stamp(text: &str, skip: usize, needle: &str) -> Option<f64> {
+    text.lines().skip(skip).filter(|l| l.contains(needle)).find_map(stamp_of)
 }
 
 /// The sky/fog entries the game drew this launch (RENDER-REF-ENTRY, spec FHa): `g_debug_environment 2` makes the game log its
@@ -403,7 +421,9 @@ fn active_changes(text: &str, skip: usize, max: usize) -> Vec<String> {
 }
 
 /// Takes the game's own screenshot and moves it to `<out>/<name>.game.png`.
-fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Result<()> {
+fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Result<Option<f64>> {
+    let log = home.join("American Truck Simulator").join("game.log.txt");
+    let mark = std::fs::read_to_string(&log).map(|t| t.lines().count()).unwrap_or(0);
     let shots = home.join("American Truck Simulator").join("screenshot");
     let list = || -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(&shots).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect()).unwrap_or_default();
@@ -426,7 +446,7 @@ fn snap(a: &Args, pipe: &mut Pipe, home: &Path, name: &str, steer: f64) -> Resul
     hold_steer(pipe, 1.5, steer)?;
     std::fs::copy(&png, a.out.join(format!("{name}.game.png")))?;
     let _ = std::fs::remove_file(&png);
-    Ok(())
+    Ok(first_stamp(&std::fs::read_to_string(&log).unwrap_or_default(), mark, "creenshot"))
 }
 
 #[cfg(test)]
@@ -441,6 +461,17 @@ mod launch_cfg_tests {
         assert_eq!(got, vec![a.to_string(), c.clone()], "the second frame of the same pair is dropped");
         assert!(super::active_changes(&text, 5, 3).is_empty(), "lines before the mark do not count");
         assert_eq!(super::active_changes(&text, 0, 1).len(), 1);
+    }
+
+    #[test]
+    fn log_stamps_read_seconds_and_pick_the_first_matching_line_after_the_mark() {
+        assert_eq!(super::stamp_of("00:00:41.870 : [env] x"), Some(41.87));
+        assert_eq!(super::stamp_of("01:02:03.500 : y"), Some(3723.5));
+        assert_eq!(super::stamp_of("no stamp here"), None);
+        let text = "00:00:01.000 : Screenshot old\n00:00:09.250 : noise\n00:00:10.500 : Screenshot saved\n";
+        assert_eq!(super::first_stamp(text, 1, "creenshot"), Some(10.5));
+        assert_eq!(super::first_stamp(text, 1, ""), Some(9.25));
+        assert_eq!(super::first_stamp(text, 3, ""), None);
     }
 
     #[test]

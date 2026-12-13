@@ -72,6 +72,35 @@ pub fn drawn_entries(json: &str, clock: &str) -> Option<Vec<(usize, usize)>> {
         })
 }
 
+/// The `log_s` stamps of a launch record (game-log seconds since launch, `wts-baseline shots`): (second clock set, main screenshot line).
+/// None for launches recorded before the stamps existed, or when either is null.
+pub fn log_stamps(json: &str) -> Option<(f64, f64)> {
+    let tail = json.split("\"log_s\":").nth(1)?;
+    let tail = tail.split('}').next()?;
+    let get = |k: &str| -> Option<f64> {
+        let v = tail.split(&format!("\"{k}\":")).nth(1)?;
+        v.split([',', '\n']).next()?.trim().parse().ok()
+    };
+    Some((get("set2")?, get("shot")?))
+}
+
+/// Real seconds from the first frame of the stock still's cloud-shadow keys to the screenshot, which is the scroll phase of the cloud
+/// layers in the still (spec render-frame.md FPd: a key starts at offset 0 when it enters the layer list and advances by real time).
+/// Recoverable only when the drawn pair entered the layer list at a clock set the log stamps:
+/// - 13:00: no pair change happened (no Active change line), so the drawn pair's keys have run since the world loaded, a moment no log records.
+/// - 20:00: the drawn pair is the OLD side of the fade (the launch pair), the same.
+/// - 23:00: the drawn pair is the setting list the second clock set draws (INFERRED, spec FNc): phase = screenshot stamp - second set stamp.
+pub fn cloud_phase_s(json: &str, clock: &str) -> Result<f64, String> {
+    if clock != "2300" {
+        return Err("the pair stock draws is the launch pair: its cloud keys have run since the world loaded, which no log records".into());
+    }
+    let (set2, shot) = log_stamps(json).ok_or("the launch has no log_s stamps (recorded before the cloud phase stamps)")?;
+    if shot < set2 {
+        return Err(format!("log stamps out of order (set {set2}, shot {shot})"));
+    }
+    Ok(shot - set2)
+}
+
 /// After a clock set from the 10:00 start stock draws the side the flag held before it, but the old logs name only the target pair
 /// (spec FMa): at 20:00 and 23:00 the drawn entry of those refs is unknown, so their rows are info only.
 pub fn drawn_entry_unknown(clock: &str, drawn: bool) -> bool {
@@ -210,6 +239,23 @@ mod tests {
         assert!(drawn_entry_unknown("2300", false));
         assert!(!drawn_entry_unknown("2000", true), "a launch with env_log is judged at its own entry");
         assert!(!drawn_entry_unknown("1300", false), "13:00 draws the pair the log names (rising before the flag flips)");
+    }
+
+    #[test]
+    fn cloud_phase_is_recoverable_only_when_the_log_stamps_the_key_start() {
+        let new = "{\n  \"log_s\": {\n    \"set2\": 60.25,\n    \"shot\": 77.75\n  },\n  \"time\": \"23 0\"\n}";
+        assert_eq!(log_stamps(new), Some((60.25, 77.75)));
+        assert_eq!(cloud_phase_s(new, "2300").unwrap(), 17.5);
+        // 13:00 and 20:00 draw the launch pair: stamps do not help
+        assert!(cloud_phase_s(new, "1300").unwrap_err().contains("launch pair"));
+        assert!(cloud_phase_s(new, "2000").unwrap_err().contains("launch pair"));
+        // old launches have no stamps; a null stamp is as good as none
+        assert!(cloud_phase_s("{\n  \"time\": \"23 0\"\n}", "2300").unwrap_err().contains("no log_s"));
+        let nul = new.replace("77.75", "null");
+        assert!(log_stamps(&nul).is_none());
+        assert!(cloud_phase_s(&nul, "2300").is_err());
+        let back = new.replace("77.75", "50.0");
+        assert!(cloud_phase_s(&back, "2300").unwrap_err().contains("out of order"));
     }
 
     #[test]

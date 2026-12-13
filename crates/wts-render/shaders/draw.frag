@@ -295,6 +295,8 @@ void main() {
     }
     sh = mix(1.0, sh, F.weather2.y);
     if (g_ao_on) sh = min(sh, 1.0 + F.weather2.y * (ao_light(L) - 1.0));
+    // Cloud shadows (spec render-frame.md FPg): the sun diffuse and sun specular terms (sh), after shadow and occlusion, never the ambient.
+    if (d > 0.0 && !is_cube_view()) sh *= cloud_shadow_factor(i_cam);
     float wet, wet_puddle;
     float spec_exp = M.k.x == FX_GROUND2 ? mix(M.spec.a, max(uintBitsToFloat(M.k.w), 1.0), g_ground_m) : M.spec.a;
     wet_surface(M, n, c, spec_c, spec_exp, wet, wet_puddle);

@@ -297,6 +297,12 @@ pub struct Frame {
     pub shadow_ctrl: [u32; 4],
     /// The tone-map pass's low-light desaturation (spec render-frame.md 9.13 SS2b): (minimum, 1 / range, 0, 0), then the low colour.
     pub low_light: [[f32; 4]; 2],
+    /// Cloud shadows (`cloud_shadow.rs`, spec render-frame.md FPg): x, y the two layers' texture slots (NO_TEXTURE = none), z 1 when the picture's u runs along world z (`Axes`), w unused.
+    pub cloud_info: [u32; 4],
+    /// Cloud shadow weights W of layers 0 and 1 (x, y).
+    pub cloud_w: [f32; 4],
+    /// Per layer: xy 1 / area (1/m), zw the camera's picture coordinate (wrapped, scroll offset included).
+    pub cloud_uv: [[f32; 4]; 2],
 }
 
 /// Mirror views drawn per frame at most (matches common.glsl).

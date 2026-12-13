@@ -141,6 +141,9 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 shadow_cfg;      // x: sun angular radius, y: 1 / atlas_w, z: 1 / atlas_h, w: cascade_res
     uvec4 shadow_ctrl;    // x: mode (0=stock,1=stable,2=soft,3=ultra), y: frame_no, z: contact_active, w: far_res
     vec4 low_light[2];    // tone-map low-light desaturation: (min luma, 1 / range, -, -), low colour (spec render-frame.md 9.13 SS2b)
+    uvec4 cloud_info;     // cloud shadows (src/cloud_shadow.rs, spec render-frame.md FPg): x, y texture slots of the two layers (NO_TEXTURE = none)
+    vec4 cloud_w;         // x, y: layer weights W
+    vec4 cloud_uv[2];     // per layer: xy 1 / area (1/m), zw the camera's picture coordinate (wrapped, scroll included)
 } F;
 
 layout(set = 0, binding = 1, std430) readonly buffer Draws { DrawItem draws[]; };
@@ -231,6 +234,22 @@ uint mirror_of(uint bucket) { return (bucket - MIRROR_BUCKET) / MIRROR_PASSES; }
 // that culled for the cube (F.cube_info.x), with the face's own view.
 const uint CUBE_BUCKET = MIRROR_BUCKET + 5u * MIRROR_PASSES;
 bool is_cube_view() { return pc.bucket >= CUBE_BUCKET; }
+
+// Cloud shadow factor on the sun term (spec render-frame.md FPg): per layer 1 + W (c - 1), c the picture's red at world(x, z) / area + scroll
+// (F.cloud_uv holds 1 / area and the camera's wrapped coordinate; `rel` is the position relative to the main camera). Two layers: the smaller.
+// The axis order and signs are INFERRED (src/cloud_shadow.rs UV_AXES_INFERRED): u from world x, v from world z, unless OTS_CLOUD_AXES says otherwise
+// (F.cloud_info.z = 1 swaps them; the sign is in the sign of F.cloud_uv.xy).
+float cloud_shadow_factor(vec3 rel) {
+    float f = 1.0;
+    for (uint i = 0u; i < 2u; i++) {
+        uint slot = F.cloud_info[i];
+        if (slot == 0xFFFFFFFFu) continue;
+        vec2 uv = (F.cloud_info.z == 1u ? rel.zx : rel.xz) * F.cloud_uv[i].xy + F.cloud_uv[i].zw;
+        float c = textureLod(sampler2D(textures[nonuniformEXT(slot)], samp), uv, 0.0).r;
+        f = min(f, clamp(1.0 + F.cloud_w[i] * (c - 1.0), 0.0, 1.0));
+    }
+    return f;
+}
 uint cube_face_of(uint bucket) { return (bucket - CUBE_BUCKET) / MIRROR_PASSES; }
 
 // First command of a bucket. The mirror buckets are short (F.mirror_n.z commands each).
