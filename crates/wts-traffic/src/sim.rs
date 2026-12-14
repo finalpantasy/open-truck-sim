@@ -79,8 +79,8 @@ const SIDE_ROOM: f32 = 0.05;
 /// Half the distance between the two points of its path a body is laid through, meters.
 const AXLE: f32 = 1.4;
 
-/// 27.93 item 4 seed: the first tick's body heading (the path tangent) is not a read value, so the drawn steer stays 0. open: RUN W83-SEED
-const STEER_SEED_READ: bool = false;
+/// 27.94 item 3: the spawn seed (path pose at the spawn distance, shifted to the front axle) is read, so the first tick draws the steer like any other.
+const STEER_SEED_READ: bool = true;
 /// The body is checked against the player's this far ahead along its lane, meters.
 const SWEEP: f32 = 35.0;
 /// Step along the vehicle's lane for the swept oriented-box check, meters.
@@ -1932,6 +1932,10 @@ impl Sim {
             // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
             let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
             self.cars[slot] = Car { alive: true, posted: rule0, edge, s, speed, rng: seed, route_seed: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, held_t: crate::lane_change::held_full(ch.p), vtype: rule.map_or(u16::MAX, |r| self.rule_types[r.0]), pick, ..NO_CAR };
+            if self.kinds[slot].drag_len > 0.0 {
+                let (p0, d0) = at(&self.graph, edge, s);
+                self.cars[slot].steer_state = Some(crate::steer::Steer::seed(p0, d0, self.kinds[slot].front_axle));
+            }
             if let Some((r, _)) = rule {
                 self.type_spawns[usize::from(self.rule_types[r])].1 += 1;
                 if let Some(v) = self.vehicle_spawns.get_mut(pick as usize) {
@@ -2428,16 +2432,14 @@ impl Sim {
                 let ahead = c.s + kind_i.front_axle;
                 let edge_len = g.edges[c.edge as usize].length;
                 let (tracked, tangent) = if ahead <= edge_len || c.path_len == 0 { at(g, c.edge, ahead.min(edge_len)) } else { at(g, c.path[0], ahead - edge_len) };
+                // 27.94 item 4: only a crash-revived vehicle on a flipped reverse segment skips this block; this sim has no such path, so all run it.
+                // The state is seeded at spawn (27.94 items 2 and 3); a hand-placed car without a seed draws 0.
                 c.steer = match c.steer_state.as_mut() {
                     Some(st) => {
                         let s = st.step(tracked, tangent, kind_i.drag_len);
                         if STEER_SEED_READ { s } else { 0.0 }
                     }
-                    None => {
-                        // open: RUN W83-SEED: the first tick has no previous tracked point; the spec gives no seed, so the state starts at this tick (steer 0).
-                        c.steer_state = Some(crate::steer::Steer::start(tracked, tangent));
-                        0.0
-                    }
+                    None => 0.0,
                 };
             }
             // The body lies along the line through two points of its path, as one on two axles does,

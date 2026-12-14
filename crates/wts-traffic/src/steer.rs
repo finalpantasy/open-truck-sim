@@ -2,8 +2,12 @@
 //!
 //! The tracked point is the front axle. A trailing point is the previous tracked point moved back by `L` along the previous body heading; the new body
 //! heading looks from that trailing point to the new tracked point; the steer is the sine of the yaw from the body heading to the path heading there
-//! (`(b x a).y`, used directly as radians). Reversing vehicles keep angle 0 (open W83-REV). The first tick of a vehicle has no previous tracked point
-//! (open W83-SEED: the spec does not give the seed), so it draws 0 and starts the state from its own tracked point and path heading.
+//! (`(b x a).y`, used directly as radians). The first tick has no special case (27.94 item 2): the state is seeded at spawn from the path pose at the spawn
+//! distance, the tracked point shifted to the front axle along that pose's forward axis and the body heading the pose's orientation (27.94 item 3), so a
+//! straight spawn draws 0 and a spawn on a curve settles over the first `L` of travel. Road bank roll and the lateral-offset slope term of the path pose
+//! are not in our path pose (open: RUN W83-SEED-POSE-EXTRAS); neither moves the heading used here at zero offset.
+//! Crash-revived vehicles on a flipped reverse segment keep the last steer (27.94 item 4); this sim has no crash-revive reverse path, so every vehicle runs
+//! the forward block.
 
 /// Pitch beyond this magnitude (rad) is dropped from the look-at (27.93 item 4).
 const PITCH_LIMIT: f32 = 1.569_051;
@@ -34,6 +38,12 @@ fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 impl Steer {
+    /// The seed at spawn (27.94 items 2 and 3): `pos` and `dir` are the path pose at the spawn distance, `front` the stored front-axle offset.
+    pub fn seed(pos: [f64; 3], dir: [f32; 3], front: f32) -> Steer {
+        let d = unit(dir).unwrap_or([0.0, 0.0, -1.0]);
+        Steer { tracked: [0, 1, 2].map(|k| pos[k] + f64::from(front * d[k])), body: d }
+    }
+
     pub fn start(tracked: [f64; 3], path: [f32; 3]) -> Steer {
         Steer { tracked, body: unit(path).unwrap_or([0.0, 0.0, -1.0]) }
     }
@@ -66,6 +76,29 @@ mod tests {
         let mut last = 0.0;
         for i in 1..4000 {
             let (p, t) = at(f64::from(i) * ds / rho);
+            last = s.step(p, t, l);
+        }
+        assert!((last - 0.05).abs() < 1e-3, "S = {last}, want 0.05");
+    }
+
+    /// 27.94 item 2: a straight spawn gives S = 0 on the first tick, seeded at the pose shifted to the front axle.
+    #[test]
+    fn a_straight_spawn_gives_zero_on_the_first_tick() {
+        let mut s = Steer::seed([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.5);
+        assert_eq!(s.tracked, [12.5, 0.0, 0.0]);
+        assert!(s.step([13.0, 0.0, 0.0], [1.0, 0.0, 0.0], 5.0).abs() < 1e-6);
+    }
+
+    /// 27.94 item 3: seeded at the path pose on a 100 m circle, the steer settles to L / rho over the first L of travel.
+    #[test]
+    fn a_curve_spawn_settles_to_l_over_rho() {
+        let (rho, l, ds, front) = (100.0f64, 5.0f32, 0.2f64, 2.5f32);
+        let at = |theta: f64| ([rho * theta.sin(), 0.0, -rho * (1.0 - theta.cos())], [theta.cos() as f32, 0.0, -(theta.sin() as f32)]);
+        let (p, t) = at(0.0);
+        let mut s = Steer::seed(p, t, front);
+        let mut last = 0.0;
+        for i in 1..4000 {
+            let (p, t) = at(f64::from(i) * ds / rho + f64::from(front) / rho);
             last = s.step(p, t, l);
         }
         assert!((last - 0.05).abs() < 1e-3, "S = {last}, want 0.05");
