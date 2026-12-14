@@ -183,7 +183,7 @@ impl Bytes<'_> {
         Ok(out)
     }
 
-    /// Indices from a fixed array in which `-1` marks an empty slot.
+    /// The eight slots of a fixed array by position, `u32::MAX` (-1) where a slot is empty.
     fn slots(&self, offset: usize) -> Result<[u32; 8], Error> {
         let mut out = [u32::MAX; 8];
         for (i, v) in out.iter_mut().enumerate() {
@@ -192,6 +192,7 @@ impl Bytes<'_> {
         Ok(out)
     }
 
+    /// Indices from a fixed array in which `-1` marks an empty slot.
     fn indices(&self, offset: usize, slots: usize) -> Result<Vec<u32>, Error> {
         let mut out = Vec::new();
         for i in 0..slots {

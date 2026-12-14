@@ -78,6 +78,9 @@ const G_TRAFFIC: f32 = 1.0;
 const SIDE_ROOM: f32 = 0.05;
 /// Half the distance between the two points of its path a body is laid through, meters.
 const AXLE: f32 = 1.4;
+
+/// 27.93 item 4 seed: the first tick's body heading (the path tangent) is not a read value, so the drawn steer stays 0. open: RUN W83-SEED
+const STEER_SEED_READ: bool = false;
 /// The body is checked against the player's this far ahead along its lane, meters.
 const SWEEP: f32 = 35.0;
 /// Step along the vehicle's lane for the swept oriented-box check, meters.
@@ -2426,7 +2429,10 @@ impl Sim {
                 let edge_len = g.edges[c.edge as usize].length;
                 let (tracked, tangent) = if ahead <= edge_len || c.path_len == 0 { at(g, c.edge, ahead.min(edge_len)) } else { at(g, c.path[0], ahead - edge_len) };
                 c.steer = match c.steer_state.as_mut() {
-                    Some(st) => st.step(tracked, tangent, kind_i.drag_len),
+                    Some(st) => {
+                        let s = st.step(tracked, tangent, kind_i.drag_len);
+                        if STEER_SEED_READ { s } else { 0.0 }
+                    }
                     None => {
                         // open: RUN W83-SEED: the first tick has no previous tracked point; the spec gives no seed, so the state starts at this tick (steer 0).
                         c.steer_state = Some(crate::steer::Steer::start(tracked, tangent));
