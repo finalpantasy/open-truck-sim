@@ -1020,7 +1020,7 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
 
 /// The material the game takes when a ground source is missing or empty: the default-material setting (empty), else this
 /// one (terrain-complete 10 [code]).
-pub(crate) const NOTFOUND: &str = "/system/notfound/notfound.mat";
+pub(crate) const NOTFOUND: &str = wts_formats::material::NOTFOUND;
 
 pub(crate) fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> {
     defs.terrain_profiles.get(token).and_then(Profile::parse)
