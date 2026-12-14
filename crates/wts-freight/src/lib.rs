@@ -7,6 +7,7 @@
 //! - [`route`]: the route as a line for the map and the distance left on it.
 //! - [`delivery`]: the parking check and the stages of a delivery.
 
+pub mod arrows;
 pub mod assets;
 pub mod backing;
 pub mod defs;

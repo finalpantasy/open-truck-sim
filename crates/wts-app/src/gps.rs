@@ -20,7 +20,7 @@
 //!
 //! The job's route band, its green crossroad arrows and the amber of roads the truck has driven are drawn as the advisor's
 //! minimap draws them (gps-map-draw.md section 10, RB1 to RB4: band half width S x 13.5 centred on the route path, colors
-//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Road shields are drawn at map mode 1 as 2 x `icon_size[1]` x 1.0 target pixels, the screen being a 256 x 256 layout window at one pixel per unit (GPS-CS1); open: RUN GPS-CAB-SHIELD-PX, one capture of the cab target to confirm the 20 px square. Arrows stay off.
+//! `navigation_current_color` and `navigation_arrow_color`, order fills, amber, band, arrows). Road shields are drawn at map mode 1 as 2 x `icon_size[1]` x 1.0 target pixels, the screen being a 256 x 256 layout window at one pixel per unit (GPS-CS1); open: RUN GPS-CAB-SHIELD-PX, one capture of the cab target to confirm the 20 px square..
 //!
 //! Not in the files, so ours: which state shows group 200 (we take it as the screen being off
 //! and never draw it), the arrow's size in the screen (measured from the stock picture, not
@@ -151,6 +151,8 @@ struct Painter {
     scratch: Vec<[f32; 2]>,
     /// The job's route from the truck on, copied by the frame thread before each paint.
     route: Vec<[f32; 2]>,
+    /// The route elements the arrows are laid on and the element the truck is on, set with `route`.
+    arrows: Option<(Arc<Vec<wts_freight::arrows::Element>>, usize)>,
     /// Map items the truck has driven (one bit each), their strips in the discovered color, and the lanes met since the
     /// last paint (gps-map-draw.md section 10, driven roads).
     seen: Vec<u64>,
@@ -224,6 +226,7 @@ impl Gps {
             pts: Vec::new(),
             scratch: Vec::new(),
             route: Vec::new(),
+            arrows: None,
             seen: Vec::new(),
             driven: Vec::new(),
             visits: Vec::new(),
@@ -289,11 +292,16 @@ impl Gps {
             // No paint job runs now, so the lock is free.
             let mut p = self.painter.lock().unwrap_or_else(|e| e.into_inner());
             p.route.clear();
+            p.arrows = None;
             p.visits.append(&mut self.visited);
             crate::ui::route::with_line(&mut |pts, seg, _| {
                 if let Some(seg) = seg.filter(|_| pts.len() >= 2) {
                     p.route.extend_from_slice(&pts[seg.min(pts.len() - 2)..]);
                 }
+            });
+            crate::ui::route::with_shown(&mut |line, seg| {
+                let at = seg.filter(|_| line.pts.len() >= 2).map(|s| s.min(line.pts.len() - 2));
+                p.arrows = at.and_then(|s| line.elem.get(s).copied()).filter(|&e| e != u32::MAX).map(|e| (Arc::clone(&line.elements), e as usize));
             });
         }
         let (painter, vfs, graph, limit) = (self.painter.clone(), vfs.clone(), graph.clone(), self.limit);
@@ -463,7 +471,7 @@ impl Painter {
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
             self.mask.fill(0.0);
             if crate::ui::route_arrows::ARROWS_READ {
-                route_arrows(&view, &self.route, half, &mut |q| fill(&mut self.mask, w, rect, q));
+                route_arrows(&view, self.arrows.as_ref(), half, &mut |q| fill(&mut self.mask, w, rect, q));
             }
             let c = crate::ui::route_arrows::COLOR;
             self.canvas.mask(&self.mask, [c[0], c[1], c[2]]);
@@ -519,10 +527,13 @@ fn route_band(view: &LineView, route: &[[f32; 2]], half: f32, emit: &mut dyn FnM
 }
 
 /// Calls `emit` with the triangles of each crossroad arrow along the route (RB3, ui/route_arrows.rs), window pixels.
-fn route_arrows(view: &LineView, route: &[[f32; 2]], half: f32, emit: &mut dyn FnMut([[f32; 2]; 4])) {
+fn route_arrows(view: &LineView, arrows: Option<&(Arc<Vec<wts_freight::arrows::Element>>, usize)>, half: f32, emit: &mut dyn FnMut([[f32; 2]; 4])) {
     use crate::ui::route_arrows as ra;
-    ra::marks(route.iter().map(|p| view.ground(*p)), ra::SPACING * view.zoom, ra::WINDOW * view.zoom, &mut |c, dir| {
-        if let [Some(a), Some(b), Some(n), Some(e)] = ra::dart(c, dir, half).map(|p| view.window(p)) {
+    let Some((els, cur)) = arrows else { return };
+    ra::lay(els, *cur, half / view.zoom, &mut |d| {
+        if let Some(q) = ra::laid_dart(&|p| view.ground(p), d, half)
+            && let [Some(a), Some(b), Some(n), Some(e)] = q.map(|p| view.window(p))
+        {
             for t in ra::triangles([a, b, n, e]) {
                 emit(t);
             }
@@ -629,6 +640,15 @@ mod tests {
         (view(&cam), route, 13.5 * cam.road_scale * cam.zoom)
     }
 
+    /// The route as one path element between two nodes, the truck on it.
+    fn elements(route: &[[f32; 2]]) -> (std::sync::Arc<Vec<wts_freight::arrows::Element>>, usize) {
+        use wts_freight::arrows::{Element, Kind};
+        let len: f32 = route.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+        let node = |dist| Element { kind: Kind::Node, dist, len: 0.0, lc: 0, short: false, pts: Vec::new() };
+        let path = Element { kind: Kind::Path, dist: 0.0, len, lc: 0, short: false, pts: route.to_vec() };
+        (std::sync::Arc::new(vec![node(0.0), path, node(len)]), 1)
+    }
+
     fn mask_of(f: impl Fn(&mut dyn FnMut([[f32; 2]; 4]))) -> Vec<f32> {
         let mut m = vec![0.0f32; 256 * 256];
         f(&mut |q| fill(&mut m, 256, [0.0, 0.0, 256.0, 256.0], q));
@@ -653,7 +673,7 @@ mod tests {
     fn the_arrows_lie_inside_the_band_and_over_it() {
         let (v, route, half) = straight();
         let band = mask_of(|e| super::route_band(&v, &route, half, e));
-        let arrows = mask_of(|e| super::route_arrows(&v, &route, half, e));
+        let arrows = mask_of(|e| super::route_arrows(&v, Some(&elements(&route)), half, e));
         let n: f32 = arrows.iter().sum();
         assert!(n > 100.0, "arrows are drawn: {n} px");
         // Stock draws the arrow wider than the 0.7 half width inside a band of one half width: its pixels stay on the band
@@ -667,7 +687,7 @@ mod tests {
     fn no_route_no_band_and_no_arrows() {
         let (v, _, half) = straight();
         assert_eq!(mask_of(|e| super::route_band(&v, &[], half, e)).iter().sum::<f32>(), 0.0);
-        assert_eq!(mask_of(|e| super::route_arrows(&v, &[], half, e)).iter().sum::<f32>(), 0.0);
+        assert_eq!(mask_of(|e| super::route_arrows(&v, None, half, e)).iter().sum::<f32>(), 0.0);
     }
     #[test]
     fn a_polygon_fills_its_inside_only() {

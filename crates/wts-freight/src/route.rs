@@ -8,6 +8,8 @@
 use wts_nav::query::{Hit, RouteScratch};
 use wts_nav::{Graph, eflag, link};
 
+use crate::arrows::{self, Element};
+
 /// A point this close to the line through its neighbours is dropped, metres.
 const THIN: f32 = 0.3;
 
@@ -17,6 +19,10 @@ pub struct Line {
     pub pts: Vec<[f32; 2]>,
     /// Metres from the first point to each point.
     pub along: Vec<f64>,
+    /// The route elements the arrow layer walks ([`crate::arrows`]).
+    pub elements: std::sync::Arc<Vec<Element>>,
+    /// For each point, the element it lies on (`u32::MAX` for none); empty for a line built without elements.
+    pub elem: Vec<u32>,
 }
 
 /// A bend sharper than this (degrees) is rounded.
@@ -32,12 +38,15 @@ impl Line {
     /// A copy that runs on to `p` (when `p` is not already at its end): the
     /// part from the last lane to the unloading place, for the maps.
     pub fn with_end(&self, p: [f32; 2]) -> Line {
-        let mut out = Line { pts: self.pts.clone(), along: self.along.clone() };
+        let mut out = Line { pts: self.pts.clone(), along: self.along.clone(), elements: std::sync::Arc::clone(&self.elements), elem: self.elem.clone() };
         if let Some(&last) = out.pts.last() {
             let step = f64::from((p[0] - last[0]).hypot(p[1] - last[1]));
             if step > 0.5 {
                 out.along.push(self.length() + step);
                 out.pts.push(p);
+                if let Some(&e) = self.elem.last() {
+                    out.elem.push(e);
+                }
             }
         }
         out
@@ -55,7 +64,12 @@ impl Line {
         }
         let mut pts: Vec<[f32; 2]> = Vec::with_capacity(n + 24);
         pts.push(self.pts[0]);
+        let tagged = self.elem.len() == n;
+        let mut elem: Vec<u32> = Vec::new();
         for i in 1..n - 1 {
+            if tagged {
+                elem.resize(pts.len(), self.elem[i - 1]);
+            }
             let (a, p, b) = (self.pts[i - 1], self.pts[i], self.pts[i + 1]);
             let (ux, uz, vx, vz) = (p[0] - a[0], p[1] - a[1], b[0] - p[0], b[1] - p[1]);
             let (lu, lv) = (ux.hypot(uz), vx.hypot(vz));
@@ -78,7 +92,14 @@ impl Line {
             }
             pts.push(e);
         }
+        if tagged {
+            elem.resize(pts.len(), self.elem[n - 2]);
+        }
         pts.push(self.pts[n - 1]);
+        if tagged {
+            elem.push(self.elem[n - 1]);
+            self.elem = elem;
+        }
         self.along.clear();
         let mut m = 0.0f64;
         for (i, p) in pts.iter().enumerate() {
@@ -124,12 +145,13 @@ fn continues(graph: &Graph, a: u32, b: u32) -> bool {
 /// The line of a lane path between two lane positions. A lane left by a lane
 /// change is not drawn: the lane beside it covers the same stretch of road.
 pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
-    let mut raw: Vec<[f32; 2]> = Vec::new();
+    let (elements, of_lane) = arrows::build(graph, path);
+    let mut raw: Vec<([f32; 2], u32)> = Vec::new();
     let last = path.len().saturating_sub(1);
     for (k, &e) in path.iter().enumerate() {
         if k < last && !continues(graph, e, path[k + 1]) {
             if k == 0 {
-                raw.push([from.position[0] as f32, from.position[2] as f32]);
+                raw.push(([from.position[0] as f32, from.position[2] as f32], of_lane[k]));
             }
             continue;
         }
@@ -138,7 +160,7 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
         let mut s = 0.0f64;
         let mut prev: Option<[f64; 3]> = None;
         if k == 0 {
-            raw.push([from.position[0] as f32, from.position[2] as f32]);
+            raw.push(([from.position[0] as f32, from.position[2] as f32], of_lane[k]));
         }
         for i in 0..n {
             let p = graph.point(e, i);
@@ -147,41 +169,44 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
             }
             prev = Some(p);
             if s > lo && s < hi {
-                raw.push([p[0] as f32, p[2] as f32]);
+                raw.push(([p[0] as f32, p[2] as f32], of_lane[k]));
             }
         }
         if k == last {
-            raw.push([to.position[0] as f32, to.position[2] as f32]);
+            raw.push(([to.position[0] as f32, to.position[2] as f32], of_lane[k]));
         }
     }
     // Thinned: the farthest point that keeps every point between within THIN of the chord.
     let mut out = Line::default();
     let mut anchor = 0;
     if let Some(&first) = raw.first() {
-        out.pts.push(first);
+        out.pts.push(first.0);
+        out.elem.push(first.1);
         out.along.push(0.0);
     }
     while anchor + 1 < raw.len() {
         let mut end = anchor + 1;
         'grow: while end + 1 < raw.len() {
-            let (a, b) = (raw[anchor], raw[end + 1]);
+            let (a, b) = (raw[anchor].0, raw[end + 1].0);
             let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
             let len = dx.hypot(dz).max(1e-6);
-            for p in &raw[anchor + 1..=end] {
+            for (p, _) in &raw[anchor + 1..=end] {
                 if ((p[0] - a[0]) * dz - (p[1] - a[1]) * dx).abs() / len > THIN {
                     break 'grow;
                 }
             }
             end += 1;
         }
-        let (a, b) = (raw[anchor], raw[end]);
+        let (a, b) = (raw[anchor].0, raw[end].0);
         let step = f64::from((b[0] - a[0]).hypot(b[1] - a[1]));
         if step > 0.0 {
             out.along.push(out.along.last().copied().unwrap_or(0.0) + step);
             out.pts.push(b);
+            out.elem.push(raw[end].1);
         }
         anchor = end;
     }
+    out.elements = std::sync::Arc::new(elements);
     out.round_corners();
     out
 }
@@ -695,7 +720,7 @@ mod tests {
 
     fn bent() -> Line {
         // 100 m east, then 50 m south.
-        Line { pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]], along: vec![0.0, 100.0, 150.0] }
+        Line { pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]], along: vec![0.0, 100.0, 150.0], ..Line::default() }
     }
 
     #[test]
@@ -725,7 +750,7 @@ mod tests {
         // Rounding cuts the corner, so the line is shorter than the 150 m of the square corner, but only a little.
         assert!(line.length() < 150.0 && line.length() > 144.0, "{}", line.length());
         // A gentle bend is left alone.
-        let mut gentle = Line { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]], along: vec![0.0, 50.0, 100.1] };
+        let mut gentle = Line { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]], along: vec![0.0, 50.0, 100.1], ..Line::default() };
         gentle.round_corners();
         assert_eq!(gentle.pts.len(), 3);
     }
