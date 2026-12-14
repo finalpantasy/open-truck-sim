@@ -16,7 +16,7 @@ use memmap2::Mmap;
 use crate::{Graph, Table};
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 17;
+pub const FORMAT_VERSION: u32 = 18;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 
 
@@ -133,6 +133,7 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
         w.put(&graph.curve_len)?;
         w.put(&graph.snap_nodes)?;
         w.put(&graph.edge_snap)?;
+        w.put(&graph.edge_slot)?;
         w.put(&graph.exits)?;
         w.put(&graph.prefab_nodes)?;
         w.put(&graph.map_lines)?;
@@ -175,7 +176,7 @@ pub fn load(path: &Path) -> Result<Graph> {
     let map_name = s.text()?;
     let names = s.text()?.split('\n').map(str::to_string).collect();
     let report = s.text()?;
-    Ok(Graph { map: map_name, names, report, sectors: s.table()?, edges: s.table()?, succ: s.table()?, points: s.table()?, items: s.table()?, looks: s.table()?, cells: s.table()?, segs: s.table()?, alt: s.table()?, curve_len: s.table()?, snap_nodes: s.table()?, edge_snap: s.table()?, exits: s.table()?, prefab_nodes: s.table()?, map_lines: s.table()?, map_polys: s.table()?, map_poly_pts: s.table()? })
+    Ok(Graph { map: map_name, names, report, sectors: s.table()?, edges: s.table()?, succ: s.table()?, points: s.table()?, items: s.table()?, looks: s.table()?, cells: s.table()?, segs: s.table()?, alt: s.table()?, curve_len: s.table()?, snap_nodes: s.table()?, edge_snap: s.table()?, edge_slot: s.table()?, exits: s.table()?, prefab_nodes: s.table()?, map_lines: s.table()?, map_polys: s.table()?, map_poly_pts: s.table()? })
 }
 
 #[cfg(test)]
@@ -186,12 +187,12 @@ mod tests {
     fn save_then_load_maps_every_array() {
         let dir = std::env::temp_dir().join(format!("wts-nav-cache-{}", std::process::id()));
         let path = dir.join("g.nav");
-        let g = Graph { map: "m".into(), names: vec!["a".into(), "b".into()], report: "r".into(), succ: vec![1u32, 2, 3].into(), points: vec![[1.0f32, 2.0, 3.0]].into(), alt: vec![0.5f32; 5].into(), snap_nodes: vec![[1.0f64, 2.0, 3.0]].into(), edge_snap: vec![[4u32, 5]].into(), ..Graph::default() };
+        let g = Graph { map: "m".into(), names: vec!["a".into(), "b".into()], report: "r".into(), succ: vec![1u32, 2, 3].into(), points: vec![[1.0f32, 2.0, 3.0]].into(), alt: vec![0.5f32; 5].into(), snap_nodes: vec![[1.0f64, 2.0, 3.0]].into(), edge_snap: vec![[4u32, 5]].into(), edge_slot: vec![[1u8, 2]].into(), ..Graph::default() };
         save(&g, &path).unwrap();
         let back = load(&path).unwrap();
         assert_eq!((back.map.as_str(), back.names.len(), back.report.as_str()), ("m", 2, "r"));
         assert!(back.succ.is_mapped() && back.snap_nodes.is_mapped());
-        assert_eq!((&back.succ[..], &back.points[..], &back.alt[..], &back.snap_nodes[..], &back.edge_snap[..]), (&g.succ[..], &g.points[..], &g.alt[..], &g.snap_nodes[..], &g.edge_snap[..]));
+        assert_eq!((&back.succ[..], &back.points[..], &back.alt[..], &back.snap_nodes[..], &back.edge_snap[..], &back.edge_slot[..]), (&g.succ[..], &g.points[..], &g.alt[..], &g.snap_nodes[..], &g.edge_snap[..], &g.edge_slot[..]));
         drop(back);
         std::fs::remove_dir_all(&dir).ok();
     }

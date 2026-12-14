@@ -386,6 +386,8 @@ pub struct Graph {
     pub snap_nodes: Table<[f64; 3]>,
     /// Per edge: index into [`Graph::snap_nodes`] of its start and end map node, `u32::MAX` for none.
     pub edge_snap: Table<[u32; 2]>,
+    /// Per edge: slot position + 1 of a prefab curve in its start node's input slots and its end node's output slots (0 = none, or a road-connected node).
+    pub edge_slot: Table<[u8; 2]>,
     /// Prefab exit points, by prefab uid, each prefab's in file order.
     pub exits: Table<Exit>,
     /// Map node positions of each prefab item, by prefab uid, each prefab's in the item's node order (file order).
@@ -412,7 +414,7 @@ impl Graph {
         fn b<T: bytemuck::Pod>(t: &Table<T>) -> u64 {
             if t.is_mapped() { 0 } else { std::mem::size_of_val(&t[..]) as u64 }
         }
-        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits) + b(&self.prefab_nodes)
+        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_slot) + b(&self.edge_snap) + b(&self.exits) + b(&self.prefab_nodes)
             + b(&self.map_lines) + b(&self.map_polys) + b(&self.map_poly_pts)
     }
 

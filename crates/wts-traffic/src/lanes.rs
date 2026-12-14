@@ -7,9 +7,18 @@
 
 use wts_nav::{Graph, eflag, kind};
 
-/// `(k, n)` per edge, 1-based; `(1, 1)` for anything that is not a road lane. OPEN RT-NIBBLE-FEED: the stock lane word of a prefab curve carries
-/// its own index nibble (27.86 item 3, from the .ppd node lane slots), which the lane graph does not yet hold; until it does, `(1, 1)` is a filler,
-/// not a read value, and a road-only check must not rely on it (lane_wire `item_lane_nibbles` walks back to a road lane for that reason).
+/// The index nibble of a prefab lane part (traffic-complete 27.93 item 2, 27.86 item 3): the output slot position + 1 when its last curve is in a node's output slots,
+/// otherwise the input slot position + 1 when its first curve is in an input slot, else 0. Only the first six slots of each list count. Nodes with a connected road
+/// carry no slot (open RT-ROADWORD-FIELDS) and a part touching no slot stays 0 (open RT-PART-NIBBLE-INTERIOR).
+pub fn part_nibble(g: &Graph, first: u32, last: u32) -> u8 {
+    let slot = |e: u32| g.edge_slot.get(e as usize).copied().unwrap_or([0; 2]);
+    match (slot(last)[1], slot(first)[0]) {
+        (0, input) => input,
+        (output, _) => output,
+    }
+}
+
+/// `(k, n)` per edge, 1-based; `(1, 1)` for anything that is not a road lane.
 pub fn lane_slots(g: &Graph) -> Vec<(u8, u8)> {
     let mut out = vec![(1u8, 1u8); g.edges.len()];
     let dir = |e: u32| {
@@ -51,6 +60,18 @@ mod tests {
 
     fn edge(first_point: u32, item: u32, lane: i16) -> Edge {
         Edge { first_point, succ_start: 0, length: 100.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] }
+    }
+
+    /// 27.93 item 2: the output slot position wins when the last curve is in one, else the input slot position of the first curve, else 0.
+    #[test]
+    fn a_part_takes_its_output_slot_then_its_input_slot_27_93() {
+        let edges: Vec<Edge> = (0..4).map(|i| edge(i * 2, 3, 0)).collect();
+        let g = Graph { edges: edges.into(), edge_slot: vec![[2u8, 0], [0, 0], [0, 5], [3, 1]].into(), ..Graph::default() };
+        assert_eq!(part_nibble(&g, 0, 2), 5, "last curve in output slot 5");
+        assert_eq!(part_nibble(&g, 0, 1), 2, "no output slot: the first curve's input slot");
+        assert_eq!(part_nibble(&g, 1, 1), 0, "touches no slot");
+        assert_eq!(part_nibble(&g, 3, 3), 1, "both: the output slot");
+        assert_eq!(part_nibble(&Graph::default(), 0, 0), 0, "a graph without slot data");
     }
 
     #[test]
