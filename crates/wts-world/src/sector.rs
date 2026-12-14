@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 112;
+pub const BUILDER_VERSION: u32 = 113;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -167,6 +167,10 @@ pub struct SectorPackage {
     /// Optional collision parts (`_col*`) the instances list, as (instance, part token), instance ascending: collide
     /// keeps them besides the parts the drawn variant shows (`wts_formats::optional_parts`).
     pub coll_parts: Vec<(u32, u64)>,
+    /// Indices into `materials` of the terrain `invis.mat` (ascending): ground drawn with it is no wheel ground (open: RUN
+    /// TERRAIN-INVIS-COLL, spec item-collision-and-curves 12.1.4: stock terrain entries leave triangles out and the reason, an
+    /// `invis` quad material or no substance, was not read).
+    pub body_only_materials: Vec<u32>,
     /// Scattered plants: (instance, grey byte), instance ascending. vegetation-complete R30 / R29 hi word 0 colour; the renderer
     /// multiplies the leaf vertex red by 2 g (leaves-vertex-colour.md E). Word 1 (normal x/y, frame angle) is unread (RUN VEG-R29w1).
     pub plant_grey: Vec<(u32, u8)>,
@@ -362,6 +366,7 @@ impl SectorPackage {
         put(&mut b, &self.coll_parts.iter().map(|p| p.0).collect::<Vec<u32>>());
         put(&mut b, &self.coll_parts.iter().map(|p| p.1).collect::<Vec<u64>>());
         put(&mut b, &self.instance_items);
+        put(&mut b, &self.body_only_materials);
         put(&mut b, &self.plant_grey.iter().map(|p| p.0).collect::<Vec<u32>>());
         put(&mut b, &self.plant_grey.iter().map(|p| p.1).collect::<Vec<u8>>());
         b
@@ -443,6 +448,10 @@ impl SectorPackage {
         }
         let coll_parts: Vec<(u32, u64)> = cp_inst.into_iter().zip(cp_tok).collect();
         let instance_items: Vec<u64> = r.pods()?;
+        let body_only_materials: Vec<u32> = r.pods()?;
+        if body_only_materials.iter().any(|&m| m as usize >= materials.len()) || body_only_materials.windows(2).any(|w| w[0] >= w[1]) {
+            return None;
+        }
         let (pg_inst, pg_grey): (Vec<u32>, Vec<u8>) = (r.pods()?, r.pods()?);
         if pg_inst.len() != pg_grey.len() || pg_inst.iter().any(|&i| i as usize >= instances.len()) {
             return None;
@@ -473,6 +482,7 @@ impl SectorPackage {
             draws,
             curve_coll,
             coll_parts,
+            body_only_materials,
             plant_grey,
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
@@ -593,6 +603,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct SectorBuilder {
     inner: Arc<Inner>,
+}
+
+/// The terrain `invis.mat` among `materials` (open: RUN TERRAIN-INVIS-COLL). Its `.mat` has no `substance` line (so by item
+/// collision 11.2.1 it is wheel ground) and draws nothing; a strip of it lay 1.1 m over a carriageway at (-100940, 10456)
+/// and held a truck's wheels up once the press and lid rules of our own were removed (world-g1 commit 1). Spec 12.1.4 says
+/// stock terrain collision leaves triangles out and names an `invis` quad material as one candidate, not read; until it is,
+/// this material alone is kept out of the wheel ground. A two-layer pair (`A+B`) is left as it was.
+fn body_only_materials(materials: &[String]) -> Vec<u32> {
+    let hit = |m: &String| crate::terrain::split_tint(m).0 == "/umatlib/legacy/terrain/invis.mat";
+    materials.iter().enumerate().filter(|(_, m)| hit(m)).map(|(i, _)| i as u32).collect()
 }
 
 fn stem(id: SectorId) -> String {
@@ -971,6 +991,7 @@ impl SectorBuilder {
         pkg.pieces = pieces;
         pkg.detail = g.detail;
         pkg.curve_coll = crate::curve_coll::CollSet::of(g.curve_coll, origin);
+        pkg.body_only_materials = body_only_materials(&pkg.materials);
         let mut missing: Vec<String> = missing.into_iter().collect();
         missing.sort();
         clock.mark(&mut stages, "assemble");
@@ -1031,6 +1052,7 @@ mod tests {
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
             curve_coll: crate::curve_coll::CollSet { points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tris: vec![[0, 1, 2]], shapes: vec![[0, 1, 0]] },
             coll_parts: vec![(0, 7)],
+            body_only_materials: vec![1],
             plant_grey: vec![(0, 120)],
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0, color: [10, 20, 30, 0] }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
@@ -1044,6 +1066,7 @@ mod tests {
         assert_eq!(q.free, p.free);
         assert_eq!(q.curve_coll, p.curve_coll);
         assert_eq!(q.coll_parts, p.coll_parts);
+        assert_eq!(q.body_only_materials, p.body_only_materials);
         assert_eq!(q.plant_grey, p.plant_grey);
         assert_eq!(q.free_mass, p.free_mass);
         assert_eq!(q.bodiless, p.bodiless);
