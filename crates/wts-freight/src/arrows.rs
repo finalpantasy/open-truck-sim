@@ -65,8 +65,9 @@ fn points(graph: &Graph, e: u32) -> Vec<[f32; 2]> {
 /// The elements of a lane `path` and, for each lane of the path, the index of the element it belongs to (`u32::MAX` for a
 /// lane that makes none: ferry and train links, which stock reads as kind 2).
 ///
-/// Lane changes within one road item make one path element on the first lane (AS8); the stock entry holds two lanes, so a
-/// stretch with several changes is one element from its first lane to its last, `lc` the sign of the net change.
+/// A lane change within one road item makes one path element on the first lane (AS8). An item with more than one lane
+/// change is unread (open: RUN GPS-MULTI-LC): its element keeps the first lane's path with `lc` 0 and no short flag, so its
+/// darts lie on the plain tangent.
 pub fn build(graph: &Graph, path: &[u32]) -> (Vec<Element>, Vec<u32>) {
     let mut els: Vec<Element> = Vec::new();
     let mut of_lane = vec![u32::MAX; path.len()];
@@ -81,13 +82,14 @@ pub fn build(graph: &Graph, path: &[u32]) -> (Vec<Element>, Vec<u32>) {
             continue;
         }
         // The stretch of lanes joined by lane changes.
-        let (mut last, mut net) = (k, 0i32);
+        let (mut last, mut net, mut changes) = (k, 0i32, 0u32);
         while last + 1 < path.len() {
             match change_of(graph, path[last], path[last + 1]) {
                 Some(link::CHANGE_RIGHT) => net += 1,
                 Some(link::CHANGE_LEFT) => net -= 1,
                 _ => break,
             }
+            changes += 1;
             last += 1;
         }
         if els.is_empty() {
@@ -100,7 +102,7 @@ pub fn build(graph: &Graph, path: &[u32]) -> (Vec<Element>, Vec<u32>) {
                 pts: Vec::new(),
             });
         }
-        let lc = net.signum() as i8;
+        let lc = if changes > 1 { 0 } else { net.signum() as i8 };
         let at = els.len() as u32;
         els.push(Element {
             kind: Kind::Path,
@@ -230,6 +232,16 @@ mod tests {
         let (els, _) = build(&g, &[1, 0]);
         assert_eq!((els[1].lc, els[1].short), (-1, true));
         assert_eq!(els[1].pts, [[0.0, 4.0], [100.0, 4.0]]);
+    }
+
+    #[test]
+    fn an_item_with_more_than_one_lane_change_stays_on_the_plain_tangent() {
+        // open: RUN GPS-MULTI-LC. A to B to A is two changes on item 0: one element, lc 0, not short.
+        let g = graph();
+        let (els, of_lane) = build(&g, &[0, 1, 0]);
+        assert_eq!(kinds(&els), [Kind::Node, Kind::Path, Kind::Node]);
+        assert_eq!((els[1].lc, els[1].short), (0, false));
+        assert_eq!(of_lane, [1, 1, 1]);
     }
 
     #[test]
