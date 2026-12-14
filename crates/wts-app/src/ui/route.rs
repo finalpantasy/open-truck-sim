@@ -102,6 +102,16 @@ pub fn with_line(f: &mut dyn FnMut(&[[f32; 2]], Option<usize>, [f64; 2])) {
     }
 }
 
+/// The shown route as a whole, for the arrow layer of another painter (gps.rs): the line and the segment the truck is on
+/// when the line is still drawn.
+pub fn with_shown(f: &mut dyn FnMut(&Line, Option<usize>)) {
+    if let Ok(g) = SHOWN.try_lock()
+        && let Some(s) = g.as_ref()
+    {
+        f(&s.line, s.show_line.then_some(s.segment));
+    }
+}
+
 /// Asks the advisor to open the world map on a view, or to close it.
 pub fn ask_map(open: bool, center: [f64; 2], scale: f64) {
     if let Ok(mut g) = MAP_VIEW.lock() {
@@ -252,15 +262,17 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
     // Crossroad arrows over the band, first leg only, tilted levels 0 and 1 (route_arrows.rs, GPS-RB3).
     if super::route_arrows::ARROWS_READ && pts.len() >= 2 && s.show_line {
         let first = s.segment.min(pts.len() - 2);
-        let ground = pts[first..].iter().map(|p| view.ground(*p));
-        super::route_arrows::marks(ground, super::route_arrows::SPACING * view.zoom, super::route_arrows::WINDOW * view.zoom, &mut |c, dir| {
-            let d = super::route_arrows::dart(c, dir, half);
-            if let [Some(a), Some(b), Some(n), Some(e)] = d.map(|p| view.window(p)) {
-                for t in super::route_arrows::triangles([a, b, n, e]) {
-                    o.solid(t, super::route_arrows::COLOR);
+        if let Some(&cur) = s.line.elem.get(first).filter(|&&e| e != u32::MAX) {
+            super::route_arrows::lay(&s.line.elements, cur as usize, half / view.zoom, &mut |d| {
+                if let Some(q) = super::route_arrows::laid_dart(&|p| view.ground(p), d, half)
+                    && let [Some(a), Some(b), Some(n), Some(e)] = q.map(|p| view.window(p))
+                {
+                    for t in super::route_arrows::triangles([a, b, n, e]) {
+                        o.solid(t, super::route_arrows::COLOR);
+                    }
                 }
-            }
-        });
+            });
+        }
     }
     o.clip(None);
 }
