@@ -19,6 +19,10 @@ use anyhow::{Result, anyhow};
 
 use crate::vfs::Vfs;
 
+/// The material the game takes when a ground source is missing or empty (terrain-complete 10 [code]). No map data
+/// names it, so the cook adds it by hand.
+pub const NOTFOUND: &str = "/system/notfound/notfound.mat";
+
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Word(String),

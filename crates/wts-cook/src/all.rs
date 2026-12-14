@@ -316,6 +316,9 @@ pub fn enumerate_defs(vfs: &Vfs, dir: &str) -> Named {
             };
         }
     }
+    // The stock missing-source material: no map data names it, but the world falls back to it
+    // (`wts-world` `build::NOTFOUND`), so the store must always hold it.
+    named.materials.insert(wts_formats::material::NOTFOUND.to_string());
     named
 }
 
