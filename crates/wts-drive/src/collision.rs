@@ -345,6 +345,11 @@ impl SectorCollision {
                 let mut done = BTreeSet::new();
                 let mut place = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
                     for d in group {
+                        // Terrain `invis.mat` ground is no wheel ground (open: RUN TERRAIN-INVIS-COLL, spec item-collision-and-curves
+                        // 12.1.4): a strip of it 1.1 m over a carriageway held the wheels up (Barstow, -100940, 10456).
+                        if d.mesh as usize >= pkg.models.len() && pkg.body_only_materials.binary_search(&d.material).is_ok() {
+                            continue;
+                        }
                         // The same submesh at the same instance can be drawn with
                         // several materials: once is enough here.
                         if !done.insert((d.mesh, d.submesh, d.instance)) {
