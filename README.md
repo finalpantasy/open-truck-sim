@@ -24,6 +24,7 @@ Every screenshot and map on this page is unedited output of the engine. Each cap
 
 ## News
 
+- [2026-12-14](docs/news/2026-12-14.md): a translator rebuilds selected game functions from your own copy at build time, matching the game bit for bit (truck physics, traffic, climate). Also new: wet roads, air temperature in brake fade and engine heat, GPS shields and route arrows, and AI wheel steering.
 - [2026-12-11](docs/news/2026-12-11.md): the stock Linux build of ATS now runs its own startup on Windows through our recompiler, [recomp-forge](https://github.com/finalpantasy/recomp-forge), which is now public. No window yet. Also landed: traffic right of way, hill start, the vegetation fade and mirror poses.
 - [2026-12-10](docs/news/2026-12-10.md): the function oracle reached 2,652,108 rows with 0 failures; economy tables landed as tests; 25 oracle-checked branches are in the landing queue; a plan for an optional AI traffic upgrade.
 
@@ -219,14 +220,14 @@ That is the goal for M5: stock maps and community map mods loaded into one world
 They are planned and designed in from the start. See the owner's list in [docs/goal.md](docs/goal.md).
 
 **Does it use code from the games?**
-No. The project follows a clean-room rule, and file formats come from public sources such as the SCS modding wiki.
+The repository contains no game code. File formats come from public sources such as the SCS modding wiki. An optional translator (`wts-translate`) rebuilds selected functions from **your own copy** of the game when you build, finds them by fingerprint, and checks them bit for bit against the game. The generated code is never committed. Without a game folder at build time, the engine uses its own implementations.
 
 **Why are the crates called `wts-*` when the program is `ots`?**
 The project was first called World Truck Sim. The crate names stayed.
 
 ## Contributing
 
-The project follows a clean-room rule: no decompiled code, no pseudo-code from decompilers, and no addresses or byte patterns from the game executables. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change. Every tool in the repo is Rust.
+The repository holds no game code: no decompiled or translated functions, no pseudo-code from decompilers, and no addresses or byte patterns from the game executables. The translator is public, its fingerprint list holds only hashes, lengths and role names, and its output is built from the player's copy and never committed. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before you send a change. Every tool in the repo is Rust.
 
 ## License
 
