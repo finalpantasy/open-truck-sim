@@ -24,6 +24,9 @@ pub struct PrefabNode {
     /// Indices of navigation curves that start or end at this node.
     pub input_lanes: Vec<u32>,
     pub output_lanes: Vec<u32>,
+    /// The same curve indices by slot position (the file's eight slots each; `u32::MAX` = empty). Position matters to the traffic part builder, which reads slots 0 to 5.
+    pub input_slots: [u32; 8],
+    pub output_slots: [u32; 8],
     /// The ground outline that starts at this node: one list per model variant
     /// (a prefab without per-variant outlines has one list). See [`TerrainPoint`].
     pub terrain_points: Vec<Vec<TerrainPoint>>,
@@ -180,6 +183,15 @@ impl Bytes<'_> {
         Ok(out)
     }
 
+    /// The eight slots of a fixed array by position, `u32::MAX` (-1) where a slot is empty.
+    fn slots(&self, offset: usize) -> Result<[u32; 8], Error> {
+        let mut out = [u32::MAX; 8];
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = self.u32(offset + i * 4)?;
+        }
+        Ok(out)
+    }
+
     /// Indices from a fixed array in which `-1` marks an empty slot.
     fn indices(&self, offset: usize, slots: usize) -> Result<Vec<u32>, Error> {
         let mut out = Vec::new();
@@ -307,6 +319,8 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
                 direction: b.floats(at + 0x1c)?,
                 input_lanes: b.indices(at + 0x28, 8)?,
                 output_lanes: b.indices(at + 0x48, 8)?,
+                input_slots: b.slots(at + 0x28)?,
+                output_slots: b.slots(at + 0x48)?,
                 terrain_points,
             })
         })

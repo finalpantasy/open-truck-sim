@@ -397,6 +397,8 @@ struct PEdge {
     curve_len: f32,
     /// [`crate::mflag`] bits of the lane's item.
     mflags: u8,
+    /// Prefab curves: slot position + 1 in the start node's input slots and the end node's output slots (0 = none; only slots 0 to 5 count).
+    slot: [u8; 2],
 }
 
 #[derive(Default)]
@@ -440,7 +442,7 @@ fn push_edge(out: &mut Chunk, pts: &[P3], mut e: PEdge) {
 }
 
 fn blank(kind: u8, item: u32) -> PEdge {
-    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0, curve_len: 0.0, mflags: 0 }
+    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0, curve_len: 0.0, mflags: 0, slot: [0; 2] }
 }
 
 fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
@@ -666,6 +668,17 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         for &c in &pn.output_lanes {
             if let Some(e) = out.edges.get_mut((first + c) as usize).filter(|_| (c as usize) < def.desc.curves.len()) {
                 e.end_node = node;
+            }
+        }
+        // The part builder reads exactly six input and six output slots (traffic-complete 27.93 item 2); a curve's slot position + 1 is its nibble.
+        for (k, &c) in pn.input_slots.iter().take(6).enumerate() {
+            if let Some(e) = out.edges.get_mut((first + c) as usize).filter(|e| (c as usize) < def.desc.curves.len() && e.slot[0] == 0) {
+                e.slot[0] = k as u8 + 1;
+            }
+        }
+        for (k, &c) in pn.output_slots.iter().take(6).enumerate() {
+            if let Some(e) = out.edges.get_mut((first + c) as usize).filter(|e| (c as usize) < def.desc.curves.len() && e.slot[1] == 0) {
+                e.slot[1] = k as u8 + 1;
             }
         }
     }
@@ -1015,6 +1028,13 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
 
     let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
     let node_links = edge_node_links(&raw, &nodes, &edges);
+    // 27.93 item 2 applies at nodes with no connected road; a road-connected node keeps no slot nibble (RT-ROADWORD-FIELDS open).
+    let road_uids: std::collections::HashSet<u64> = raw.roads.iter().map(|r| r.uid).collect();
+    let road_node = |n: u32| nodes.get(n as usize).is_some_and(|x| road_uids.contains(&x.fwd) || road_uids.contains(&x.back));
+    let cleared: Vec<[u8; 2]> = edges.iter().map(|e| [if road_node(e.start_node) { 0 } else { e.slot[0] }, if road_node(e.end_node) { 0 } else { e.slot[1] }]).collect();
+    for (e, c) in edges.iter_mut().zip(cleared) {
+        e.slot = c;
+    }
     let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index, &node_links);
     graph.snap_nodes = snap_pos.into();
     graph.exits = exits.into();
@@ -1322,6 +1342,7 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
         g.curve_len.to_mut().push(if e.curve_len > 0.0 { e.curve_len } else { e.length });
         let snap = |n: u32| snap_index.get(n as usize).copied().unwrap_or(NONE);
         g.edge_snap.to_mut().push([snap(e.start_node), snap(e.end_node)]);
+        g.edge_slot.to_mut().push(e.slot);
         g.edges.to_mut().push(Edge {
             first_point,
             succ_start,

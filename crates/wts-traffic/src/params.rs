@@ -99,3 +99,7 @@ impl TypeDefaults {
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
+
+/// Element 0 of `ai_drag_length_limits` (def/traffic_data.sii holds `(6, 10)`): the cap of the steer drag length for a vehicle whose
+/// `displacement_limit` is below 0 (traffic-complete 27.84w item 1), meters.
+pub const AI_DRAG_LENGTH_LIMIT: f32 = 6.0;

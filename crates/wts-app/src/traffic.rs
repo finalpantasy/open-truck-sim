@@ -128,6 +128,8 @@ struct PartInst {
     pos: Vec3,
     /// A wheel's rolling radius (27.84w); 0 for the chassis and for a wheel with no `bb` locator (no spin).
     radius: f32,
+    /// One of the frontmost wheel pair (layout index 0 or 1): it takes the vehicle steer (27.83 item 6).
+    steered: bool,
 }
 
 pub(super) struct TrafficDraw {
@@ -237,7 +239,9 @@ struct Choice {
     def: vehicles::VehicleDef,
     chassis: usize,
     /// (wheel position, model index, left variant) in `wheels::layout` order.
-    wheels: Vec<(Vec3, usize, bool)>,
+    wheels: Vec<(Vec3, usize, bool, bool)>,
+    /// Front axle ahead of the origin and the steer drag length (27.93 item 4, 27.84w item 1); 0 without a layout.
+    steer: (f32, f32),
 }
 
 /// Reads the vehicles and the signals around `at`, puts them in the renderer
@@ -300,13 +304,17 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
             // `wheel_r_2` and `wheel_r_3` are the second rear axle.
             let model = if w.letter == 'f' { def.front_wheel.as_deref() } else { def.rear_wheels.iter().rev().find(|r| r.0 <= (w.number / 2) as usize).or(def.rear_wheels.first()).map(|r| r.1.as_str()) };
             if let Some(&m) = model.and_then(|m| model_at.get(m)) {
-                wheels.push((w.pos, m, wheels::is_left(i)));
+                wheels.push((w.pos, m, wheels::is_left(i), i < 2));
             }
         }
         if wheels.is_empty() {
             notes.push(format!("{}: no wheel placed (no wheel_* locator or no wheel model)", def.name));
         }
-        choices.push(Choice { def, chassis, wheels });
+        let steer = match (layout.first(), layout.iter().map(|w| w.pos.z).reduce(f32::max)) {
+            (Some(f), Some(rear)) => (-f.pos.z, wts_traffic::steer::drag_length(rear, f.pos.z, def.virtual_rear_wheels_offset, def.displacement_limit, Some(wts_traffic::params::AI_DRAG_LENGTH_LIMIT))),
+            _ => (0.0, 0.0),
+        };
+        choices.push(Choice { def, chassis, wheels, steer });
     }
     let cars: Vec<usize> = (0..choices.len()).filter(|&i| !choices[i].def.truck).collect();
     let trucks: Vec<usize> = (0..choices.len()).filter(|&i| choices[i].def.truck).collect();
@@ -361,12 +369,12 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
             out
         };
         let mut parts = Vec::new();
-        parts.push(PartInst { instance: placed.len(), pos: Vec3::ZERO, radius: 0.0 });
+        parts.push(PartInst { instance: placed.len(), pos: Vec3::ZERO, radius: 0.0, steered: false });
         placed.push(Placed { mesh: c.chassis as u32, draws: draws_of(c.chassis, &c.def.variant, &c.def.look) });
-        for &(pos, model, left) in &c.wheels {
+        for &(pos, model, left, steered) in &c.wheels {
             let rows: Vec<(&str, [f32; 3])> = models[model].locators.iter().map(|l| (l.name.as_str(), l.position)).collect();
             let radius = wheels::radius(&rows).unwrap_or(0.0);
-            parts.push(PartInst { instance: placed.len(), pos, radius });
+            parts.push(PartInst { instance: placed.len(), pos, radius, steered });
             placed.push(Placed { mesh: model as u32, draws: draws_of(model, if left { "left" } else { "right" }, "default") });
         }
         slots.push(parts);
@@ -374,7 +382,7 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         let body = &models[c.chassis].mesh;
         // Models look along -Z: the front bumper is the smallest z.
         let k = Kind::sized((-body.min[2]).max(1.0), body.max[2].max(1.0), body.max[0].max(-body.min[0]).clamp(0.7, 1.4), c.def.truck).with_def(&c.def);
-        kinds.push(Kind { max_speed: k.max_speed.max(8.0), ..k });
+        kinds.push(Kind { max_speed: k.max_speed.max(8.0), front_axle: c.steer.0, drag_len: c.steer.1, ..k });
     }
     drop(material);
 
@@ -555,7 +563,8 @@ impl TrafficDraw {
             let b = Mat3::from_cols(x, (-f).cross(x), -f);
             let at = (DVec3::from_array(pose.position) - origin).as_vec3();
             for p in slot {
-                let basis = if p.radius > 0.0 { wheels::wheel_basis(b, 0.0, wheels::spin_angle(pose.travelled, p.radius)) } else { b };
+                let spin = if p.radius > 0.0 { wheels::spin_angle(pose.travelled, p.radius) } else { 0.0 };
+                let basis = wheels::wheel_basis(b, if p.steered { pose.steer } else { 0.0 }, spin);
                 renderer.set_mover(p.instance, at + b * p.pos, basis);
             }
         }
