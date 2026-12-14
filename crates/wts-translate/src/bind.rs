@@ -577,6 +577,11 @@ pub fn discover(
     start.r[4] = Sym::Stk(0);
     for a in &entry.args {
         if let ArgKind::Ptr(_) = a.kind {
+            if a.reg >= crate::rt::STACK_ARG0 {
+                // Argument slot 4 + k: 0x28 above the return address (return address, 32-byte home area), 8 bytes each.
+                start.stk.insert(0x28 + 8 * (a.reg - crate::rt::STACK_ARG0) as i64, Sym::Addr(cx.g.node(None, a.reg as i64), 0));
+                continue;
+            }
             if a.reg >= 16 {
                 return Err(format!("{}: pointer argument in an XMM register", entry.name));
             }

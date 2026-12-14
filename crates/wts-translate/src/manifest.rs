@@ -8,7 +8,8 @@
 //!           aligned starts after padding between table entries.
 //!     callee: found only as the target of a listed function's direct call (several identical copies may exist).
 //!   arg <reg> ptr <node>                   a pointer argument to the object <node>
-//!   arg <reg> <type> <role>                a value argument (rcx rdx r8 r9 or xmm0..xmm3)
+//!   arg <reg> <type> <role>                a value argument (rcx rdx r8 r9, xmm0..xmm3, or stack4..stack15: the
+//!                                          fifth to sixteenth argument slot, 8 bytes each, above the return address)
 //!   ret <rax|xmm0> <type>                  the result register
 //!   node <node>                            the following lines are the fields <node>'s code touches,
 //!   field <role> <type>                      in offset order (the order is checked, the offsets are found)
@@ -263,8 +264,14 @@ pub fn reg_number(r: &str) -> Option<usize> {
     if let Some(i) = G.iter().position(|g| *g == r) {
         return Some(i);
     }
+    if let Some(n) = r.strip_prefix("stack").and_then(|n| n.parse::<usize>().ok()).filter(|n| (4..16).contains(n)) {
+        return Some(STACK_ARG0 + n - 4);
+    }
     r.strip_prefix("xmm").and_then(|n| n.parse::<usize>().ok()).filter(|&n| n < 16).map(|n| 16 + n)
 }
+
+/// [`Arg::reg`] of the first stack argument slot (`stack4`, the fifth argument; `stack5` to `stack15` follow).
+pub use crate::rt::STACK_ARG0;
 
 fn fp(words: &[&str], line: usize) -> Result<Fingerprint, String> {
     let mut len = None;

@@ -46,6 +46,8 @@ Pipeline, one function at a time:
    functions inside the allocation-guarded simulation tick; `wts-drive/src/translated.rs` holds one switch point per
    function (translated with a game, our clean rule without).
 
+Entry arguments beyond the fourth sit on the caller's stack: `arg stack4 <type> <role>` (up to `stack15`) is a value argument, `arg stack4 ptr <node>` a pointer the binder follows (`Regs::stack`, written above the return address at entry).
+
 Instruction self-test (`src/selftest.rs`): hand-encoded cases (our own encodings from the instruction-set
 manuals) in a synthetic image, one or more per form in `SUPPORTED` (checked by a unit test).
 `wts-translated/tests/selftest.rs` runs them against worked values on every build.

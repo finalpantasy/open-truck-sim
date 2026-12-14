@@ -18,3 +18,4 @@ wts-jobs = { workspace = true }
 wts-trace = { workspace = true }
 wts-world = { workspace = true }
 wts-nav = { path = "../wts-nav" }
+wts-translated = { path = "../wts-translated" }

@@ -15,3 +15,5 @@ wts-translate = { path = "../wts-translate", features = ["translator"] }
 wts-drive = { path = "../wts-drive" }
 wts-formats = { path = "../wts-formats" }
 wts-oracle = { path = "../wts-oracle" }
+wts-traffic = { path = "../wts-traffic" }
+wts-world = { path = "../wts-world" }

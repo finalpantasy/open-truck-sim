@@ -140,6 +140,8 @@ pub const CASES: &[Case] = &[
     branch8!("test_rm8_imm8_jne", [0xf6, 0xc1, 0x80], 0x75), // test cl,0x80; jne
     branch8!("cmp_jbe8", [0x39, 0xd1], 0x76),                // cmp ecx,edx; jbe
     branch8!("inc32_je", [0xff, 0xc1], 0x74),                // inc ecx; je
+    branch8!("dec32_je", [0xff, 0xc9], 0x74),                // dec ecx; je
+    branch8!("test_rm32_imm32_jne", [0xf7, 0xc1, 0xf7, 0xff, 0xff, 0xff], 0x75), // test ecx,0xfffffff7; jne
     branch8!("inc64_js", [0x48, 0xff, 0xc1], 0x78),          // inc rcx; js
     branch8!("xor32_je", [0x33, 0xca], 0x74),                // xor ecx,edx; je
     branch32!("cmp_jb32", [0x39, 0xd1], 0x82),               // cmp ecx,edx; jb rel32

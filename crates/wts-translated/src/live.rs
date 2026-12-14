@@ -38,11 +38,14 @@ pub enum Fun {
     ClutchStrength,
     ClutchEngineSpeed,
     ClutchCloseRate,
+    CollisionTime,
+    EngineAcceleration,
+    AreaBlend,
 }
 
-pub const FUNS: [Fun; 18] = [
+pub const FUNS: [Fun; 21] = [
     Fun::SpringCurve, Fun::DamperForce, Fun::ZCg, Fun::InertiaLength, Fun::TireRho, Fun::EngineBrake, Fun::SlipQ, Fun::SlipLateral, Fun::AlignTorque, Fun::BrakeFade, Fun::EffectiveThrottle, Fun::BrakeTemperature,
-    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness, Fun::ClutchStrength, Fun::ClutchEngineSpeed, Fun::ClutchCloseRate,
+    Fun::AntiSlip, Fun::WeatherGrip, Fun::RoadWetness, Fun::ClutchStrength, Fun::ClutchEngineSpeed, Fun::ClutchCloseRate, Fun::CollisionTime, Fun::EngineAcceleration, Fun::AreaBlend,
 ];
 
 static TRAPS: [AtomicU32; FUNS.len()] = [const { AtomicU32::new(0) }; FUNS.len()];
@@ -916,6 +919,96 @@ pub fn clutch_close_rate(slow_close: bool, auto_clutch: bool, kind: u64, omega: 
     #[cfg(not(stock_translated))]
     {
         let _ = (slow_close, auto_clutch, kind, omega, cold_boost, idle_rpm, stall_torque_ratio, shift_time);
+        None
+    }
+}
+
+/// Time to collision of a follower behind a leader (traffic-complete 21.3): own acceleration and speed, leader
+/// acceleration and speed, gap in metres. -1: no collision; 0 for a gap of zero or less.
+pub fn collision_time(own_acceleration: f32, own_speed: f32, leader_acceleration: f32, leader_speed: f32, gap: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::COLLISION_TIME_LAYOUT);
+            c.set_f32("own_acceleration", own_acceleration);
+            c.set_f32("own_speed", own_speed);
+            c.set_f32("leader_acceleration", leader_acceleration);
+            c.set_f32("leader_speed", leader_speed);
+            c.set_f32("gap", gap);
+            c.run(|m, r| g::collision_time(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::CollisionTime, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (own_acceleration, own_speed, leader_acceleration, leader_speed, gap);
+        None
+    }
+}
+
+/// Engine acceleration of an AI vehicle at `speed` (traffic-complete 22.2) from its engine power and total mass.
+pub fn engine_acceleration(engine_power: f32, mass: f32, speed: f32) -> Option<f32> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::ENGINE_ACCELERATION_LAYOUT);
+            c.set_f32("mass", mass);
+            c.set_f32("engine_power", engine_power);
+            c.set_f32("speed", speed);
+            c.run(|m, r| g::engine_acceleration(m, r))?;
+            Ok(xmm0(&c))
+        })();
+        settle(Fun::EngineAcceleration, r, none)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (engine_power, mass, speed);
+        None
+    }
+}
+
+/// State of the area climate blend that one frame updates (climate-env 4.1): the covered ramp, the blend, the
+/// tracked area climate token and the travel measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AreaBlendState {
+    pub covered_ramp: f32,
+    pub blend: f32,
+    pub tracked: u64,
+    pub travel: f32,
+}
+
+/// One frame of the area climate blend (climate-env 4.1): `distance` the camera moved, `step` the frame seconds,
+/// `covered` the first containing area's covered flag, `token` its climate token (0: none). The vehicle-speed term of
+/// the blend stays off (open: RUN O4, the speed routine's unit is unread): the camera mode field holds a value the
+/// stock code skips it for.
+pub fn area_blend_step(s: &mut AreaBlendState, distance: f32, step: f32, covered: bool, token: u64) -> Option<()> {
+    #[cfg(stock_translated)]
+    {
+        let r = (|| {
+            let mut c = Call::new(g::AREA_BLEND_STEP_LAYOUT);
+            c.set_f32("distance", distance);
+            c.set_f32("step", step);
+            c.set("covered", u64::from(covered));
+            c.set("token", token);
+            c.set("mode", 0);
+            c.set_f32("covered_ramp", s.covered_ramp);
+            c.set_f32("blend", s.blend);
+            c.set("tracked", s.tracked);
+            c.set_f32("travel", s.travel);
+            c.run(|m, r| g::area_blend_step(m, r))?;
+            Ok(AreaBlendState {
+                covered_ramp: f32::from_bits(c.get("covered_ramp") as u32),
+                blend: f32::from_bits(c.get("blend") as u32),
+                tracked: c.get("tracked"),
+                travel: f32::from_bits(c.get("travel") as u32),
+            })
+        })();
+        settle(Fun::AreaBlend, r, none).map(|n| *s = n)
+    }
+    #[cfg(not(stock_translated))]
+    {
+        let _ = (s, distance, step, covered, token);
         None
     }
 }

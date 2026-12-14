@@ -5,6 +5,7 @@
 //! - [`sector`] and [`loader`]: one 4,000 m sector at a time as background
 //!   jobs, cached on disk, fed to `wts_stream::Streamer` (streaming).
 
+pub mod area_blend;
 pub mod bent;
 pub mod bld_place;
 pub mod bent_audit;

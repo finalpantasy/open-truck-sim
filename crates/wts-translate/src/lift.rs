@@ -25,6 +25,8 @@ pub const SUPPORTED: &[Code] = &[
     Code::Cmp_r32_rm32,
     Code::Cmp_r64_rm64,
     Code::Inc_rm32,
+    Code::Dec_rm32,
+    Code::Test_rm32_imm32,
     Code::Lea_r64_m,
     Code::Jb_rel32_64,
     Code::Jae_rel32_64,

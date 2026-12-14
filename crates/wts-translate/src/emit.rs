@@ -526,6 +526,11 @@ pub fn function(
     writeln!(o, "/// Translated `{name}`: Windows x64 call on a fresh stack with `regs` as the argument and result registers.").unwrap();
     writeln!(o, "pub fn {name}<M: Mem + ?Sized>(mem: &mut M, regs: &mut Regs) -> Result<(), Trap> {{").unwrap();
     writeln!(o, "    let mut f = Frame::new(mem);\n    regs.gpr[4] = ENTRY_RSP;\n    f.wr64(ENTRY_RSP, RET_SENTINEL)?;").unwrap();
+    for k in 0..crate::rt::STACK_ARGS {
+        if entry.args.iter().any(|a| a.reg == crate::rt::STACK_ARG0 + k) {
+            writeln!(o, "    f.wr64(ENTRY_RSP + {:#x}, regs.stack[{k}])?;", 0x28 + 8 * k).unwrap();
+        }
+    }
     writeln!(o, "    {name}_in(&mut f, regs)\n}}\n").unwrap();
     writeln!(o, "/// Body of `{name}`, entered with its return address pushed (calls between translated functions).").unwrap();
     writeln!(o, "pub fn {name}_in<M: Mem + ?Sized>(f: &mut Frame<'_, M>, regs: &mut Regs) -> Result<(), Trap> {{").unwrap();
@@ -614,7 +619,7 @@ fn callback_call(c: &Ctx, i: usize) -> Result<String, String> {
 /// A call into translated function `name` (its return address pushed on the shared stack).
 fn fn_call(name: &str) -> String {
     format!(
-        "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
+        "{{ g[4] = g[4].wrapping_sub(8); f.wr64(g[4], CALL_RETURN)?; let mut r = Regs {{ gpr: g, xmm: x, stack: [0; STACK_ARGS] }}; {name}_in(f, &mut r)?; g = r.gpr; x = r.xmm; }}"
     )
 }
 

@@ -156,6 +156,8 @@ fn integer_compares_and_conditions() {
         (st::test_rm8_imm8_jne, vec![(0x80, 0, 1), (0x7f, 0, 0), (0x180, 0, 1)]),
         (st::cmp_jbe8, vec![(5, 5, 1), (6, 5, 0), (4, 5, 1)]),
         (st::inc32_je, vec![(0xffff_ffff, 0, 1), (0x1_ffff_ffff, 0, 1), (0, 0, 0)]),
+        (st::dec32_je, vec![(1, 0, 1), (0x1_0000_0001, 0, 1), (0, 0, 0)]),
+        (st::test_rm32_imm32_jne, vec![(8, 0, 0), (1, 0, 1), (0x1_0000_0008, 0, 0), (0x10, 0, 1)]),
         (st::inc64_js, vec![(0x7fff_ffff_ffff_ffff, 0, 1), (0xffff_ffff, 0, 0), (n, 0, 0)]),
         (st::xor32_je, vec![(7, 7, 1), (0x1_0000_0007, 7, 1), (7, 6, 0)]),
         (st::cmp_jb32, vec![(4, 5, 1), (5, 5, 0)]),

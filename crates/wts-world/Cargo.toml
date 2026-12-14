@@ -15,6 +15,7 @@ wts-jobs = { workspace = true }
 wts-nav = { path = "../wts-nav" }
 wts-stream = { workspace = true }
 wts-trace = { workspace = true }
+wts-translated = { path = "../wts-translated" }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]

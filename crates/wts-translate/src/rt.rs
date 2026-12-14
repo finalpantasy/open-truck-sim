@@ -20,8 +20,12 @@ pub const STACK_SIZE: usize = 0x2000;
 pub const RET_SENTINEL: u64 = 0x0000_7ffe_ffff_fff0;
 /// Return address a translated caller pushes before entering a translated callee (`ret` must pop it back).
 pub const CALL_RETURN: u64 = 0x0000_7ffe_ffff_ffe0;
+/// Stack argument slots a call can set (`stack4` to `stack15`).
+pub const STACK_ARGS: usize = 12;
+/// [`manifest::Arg::reg`] of the first stack argument slot (`stack4`); slot `4 + k` is `STACK_ARG0 + k`.
+pub const STACK_ARG0: usize = 32;
 /// `rsp` at entry: 16-byte aligned minus the pushed return address, with the caller's 32-byte home area above it.
-pub const ENTRY_RSP: u64 = STACK_BASE + STACK_SIZE as u64 - 0x48;
+pub const ENTRY_RSP: u64 = STACK_BASE + STACK_SIZE as u64 - 0xa8;
 
 /// Why a translated call stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,8 @@ pub trait Mem {
 pub struct Regs {
     pub gpr: [u64; 16],
     pub xmm: [u128; 16],
+    /// Argument slots 4 to 15 (`stack4` to `stack15`), written above the return address at entry.
+    pub stack: [u64; STACK_ARGS],
 }
 
 /// The callee's view of memory: its private stack plus the caller's [`Mem`].
@@ -521,7 +527,11 @@ impl Call {
         }
         for a in layout.args {
             if let Some(n) = a.node {
-                c.regs.gpr[a.reg] = node_addr(&layout.nodes[n], n);
+                let at = node_addr(&layout.nodes[n], n);
+                match a.reg.checked_sub(crate::rt::STACK_ARG0) {
+                    Some(k) => c.regs.stack[k] = at,
+                    None => c.regs.gpr[a.reg] = at,
+                }
             }
         }
         for &(at, b) in layout.data {
@@ -533,7 +543,9 @@ impl Call {
     /// Set a value argument or a scalar field (low `size` bytes of `bits`).
     pub fn set(&mut self, role: &str, bits: u64) {
         if let Some(a) = self.layout.args.iter().find(|a| a.role == role && a.node.is_none()) {
-            if a.reg >= 16 {
+            if a.reg >= crate::rt::STACK_ARG0 {
+                self.regs.stack[a.reg - crate::rt::STACK_ARG0] = bits;
+            } else if a.reg >= 16 {
                 self.regs.xmm[a.reg - 16] = bits as u128;
             } else {
                 self.regs.gpr[a.reg] = bits;
