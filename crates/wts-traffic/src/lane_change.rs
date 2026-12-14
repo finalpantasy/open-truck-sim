@@ -53,7 +53,13 @@ pub fn reach(x: f32, v0: f32, v1: f32, a_eng: impl Fn(f32) -> f32, brake: f32) -
 
 /// `a_eng(v) = engine_power x 700 / (max(v, 0.1) x total_mass)` (22.2).
 /// traffic-complete 22.2
+/// Runs the stock function translated from the player's executable when built with one (`translated`), else this rule.
 pub fn a_eng(engine_power: f32, mass: f32, v: f32) -> f32 {
+    crate::translated::a_eng(engine_power, mass, v)
+}
+
+/// Our rule for [`a_eng`] (the fallback and the reference).
+pub fn a_eng_clean(engine_power: f32, mass: f32, v: f32) -> f32 {
     engine_power * 700.0 / (v.max(0.1) * mass)
 }
 

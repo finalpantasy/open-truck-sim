@@ -48,6 +48,7 @@ pub mod stops;
 pub mod timers;
 pub mod train_rules;
 pub mod trains;
+pub mod translated;
 pub mod vehicles;
 pub mod yield_room;
 pub mod zones;

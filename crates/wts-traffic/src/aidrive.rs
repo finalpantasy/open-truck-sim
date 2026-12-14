@@ -49,14 +49,20 @@ pub fn mover_step(st: MoverState, dt: f32, acc: f32, ts: f32, decel_limit: f32, 
 }
 
 /// Collision time in seconds, -1 for none. traffic-complete 21.3 [code, oracle 1008 of 1008].
+/// Runs the stock function translated from the player's executable when built with one (`translated`), else this rule.
 pub fn collision_time(a_o: f32, v: f32, a_l: f32, v_l: f32, gap: f32) -> f32 {
+    crate::translated::collision_time(a_o, v, a_l, v_l, gap)
+}
+
+/// Our rule for [`collision_time`] (the fallback and the reference). The closing case divides as `(-1 / dv) x gap`: two roundings, one ulp from `gap / -dv` on some rows (measured on the oracle rows of `aidrive-ttc`, and 1008 of 1008 bit exact with it).
+pub fn collision_time_clean(a_o: f32, v: f32, a_l: f32, v_l: f32, gap: f32) -> f32 {
     if gap <= 0.0 {
         return 0.0;
     }
     let da = a_l - a_o;
     let dv = v_l - v;
     if da >= 0.0 {
-        if dv >= 0.0 { -1.0 } else { gap / -dv }
+        if dv >= 0.0 { -1.0 } else { (-1.0 / dv) * gap }
     } else {
         let d = dv * dv - 2.0 * da * gap;
         if d < 0.0 { -1.0 } else { (-dv - d.sqrt()) / da }

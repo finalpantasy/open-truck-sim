@@ -665,3 +665,54 @@ fn clutch_close_rate len=351 hash=9a71a57ef126fba5adfcc9b83097fde6
   node object
     field stall_torque_ratio f32
     field shift_time f32
+
+# translate-t9: traffic and sky functions, from outside truck physics.
+
+# Time to collision of a follower and the leader ahead (traffic-complete 21.3; ours: wts-traffic aidrive::collision_time).
+# Own acceleration, own speed, leader acceleration in registers; leader speed and gap on the stack. -1: no collision.
+fn collision_time leaf len=133 hash=9bfdd4a2061e8f7b7271e150059499f5
+  arg xmm1 f32 own_acceleration
+  arg xmm2 f32 own_speed
+  arg xmm3 f32 leader_acceleration
+  arg stack4 f32 leader_speed
+  arg stack5 f32 gap
+  ret xmm0 f32
+
+# Engine acceleration of an AI vehicle at a speed (traffic-complete 22.2; ours: wts-traffic lane_change::a_eng).
+fn engine_acceleration leaf len=44 hash=d26d53f7120edc171bda72c985324ef2
+  arg rcx ptr vehicle
+  arg xmm1 f32 speed
+  ret xmm0 f32
+  node vehicle
+    field mass f32
+    ptr info vehicle_info
+  node vehicle_info
+    field engine_power f32
+
+# Area climate blend of one frame (climate-env 4.1; ours: wts-world area_blend::step): the covered ramp, the blend toward
+# the tracked area climate and the travel measure. The path that scales the blend by the player vehicle's speed asks a
+# stock routine whose unit is unread (open: RUN O4); it stays off by a camera mode that skips it, and stops
+# (Trap::Unmodelled) if reached.
+fn area_blend_step len=519 hash=e11133b40cfd58b9919ee9d76c97dedd
+  arg rcx ptr environment
+  arg xmm1 f32 distance
+  arg xmm2 f32 step
+  arg r9 u8 covered
+  arg stack4 ptr area_token
+  node environment
+    ptr camera_state camera_state
+    field covered_ramp f32
+    field blend f32
+    field tracked u64
+    field travel f32
+    ptr target target
+  node camera_state
+    field mode i32
+  node target
+    ptr vehicle_holder vehicle_holder
+  node vehicle_holder
+    field vehicle u64
+  node area_token
+    field token u64
+
+extern player_speed len=198 hash=d65094e25aa9b67edcad41e30112b1ac
