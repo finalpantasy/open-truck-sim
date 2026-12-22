@@ -1,5 +1,0 @@
-`wts_formats::locator::hookups` (crates/wts-formats/src/locator.rs) returns `None` for every locator: hookup names are not read yet, so the lights and flares that models place through hookups never appear. Implement it.
-
-The layout, from the public ConverterPIX source (mwl4, `structs/pmg_0x15.h`): the pmg header holds the string pool's offset (u32) at 0x58 and its size (u32) at 0x5c. Each locator record (44 bytes; the table's offset is at 0x50 and the locator count at 0x14) ends with an i32 at byte 40: the offset of the locator's hookup name in the pool, or -1 for none. Names are NUL-terminated.
-
-Return one entry per locator, in file order: `None` for -1, for an offset outside the pool, or for an empty name. Return an error when the file is not a 0x15 pmg or the pool lies outside the file. Add unit tests for it.

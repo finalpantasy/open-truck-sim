@@ -1,7 +1,0 @@
-The truck in crates/wts-drive has no engine key: the engine always runs (it only stalls and then restarts by itself). Add one to `Truck` in crates/wts-drive/src/truck.rs:
-
-- `pub const CRANK_SECONDS: f32 = 1.2;` in `wts_drive::truck` (an estimate: the engine definition has no cranking time).
-- `pub fn set_engine(&mut self, on: bool)`. Off switches the engine off: it runs down to 0 rpm, gives no torque, ignores the throttle, and never restarts by itself (not even with the auto-restart tuning on). On, when the engine is off, makes the starter crank for CRANK_SECONDS, turning the engine at about a fifth of idle speed; then the engine catches and idles. On while the engine runs, or while it is already cranking, changes nothing.
-- `pub fn engine_running(&self) -> bool` (false while off, stalled or cranking) and `pub fn cranking(&self) -> bool`.
-
-Add unit tests for it. The app side (crates/wts-app, the E key) is a separate task: leave it alone.

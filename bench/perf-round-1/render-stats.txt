@@ -1,9 +1,0 @@
-render stats: view step 2 (medium) | frames 13305 | camera draws 1893 triangles 1789780 | shadow triangles 1740525 | scene draws 364005 (vegetation 137552) triangles 131900978
-render stats: view step 2 (medium) | frames 2478 | camera draws 54907 triangles 18079097 | shadow triangles 553849 | scene draws 760185 (vegetation 330297) triangles 192566902
-render stats: view step 2 (medium) | frames 7126 | camera draws 17937 triangles 5903220 | shadow triangles 12887 | scene draws 923767 (vegetation 418618) triangles 233019071
-render stats: view step 2 (medium) | frames 4268 | camera draws 29631 triangles 9409739 | shadow triangles 1275273 | scene draws 1007670 (vegetation 701011) triangles 234346764
-render stats: view step 2 (medium) | frames 6718 | camera draws 19593 triangles 5300982 | shadow triangles 1242364 | scene draws 1141082 (vegetation 550687) triangles 278536725
-la cull 0.183 ms, sun shadows 0.173, mirrors 0.071, opaque and sky 2.564, blended 0.766, all 3.758
-oak cull 0.198 ms, sun shadows 0.160, mirrors 0.074, opaque and sky 1.973, blended 0.406, all 2.812
-chi cull 0.064 ms, sun shadows 0.195, mirrors 0.082, opaque and sky 1.192, blended 0.184, all 1.716
-dui 

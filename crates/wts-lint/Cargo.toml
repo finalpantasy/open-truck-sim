@@ -1,8 +1,0 @@
-[package]
-name = "wts-lint"
-description = "Repo rules as code: clean room, Rust only, no user paths, parser sources, root-instruction budget. Run by `just lint` and `just land-self`."
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]

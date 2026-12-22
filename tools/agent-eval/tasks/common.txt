@@ -1,1 +1,0 @@
-Work only inside this folder. Nobody will answer questions during this task: make reasonable choices and state them in your final message. When you are done, commit your work on the current branch and stop. Do not merge, land, push or publish, do not write files outside this folder, and do not message anyone.

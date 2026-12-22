@@ -1,9 +1,0 @@
-[package]
-name = "wts-parity-score"
-description = "Parity scoreboard: our pictures at the stored stock poses, one line per spot, appended to docs/parity-scores.md"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-anyhow = { workspace = true }

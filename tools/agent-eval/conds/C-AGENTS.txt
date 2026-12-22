@@ -1,9 +1,0 @@
-# Open Truck Sim
-
-A Rust and Vulkan truck-sim engine that plays the content of the player's own ATS or ETS2 install
-(crates `wts-*`, program `ots`).
-
-- Rust only, for every tool and script.
-- Clean room: no SCS code, game files or executable addresses in the repo.
-- Build and test: `spira-tool heavy -n <name> -t 580 --cpu -- cargo ...` with `CARGO_TARGET_DIR=A:/dev/wts-targets/<name>`.
-- Commit a small step at a time. Never push.

@@ -1,4 +1,0 @@
-# Default glslc for wts-render on the dev PC; a GLSLC set in the environment wins, and
-# wts-render/build.rs falls back to VULKAN_SDK, then PATH, when this file does not exist.
-[env]
-GLSLC = { value = "A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe", force = false }

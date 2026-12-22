@@ -1,9 +1,0 @@
-[package]
-name = "wts-bus"
-description = "The engine's data bus: typed telemetry channels, events, mod hooks, a local socket API, an MCP server and a CLI"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-wts-trace = { workspace = true }
